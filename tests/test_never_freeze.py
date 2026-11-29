@@ -584,6 +584,25 @@ def test_the_app_doesnt_wait_for_good_for_its_own_server(monkeypatch):
     assert time.monotonic() - started < 3
 
 
+def test_quit_in_the_browser_ends_the_app_with_a_request_still_in_hand(monkeypatch):
+    """--browser: Quit in the page runs quitting, then tells the server to stop; uvicorn's graceful stop waits for every
+    request still in hand, and a fix held by a share that had gone kept its request, the server's thread and so the app
+    running after Quit had answered (4 minutes on the lab's CachyOS VM, until the share came back)."""
+    from daprivacyscanner import app as A
+    from types import SimpleNamespace
+    monkeypatch.setattr(A, "SERVER_STOP_WAIT", 0.3)
+    server = SimpleNamespace(should_exit=False)
+    held = threading.Thread(target=threading.Event().wait, args=(30,), daemon=True)   # never stops by itself
+    held.start()
+    threading.Timer(0.4, lambda: setattr(server, "should_exit", True)).start()        # the page's Quit
+    started = time.monotonic()
+    A.serve_until_quit(server, held)
+    assert time.monotonic() - started < 3 and held.is_alive()
+    done = threading.Thread(target=lambda: None)
+    done.start()
+    A.serve_until_quit(SimpleNamespace(should_exit=False), done)    # a server that stops by itself (Ctrl+C) returns
+
+
 def test_historys_lock_held_elsewhere_is_said_plainly(cat, tmp_path, monkeypatch):
     """history.locked gives up after LOCK_WAIT: a route answered "an error it didn't expect (Busy)"."""
     from daprivacyscanner import history

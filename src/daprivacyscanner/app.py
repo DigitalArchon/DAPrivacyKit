@@ -33,6 +33,7 @@ HELPER_NOTE = ("The administrator helper isn't installed, so nothing runs as adm
                "version's helper to install it)")
 TIMER_UNIT = "daprivacyscanner-scan"
 SERVER_START_WAIT = 30.0        # seconds the app waits for its own server to start
+SERVER_STOP_WAIT = 3.0          # and, once Quit in the page has run (--browser), for it to stop
 
 
 def _listen(port: int = 0) -> socket.socket:
@@ -1005,8 +1006,7 @@ def main(argv: list[str] | None = None) -> None:
             print((f"It is opening in your browser. If it doesn't (a browser from a Snap can't read the file the app "
                    f"hands it), open this link instead, once (it works a single time):\n{url}") if opened else
                   f"Open this link once (it works a single time):\n{url}", flush=True)
-            while thread.is_alive():  # until Quit in the page, or Ctrl+C
-                thread.join(0.5)
+            serve_until_quit(server, thread)            # until Quit in the page, or Ctrl+C
         else:
             import webview
             from gi.repository import GLib
@@ -1045,6 +1045,19 @@ def main(argv: list[str] | None = None) -> None:
     finally:
         recentguard.put_back()                  # GTK writes the list from its model as the loop ends
         finish(app, server, thread, launched)
+
+
+def serve_until_quit(server, thread: threading.Thread) -> None:
+    """--browser: until the server's thread ends (Ctrl+C raises here) or Quit in the page has run (it quits, then sets
+    server.should_exit), then SERVER_STOP_WAIT seconds at most for the server to stop. uvicorn's graceful stop waits for
+    every request still in hand: a fix held by a share that had gone kept its request, and with it the app, running for
+    good after Quit had answered (seen on the lab's CachyOS VM: 4 minutes, until the share came back). finish() ends
+    the process all the same."""
+    while thread.is_alive():
+        thread.join(0.5)
+        if server.should_exit:
+            thread.join(SERVER_STOP_WAIT)
+            return
 
 
 def wait_for_server(server, thread: threading.Thread) -> None:
