@@ -537,9 +537,11 @@ def storage_mounts(host: Host) -> list[Mount]:
 
 
 # what systemctl says when it couldn't ask systemd (its bus didn't answer, or isn't there to answer): nothing about
-# the unit, so not "inactive"
-SYSTEMD_UNREACHABLE = re.compile(r"Failed to connect to (the )?bus|Connection timed out|Transport endpoint is not "
-                                 r"connected|Message recipient disconnected|Failed to (get|list) [^:]*: Connection")
+# the unit, so not "inactive". systemd 256 and later name the bus: "Failed to connect to system scope bus via local
+# transport: ..." (Fedora 44's 259, seen on 2026-11-29), 255 and before "Failed to connect to bus: ..."
+SYSTEMD_UNREACHABLE = re.compile(r"Failed to connect to (the )?(\w+ scope )?bus|Connection timed out|"
+                                 r"Transport endpoint is not connected|Message recipient disconnected|"
+                                 r"Failed to (get|list) [^:]*: Connection")
 
 
 def systemctl_state(host: Host, verb: str, unit: str, user: bool = False) -> str:

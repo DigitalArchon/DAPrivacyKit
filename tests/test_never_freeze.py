@@ -153,6 +153,32 @@ def test_systemd_out_of_reach_is_couldnt_tell_and_a_missing_unit_still_reads_as_
     assert _through_runner(cat, "tel.crash_reporters", make_scan(host)).status is Status.UNKNOWN
 
 
+def test_systemd_out_of_reach_is_told_in_newer_systemds_words_too(cat, tmp_path):
+    """systemd 256 and later name the bus's scope and transport (seen with Fedora 44's systemd 259): the pattern knew
+    only 255's "Failed to connect to bus", so systemd out of reach was read as no such unit, and the check passed."""
+    from daprivacyscanner.checks._util import systemctl_state
+    from daprivacyscanner.checks.network import resolved_links
+    from daprivacyscanner.host import CommandResult, NoAnswer
+    from daprivacyscanner.model import Status
+
+    from conftest import make_host, make_scan
+    system = CommandResult((), 1, "", "Failed to connect to system scope bus via local transport: No such file or "
+                                      "directory\n")
+    user = CommandResult((), 1, "", "Failed to connect to user scope bus via local transport: $DBUS_SESSION_BUS_ADDRESS "
+                                    "and $XDG_RUNTIME_DIR not defined (consider using --machine=<user>@.host --user to "
+                                    "connect to bus of other user)\n")
+    host = make_host(tmp_path, env={"USER": "alice"}, files={"/sys/class/bluetooth/hci0/uevent": ""},
+                     commands={"systemctl is-active bluetooth": system, "systemctl --user is-active x": user,
+                               "resolvectl status": system})
+    with pytest.raises(NoAnswer):
+        systemctl_state(host, "is-active", "bluetooth")
+    with pytest.raises(NoAnswer):
+        systemctl_state(host, "is-active", "x", user=True)
+    with pytest.raises(NoAnswer):
+        resolved_links(host)
+    assert _through_runner(cat, "net.bluetooth", make_scan(host)).status is Status.UNKNOWN
+
+
 def test_resolvectl_that_times_out_isnt_read_as_nothing_announced(tmp_path):
     from daprivacyscanner.checks.network import resolved_links
     from daprivacyscanner.context import _llmnr_answers
