@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from .. import helper as H
 from ..checks._util import Mount, children, mounts, read_text, systemctl_state
-from ..host import Host
+from ..host import Host, NoAnswer
 from ..paths import PathResolver
 from ..storage import Drive, Layer, dev_name, device_stats, drive, layers, num, stop_reason
 
@@ -197,7 +197,10 @@ def targets(host: Host) -> list[Target]:
         if re.search(r"(^|,)discard(=async|=sync)?(,|$)", m.options):
             t.trim = "continuous"
         else:
-            timer = systemctl_state(host, "is-enabled", "fstrim.timer")
+            try:
+                timer = systemctl_state(host, "is-enabled", "fstrim.timer")
+            except NoAnswer:                    # can't tell: as without systemd
+                timer = ""
             t.trim = "weekly" if timer == "enabled" else None if timer == "" else "none"
         if m.fstype == "btrfs" and _btrfs_devices(host, t.device) > 1:
             t.blocked, t.unreadable = "btrfs spread over more than one device can't be tested.", True

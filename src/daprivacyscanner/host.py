@@ -57,6 +57,12 @@ def end_process(p: subprocess.Popen, close: bool = True) -> bool:
     return ended
 
 
+class NoAnswer(Exception):
+    """What a check asked didn't answer (a program that timed out, a share that has gone, systemd not reachable over
+    D-Bus), so it couldn't tell: the runner reports the check as couldn't check, never a pass (a systemctl that timed
+    out read as "not active", and Bluetooth passed). The message says what didn't answer."""
+
+
 class _TimedOut(Exception):
     pass
 

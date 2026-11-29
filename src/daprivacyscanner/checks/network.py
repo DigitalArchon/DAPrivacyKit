@@ -10,7 +10,7 @@ from pathlib import Path
 from ..procnames import comm
 from .. import ini
 from .. import network as net
-from ..host import Host, Unreadable
+from ..host import CANT_RUN, TIMED_OUT, Host, NoAnswer, Unreadable
 from ..model import Evidence, Note, Outcome
 from ..network import carrying_vpn_links, vpn_links
 from ..privileged import HelperError
@@ -1026,8 +1026,13 @@ class KdeConnect(Check):
 # ------------------------------------------------------------------ VPN and DNS
 
 def resolved_links(host: Host) -> dict[str, dict]:
-    """Per-link DNS state from `resolvectl status`: {"Global" | link: {"servers", "default_route", "dot"}}."""
+    """Per-link DNS state from `resolvectl status`: {"Global" | link: {"servers", "default_route", "dot"}}; {} where
+    systemd-resolved doesn't run. Raises NoAnswer when resolvectl timed out or couldn't reach it: an empty answer then
+    read as "nothing announced, nothing leaking"."""
+    from ._util import SYSTEMD_UNREACHABLE
     r = host.run("resolvectl", "status")
+    if r.returncode in (TIMED_OUT, CANT_RUN) or (not r.ok and SYSTEMD_UNREACHABLE.search(r.stderr or "")):
+        raise NoAnswer(f"resolvectl status didn't answer ({(r.stderr or '').strip()[:100] or 'no answer'})")
     if not r.ok:
         return {}
     out: dict[str, dict] = {}

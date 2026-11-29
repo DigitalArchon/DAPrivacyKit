@@ -323,7 +323,12 @@ on a stale or partial source is couldn't tell, or says what it rests on (kern.up
 refreshed in the last week, and says when; enc.boot_no_secureboot passes on an encrypted /boot or a UKI only with
 Secure Boot checking the boot loader and keys of the machine's own). A system folder is listed with
 `_util.sys_children`, which raises `Unreadable` for one that can't be opened (never "empty": a test forbids `children()`
-of a `sys_path` in the check modules), and a command's output is taken with `_util.output`, None when it failed.
+of a `sys_path` in the check modules), and a command's output is taken with `_util.output`, None when it failed. A
+command that timed out, or one that couldn't reach what it asks, raises `host.NoAnswer` where an empty answer would
+read as harmless: `systemctl_state` (its 45 callers compared "" with "active" or "enabled", so Bluetooth passed and
+whoopsie and abrtd read as off) and `resolved_links` (an empty answer read as nothing announced); the runner makes it
+couldn't check ("something it asks didn't answer"), never a pass. The online VPN IPv6 test is couldn't tell, not a
+pass, when the IPv6 address service times out or answers with an error.
 Process names come from `procnames.comm`, which reads /proc/PID/comm as bytes (the kernel cuts a name mid-character at
 15 bytes, and any process can set its own).
 

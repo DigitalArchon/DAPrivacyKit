@@ -1178,7 +1178,11 @@ def _llmnr_answers(host: Host) -> bool | None:
     """Whether systemd-resolved answers LLMNR queries on a network link, or only asks (Fedora's LLMNR=resolve still
     listens on 5355, and answers no one); None when resolvectl can't say."""
     from .checks.network import resolved_announces, resolved_links
-    links = resolved_links(host)
+    from .host import NoAnswer
+    try:
+        links = resolved_links(host)
+    except NoAnswer:
+        return None
     return resolved_announces(links, "llmnr") if links else None
 
 

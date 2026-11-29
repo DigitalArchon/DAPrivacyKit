@@ -114,3 +114,65 @@ def test_a_look_at_a_chosen_path_never_holds_the_event_loop(host, hang, monkeypa
         t.join(10)
         assert answer["r"].status_code == 400 and "didn't answer" in answer["r"].json()["error"]
         assert time.monotonic() - started < 5
+
+
+# ------------------------------------------------------------------ a timeout is "couldn't tell", never a pass (11)
+
+def _through_runner(cat, check_id, scan):
+    from daprivacyscanner.runner import Runner
+    r = Runner(cat, scan.host, workers=1)
+    return r.run_check(r.registry[check_id](cat[check_id]), scan)
+
+
+def test_a_systemctl_that_doesnt_answer_is_couldnt_check_never_a_pass(cat, tmp_path):
+    """systemctl_state returned "" on a timeout, and its 45 callers compared with "active": Bluetooth passed."""
+    from daprivacyscanner.host import TIMED_OUT, CommandResult
+    from daprivacyscanner.model import Status
+
+    from conftest import make_host, make_scan
+    host = make_host(tmp_path, env={"USER": "alice"}, files={"/sys/class/bluetooth/hci0/uevent": ""},
+                     commands={"systemctl is-active bluetooth": CommandResult((), TIMED_OUT, "", "timed out after 15 s")})
+    res = _through_runner(cat, "net.bluetooth", make_scan(host))
+    assert res.status is Status.UNKNOWN and res.summary.startswith("Couldn't check")
+    assert "systemctl is-active bluetooth didn't answer" in res.notes[0].text
+
+
+def test_systemd_out_of_reach_is_couldnt_tell_and_a_missing_unit_still_reads_as_none(cat, tmp_path):
+    from daprivacyscanner.checks._util import systemctl_state
+    from daprivacyscanner.host import CommandResult, NoAnswer
+    from daprivacyscanner.model import Status
+
+    from conftest import make_host, make_scan
+    bus = CommandResult((), 1, "", "Failed to connect to bus: Connection refused\n")
+    gone = CommandResult((), 1, "", "Failed to get unit file state for whoopsie.service: No such file or directory\n")
+    host = make_host(tmp_path, commands={"systemctl is-enabled whoopsie": bus, "systemctl is-enabled abrtd": gone})
+    with pytest.raises(NoAnswer):
+        systemctl_state(host, "is-enabled", "whoopsie")
+    assert systemctl_state(host, "is-enabled", "abrtd") == ""
+    # whoopsie read as off, so crash reporting passed
+    assert _through_runner(cat, "tel.crash_reporters", make_scan(host)).status is Status.UNKNOWN
+
+
+def test_resolvectl_that_times_out_isnt_read_as_nothing_announced(tmp_path):
+    from daprivacyscanner.checks.network import resolved_links
+    from daprivacyscanner.context import _llmnr_answers
+    from daprivacyscanner.host import TIMED_OUT, CommandResult, NoAnswer
+
+    from conftest import make_host
+    host = make_host(tmp_path, commands={"resolvectl status": CommandResult((), TIMED_OUT, "", "timed out")})
+    with pytest.raises(NoAnswer):
+        resolved_links(host)
+    assert _llmnr_answers(host) is None                     # the context key's part: unknown, never "doesn't answer"
+    none = make_host(tmp_path / "b", commands={"resolvectl status": CommandResult((), 1, "", "Unit not found")})
+    assert resolved_links(none) == {}                      # systemd-resolved not running: nothing to say
+
+
+def test_the_vpn_ipv6_test_doesnt_pass_when_the_address_service_doesnt_answer(cat, tmp_path):
+    from daprivacyscanner.model import Status
+    from daprivacyscanner.online import FakeNet, HttpResult
+
+    from test_online import run, vpn_host
+    for v6 in (HttpResult(None, b"", "timed out"), HttpResult(503, b"")):
+        fake = FakeNet(http={"https://api.ipify.org": HttpResult(200, b"203.0.113.9"), "https://api6.ipify.org": v6})
+        o = run(cat, "net.vpn_ipv6_leak", vpn_host(tmp_path), fake, vpn_active=True)
+        assert o.status is Status.UNKNOWN and o.summary.startswith("Couldn't tell"), o.summary

@@ -463,6 +463,13 @@ class VpnIpv6Leak(OnlineCheck):
                     "watch whether traffic carries on without it.")
         if not vpns:
             return passed("No VPN is connected.", *ev, notes=[kill])
+        if not v6.ok and (v6.status is not None or _no_answer(v6.error)):
+            # the address service answered with an error, or not in time: that says nothing of where IPv6 goes (a
+            # timeout read as "IPv6 doesn't reach the internet", and the test passed)
+            return unknown("Couldn't tell: the IPv6 address service "
+                           + (f"answered with an error (HTTP {v6.status})" if v6.status is not None
+                              else "didn't answer in time") + ", so where IPv6 traffic leaves wasn't seen.",
+                           *ev, notes=[kill])
         if not v6.ok:
             return passed("IPv6 doesn't reach the internet, so it can't bypass the VPN.", *ev, notes=[kill])
         seen = v6.text().strip()
@@ -476,6 +483,13 @@ class VpnIpv6Leak(OnlineCheck):
             return failed("IPv6 traffic goes around the VPN: websites reachable over IPv6 see your real address.",
                           *ev, notes=[kill])
         return passed("IPv6 traffic goes through the VPN.", *ev, notes=[kill])
+
+
+def _no_answer(error: str) -> bool:
+    """Whether a request's error is a timeout (no answer in time), which says nothing of the network, unlike "network
+    is unreachable" or "no route to host"."""
+    text = (error or "").lower()
+    return "timed out" in text or "no answer within" in text or "timeout" in text
 
 
 # the providers' own exit checks (vpn-providers.yaml `exit_check`): (IPv4 URL, IPv6 URL or None)

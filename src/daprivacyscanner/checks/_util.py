@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
-from ..host import FormatChanged, Host, Unreadable, unescape_mount
+from ..host import CANT_RUN, TIMED_OUT, FormatChanged, Host, NoAnswer, Unreadable, unescape_mount
 from ..model import Evidence, Note, Outcome, Status
 from ..paths import Base, Location, PathResolver
 from ..procnames import comm
@@ -530,12 +530,25 @@ def storage_mounts(host: Host) -> list[Mount]:
     return [m for m in mounts(host) if m.fstype not in VIRTUAL_FS]
 
 
+# what systemctl says when it couldn't ask systemd (its bus didn't answer, or isn't there to answer): nothing about
+# the unit, so not "inactive"
+SYSTEMD_UNREACHABLE = re.compile(r"Failed to connect to (the )?bus|Connection timed out|Transport endpoint is not "
+                                 r"connected|Message recipient disconnected|Failed to (get|list) [^:]*: Connection")
+
+
 def systemctl_state(host: Host, verb: str, unit: str, user: bool = False) -> str:
     """`systemctl [--user] is-active|is-enabled <unit>` output ("active", "enabled", "masked",
-    ...), or "" if systemctl is missing."""
+    ...), or "" if systemctl is missing (or, with an older systemd, the unit is). Raises NoAnswer when systemctl timed
+    out, couldn't run, or couldn't reach systemd: that says nothing of the unit, and the 45 callers comparing with
+    "active" or "enabled" took it for off (whoopsie and abrtd off, Bluetooth passed, Avahi left out)."""
     argv = ["systemctl"] + (["--user"] if user else []) + [verb, unit]
     r = host.run(*argv)
-    return "" if r.missing else (r.stdout.strip().splitlines() or [""])[0]
+    if r.missing:
+        return ""
+    first = (r.stdout.strip().splitlines() or [""])[0]
+    if r.returncode in (TIMED_OUT, CANT_RUN) or (not first and SYSTEMD_UNREACHABLE.search(r.stderr or "")):
+        raise NoAnswer(f"systemctl {verb} {unit} didn't answer ({(r.stderr or '').strip()[:100] or 'no answer'})")
+    return first
 
 
 def installed(host: Host, *programs: str) -> bool:

@@ -19,7 +19,7 @@ from .context import Context, ContextValue, detect_context
 from .desktop import GNOME, KDE
 from .fix import DeleteFiles, FixPlan
 from .guide import Guide, name_checks
-from .host import FormatChanged, Host, Unreadable
+from .host import FormatChanged, Host, NoAnswer, Stopped, Unreadable
 from .model import CheckResult, Evidence, Note, Outcome, Status
 from .paths import PathResolver
 
@@ -418,6 +418,10 @@ class Runner:
             error = "" if outcome.partial else str(e)
         except FormatChanged as e:
             outcome = _format_changed(scan, e)
+        except NoAnswer as e:
+            outcome = _no_answer(e)
+        except Stopped:
+            outcome = Outcome(Status.UNKNOWN, "Couldn't check: it was stopped before it finished")
         except Exception as e:  # noqa: BLE001 - a broken check is reported, the scan goes on
             outcome = Outcome(Status.ERROR, "The check failed")
             error = f"{type(e).__name__}: {e}"
@@ -556,6 +560,18 @@ class _Workers:
             n = self._threads
         for _ in range(n):
             self._jobs.put(None)
+
+
+_LATE = object()
+
+
+def _no_answer(e: NoAnswer) -> Outcome:
+    """What a check asked didn't answer (a program that timed out, systemd unreachable): couldn't check, never a
+    pass. A timed-out systemctl read as "not active" before, and Bluetooth passed."""
+    return Outcome(Status.UNKNOWN, "Couldn't check: something it asks didn't answer",
+                   notes=[Note("limitation", "Something the check asks didn't answer",
+                               f"{str(e)[:200]}. Often a service that is starting or hangs, a busy computer, or a "
+                               "network folder or a disk that has gone away. Scan again in a while.")])
 
 
 def _format_changed(scan: Scan, e: FormatChanged) -> Outcome:

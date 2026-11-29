@@ -19,6 +19,8 @@ import threading
 import time
 from typing import Any, Callable
 
+from .host import NoAnswer
+
 SHARE_WAIT = 10.0           # a share that hasn't answered in this long is gone
 POLL = 0.1
 
@@ -26,10 +28,6 @@ POLL = 0.1
 # fuseblk is a local disk through FUSE (NTFS, exFAT).
 NETWORK_FS = frozenset({"nfs", "nfs4", "cifs", "smb3", "smbfs", "9p", "ceph", "glusterfs", "afs", "davfs", "ncpfs",
                         "autofs", "fuse", "lustre", "gfs2", "ocfs2", "beegfs", "orangefs", "virtiofs", "sshfs"})
-
-
-class NoAnswer(Exception):
-    """What was asked didn't answer in time (a share that has gone, a program or a lock that hangs)."""
 
 
 def network_fs(fstype: str) -> bool:
