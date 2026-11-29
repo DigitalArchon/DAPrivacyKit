@@ -667,3 +667,33 @@ def test_historys_lock_held_elsewhere_is_said_plainly(cat, tmp_path, monkeypatch
     c = TestClient(create_app("t0ken", cat, make_host=lambda: make_host(tmp_path)))
     r = c.get("/api/undo", headers=H)
     assert r.status_code == 409 and "busy" in r.json()["error"] and "didn't expect" not in r.json()["error"]
+
+
+def test_a_refusal_says_what_holds_the_scan_lock(cat, tmp_path, monkeypatch):
+    """A scan refused while a fix was being made (held by a share that had gone) said "A scan is already running" (lab's
+    CachyOS VM): every refusal now says what is under way."""
+    from daprivacyscanner import server
+
+    from conftest import make_host
+    release, entered = threading.Event(), threading.Event()
+
+    def stuck(self, *a, **k):
+        entered.set()
+        release.wait(30)
+        raise Stopped()
+    monkeypatch.setattr(server.Runner, "plan_fix", stuck)
+    host = make_host(tmp_path)
+    with TestClient(create_app("t0ken", cat, make_host=lambda: host)) as c:
+        t = threading.Thread(target=lambda: c.post("/api/fix/enc.trash/plan", headers=H, json={}), daemon=True)
+        t.start()
+        try:
+            assert entered.wait(10)
+            r = c.post("/api/scan", headers=H, json={})
+            assert r.status_code == 409 and r.json()["error"] == "A fix is being prepared: try again once it has finished."
+            r = c.post("/api/easy/plan", headers=H, json={})
+            assert r.status_code == 409 and r.json()["error"].startswith("A fix is being prepared")
+        finally:
+            release.set()
+            t.join(10)
+        r = c.post("/api/fix/apply", headers=H, json={"plan_id": "x"})
+        assert "being" not in r.json().get("error", "")             # nothing holds it now: that refusal is the plan's

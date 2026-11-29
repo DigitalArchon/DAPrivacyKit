@@ -376,7 +376,18 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
     scan_lock = asyncio.Lock()
     # the Stop of the work holding the scan lock now (a scan, a fix's or Easy fixes' dry run), and whether it is asking
     # for administrator access: POST /api/scan/stop and quitting set it
-    lock_state: dict = {"stop": None, "asking": False}
+    lock_state: dict = {"stop": None, "asking": False, "what": None}
+
+    @contextlib.asynccontextmanager
+    async def holding(what: str):
+        """The scan lock, held for `what` (in words, for what is refused meanwhile: a scan refused while a fix was
+        being made said "A scan is already running")."""
+        async with scan_lock:
+            lock_state["what"] = what
+            try:
+                yield
+            finally:
+                lock_state["what"] = None
 
     def lock_work() -> threading.Event:
         """A Stop for the work about to hold the scan lock. A scan had none: up to 180 s for each check stuck on a
@@ -511,7 +522,10 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
             return 0
 
     def busy() -> JSONResponse:
-        return JSONResponse({"error": "A scan or fix is already running."}, status_code=409)
+        """Refused: something holds the scan lock. Says what (lock_state["what"])."""
+        what = lock_state.get("what")
+        return JSONResponse({"error": f"{what}: try again once it has finished." if what else
+                             "A scan or fix is already running."}, status_code=409)
 
     def quitting() -> JSONResponse:
         return JSONResponse({"error": "DA Privacy Kit is quitting."}, status_code=503)
@@ -720,7 +734,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         if online_admin():
             return JSONResponse({"error": "The online tests are using administrator access: installing the helper "
                                           "would stop them. Try again once they have finished."}, status_code=409)
-        async with scan_lock:
+        async with holding("The administrator helper is being installed"):
             await asyncio.to_thread(admin.drop)
             try:
                 with changing():
@@ -747,8 +761,8 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
             body = {}
         want_admin = isinstance(body, dict) and bool(body.get("admin"))
         if scan_lock.locked():
-            return JSONResponse({"error": "A scan is already running."}, status_code=409)
-        async with scan_lock:
+            return busy()
+        async with holding("A scan is running"):
             stop = lock_work()
             host = make_host()
             granted = {"requested": want_admin, "granted": False, "message": "", "dropped": False}
@@ -1100,7 +1114,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         if scan_lock.locked():
             return busy()
         online = catalogue[check_id].scope is Scope.ONLINE
-        async with scan_lock:
+        async with holding("A fix is being prepared"):
             stop = lock_work()
             host = await asyncio.to_thread(host_now)
             # an online test's guide is built from the result the user saw: the test isn't run again
@@ -1156,7 +1170,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         if scan_lock.locked():
             plans[plan.id] = stored
             return busy()
-        async with scan_lock:
+        async with holding("A fix is being made"):
             # the access as it is now, never the one the plan was made with: that helper may have ended since (the
             # rescan below used a dead one), or access been given since
             host.privileged = admin.get(prompt=False)
@@ -1209,7 +1223,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         Changes nothing."""
         if scan_lock.locked():
             return busy()
-        async with scan_lock:
+        async with holding("Easy fixes are being prepared"):
             stop = lock_work()
             host = await asyncio.to_thread(host_now)
             runner = Runner(catalogue, host, stop=stop.is_set)
@@ -1271,7 +1285,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         order = list(catalogue.checks)
         todo = sorted((p for p, _ in stored), key=lambda p: order.index(p.check_id))
         host = stored[0][1]
-        async with scan_lock:
+        async with holding("Easy fixes are being made"):
             host.privileged = admin.get(prompt=False)       # the access as it is now, not as it was at the dry run
             declined = await with_root(host) if any(p.needs_root for p in todo) else None
             log, out = undo_log(host), []
@@ -1350,7 +1364,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         body = await body_of(request)
         if scan_lock.locked():
             return busy()
-        async with scan_lock:
+        async with holding("A change is being put back"):
             host = await asyncio.to_thread(host_now)
             log = undo_log(host)
             entry = await asyncio.to_thread(log.get, entry_id)
@@ -1396,7 +1410,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         body = await body_of(request)
         if scan_lock.locked():
             return busy()
-        async with scan_lock:
+        async with holding("History entries are being forgotten"):
             host = make_host()
             log = undo_log(host)
             everything = bool(body.get("everything"))
@@ -1686,7 +1700,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
             return JSONResponse({"error": f"Choose a size from 50 to {ramdisk.max_mb(host)} MB."}, status_code=400)
         if scan_lock.locked():
             return busy()
-        async with scan_lock:
+        async with holding("A RAM disk is being opened"):
             problem = await with_root(host)
             if problem:
                 return JSONResponse({"error": problem.replace("changed", "opened"), "declined": True}, status_code=403)
@@ -1739,7 +1753,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         if why:
             return JSONResponse({"error": why}, status_code=409)
         try:
-            async with scan_lock:
+            async with holding("A RAM disk is being closed"):
                 wiped = None
                 inside = await asyncio.to_thread(ramdisk.mounts_inside, host, st.path)
                 if inside:                              # a vault, a share, a drive: never overwritten or deleted
@@ -2064,7 +2078,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         host = make_host()
         if scan_lock.locked():
             return busy()
-        async with scan_lock:
+        async with holding("Swap is being turned off or on"):
             problem = await with_root(host)
             if problem:
                 return JSONResponse({"error": problem.replace("changed", "turned off" if body["off"] else "turned on"),
