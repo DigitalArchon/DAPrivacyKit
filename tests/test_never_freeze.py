@@ -401,3 +401,137 @@ def test_a_request_whose_name_lookup_hangs_ends_at_its_timeout_and_at_stop(monke
     monkeypatch.setattr(online, "DEFAULT_TIMEOUT", 0.5)
     net.stop = None
     assert net.resolve("localhost").error.startswith("no answer")
+
+
+# ------------------------------------------------------------------ quitting (9, 10)
+
+def test_a_fix_whose_password_prompt_is_answered_after_quit_began_doesnt_start(cat, tmp_path, monkeypatch):
+    """apply_fix didn't look at quitting after its prompt: the fix started, and os._exit could cut it off half-way."""
+    from daprivacyscanner import helper
+    from daprivacyscanner.privileged import FakePrivileged
+
+    from conftest import make_host
+    host = make_host(tmp_path, files={"/etc/yum.repos.d/fedora.repo": "[fedora]\nname=Fedora\nenabled=1\ncountme=1\n"})
+    monkeypatch.setattr(helper, "ROOT", str(host.root))
+    holder: dict = {}
+
+    def start():                                # the prompt is answered as quitting begins
+        holder["app"].state.jobs.quitting = True
+        return FakePrivileged()
+    app = holder["app"] = create_app("t0ken", cat, make_host=lambda: host, start_helper=start)
+    c = TestClient(app)
+    plan = c.post("/api/fix/tel.countme/plan", headers=H).json()["guide"]["steps"][0]["options"][0]["plan"]
+    r = c.post("/api/fix/apply", headers=H, json={"plan_id": plan["id"]})
+    assert r.status_code == 503 and "quitting" in r.json()["error"]
+    assert "countme=1" in (host.root / "etc/yum.repos.d/fedora.repo").read_text()      # nothing was changed
+
+
+def test_quitting_lets_go_of_a_step_that_doesnt_end_and_hurries_when_told(cat, tmp_path, monkeypatch):
+    from daprivacyscanner import server
+    from daprivacyscanner.tools import presentation
+
+    from conftest import make_host
+    release = threading.Event()
+    monkeypatch.setattr(server, "QUIT_STEP_WAIT", 0.5)
+    monkeypatch.setattr(presentation, "turn_off", lambda host: release.wait(60))
+    app = create_app("t0ken", cat, make_host=lambda: make_host(tmp_path))
+    try:
+        started = time.monotonic()
+        app.state.shutdown(wait=0, changes_wait=0)
+        assert time.monotonic() - started < 5
+    finally:
+        release.set()
+    # a change under way is waited for, until quitting is told to hurry (a signal while it quits)
+    app2 = create_app("t0ken", cat, make_host=lambda: make_host(tmp_path / "b"))
+    from daprivacyscanner.jobs import Job
+    job = Job("meta", "running")
+    app2.state.jobs.put("meta", job)                # a job that never ends
+    threading.Timer(0.5, app2.state.hurry_quit).start()
+    started = time.monotonic()
+    state = app2.state.shutdown(wait=60, changes_wait=60)
+    assert time.monotonic() - started < 5 and state["left"] == ["meta"]
+
+
+def test_closing_the_browsers_disk_doesnt_wait_for_good_behind_the_tempoutbox(monkeypatch):
+    from daprivacyscanner.tools import browser, transfer
+    monkeypatch.setattr(transfer, "OUTBOX_STOP_WAIT", 0.3)
+    transfer.OUTBOX_LOCK.acquire()                  # the TempOutbox busy with a file (its mat2, up to 630 s)
+    try:
+        started = time.monotonic()
+        with pytest.raises(browser.OutboxBusy):
+            with browser.outboxes_stopped():
+                pass
+        assert time.monotonic() - started < 3 and not transfer.STOP.is_set()
+    finally:
+        transfer.OUTBOX_LOCK.release()
+
+
+def test_the_tempoutboxs_mat2_is_given_the_closing_stop(monkeypatch, tmp_path):
+    """Its mat2 ran to its whole timeout while ~/TempBrowser waited to close: now it is handed STOP."""
+    from daprivacyscanner.tools import metadata, transfer
+    seen = {}
+
+    def clean(host, path, lightweight=False, check_after=True, stop=None):
+        seen["stop"] = stop
+        raise metadata.Stopped("stopped")
+    monkeypatch.setattr(metadata, "clean", clean)
+    monkeypatch.setattr(transfer, "_stage", lambda host, prefix: (tmp_path, os.open(tmp_path, os.O_RDONLY)))
+    monkeypatch.setattr(transfer, "_open_dir", lambda host, d: os.open(tmp_path, os.O_RDONLY))
+    monkeypatch.setattr(transfer.ramdisk, "folder", lambda host, name: tmp_path)
+    src = tmp_path / "photo.jpg"
+    src.write_bytes(b"x" * 10)
+    fd = os.open(src, os.O_RDONLY)
+    try:
+        with pytest.raises(Stopped):
+            transfer._add_fd(None, "f", fd, "photo.jpg", True)
+    finally:
+        os.close(fd)
+    assert seen["stop"] == transfer.STOP.is_set
+
+
+def test_signals_while_quitting_hurry_it_then_end_the_app(monkeypatch):
+    """In the window, GLib's handlers were left with its loop gone: SIGTERM and SIGINT did nothing while quitting."""
+    import signal
+    from types import SimpleNamespace
+
+    from daprivacyscanner import app as A
+    handlers, hurried, ended = {}, threading.Event(), []
+    monkeypatch.setattr(signal, "signal", lambda sig, h: handlers.__setitem__(sig, h))
+    monkeypatch.setattr(A, "exit_now", lambda code: ended.append(code))
+    A.quit_signals(SimpleNamespace(state=SimpleNamespace(hurry_quit=hurried.set)))
+    assert set(handlers) == {signal.SIGTERM, signal.SIGINT, signal.SIGHUP}
+    handlers[signal.SIGTERM](signal.SIGTERM, None)
+    assert hurried.wait(2) and not ended
+    handlers[signal.SIGINT](signal.SIGINT, None)
+    assert ended == [1]
+
+
+def test_a_page_that_doesnt_answer_doesnt_keep_the_window_open(monkeypatch):
+    from daprivacyscanner import app as A
+    release, gone = threading.Event(), threading.Event()
+    monkeypatch.setattr(A.CloseGuard, "ASK_WAIT", 0.3)
+
+    class Window:
+        def run_js(self, js):
+            release.wait(60)
+
+        def destroy(self):
+            gone.set()
+    guard = A.CloseGuard(Window(), lambda: True, lambda: ["Viewer"])
+    try:
+        assert guard.closing() is False             # put off while the page asks
+        assert gone.wait(5)                         # the page never answered: the window closes all the same
+    finally:
+        release.set()
+
+
+def test_the_app_doesnt_wait_for_good_for_its_own_server(monkeypatch):
+    from daprivacyscanner import app as A
+    from types import SimpleNamespace
+    monkeypatch.setattr(A, "SERVER_START_WAIT", 0.3)
+    alive = threading.Thread(target=threading.Event().wait, args=(5,), daemon=True)
+    alive.start()
+    started = time.monotonic()
+    with pytest.raises(SystemExit, match="didn't start"):
+        A.wait_for_server(SimpleNamespace(started=False), alive)
+    assert time.monotonic() - started < 3

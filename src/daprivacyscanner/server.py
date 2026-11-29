@@ -60,6 +60,7 @@ KEEPS_MISSES = 3                 # polls in a row the watch may leave unanswered
 KEEPS_LEFT = 180.0               # seconds a watch goes on once its app has closed, or its panel was closed, then it ends
 QUIT_WAIT = 10.0                 # seconds quitting waits for the jobs it told to stop
 CHANGES_WAIT = 120.0             # and for a fix, a revert or a set-up under way (never cut short half-way)
+QUIT_STEP_WAIT = 30.0            # and for each of its own steps after (a trial discarded, Presentation mode turned off)
 SHORT_WORKERS = 16               # threads for requests' short work (asyncio.to_thread); long work has its own
 LOOK_WAIT = 15.0                 # seconds a look at a path the user chose may take (a share answers in 10, remote.py)
 VIEW_WAIT = 60.0                 # and a dry run's view (it sizes and lists what a deletion would delete)
@@ -396,7 +397,12 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
 
     @contextlib.contextmanager
     def changing():
+        """A change under way: quitting waits for it (CHANGES_WAIT). Refused (Quitting) once quitting has begun: a fix
+        whose password prompt was answered after Quit started began all the same, and os._exit could cut it off
+        half-way. Checked under the same lock quitting waits with, so a change is either waited for or never begun."""
         with in_flight:
+            if jobs.quitting:
+                raise Quitting()
             changes["n"] += 1
         try:
             yield
@@ -407,6 +413,10 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
 
     def token_ok(request: Request) -> bool:
         return same_token(request.headers.get("x-token"), token)
+
+    @app.exception_handler(Quitting)
+    async def refused_at_quit(_request: Request, _e: Quitting):
+        return quitting()
 
     def shell_route(request: Request) -> bool:
         """The page's shell, served without the token: the page itself (where the launch token is exchanged) and its
@@ -541,9 +551,13 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         context = copy.deepcopy(old["context"]) if old else None
 
         def rescan():
-            rep = Runner(catalogue, host).rescan([check_id, *also], context)
+            # stopped as quitting begins: quitting waits for a change under way, the check after it needn't be
+            rep = Runner(catalogue, host, stop=lambda: jobs.quitting).rescan([check_id, *also], context)
             return rep, rep.to_dict()
-        rep, d = await asyncio.to_thread(rescan)
+        try:
+            rep, d = await asyncio.to_thread(rescan)
+        except Stopped:
+            return {"result": None, "rechecked": {}, "context": context}
         for key in rep.kept_context:                  # known before, not readable now: keep what was shown
             d["context"]["values"][key] = old["context"]["values"][key]
         if old is not None:
@@ -1342,10 +1356,10 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
                                         status_code=403)
             with changing(), (admin.hold() if host.privileged is not None else contextlib.nullcontext()):
                 await asyncio.to_thread(reconcile, host, log)
-                results = []
+                results: list = []
                 for e in chain:
                     fresh = log.get(e["id"])
-                    if fresh is None:
+                    if fresh is None or (jobs.quitting and results):    # the rest isn't started: each is whole
                         continue
                     done = await asyncio.to_thread(revert_entry, fresh, host, log,
                                                    bool(body.get("force")) and fresh["id"] == entry_id)
@@ -1729,7 +1743,11 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
                                          "mounted": inside}, status_code=409)
                 with changing():                        # the overwrite isn't cut short by quitting
                     if name == ramdisk.BROWSER:         # its TempOutboxes stopped meanwhile: their mat2 isn't a user
-                        users, w = await in_thread(B.users_or_wipe, host, st.path, name="ramdisk-wipe")
+                        try:
+                            users, w = await in_thread(B.users_or_wipe, host, st.path, name="ramdisk-wipe")
+                        except B.OutboxBusy:
+                            return JSONResponse({"error": "The TempOutbox is still cleaning a file: try again in a "
+                                                          "few seconds. Nothing was closed."}, status_code=409)
                     else:
                         users = await asyncio.to_thread(B.disk_users, host, st.path)
                         w = None if users else await in_thread(ramdisk.wipe, st.path, name="ramdisk-wipe")
@@ -3438,6 +3456,12 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
                 trial.clear_leftovers(host)
             except OSError as e:
                 print(f"Trial folders left from before couldn't be removed: {type(e).__name__}", file=sys.stderr)
+            try:                                # Remove metadata's working copies a copy that ended left (full copies)
+                from .tools import metadata
+                metadata.clear_leftovers()
+            except Exception as e:  # noqa: BLE001 - its kind only: a message can name a path
+                print(f"Remove metadata's working copies from before couldn't be removed: {type(e).__name__}",
+                      file=sys.stderr)
             try:
                 if ramdisk.status(host, ramdisk.BROWSER).leftover:
                     ramdisk.put_back(host, ramdisk.BROWSER)
@@ -3447,6 +3471,9 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
 
     quit_done = threading.Lock()
     quit_state: dict = {}
+    # set when quitting is told to hurry (a signal while it runs, app.finish): its waits end, a password prompt still up
+    # is withdrawn, and what is under way is let go of; the RAM disk's overwrite, under way, still finishes
+    hurry = app.state.quit_hurry = threading.Event()
 
     def shutdown(wait: float | None = None, changes_wait: float | None = None) -> dict:
         """Quitting, however it comes (the page's Quit in --browser mode, the window closed, a logout's SIGTERM or
@@ -3459,27 +3486,65 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         turned off. Off the event loop, which the jobs' work needs. Before, nothing was stopped:
         Python waited for the jobs' threads at exit, an invisible process going on after the window closed. app.main
         ends the process (os._exit) once this has returned, whatever is left."""
-        from .tools import presentation
+        from .remote import in_time
+        from .tools import metadata, presentation
         from .tools.pick import end_dialogs
+
+        def bounded(what: str, step: Callable[[], object], limit: float = QUIT_STEP_WAIT) -> None:
+            """One of quitting's steps, let go of after `limit` seconds (or as soon as it is told to hurry): each ran
+            with no limit of its own, one after another (Presentation mode's revert commands, a trial's discard)."""
+            try:
+                in_time(step, timeout=limit, stop=hurry.is_set, name="quit")
+            except Exception as e:  # noqa: BLE001 - quitting goes on; its kind only (a message can name a path)
+                print(f"{what} couldn't be ended at quit: {type(e).__name__}", file=sys.stderr)
+
         with quit_done:
             if quit_state:
                 return quit_state
             told = jobs.cancel_all()
+            stop = lock_state["stop"]
+            if stop is not None:
+                stop.set()                      # a scan or a dry run under way ends at once: nothing of it is used
             end_dialogs()
-            left = jobs.wait(QUIT_WAIT if wait is None else wait) if told else []
-            with in_flight:
-                settled = in_flight.wait_for(lambda: changes["n"] == 0, CHANGES_WAIT if changes_wait is None
-                                             else changes_wait)
-            closed = close_browser_disk()
-            for what, step in (("The trial", discard_trial), ("The update's download", update_discard),
-                               ("Administrator access", admin.drop),
-                               ("Presentation mode", lambda: presentation.turn_off(make_host()))):
+            # a password prompt nobody answers (a fix's, a tool's) withdrawn, and the helper's long requests (a TRIM
+            # pass or fstrim, a listing, the traffic watch) told to stop as their Stop does: quitting waited for each
+            cancels: list[Callable[[], object]] = [
+                admin.cancel_prompt, admin.cancel_consent,
+                lambda: admin.cancel(TRIM_REQUESTS | NAMES_REQUESTS | {"observe_traffic"})]
+            for cancel in cancels:
                 try:
-                    step()
-                except Exception as e:  # noqa: BLE001 - quitting goes on; its kind only (a message can name a path)
-                    print(f"{what} couldn't be ended at quit: {type(e).__name__}", file=sys.stderr)
+                    cancel()
+                except Exception:  # noqa: BLE001 - quitting goes on
+                    pass
+            left = jobs.wait(QUIT_WAIT if wait is None else wait, hurry.is_set) if told else []
+            until = time.monotonic() + (CHANGES_WAIT if changes_wait is None else changes_wait)
+            with in_flight:
+                while changes["n"] and not hurry.is_set() and time.monotonic() < until:
+                    in_flight.wait(min(0.2, max(0.0, until - time.monotonic())))
+                settled = changes["n"] == 0
+            # the working copies of a clean-up quitting cut short: full copies of the user's files, metadata and all
+            bounded("Remove metadata's working copies", metadata.remove_working_copies, 10.0)
+            # asks for the password if it must (the owner's decision of 2026-10-17), the files overwritten meanwhile;
+            # its own waits are bounded (the prompt, the helper's answer), and a hurry withdraws the prompt
+            closed = close_browser_disk()
+            steps: list[tuple[str, Callable[[], object]]] = [
+                ("The trial", discard_trial), ("The update's download", update_discard),
+                ("Administrator access", admin.drop), ("Presentation mode", lambda: presentation.turn_off(make_host()))]
+            for what, step in steps:
+                bounded(what, step)
             quit_state.update(told=told, left=left, settled=settled, browser_disk=closed)
             return quit_state
+
+    def hurry_quit() -> None:
+        """Quitting told to hurry (a signal while it runs, app.finish): its waits end, a password prompt still up is
+        withdrawn (the RAM disk's files are overwritten while it asks, and still are)."""
+        hurry.set()
+        try:
+            admin.cancel_prompt()
+        except Exception:  # noqa: BLE001
+            pass
+
+    app.state.hurry_quit = hurry_quit
 
     app.state.shutdown = shutdown
 

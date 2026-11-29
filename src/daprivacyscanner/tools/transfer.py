@@ -47,6 +47,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from .. import host as _host
 from ..host import Host
 from . import ramdisk, sniff
 from .sandbox import DOWNLOADS, UPLOADS
@@ -488,6 +489,8 @@ def add(host: Host, folder: str, src: Path, clean: bool) -> dict:
     sfd = _open_chosen(host, src)
     try:
         return _add_fd(host, folder, sfd, src.name, clean)
+    except _host.Stopped:
+        raise TransferError(f"{src.name} wasn't added: ~/{ramdisk.BROWSER} is being closed.") from None
     finally:
         os.close(sfd)
 
@@ -521,7 +524,9 @@ def _add_fd(host: Host, folder: str, sfd: int, src_name: str, clean: bool,
                 _copy(sfd, sdir, name, 0o600)
             finally:
                 os.close(sdir)
-            res = metadata.clean(host, stage_path / name)
+            # mat2 ended at once as ~/TempBrowser starts to close (STOP): closing, and quitting with it, waited for the
+            # file under way, up to mat2's whole timeout (about 630 s), for the TempOutbox's lock
+            res = metadata.clean(host, stage_path / name, stop=STOP.is_set)
             if settled is not None and not settled():
                 raise StillArriving(f"{src_name} changed while it was cleaned.")
             if not res.ok or res.output is None:
@@ -552,6 +557,7 @@ RECENT = 20
 _RECENT: dict[str, list[dict]] = {}         # browser folder -> what the TempOutbox did lately (this run of the app)
 _RECENT_LOCK = threading.Lock()
 OUTBOX_LOCK = threading.Lock()              # held while the TempOutboxes are emptied, and while ~/TempBrowser is wiped
+OUTBOX_STOP_WAIT = 10.0                     # seconds closing waits for the TempOutbox to let go of it (STOP ends mat2)
 WATCHED = {"on": False}                     # whether this app watches them (server.create_app's watch_outbox)
 
 
@@ -827,6 +833,8 @@ def run_outbox(host: Host, folder: str, name: str, settle: float = SETTLE) -> di
                 except StillArriving:
                     looks.pop(entry, None)              # looked at afresh next time
                     continue
+                except _host.Stopped:                   # ~/TempBrowser is closing: the file stays where it is
+                    break
                 except (TransferError, OSError) as e:
                     why = str(e) if isinstance(e, TransferError) else f"{entry} couldn't be copied: {e.strerror or e}"
                 finally:

@@ -144,7 +144,7 @@ Across the top:
 | **History** | Fixes you have applied, with Revert (section 6). |
 | **Light / Dark** | Switches the theme. |
 | **Export…** | Saves or copies the report (section 7). |
-| **Quit** | Closes the app (and anything it must close, such as the browser's RAM disk). What is still running (online tests, a download, cleaning files, the TRIM test) is stopped first; a fix being applied is finished. |
+| **Quit** | Closes the app (and anything it must close, such as the browser's RAM disk). What is still running (online tests, a download, cleaning files, the TRIM test) is stopped first; a fix being applied is finished (two minutes at most). Each step has a limit, so quitting always ends the app; a signal while it quits (Ctrl+C, a logout's) makes it hurry, and a second ends it at once. |
 
 Below that are two panes:
 

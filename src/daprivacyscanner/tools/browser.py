@@ -2032,16 +2032,25 @@ def run_outboxes(host: Host) -> None:
                 transfer.run_outbox(host, b.folder, b.name)
 
 
+class OutboxBusy(Exception):
+    """The TempOutbox didn't let go of ~/TempBrowser in time (transfer.OUTBOX_STOP_WAIT) to close it."""
+
+
 @contextlib.contextmanager
 def outboxes_stopped():
     """For closing ~/TempBrowser, from before the programs using it are looked for until its files are overwritten:
-    the TempOutboxes stop after the file under way (STOP), and none starts again (their lock). Their own mat2,
-    cleaning a file in it, was named among those programs ("Close mat2 first"): Close was refused, and Quit left
-    the disk open, its files not overwritten."""
-    transfer.STOP.set()                     # a download being judged stops reading, and the TempOutbox after its file
+    the TempOutboxes stop (STOP: the file under way left where it is, its mat2 ended at once), and none starts again
+    (their lock, waited for OUTBOX_STOP_WAIT seconds at most, then OutboxBusy: it was taken with no limit, behind
+    mat2's whole timeout, and quitting waited with it). Their own mat2, cleaning a file in it, was named among those
+    programs ("Close mat2 first"): Close was refused, and Quit left the disk open, its files not overwritten."""
+    transfer.STOP.set()                     # a download being judged stops reading, and the TempOutbox its mat2
     try:
-        with transfer.OUTBOX_LOCK:
+        if not transfer.OUTBOX_LOCK.acquire(timeout=transfer.OUTBOX_STOP_WAIT):
+            raise OutboxBusy()
+        try:
             yield
+        finally:
+            transfer.OUTBOX_LOCK.release()
     finally:
         transfer.STOP.clear()
 
@@ -2108,7 +2117,13 @@ def close_disk(host: Host, helper: Callable[[], object]) -> str:
             return (f"~/{DISK} stays open: {', '.join(inside)} {'is' if len(inside) == 1 else 'are'} mounted inside it. "
                     f"Unmount {'it' if len(inside) == 1 else 'them'}, then close ~/{DISK} in the app's Tools panel, or "
                     "restart the computer.")
-        with outboxes_stopped():                        # their mat2 isn't a program using it
+        stopping = contextlib.ExitStack()
+        try:
+            stopping.enter_context(outboxes_stopped())  # their mat2 isn't a program using it
+        except OutboxBusy:
+            note_left_open(host, "the TempOutbox was still cleaning a file, so its files are still in it")
+            return f"~/{DISK} stays open: the TempOutbox didn't stop in time. Close it in the app's Tools panel later."
+        with stopping:
             end_display(host, rd.path)                  # the browser has quit, and its own display not yet
             users = disk_users(host, rd.path)
             if users:

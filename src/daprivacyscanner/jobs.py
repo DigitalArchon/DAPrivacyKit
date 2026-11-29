@@ -103,14 +103,17 @@ class Jobs:
                 told.append(kind)
         return told
 
-    def wait(self, timeout: float) -> list[str]:
+    def wait(self, timeout: float, cut: Callable[[], bool] | None = None) -> list[str]:
         """Waits up to `timeout` seconds in all for the jobs running to end (from any thread but the event loop's,
-        which their work needs). The kinds still running then."""
+        which their work needs), or until `cut()` says to go on (quitting told to hurry). The kinds still running
+        then."""
         deadline = time.monotonic() + timeout
         for kind in KINDS:
             job = self.get(kind)
-            if isinstance(job, Job) and running(job):
-                job.ended.wait(max(0.0, deadline - time.monotonic()))
+            while isinstance(job, Job) and running(job) and not (cut is not None and cut()):
+                left = deadline - time.monotonic()
+                if left <= 0 or job.ended.wait(min(left, 0.2)):
+                    break
         return [k for k in KINDS if running(self.get(k))]
 
 

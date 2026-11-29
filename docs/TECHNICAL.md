@@ -251,13 +251,22 @@ another program in between.
   and nothing it found is used: the report shown stays as it was. The scan's own request answers `{"stopped":
   true}` within `STOP_GRACE` seconds.
 - **Quitting** (`app.state.shutdown`, from the page's Quit in `--browser` mode, the window closed, a logout's
-  SIGTERM or SIGHUP, Ctrl+C; once): nothing new starts, every job is told to stop and a file chooser left open
-  is closed, then up to 10 seconds for the jobs and 120 for a fix, a revert or a set-up under way (never cut
-  short), then ~/TempBrowser is closed, a trial discarded, administrator access dropped, Presentation mode
-  turned off, and the process ends at once (`os._exit`, `app.finish`). Before, nothing was stopped and Python
-  waited for the threads at exit: after the window closed an invisible process went on running the online
-  tests, a download, mat2 or a dialog, and with GLib's signal handlers still installed and its loop gone, a
-  logout's SIGTERM did nothing.
+  SIGTERM or SIGHUP, Ctrl+C; once): nothing new starts, every job is told to stop, a scan or a dry run under way
+  is stopped, a file chooser left open is closed, a password prompt nobody answers is withdrawn and the helper's
+  long requests (a TRIM pass or fstrim, a listing, the traffic watch) are cancelled; then up to 10 seconds for the
+  jobs and 120 for a fix, a revert or a set-up under way (never cut short: a change whose password prompt is
+  answered once quitting has begun is refused, `changing()`, so it is either waited for or never begun), then Remove
+  metadata's working copies are removed, ~/TempBrowser is closed (asking for the password if it must, the owner's
+  decision of 2026-10-17; its files overwritten while it asks), a trial discarded, administrator access dropped,
+  Presentation mode turned off, each of those steps let go of after `QUIT_STEP_WAIT` (30 s), and the process ends
+  at once (`os._exit`, `app.finish`). While quitting runs, SIGTERM, SIGINT and SIGHUP are heard again
+  (`app.quit_signals`): the first tells it to hurry (its waits end, a password prompt still up is withdrawn; the
+  RAM disk's files, being overwritten, still are), the next ends the process at once. Before, nothing was stopped
+  and Python waited for the threads at exit: after the window closed an invisible process went on running the
+  online tests, a download, mat2 or a dialog, and with GLib's signal handlers still installed and its loop gone, a
+  logout's SIGTERM did nothing; and quitting could take about 20 minutes (the TempOutbox's mat2, its lock taken
+  with no limit, then the prompt and the helper). A page that doesn't answer the close's question in 5 seconds
+  doesn't keep the window open (`CloseGuard.ASK_WAIT`), and the app gives its own server 30 seconds to start.
 
 ---
 
@@ -1736,9 +1745,12 @@ upload… does), and the original into `Originals`; one that can't be cleaned (m
 room) or can't be read goes into `Not cleaned` and is never passed on. Folders put there are left as they are;
 without mat2 nothing is touched. No desktop notification is sent (a notification history can keep the names on the
 disk): the last 20 events are kept in memory for the panel, which follows the status every 2 seconds while a
-TempOutbox is on, and forgotten when `~/TempBrowser` is wiped. Closing it stops a run after the file under way
-(`transfer.STOP`) and waits for that one (`OUTBOX_LOCK`) before it looks for programs using the disk, and holds
-both until the files are overwritten (`browser.outboxes_stopped`): the TempOutbox's own mat2 was taken for one.
+TempOutbox is on, and forgotten when `~/TempBrowser` is wiped. Closing it stops a run (`transfer.STOP`: the mat2
+under way is ended at once, its file left where it was for later) and waits for it to let go (`OUTBOX_LOCK`, for
+`OUTBOX_STOP_WAIT`, 10 s, at most: it was taken with no limit, behind mat2's whole timeout, and quitting waited with
+it; past that the disk stays open, and the next start's panel says why) before it looks for programs using the disk,
+and holds both until the files are overwritten (`browser.outboxes_stopped`): the TempOutbox's own mat2 was taken
+for one.
 Closing, or quitting, deletes the TempOutbox with the rest, `Originals` and `Not cleaned` included, which may hold the
 user's only copy of a file, and nothing named them: the Outbox's box says so plainly, with what they hold, and the
 close dialog lists, counted, what waits in each TempOutbox and what those two hold (`transfer.outbox_files`).

@@ -32,6 +32,7 @@ HELPER_NOTE = ("The administrator helper isn't installed, so nothing runs as adm
                "daprivacyscanner --install-helper (that password prompt names /usr/bin/python3, which runs this "
                "version's helper to install it)")
 TIMER_UNIT = "daprivacyscanner-scan"
+SERVER_START_WAIT = 30.0        # seconds the app waits for its own server to start
 
 
 def _listen(port: int = 0) -> socket.socket:
@@ -627,14 +628,18 @@ class CloseGuard:
         threading.Thread(target=self._ask, name="quit-question", daemon=True).start()
         return False
 
+    ASK_WAIT = 5.0          # seconds the page has to say it is asking: one that hangs doesn't keep the window open
+
     def _ask(self) -> None:
+        from .remote import in_time
         try:
             left = self.left_open()
         except Exception:  # noqa: BLE001
             left = []
         try:
-            asking = bool(left) and self.window.run_js(self.ASK)
-        except Exception:  # noqa: BLE001 - the page can't ask: quit, as before
+            # pywebview's run_js waits for the page's answer with no limit: a page that hung put the close off for good
+            asking = bool(left) and in_time(self.window.run_js, self.ASK, timeout=self.ASK_WAIT, name="quit-ask")
+        except Exception:  # noqa: BLE001 - the page can't ask (or didn't answer in time): quit, as before
             asking = False
         if asking is not True:
             self.go()
@@ -965,10 +970,7 @@ def main(argv: list[str] | None = None) -> None:
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", ws="none"))
     thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
     thread.start()
-    while not server.started:
-        if not thread.is_alive():
-            raise SystemExit("Server failed to start.")
-        time.sleep(0.05)
+    wait_for_server(server, thread)
 
     url = f"http://127.0.0.1:{port}/?t={launch}"
     # SIGTERM or SIGHUP: the session is ending (logging out, shutting down): the app closes what it must as on Quit
@@ -1044,6 +1046,17 @@ def main(argv: list[str] | None = None) -> None:
         finish(app, server, thread, launched)
 
 
+def wait_for_server(server, thread: threading.Thread) -> None:
+    """Until the app's own server has started: SERVER_START_WAIT seconds at most (it waited for good before)."""
+    started = time.monotonic()
+    while not server.started:
+        if not thread.is_alive():
+            raise SystemExit("Server failed to start.")
+        if time.monotonic() - started > SERVER_START_WAIT:
+            raise SystemExit(f"The app's server didn't start within {SERVER_START_WAIT:g} seconds.")
+        time.sleep(0.05)
+
+
 def finish(app, server, thread: threading.Thread, launched: Callable[[], None] = lambda: None) -> None:
     """The end of a run with the window or in the browser, however it came (Quit, the window closed, a logout's
     signal, Ctrl+C): what quitting closes (app.state.shutdown: jobs told to stop and waited for a while, ~/TempBrowser
@@ -1051,6 +1064,7 @@ def finish(app, server, thread: threading.Thread, launched: Callable[[], None] =
     stopped, then the process ends at once (os._exit), not waiting for threads still busy: Python waited for the
     default executor's at exit, and the window gone, an invisible process went on (a dialog for up to an hour), with
     GLib's signal handlers still installed and its loop gone, so a logout's SIGTERM did nothing."""
+    quit_signals(app)
     try:
         app.state.shutdown()
         launched()                                      # the launcher file, if the link was never used
@@ -1058,6 +1072,27 @@ def finish(app, server, thread: threading.Thread, launched: Callable[[], None] =
         server.should_exit = True
         thread.join(timeout=5)
         exit_now(0)
+
+
+def quit_signals(app) -> None:
+    """While quitting runs, SIGTERM, SIGINT and SIGHUP are heard again: in the window, GLib's handlers were left
+    installed with its loop gone, so they did nothing, and quitting could take minutes with a logout's or the user's
+    signal ignored. The first tells quitting to hurry (app.state.hurry_quit: its waits end, a password prompt still up
+    is withdrawn; the RAM disk's files, being overwritten, still are), the next ends the app at once."""
+    told = {"n": 0}
+
+    def heard(*_) -> None:
+        told["n"] += 1
+        if told["n"] > 1:
+            exit_now(1)
+        hurry = getattr(app.state, "hurry_quit", None)
+        if hurry is not None:
+            threading.Thread(target=hurry, name="quit-hurry", daemon=True).start()
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        try:
+            signal.signal(sig, heard)
+        except (ValueError, OSError):           # not the main thread (tests)
+            pass
 
 
 def exit_now(code: int) -> None:

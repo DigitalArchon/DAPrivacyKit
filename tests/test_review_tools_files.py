@@ -376,8 +376,10 @@ def test_partial_copies_are_left_alone_and_counted_apart_and_unreadable_files_do
     assert (box / "film.mp4.part").exists() and (box / "notes.txt~").exists()
 
 
-def test_closing_the_disk_stops_the_tempoutbox_after_the_file_under_way(host, outbox):
-    """Quitting waited for a whole pass, every file's mat2 (up to 300 s each), under OUTBOX_LOCK."""
+def test_closing_the_disk_stops_the_tempoutbox_and_its_file_under_way_at_once(host, outbox):
+    """Quitting waited for a whole pass, every file's mat2 (up to 300 s each), under OUTBOX_LOCK; then for the file
+    under way, its mat2 up to its whole timeout (about 630 s). Now that one is ended at once too (transfer.STOP is its
+    mat2's Stop), and stays where it was, never passed on half-done nor put among those that couldn't be cleaned."""
     box, run, hooks = outbox
     for n in ("a.jpg", "b.jpg", "c.jpg"):
         (box / n).write_bytes(b"x+gps")
@@ -388,8 +390,9 @@ def test_closing_the_disk_stops_the_tempoutbox_after_the_file_under_way(host, ou
         run()
     finally:
         T.STOP.clear()
-    assert sorted(x.name for x in T.uploads_dir(host, "tor-browser").iterdir()) == ["a.jpg"]
-    assert (box / "b.jpg").exists() and (box / "c.jpg").exists()
+    assert list(T.uploads_dir(host, "tor-browser").iterdir()) == []
+    assert all((box / n).exists() for n in ("a.jpg", "b.jpg", "c.jpg"))
+    assert not (box / "Not cleaned").exists() or not any((box / "Not cleaned").iterdir())
 
 
 def test_closing_names_what_the_tempoutbox_holds_that_may_be_the_only_copy(cat, host, outbox):
