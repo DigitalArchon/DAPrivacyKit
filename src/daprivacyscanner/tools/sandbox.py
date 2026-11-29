@@ -45,7 +45,8 @@ or GPG agent, an environment built from scratch. It has its own user (always uid
 IPC, UTS and cgroup namespaces, a new session (no typing into the terminal that started it, TIOCSTI),
 and no capabilities. A system-call filter (tools/seccomp.py, given to bubblewrap with --seccomp: Filter) refuses
 what no browser needs; the browser profile lets it make namespaces and chroot, so Firefox's own sandbox keeps
-working (its content processes, tested, still have user namespaces of their own), never mount or setns.
+working (its content processes, tested, still have user namespaces of their own), never mount or setns, nor a mount
+namespace (a bubblewrap started inside, glycin's, then fails in words glycin knows: tools/seccomp.py).
 
 The network:
 - Tor Browser has none of its own. Three sandboxes side by side, each started by a keeper on the computer

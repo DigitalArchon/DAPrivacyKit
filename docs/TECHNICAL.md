@@ -1122,8 +1122,8 @@ built by hand (stdlib only), as Flatpak's own filter does:
 By profile: **strict** (no namespaces of any kind through `clone` or `unshare`, no `mount`, `umount`, `pivot_root`,
 `chroot` or `setns`) for Xephyr's sandbox, the viewer's, tor's, the unpacking sandboxes and trials, which also get
 bubblewrap's `--disable-userns` where it has it (0.8+), and Tor Browser's gate; **browser** (namespaces and `chroot`
-allowed, which Firefox's content sandbox and Chromium's need; no mounts, `pivot_root` or `setns`) for Mullvad Browser's
-sandbox and Tor Browser's; **nesting** (namespaces, mounts and the new mount API: bubblewrap 0.13 makes its binds
+allowed, which Firefox's content sandbox and Chromium's need; no mounts, `pivot_root` or `setns`, and no mount
+namespace, which those sandboxes never make) for Mullvad Browser's sandbox and Tor Browser's; **nesting** (namespaces, mounts and the new mount API: bubblewrap 0.13 makes its binds
 read-only with `mount_setattr` and doesn't fall back, tested on CachyOS) for a trial or Box ticked to start sandboxes
 of its own. Filters stack: what runs in a sandbox inside another is held to both. Under Ubuntu's AppArmor profile for
 bubblewrap (`bwrap-userns-restrict`, Ubuntu 26.04) what bubblewrap starts has no capabilities, so namespaces stay out
@@ -1163,6 +1163,22 @@ what a script runs. A trial or Box of one is pre-ticked "Let it start sandboxes 
 cost said; a viewer that is gets it, said in its notes. Under the strict profile glycin runs its loaders without its
 own sandbox ("Glycin running without sandbox", inside the app's: tested on CachyOS), and an Electron app may start with
 its own sandbox off.
+
+**glycin inside the browser's sandbox** (Fedora 44, found 2026-11-29). Fedora 44's gdk-pixbuf (2.44) loads every
+picture through glycin, GTK's icons included, and glycin starts each loader in a bubblewrap of its own, after a trial
+run of one (`check_bwrap_syscalls_blocked`): when that fails in words it knows ("No permissions to create a new
+namespace", "Creating new namespace failed", or SIGSYS) it runs its loaders without a sandbox of their own, inside the
+app's; any other failure it takes for the loader's. Under the browser profile as it was, that bubblewrap made its
+namespaces and failed at its first mount ("Failed to make / slave: Operation not permitted"): glycin kept using
+bubblewrap, no picture loaded, and GTK, finding not even its built-in "image-missing" icon, aborted Mullvad Browser as
+its first window was made (`g_assert` in `ensure_surface_for_gicon`, Firefox's abort a SIGSEGV: "it stopped at once
+(exit status 139)"; outside the sandbox it started). On CachyOS (glycin 2.2.6) it started, its window's close button
+drawn without its icon, and died the same way at its first file chooser (Ctrl+O). So the browser profile refuses a
+mount namespace too (`clone` and `unshare` with `CLONE_NEWNS`), which Firefox's sandbox never makes (Firefox 140:
+user, network and IPC namespaces, and a chroot through a helper; Chromium's adds a PID namespace) and which is of no
+use without `mount`: that bubblewrap now fails at once, in words glycin knows, and the icons load. Tighter, not
+looser; tested on Fedora 44 (bubblewrap 0.12, glycin 2.1.5): the browser starts, pages load, its content processes
+keep user, network and IPC namespaces of their own.
 
 **Filesystem** (`sandbox.system`, `etc_argv`, `proc_masks`, `_folder`):
 

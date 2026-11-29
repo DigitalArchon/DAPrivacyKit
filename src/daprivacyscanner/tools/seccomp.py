@@ -26,7 +26,16 @@ And by profile (PROFILES), what makes namespaces and mounts:
   chroot or setns. For Xephyr's sandbox, the viewer's, tor's and Tor Browser's gate's, the unpacking sandboxes and
   trials, which also get bubblewrap's --disable-userns;
 - browser: namespaces and chroot allowed, which Firefox's own sandbox (Tor and Mullvad Browser's, and Chromium's,
-  in Electron apps) needs for its content processes; mount, pivot_root and setns still refused;
+  in Electron apps) needs for its content processes; mount, pivot_root and setns still refused, and a mount
+  namespace too (clone and unshare with CLONE_NEWNS), which those sandboxes never make (user, network and IPC
+  namespaces and a chroot: Firefox 140's SandboxLaunch.cpp; Chromium's a PID namespace too) and which is of no use
+  without mount. It is what makes a bubblewrap started inside say so at once ("No permissions to create a new
+  namespace"), which glycin (GNOME's image loaders, what GTK loads every icon with on Fedora 44 and CachyOS) takes to
+  mean bubblewrap can't be used, and runs its loaders without a sandbox of their own, inside this one. With a mount
+  namespace allowed, that bubblewrap got as far as its first mount ("Failed to make / slave: Operation not
+  permitted"), which glycin took for a loader's failure: every icon failed to load, and GTK, finding not even its own
+  built-in "image-missing" icon, aborted Mullvad Browser (exit status 139: at its first window on Fedora 44, at its
+  first file chooser on CachyOS; gdk-pixbuf 2.44 with glycin 2.1 and 2.2, tested on the lab);
 - nesting: namespaces, mounts and pivot_root allowed as well, the new mount API too (bubblewrap 0.13 makes its binds
   read-only with mount_setattr and doesn't fall back: "Can't bind mount /usr on /usr: mount_setattr() failed",
   tested on CachyOS), for a bubblewrap started inside the sandbox: programs that start sandboxes of their own with
@@ -234,6 +243,9 @@ def _rules(profile: str, table: dict[str, int]) -> list[tuple[int, Callable[[_As
         rules["clone"] = _masked(0, NS_CLONE, EPERM)
         rules["unshare"] = _masked(0, NS_UNSHARE, EPERM)
         rules["chroot"] = _errno(EPERM)
+    if profile == BROWSER:
+        rules["clone"] = _masked(0, CLONE_NEWNS, EPERM)
+        rules["unshare"] = _masked(0, CLONE_NEWNS, EPERM)
     if profile in (STRICT, BROWSER):
         for name in MOUNTING:
             rules[name] = _errno(EPERM)

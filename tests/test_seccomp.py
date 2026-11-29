@@ -121,9 +121,20 @@ def test_namespaces_and_mounts_by_profile():
     for flag in (S.CLONE_NEWUSER, S.CLONE_NEWNET, S.CLONE_NEWNS, S.CLONE_NEWPID, S.CLONE_NEWUSER | S.CLONE_NEWPID):
         assert run(strict, t["clone"], (flag | 17,)) == err(errno.EPERM)
         assert run(strict, t["unshare"], (flag,)) == err(errno.EPERM)
+        assert run(nesting, t["unshare"], (flag,)) == ALLOW
+        assert run(nesting, t["clone"], (flag | 17,)) == ALLOW
+    # the browser profile: the namespaces Firefox's and Chromium's sandboxes make (user, PID, network, IPC), never a mount
+    # namespace, which bubblewrap makes first (so one started inside fails there, in words glycin knows)
+    for flag in (S.CLONE_NEWUSER, S.CLONE_NEWNET, S.CLONE_NEWPID, S.CLONE_NEWIPC,
+                 S.CLONE_NEWUSER | S.CLONE_NEWPID | S.CLONE_NEWNET | S.CLONE_NEWIPC):
         assert run(browser, t["clone"], (flag | 17,)) == ALLOW
         assert run(browser, t["unshare"], (flag,)) == ALLOW
-        assert run(nesting, t["unshare"], (flag,)) == ALLOW
+    for flag in (S.CLONE_NEWNS, S.CLONE_NEWUSER | S.CLONE_NEWNS, S.CLONE_NEWUSER | S.CLONE_NEWNS | S.CLONE_NEWPID):
+        assert run(browser, t["clone"], (flag | 17,)) == err(errno.EPERM)
+        assert run(browser, t["unshare"], (flag,)) == err(errno.EPERM)
+    assert run(browser, t["clone"], (0x200 | 0x100 | 17,)) == ALLOW            # CLONE_FS | CLONE_VM (Firefox's helper)
+    assert run(browser, S.I386["clone"], (S.CLONE_NEWUSER | S.CLONE_NEWNS,), arch=S.AUDIT_ARCH_I386) == err(errno.EPERM)
+    assert run(browser, S.I386["unshare"], (S.CLONE_NEWUSER,), arch=S.AUDIT_ARCH_I386) == ALLOW
     assert run(strict, t["unshare"], (S.CLONE_NEWTIME,)) == err(errno.EPERM)
     for name in ("mount", "umount2", "pivot_root", "setns"):
         assert run(strict, t[name]) == err(errno.EPERM)
@@ -212,6 +223,7 @@ def call(nr, *a):
 out["keyctl"] = call(250, 0, -3, 0)
 out["unshare_user"] = call(272, 0x10000000)
 out["unshare_fs"] = call(272, 0x200)
+out["unshare_mnt"] = call(272, 0x10000000 | 0x20000)
 out["add_key"] = call(248, b"user", b"x", b"y", 1, -3)
 out["io_uring"] = call(425, 1, None)
 out["clone3"] = call(435, None, 0)
@@ -272,6 +284,8 @@ def test_in_the_real_kernel(profile):
     assert out["unshare_fs"] == 0
     if profile == S.STRICT:
         assert out["unshare_user"] == errno.EPERM
+    if profile in (S.STRICT, S.BROWSER):
+        assert out["unshare_mnt"] == errno.EPERM
     if out["int80_before"] > 0:                       # the kernel has the i386 table (IA32 emulation)
         assert out["int80_getpid"] == out["pid"]
         assert out["int80_keyctl"] == -errno.EPERM
@@ -299,3 +313,35 @@ def test_bubblewrap_loads_it_from_a_descriptor():
     assert r.returncode == 0, r.stderr
     k, ke, u, ue, pid = r.stdout.split()
     assert (k, ke, u, ue) == ("-1", str(errno.EPERM), "-1", str(errno.EPERM))
+
+
+# what glycin 2.1 takes, in a bubblewrap's failure, to mean bubblewrap can't be used here (glycin/src/sandbox.rs,
+# check_bwrap_syscalls_blocked_internal): it then runs its loaders without a sandbox of their own; any other failure it
+# takes for its loader's, and every picture fails to load
+GLYCIN_BLOCKED = ("Creating new namespace failed", "No permissions to create a new namespace",
+                  "No permissions to creating new namespace", "No permissions to create new namespace",
+                  "bwrap: setting up uid map: Permission denied")
+
+
+@needs_kernel
+@pytest.mark.skipif(not shutil.which("bwrap"), reason="bubblewrap")
+def test_a_bubblewrap_inside_the_browsers_sandbox_fails_in_words_glycin_knows():
+    """Fedora 44's GTK loads every icon through glycin, which starts each loader in a bubblewrap of its own. Inside the
+    browser's sandbox that bubblewrap got past its namespaces and failed at its first mount ("Failed to make / slave"),
+    words glycin doesn't know: so it kept using bubblewrap, no icon loaded, and GTK aborted Mullvad Browser (exit
+    status 139). Refused at the mount namespace, glycin runs its loaders inside the sandbox, without one of their own."""
+    probe = subprocess.run(["bwrap", "--unshare-all", "--ro-bind", "/", "/", "--", "/bin/true"], capture_output=True)
+    if probe.returncode:
+        pytest.skip("bubblewrap can't make a sandbox here")
+    bwrap = shutil.which("bwrap")
+    fd = S.memfd(S.BROWSER)
+    try:
+        r = subprocess.run(["bwrap", "--unshare-all", "--die-with-parent", "--ro-bind", "/", "/", "--dev", "/dev",
+                            "--proc", "/proc", "--tmpfs", "/tmp", "--seccomp", str(fd), "--",
+                            bwrap, "--unshare-all", "--die-with-parent", "--ro-bind", "/usr", "/usr", "--dev", "/dev",
+                            "--chdir", "/", "/usr/bin/true"],
+                           pass_fds=(fd,), capture_output=True, text=True, timeout=60)
+    finally:
+        os.close(fd)
+    assert r.returncode != 0
+    assert any(words in r.stderr for words in GLYCIN_BLOCKED), r.stderr
