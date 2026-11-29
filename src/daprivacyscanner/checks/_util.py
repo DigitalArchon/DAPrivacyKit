@@ -112,11 +112,17 @@ class Tally:
         return f"{self.files}{more} file{'s' if self.files != 1 else ''}, {human_size(self.bytes)}{more}"
 
 
-def tally(path: Path, limit: int = WALK_LIMIT, pattern: re.Pattern | None = None, max_depth: int = 64) -> Tally:
+def tally(path: Path, limit: int = WALK_LIMIT, pattern: re.Pattern | None = None, max_depth: int = 64,
+          one_fs: bool = False) -> Tally:
     """Regular files under `path` (not following symlinks), optionally only names matching
-    `pattern`. Stops after `limit` entries and says so."""
+    `pattern`. Stops after `limit` entries and says so. `one_fs`: never into another filesystem mounted inside (a
+    drive's walk went on into a network share mounted in it)."""
     t = Tally()
     seen = 0
+    try:
+        dev = path.stat().st_dev if one_fs else None
+    except OSError:
+        return t
     stack = [(path, 0)]
     while stack:
         d, depth = stack.pop()
@@ -132,7 +138,7 @@ def tally(path: Path, limit: int = WALK_LIMIT, pattern: re.Pattern | None = None
                     return t
                 try:
                     if e.is_dir(follow_symlinks=False):
-                        if depth < max_depth:
+                        if depth < max_depth and (dev is None or e.stat(follow_symlinks=False).st_dev == dev):
                             stack.append((Path(e.path), depth + 1))
                     elif e.is_file(follow_symlinks=False) and (pattern is None or pattern.search(e.name)):
                         t.add(e.stat(follow_symlinks=False))

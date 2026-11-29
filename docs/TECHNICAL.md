@@ -232,6 +232,24 @@ another program in between.
   each kind at a time, with a `cancel` flag its work looks at. What blocks for long (a job's work, a file
   chooser, the password prompt) runs on a daemon thread of its own (`jobs.in_thread`); requests' short work
   on a pool of its own size. The report is changed only on the event loop; work on a thread gets a copy.
+- **Nothing waits without a limit.** The routes are `async def`, so anything synchronous in one holds the event
+  loop, and every request with it, Stop and Quit included. What looks at the user's own files (a path they chose,
+  their Downloads folder, a dry run sizing what a deletion would delete) goes off the loop and is given up after
+  `LOOK_WAIT` (15 s; `VIEW_WAIT`, 60 s, for a dry run): `server.looked_at`. A network share (NFS, SMB, FUSE: sshfs,
+  rclone, gvfs) is found from the kernel's mount table, which never waits on it, and asked whether it answers by a
+  Python of its own, ended after `remote.SHARE_WAIT` (10 s: a share that is there answers in a fraction of a
+  second): a thread stuck on one can't be ended (`remote.py`). A path on a share that doesn't answer is refused
+  (`pick.checked`), and the choosers start in the home folder instead (GTK's chooser looks at its start folder on
+  the window's own thread). Every command (`host.SystemRunner`) is killed at its timeout and then waited for 2 s at
+  most (`host.END_WAIT`), never `with Popen(...)` or `subprocess.run`, whose ends wait with no limit after the kill:
+  a program stuck on a share that has gone can't end until the share answers, and is let go of. `host.run` takes
+  a Stop (`stop`, or the host's `Host.stop`), looked at every 0.2 s while the program runs: the program is ended at
+  once and `host.Stopped` raised, never a result taken for the program's own answer. What stopped work or a
+  timeout leaves running is let go of, and what it returns later is never used or saved.
+- **A scan, and a fix's dry run, can be stopped** (`POST /api/scan/stop`, the scan button while it runs): the
+  commands under way are ended, the checks still running let go of, a password prompt the scan put up withdrawn,
+  and nothing it found is used: the report shown stays as it was. The scan's own request answers `{"stopped":
+  true}` within `STOP_GRACE` seconds.
 - **Quitting** (`app.state.shutdown`, from the page's Quit in `--browser` mode, the window closed, a logout's
   SIGTERM or SIGHUP, Ctrl+C; once): nothing new starts, every job is told to stop and a file chooser left open
   is closed, then up to 10 seconds for the jobs and 120 for a fix, a revert or a set-up under way (never cut
@@ -307,7 +325,19 @@ finishes. A check gets a deadline of its own (`DEADLINE`, three minutes; longer 
 `kern.updates`, which waits on dnf): one still running then, usually reading a network folder or disk that no longer
 answers, is reported as couldn't check ("it took too long") and the scan finishes without it. A thread can't be
 stopped, so the pool's threads are daemon threads (a stuck one never keeps the app from quitting), a new one takes
-the stuck one's place, and what it returns later is dropped. The rescan after a fix runs the same way. Checks reach the
+the stuck one's place, and what it returns later is dropped. The rescan after a fix runs the same way, and so do a
+fix's dry run (`plan_fix`: its check and its plan get the check's deadline, and one that doesn't finish is couldn't
+check, with no plan) and Easy fixes' (`plan_easy`: several at once, one that doesn't finish left out, its result in
+`too_late`): they ran with no deadline, holding the scan lock, so a share that had gone refused every scan, fix and
+revert for the rest of the session. The context is detected the same way, each key on a thread of its own waited for
+`context.KEY_DEADLINE` (45 s; `CONTEXT_DEADLINE`, 120 s, for all of them), and a key that didn't answer in time is
+unknown, never the benign case; logind is asked no more once the bus has timed out (3 tools x 3 methods x 10 s
+before). A run has a Stop (`Runner(stop=...)`: the scan's, the online tests' Stop now): every command under way is
+ended (`Host.stop`, on a copy of the host the checks are given), the checks running are let go of and
+`host.Stopped` is raised. Two checks that reach network mounts ask each share first (`remote.answers`) and leave
+one that doesn't answer out, couldn't check rather than a pass: enc.trash (the trash at the top of every mount) and
+desk.folder_view_records (the walk of every drive under /media, /run/media and /mnt, on one filesystem now), and a
+fix that deletes on a share that doesn't answer is refused before anything is changed (`fix.prechecks`). Checks reach the
 system only through `host.py` (system root, home, environment, command runner), which lets the test suite
 point them at fixture trees. Per-app data is found through one resolver (`paths.py`) that honours the XDG
 variables and enumerates Flatpak (`~/.var/app/<id>/…`) and Snap (`~/snap/<name>/…`) locations. Desktop

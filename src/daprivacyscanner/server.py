@@ -40,7 +40,7 @@ from .checks import load_all
 from .fix import FixPlan, apply_plan, revert_entry
 from .guide import Guide
 from .history import Accepted, Baseline, LastReport, forget_scans, hidden
-from .host import Host
+from .host import Host, NoAnswer, Stopped
 from .jobs import Job, Jobs, Quitting, in_thread
 from .jobs import view as job_view
 from .paths import PathResolver
@@ -62,6 +62,7 @@ QUIT_WAIT = 10.0                 # seconds quitting waits for the jobs it told t
 CHANGES_WAIT = 120.0             # and for a fix, a revert or a set-up under way (never cut short half-way)
 SHORT_WORKERS = 16               # threads for requests' short work (asyncio.to_thread); long work has its own
 LOOK_WAIT = 15.0                 # seconds a look at a path the user chose may take (a share answers in 10, remote.py)
+VIEW_WAIT = 60.0                 # and a dry run's view (it sizes and lists what a deletion would delete)
 
 # the page's own policy (index.html has it as a <meta> too), as a header on every answer, with what a <meta> can't say:
 # no other site may frame it
@@ -371,6 +372,19 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
     app.state.update = {"release": None, "staged": None, "replaced": None, "updated": None, "finished": False,
                         "hold": None, "started": _update.started_from()}
     scan_lock = asyncio.Lock()
+    # the Stop of the work holding the scan lock now (a scan, a fix's or Easy fixes' dry run), and whether it is asking
+    # for administrator access: POST /api/scan/stop and quitting set it
+    lock_state: dict = {"stop": None, "asking": False}
+
+    def lock_work() -> threading.Event:
+        """A Stop for the work about to hold the scan lock. A scan had none: up to 180 s for each check stuck on a
+        share that had gone (900 s for kern.updates), the context's detection with no limit, the lock held throughout."""
+        stop = threading.Event()
+        lock_state["stop"] = stop
+        if jobs.quitting:
+            stop.set()
+        return stop
+
     plans: dict[str, tuple[FixPlan, Host]] = {}
     easy_ids: set[str] = set()             # plans built by Easy fixes: the only ones it applies
     admin = app.state.admin = AdminSession(start_helper)
@@ -547,14 +561,15 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
             return {}
         return body if isinstance(body, dict) else {}
 
-    async def looked_at(fn: Callable, *args, **kwargs):
+    async def looked_at(fn: Callable, *args, limit: float | None = None, **kwargs):
         """`fn(*args, **kwargs)` where it looks at the user's own files or folders (a path they chose, their Downloads
-        folder): off the event loop, waited for LOOK_WAIT seconds at most. A path can be on a network share that has
-        gone, where a look waits for good: on the loop it held every request with it, Stop and Quit included.
-        PathRefused when it doesn't answer, its thread let go of."""
+        folder, what a dry run would delete): off the event loop, waited for LOOK_WAIT seconds at most (`limit`). A
+        path can be on a network share that has gone, where a look waits for good: on the loop it held every request
+        with it, Stop and Quit included. PathRefused when it doesn't answer, its thread let go of."""
         from .tools.pick import PathRefused, not_answering
         try:
-            return await asyncio.wait_for(in_thread(fn, *args, name="look", **kwargs), LOOK_WAIT)
+            return await asyncio.wait_for(in_thread(fn, *args, name="look", **kwargs),
+                                          LOOK_WAIT if limit is None else limit)
         except TimeoutError:
             raise PathRefused(not_answering("It")) from None
 
@@ -712,20 +727,32 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         if scan_lock.locked():
             return JSONResponse({"error": "A scan is already running."}, status_code=409)
         async with scan_lock:
+            stop = lock_work()
             host = make_host()
             granted = {"requested": want_admin, "granted": False, "message": "", "dropped": False}
             if want_admin:
                 try:
+                    lock_state["asking"] = True
                     host.privileged = await in_thread(admin.get, True, name="admin-prompt")
                     granted["granted"] = True
                 except HelperUnavailable as e:
                     granted["message"] = str(e)
                     granted["install_helper"] = isinstance(e, HelperNotInstalled)
+                finally:
+                    lock_state["asking"] = False
             else:
                 host.privileged = await asyncio.to_thread(admin.get, False)
             mark = admin.claimed()                    # anything asking for the access after this keeps it
-            with admin.hold() if host.privileged is not None else contextlib.nullcontext():
-                report = await asyncio.to_thread(Runner(catalogue, host).scan)
+            try:
+                if stop.is_set():
+                    raise Stopped()
+                with admin.hold() if host.privileged is not None else contextlib.nullcontext():
+                    report = await stoppable(stop.is_set, Runner(catalogue, host, stop=stop.is_set).scan, name="scan")
+            except (Stopped, LetGo):
+                # nothing of it is used: the report shown stays as it was; access asked for by this scan is dropped
+                if granted["granted"]:
+                    await asyncio.to_thread(admin.drop_unless_claimed, mark)
+                return {"stopped": True, "admin_active": admin.active()}
             new = {**report.to_dict(), "admin": granted}
             new["changes"] = await asyncio.to_thread(Baseline(paths_of(host)).record, new)
             old = app.state.report
@@ -745,6 +772,20 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
                 # between its with_root and its hold) or holds it
                 granted["dropped"] = await asyncio.to_thread(admin.drop_unless_claimed, mark)
         return {**app.state.report, "admin_active": admin.active()}
+
+    @app.post("/api/scan/stop", dependencies=[Depends(auth)])
+    async def scan_stop():
+        """Stops the scan under way (or a dry run being prepared): the commands it runs end at once, checks still
+        running are let go of, and nothing it found is used: the report shown stays as it was. A password prompt the
+        scan put up is withdrawn. Answers at once; the scan's own request then answers {"stopped": true}, within
+        STOP_GRACE seconds."""
+        stop = lock_state["stop"]
+        if stop is None or not scan_lock.locked():
+            return {"stopping": False}
+        stop.set()
+        if lock_state["asking"]:
+            await asyncio.to_thread(admin.cancel_prompt)
+        return {"stopping": True}
 
     # ------------------------------------------------------------ accepted findings and export
 
@@ -1029,18 +1070,28 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
             return busy()
         online = catalogue[check_id].scope is Scope.ONLINE
         async with scan_lock:
+            stop = lock_work()
             host = await asyncio.to_thread(host_now)
             # an online test's guide is built from the result the user saw: the test isn't run again
             stored = copy.deepcopy(app.state.report["results"].get(check_id)) \
                 if online and app.state.report is not None else None
-            result, plan = await asyncio.to_thread(Runner(catalogue, host).plan_fix, check_id, params, stored)
-            if plan is None and result.needs_admin and host.privileged is None:
-                # administrator access ended since the scan found it: the check can only be read again with it
-                why = await with_root(host)
-                if why is not None:
-                    return JSONResponse({"error": f"This needs administrator access to read again. {why}"},
-                                        status_code=400)
-                result, plan = await asyncio.to_thread(Runner(catalogue, host).plan_fix, check_id, params, stored)
+            try:
+                result, plan = await asyncio.to_thread(Runner(catalogue, host, stop=stop.is_set).plan_fix, check_id,
+                                                       params, stored)
+                if plan is None and result.needs_admin and host.privileged is None:
+                    # administrator access ended since the scan found it: the check can only be read again with it
+                    why = await with_root(host)
+                    if why is not None:
+                        return JSONResponse({"error": f"This needs administrator access to read again. {why}"},
+                                            status_code=400)
+                    result, plan = await asyncio.to_thread(Runner(catalogue, host, stop=stop.is_set).plan_fix,
+                                                           check_id, params, stored)
+            except Stopped:
+                return JSONResponse({"error": "Stopped: nothing was changed.", "stopped": True}, status_code=409)
+            except NoAnswer as e:               # building the plan asked something that didn't answer
+                return JSONResponse({"error": f"The fix couldn't be prepared: something it asks didn't answer "
+                                              f"({str(e)[:150]}). Nothing was changed; try again in a while."},
+                                    status_code=400)
         if app.state.report is not None and not online:         # an online result stays as its test left it
             app.state.report["results"][check_id] = result.to_dict()
         if plan is None and online and stored is None:
@@ -1049,12 +1100,19 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         if plan is None:
             return JSONResponse({"error": "This check can't be fixed here now.", "result": result.to_dict()},
                                 status_code=400)
+        # the dry run off the loop: it sizes and lists what a deletion would delete (an lstat of each file, a walk of
+        # each folder), which held every request while a trash of thousands of files, or one on a share, was read
+        try:
+            shown = await looked_at(lambda: (plan.to_dict(), plan.dry_run()), limit=VIEW_WAIT)
+        except ValueError as e:
+            return JSONResponse({"error": f"The dry run couldn't be shown: {e}", "result": result.to_dict()},
+                                status_code=400)
         if isinstance(plan, Guide):
             for p in plan.plans:
                 keep(p, host)
-            return {"guide": plan.to_dict(), "dry_run": plan.dry_run(), "result": result.to_dict()}
+            return {"guide": shown[0], "dry_run": shown[1], "result": result.to_dict()}
         keep(plan, host)
-        return {"plan": plan.to_dict(), "dry_run": plan.dry_run(), "result": result.to_dict()}
+        return {"plan": shown[0], "dry_run": shown[1], "result": result.to_dict()}
 
     @app.post("/api/fix/apply", dependencies=[Depends(auth)])
     async def apply_fix(request: Request):
@@ -1121,8 +1179,20 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         if scan_lock.locked():
             return busy()
         async with scan_lock:
+            stop = lock_work()
             host = await asyncio.to_thread(host_now)
-            items = await asyncio.to_thread(Runner(catalogue, host).plan_easy)
+            runner = Runner(catalogue, host, stop=stop.is_set)
+            try:
+                items = await asyncio.to_thread(runner.plan_easy)
+            except Stopped:
+                return JSONResponse({"error": "Stopped: nothing was changed.", "stopped": True}, status_code=409)
+            except NoAnswer as e:
+                return JSONResponse({"error": f"The Easy fixes couldn't be prepared: something they ask didn't answer "
+                                              f"({str(e)[:150]}). Nothing was changed; try again in a while."},
+                                    status_code=400)
+        for late in runner.too_late:                # didn't finish in time: shown as couldn't check, not offered
+            if app.state.report is not None:
+                app.state.report["results"][late.id] = late.to_dict()
         accepted = await asyncio.to_thread(Accepted(paths_of(host)).all)
         visible = []
         for result, item_plans in items:
@@ -1134,12 +1204,16 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         # a change two checks offer is applied once; the second check stays listed, saying which fix covers it, so
         # the dialog lists what the count counts
         covered = Runner.merge_shared_easy(visible, lambda cid: catalogue[cid].title)
+        try:                                    # the dry runs off the loop, as a fix's (plan_fix)
+            views = await looked_at(lambda: [easy_view(r, ps, covered.get(r.id)) for r, ps in visible], limit=VIEW_WAIT)
+        except ValueError as e:
+            return JSONResponse({"error": f"The Easy fixes' dry runs couldn't be shown: {e}"}, status_code=400)
         out = []
-        for result, item_plans in visible:
+        for (_result, item_plans), view in zip(visible, views):
             for p in item_plans:
                 keep(p, host)
                 easy_ids.add(p.id)
-            out.append(easy_view(result, item_plans, covered.get(result.id)))
+            out.append(view)
         easy_ids.intersection_update(plans)        # forget the ones that have expired
         return {"items": out, "admin_active": admin.active()}
 

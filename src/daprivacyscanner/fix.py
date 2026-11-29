@@ -2229,8 +2229,15 @@ class NotRecorded(Exception):
 def prechecks(plan: FixPlan, host: Host) -> list[str]:
     """Why the plan can't be applied now, from each step's precheck, read once, before anything is changed: a
     program the plan needs closed has been started since it was shown. A precheck that fails says so."""
+    from .remote import SHARE_WAIT, is_remote, reachable
     pc, why = Precheck(host), []
     for a in plan.actions:
+        # a deletion on a network share (a drive's trash on NFS, SMB, sshfs): asked first whether the share answers,
+        # by a process of its own; deleting on one that has gone held the fix, the scan lock and quitting for good
+        if isinstance(a, DeleteFiles) and is_remote(a.root) and not reachable(a.root):
+            why.append(f"{a.display_root} didn't answer within {SHARE_WAIT:g} seconds (a network share that has gone "
+                       "away?), so nothing was changed. Apply it again once it is back.")
+            continue
         try:
             why += a.precheck(pc)
         except Exception as e:  # noqa: BLE001 - unsure is a reason not to go on

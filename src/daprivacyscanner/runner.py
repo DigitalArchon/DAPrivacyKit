@@ -3,6 +3,7 @@ with its effective severity and fixability. A scan never modifies anything."""
 
 from __future__ import annotations
 
+import functools
 import queue
 import threading
 import time
@@ -22,6 +23,7 @@ from .guide import Guide, name_checks
 from .host import FormatChanged, Host, NoAnswer, Stopped, Unreadable
 from .model import CheckResult, Evidence, Note, Outcome, Status
 from .paths import PathResolver
+from .remote import in_time
 
 Progress = Callable[[str, int, int], None]      # (check id, done, total)
 # Checks are independent and spend their time waiting on subprocesses, so several run at once.
@@ -90,23 +92,41 @@ class ScanReport:
 
 class Runner:
     def __init__(self, catalogue: Catalogue, host: Host, registry: dict[str, type[Check]] | None = None,
-                 net=None, online: dict | None = None, workers: int = WORKERS):
+                 net=None, online: dict | None = None, workers: int = WORKERS, stop: Callable[[], bool] | None = None):
         """Root access comes from host.privileged: the helper, when the user granted it. `net`
         and `online` (settings) are given only to run online tests (scan_online). `workers`:
-        how many checks run at once (1 runs them one after another, in catalogue order)."""
+        how many checks run at once (1 runs them one after another, in catalogue order). `stop`: the user's Stop
+        (the scan's, the online tests' Stop now): every command under way is ended at once (Host.stop), checks still
+        running are let go of, and host.Stopped is raised; nothing they find later is used."""
         self.catalogue = catalogue
         self.host = host
         self.net, self.online = net, online
         self.workers = max(1, workers)
+        self.stop = stop
+        self.too_late: list[CheckResult] = []        # plan_easy: checks that didn't finish in time, left out
         self.registry = load_all() if registry is None else registry
         unknown = sorted(set(self.registry) - set(catalogue.checks))
         if unknown:
             raise CatalogueError(f"implemented checks missing from the catalogue: {', '.join(unknown)}")
 
+    def _host(self) -> Host:
+        """The host the checks are given: this run's Stop on every command they run (a copy: the caller's host is
+        left as it was)."""
+        return self.host if self.stop is None else replace(self.host, stop=self.stop)
+
+    def _context(self) -> Context:
+        """The context, each key detected with a limit (context.KEY_DEADLINE) and this run's Stop."""
+        # the Stop only when there is one: tests put a detect_context of their own in place, taking the host alone
+        return detect_context(self._host()) if self.stop is None else detect_context(self._host(), self.stop)
+
+    def _stopped(self) -> bool:
+        return self.stop is not None and bool(self.stop())
+
     def _scan(self, context: Context) -> Scan:
-        paths = PathResolver(self.host.home, self.host.environ)
-        return Scan(self.host, paths, context, KDE(self.host, paths, context.desktop),
-                    GNOME(self.host, context.desktop), self.host.privileged, self.net, self.online)
+        host = self._host()
+        paths = PathResolver(host.home, host.environ)
+        return Scan(host, paths, context, KDE(host, paths, context.desktop),
+                    GNOME(host, context.desktop), self.host.privileged, self.net, self.online)
 
     def plan_fix(self, check_id: str, params: dict | None = None,
                  stored: dict | None = None) -> tuple[CheckResult, FixPlan | Guide | None]:
@@ -116,11 +136,23 @@ class Runner:
         deleting does and doesn't do on this machine (rule 8).
 
         An online test isn't run again (it contacts other machines, only when the user starts it): its
-        guide is built from `stored`, its result as the report keeps it; without one it can't be planned."""
+        guide is built from `stored`, its result as the report keeps it; without one it can't be planned.
+
+        The check and its plan get the scan's deadline (DEADLINES, else DEADLINE): one that doesn't finish (a network
+        share that has gone) is reported as couldn't check, with no plan, and its thread let go of. It ran with no
+        limit before, holding the scan lock, so nothing could scan, fix or revert for the rest of the session."""
         check = self.registry[check_id](self.catalogue[check_id])
-        scan = self._scan(detect_context(self.host))
+        scan = self._scan(self._context())
         scan.params = dict(params or {})
         given = Outcome.from_dict(stored) if stored and check.spec.scope is Scope.ONLINE else None
+        limit = DEADLINES.get(check_id, DEADLINE)
+        try:
+            return in_time(self._plan_fix, check, scan, given, timeout=limit, stop=self.stop, name="plan")
+        except NoAnswer:
+            return self.too_long(check.spec, scan, limit), None
+
+    def _plan_fix(self, check: Check, scan: Scan, given: Outcome | None) -> tuple[CheckResult, FixPlan | Guide | None]:
+        check_id = check.spec.id
         result = self.run_check(check, scan, given)
         outcome = check.last_outcome
         if outcome is None:                     # not applicable here: nothing was detected, nothing to plan
@@ -177,37 +209,83 @@ class Runner:
         """The Easy fixes (the catalogue's `easy`) of the checks that fail or warn now: each check
         detected again on the machine as it is, with its auto fix's plan, or its guide's options
         with the catalogue's key (in steps not done yet). Checks with nothing left to change are
-        left out. One context for all of them; changes nothing."""
+        left out. One context for all of them; changes nothing. The checks run as a scan's do, several at once, each
+        with its deadline: one that doesn't finish is left out, its result (couldn't check) in `too_late`."""
         wanted = set(check_ids) if check_ids is not None else None
-        scan = self._scan(detect_context(self.host))
+        scan = self._scan(self._context())
+        specs = [spec for spec in self.catalogue if spec.easy is not None and spec.id in self.registry
+                 and (wanted is None or spec.id in wanted)]
+        self.too_late = []
+        got = self._bounded([(spec.id, functools.partial(self._easy_one, spec, scan)) for spec in specs])
         out = []
-        for spec in self.catalogue:
-            if spec.easy is None or spec.id not in self.registry or (wanted is not None and spec.id not in wanted):
-                continue
-            check = self.registry[spec.id](spec)
-            result = self.run_check(check, scan)
-            outcome = check.last_outcome
-            if not (result.easy and result.found) or outcome is None:
-                continue
-            if spec.tier is Tier.AUTO:
-                plans = [check.plan_fix(scan, outcome)]
-            else:
-                guide = check.plan_guide(scan, outcome)
-                from .checks.guides import GUIDES
-                stray = {o.key for s in guide.steps for o in s.options if o.key} - GUIDES[spec.id].keys
-                if stray:
-                    raise ValueError(f"{spec.id}: option keys its guide doesn't declare: {', '.join(sorted(stray))}")
-                _stamp(guide)
-                plans = guide.keyed(spec.easy.option)
-            plans = [p for p in plans if not p.empty or p.blockers]
-            if not plans:
-                continue
-            self._explain(scan, plans, spec.id)
-            for p in plans:
-                p.side_effects = [name_checks(x, self._title) for x in p.side_effects]
-                p.blockers = [name_checks(x, self._title) for x in p.blockers]
-                p.via = {**p.via, "easy": True}       # History says it was applied as an Easy fix
-            out.append((result, plans))
+        for spec in specs:
+            item = got.get(spec.id, _LATE)
+            if item is _LATE:
+                self.too_late.append(self.too_long(spec, scan, DEADLINES.get(spec.id, DEADLINE)))
+            elif item is not None:
+                out.append(item)
+        return out
+
+    def _easy_one(self, spec: CheckSpec, scan: Scan) -> tuple[CheckResult, list[FixPlan]] | None:
+        """One check's Easy fix (plan_easy), or None when it has nothing to offer now."""
+        check = self.registry[spec.id](spec)
+        result = self.run_check(check, scan)
+        outcome = check.last_outcome
+        if not (result.easy and result.found) or outcome is None:
+            return None
+        if spec.easy is None:
+            return None
+        if spec.tier is Tier.AUTO:
+            plans = [check.plan_fix(scan, outcome)]
+        else:
+            guide = check.plan_guide(scan, outcome)
+            from .checks.guides import GUIDES
+            stray = {o.key for s in guide.steps for o in s.options if o.key} - GUIDES[spec.id].keys
+            if stray:
+                raise ValueError(f"{spec.id}: option keys its guide doesn't declare: {', '.join(sorted(stray))}")
+            _stamp(guide)
+            plans = guide.keyed(spec.easy.option)
+        plans = [p for p in plans if not p.empty or p.blockers]
+        if not plans:
+            return None
+        self._explain(scan, plans, spec.id)
+        for p in plans:
+            p.side_effects = [name_checks(x, self._title) for x in p.side_effects]
+            p.blockers = [name_checks(x, self._title) for x in p.blockers]
+            p.via = {**p.via, "easy": True}       # History says it was applied as an Easy fix
+        return result, plans
+
+    def _bounded(self, jobs: list[tuple[str, Callable[[], Any]]]) -> dict[str, Any]:
+        """Each job's value by its key, `self.workers` at a time, each given its check's deadline (DEADLINES, else
+        DEADLINE): one still running then is left out (its thread let go of, what it returns dropped). An exception
+        a job raises is raised here; host.Stopped as soon as this run's Stop says so. With one worker they run one
+        after another in this thread (tests), with no deadline."""
+        out: dict[str, Any] = {}
+        if self.workers <= 1:
+            for key, fn in jobs:
+                if self._stopped():
+                    raise Stopped()
+                out[key] = fn()
+            return out
+        if not jobs:
+            return out
+        pool = _Workers(min(self.workers, len(jobs)))
+        for key, fn in jobs:
+            pool.put(key, fn)
+        late: set[str] = set()
+        try:
+            while len(out) + len(late) < len(jobs):
+                if self._stopped():
+                    raise Stopped()
+                got = pool.next(0.2)
+                if got is not None:
+                    key, value = got
+                    if isinstance(value, BaseException):
+                        raise value
+                    out[key] = value
+                late |= {key for key, _ in pool.overdue(lambda c: DEADLINES.get(c, DEADLINE))}
+        finally:
+            pool.close()
         return out
 
     @staticmethod
@@ -240,7 +318,7 @@ class Runner:
         """The read-only scan. Online checks are never part of it (rule 10): they are listed as
         pending, to be run with scan_online when the user starts them."""
         started, t0 = time.time(), time.monotonic()
-        context = detect_context(self.host)
+        context = self._context()
         scan = self._scan(context)
         wanted = set(only) if only is not None else None
         pending = [s.id for s in self.catalogue if s.scope is Scope.ONLINE]
@@ -276,7 +354,7 @@ class Runner:
         doesn't make the machine unknowable, the difference is that administrator access has
         ended since the scan, and without that rule every root-only key would read as changed
         and the checks depending on it would turn into "couldn't check"."""
-        context = detect_context(self.host)
+        context = self._context()
         wanted, kept = set(check_ids), []
         before = {k: v.get("value") for k, v in ((previous or {}).get("values") or {}).items()}
         for key, cv in context.values.items():
@@ -313,7 +391,7 @@ class Runner:
         if self.net is None or self.online is None:
             raise ValueError("online tests need a network and their settings")
         started, t0 = time.time(), time.monotonic()
-        context = detect_context(self.host)
+        context = self._context()
         scan = self._scan(context)
         scan.stop = stop
         specs = [s for s in self.catalogue if s.id in set(ids) and s.scope is Scope.ONLINE]
@@ -351,6 +429,8 @@ class Runner:
             return out
         if self.workers <= 1:
             for n, (spec, impl) in enumerate(todo, 1):
+                if self._stopped():
+                    raise Stopped()
                 out[spec.id] = self.run_check(impl(spec), scan)
                 if progress:
                     progress(spec.id, n, len(todo))
@@ -363,6 +443,8 @@ class Runner:
             pool.put(spec.id, job(spec, impl))
         try:
             while len(out) < len(todo):
+                if self._stopped():                    # the scan's Stop: the checks running are let go of
+                    raise Stopped()
                 got = pool.next(0.2)
                 if got is not None:
                     cid, result = got

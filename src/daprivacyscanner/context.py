@@ -16,7 +16,7 @@ from typing import Any, Callable
 from . import blockdev, ini, network
 from .catalogue import CONTEXT_KEYS
 from .desktop import DesktopInfo, detect_desktop
-from .host import Host, Unreadable, unescape_mount
+from .host import TIMED_OUT, Host, NoAnswer, Stopped, Unreadable, unescape_mount
 from .model import Evidence, Note
 from .procnames import comm
 
@@ -57,18 +57,47 @@ class Context:
         return {"values": {k: v.to_dict() for k, v in self.values.items()}, "desktop": self.desktop.to_dict()}
 
 
-def detect_context(host: Host) -> Context:
+# How long one context key's detection may take (seconds), and all of them together: what a key reads may not answer (a
+# system bus that hangs, a disk that has gone), and detection ran before every scan, plan and rescan with no limit, the
+# scan lock held meanwhile. A key not determined in time is unknown, never the benign case (rule 1).
+KEY_DEADLINE = 45.0
+CONTEXT_DEADLINE = 120.0
+
+
+def detect_context(host: Host, stop: Callable[[], bool] | None = None, key_deadline: float | None = None,
+                   deadline: float | None = None) -> Context:
+    """Every context key, each on a thread of its own waited for KEY_DEADLINE seconds at most (CONTEXT_DEADLINE for
+    all), as unknown when it didn't answer in time; host.Stopped as soon as `stop()` says so."""
+    import time as _time
+
+    from .remote import in_time
+    until = _time.monotonic() + (CONTEXT_DEADLINE if deadline is None else deadline)
+    per_key = KEY_DEADLINE if key_deadline is None else key_deadline
+
+    def bounded(fn: Callable[[], Any]) -> Any:
+        left = min(per_key, until - _time.monotonic())
+        if left <= 0:
+            raise NoAnswer("no time was left")
+        return in_time(fn, timeout=left, stop=stop, name="context")
+
     devices, lsblk_error = None, ""
     try:
-        devices = blockdev.read_devices(host)
+        devices = bounded(lambda: blockdev.read_devices(host))
     except blockdev.LsblkError as e:
         lsblk_error = str(e)
+    except NoAnswer:
+        lsblk_error = "lsblk didn't answer in time"
 
     values: dict[str, ContextValue] = {}
 
     def add(key: str, fn: Callable[[], ContextValue]):
         try:
-            values[key] = fn()
+            values[key] = bounded(fn)
+        except Stopped:
+            raise
+        except NoAnswer:
+            values[key] = ContextValue(key, None, note="Couldn't be determined: what it reads didn't answer in time "
+                                                       "(a program or a disk that hangs)")
         except Exception as e:  # noqa: BLE001 - one broken detector must not stop the scan
             values[key] = ContextValue(key, None, note=f"Detection failed: {type(e).__name__}: {e}")
 
@@ -88,6 +117,7 @@ def detect_context(host: Host) -> Context:
     add("vpn_active", lambda: detect_vpn_active(host))
     add("ipv6_global", lambda: detect_ipv6_global(host))
     assert set(values) == set(CONTEXT_KEYS)
+    # two commands at most, each with its timeout (host.run): bounded as it is
     return Context(values, detect_desktop(host), devices, listeners if values["exposed_services"].value is not None else None)
 
 
@@ -521,6 +551,8 @@ def logind_can(host: Host, method: str) -> str | None:
         if not host.runner.which(argv[0]):
             continue
         r = host.run(*argv, timeout=10)
+        if r.returncode == TIMED_OUT:           # the bus didn't answer: the next tool asks the same bus
+            return None
         m = re.search(r"""["'](yes|no|na|challenge)["']""", r.stdout) if r.ok else None
         if m:
             return m.group(1)
@@ -558,7 +590,11 @@ def detect_hibernation(host: Host) -> ContextValue:
             "systemd's sleep settings", "hibernate, suspend-then-hibernate and hybrid sleep turned off"
             + (f" ({where})" if where else ""))], "Hibernation is turned off in systemd's sleep settings")
     own = _hibernation_by_config(host, ev, swap_bytes)
-    answers = {m: logind_can(host, m) for m in methods}
+    answers: dict[str, str | None] = {}
+    for m in methods:                       # one that can't be asked ends the asking: 3 tools x 3 methods x 10 s before
+        answers[m] = logind_can(host, m)
+        if answers[m] is None:
+            break
     if any(a is None for a in answers.values()):
         if own.value is True:
             return ContextValue("hibernation", None, own.evidence,

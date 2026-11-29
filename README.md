@@ -20,7 +20,8 @@ work fully offline.
 
 - **Scans the machine, changing nothing.** 127 checks of disk encryption and swap, logins and the screen
   lock, the network, browsers, telemetry, what the desktop and your apps record, sandboxing and updates.
-  Nothing leaves the computer.
+  Nothing leaves the computer. A scan can be stopped at any time, and nothing waits for good: a network share
+  that hasn't answered in 10 seconds is taken as gone and said, never waited for.
 - **Rates each finding for this machine.** No disk encryption matters more on a laptop than on a virtual
   machine; a saved password matters less on an encrypted disk. A *problem* is something wrong now, a *risk*
   something possible, partial or not happened yet, and what couldn't be checked is listed first, never

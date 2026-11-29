@@ -176,3 +176,175 @@ def test_the_vpn_ipv6_test_doesnt_pass_when_the_address_service_doesnt_answer(ca
         fake = FakeNet(http={"https://api.ipify.org": HttpResult(200, b"203.0.113.9"), "https://api6.ipify.org": v6})
         o = run(cat, "net.vpn_ipv6_leak", vpn_host(tmp_path), fake, vpn_active=True)
         assert o.status is Status.UNKNOWN and o.summary.startswith("Couldn't tell"), o.summary
+
+
+# ------------------------------------------------------------------ Fix…, Easy fixes and the context have limits (2)
+
+def _stuck_registry(check_id, release):
+    from daprivacyscanner.checks import load_all
+    base = load_all()[check_id]
+
+    class Stuck(base):  # type: ignore[misc, valid-type]
+        def detect(self, scan):
+            release.wait(60)
+            return super().detect(scan)
+    return {check_id: Stuck}
+
+
+def test_fix_with_a_check_that_doesnt_finish_gives_control_back(cat, tmp_path, monkeypatch):
+    """plan_fix ran its check with no deadline, holding the scan lock: a share that had gone held Fix… for good, and
+    every scan, fix and revert after it was refused."""
+    from daprivacyscanner import runner as R
+    from daprivacyscanner.model import Status
+
+    from conftest import make_host
+    release = threading.Event()
+    monkeypatch.setattr(R, "DEADLINE", 0.5)
+    host = make_host(tmp_path)
+    try:
+        started = time.monotonic()
+        result, plan = R.Runner(cat, host, registry=_stuck_registry("enc.trash", release)).plan_fix("enc.trash")
+        assert plan is None and result.status is Status.UNKNOWN and "took too long" in result.summary
+        assert time.monotonic() - started < 5
+    finally:
+        release.set()
+
+
+def test_easy_fixes_with_a_check_that_doesnt_finish_leave_it_out(cat, tmp_path, monkeypatch):
+    from daprivacyscanner import runner as R
+
+    from test_easy import gnome_host
+    release = threading.Event()
+    monkeypatch.setattr(R, "DEADLINE", 0.5)
+    host, _gs = gnome_host(tmp_path)
+    reg = {**{k: v for k, v in R.load_all().items() if k == "auth.lockscreen_notifications"},
+           **_stuck_registry("desk.recent_files", release)}
+    try:
+        started = time.monotonic()
+        r = R.Runner(cat, host, registry=reg)
+        items = r.plan_easy(["auth.lockscreen_notifications", "desk.recent_files"])
+        assert [x.id for x, _ in items] == ["auth.lockscreen_notifications"]
+        assert [x.id for x in r.too_late] == ["desk.recent_files"] and "took too long" in r.too_late[0].summary
+        assert time.monotonic() - started < 5
+    finally:
+        release.set()
+
+
+def test_a_context_key_that_doesnt_answer_is_unknown_and_the_rest_go_on(tmp_path, monkeypatch):
+    from daprivacyscanner import context as C
+
+    from conftest import make_host
+    release = threading.Event()
+    monkeypatch.setattr(C, "detect_session", lambda host: release.wait(60))
+    try:
+        started = time.monotonic()
+        ctx = C.detect_context(make_host(tmp_path), key_deadline=0.3)
+        assert ctx.values["session"].value is None and "didn't answer" in ctx.values["session"].note
+        assert set(ctx.values) == set(C.CONTEXT_KEYS) and time.monotonic() - started < 5
+        stop = threading.Event()
+        threading.Timer(0.3, stop.set).start()
+        with pytest.raises(Stopped):
+            C.detect_context(make_host(tmp_path / "b"), stop=stop.is_set, key_deadline=30)
+    finally:
+        release.set()
+
+
+def test_logind_isnt_asked_again_once_the_bus_doesnt_answer(tmp_path):
+    """3 tools x 3 methods x 10 s: logind_can could take 90 s, the scan's lock held."""
+    from daprivacyscanner.context import detect_hibernation
+    from daprivacyscanner.host import TIMED_OUT, CommandResult
+
+    from conftest import make_host
+    asked = []
+    host = make_host(tmp_path, files={"/sys/power/state": "freeze mem disk\n", "/sys/power/disk": "[platform] shutdown\n",
+                                      "/proc/swaps": "Filename Type Size Used Priority\n/swapfile file 8388604 0 -2\n",
+                                      "/proc/meminfo": "MemTotal: 8000000 kB\n",
+                                      "/proc/cmdline": "root=/dev/sda2 resume=/dev/sda3\n"})
+    for tool in ("busctl", "gdbus", "dbus-send"):
+        host.runner.handlers[tool] = lambda argv: asked.append(argv) or CommandResult(argv, TIMED_OUT, "", "timed out")
+    detect_hibernation(host)
+    assert len(asked) == 1, asked
+
+
+def _share_mounts(host, target, fstype="nfs4"):
+    host.sys_path("/proc").mkdir(parents=True, exist_ok=True)
+    host.sys_path("/proc/mounts").write_text(f"nas:/export {target} {fstype} rw 0 0\nproc /proc proc rw 0 0\n")
+
+
+def test_a_trash_on_a_share_that_doesnt_answer_isnt_looked_in_and_is_never_a_pass(cat, tmp_path, monkeypatch):
+    from daprivacyscanner.model import Status
+
+    from conftest import detect, make_host, make_scan
+    asked = []
+    monkeypatch.setattr(remote, "answers", lambda p, timeout=remote.SHARE_WAIT: asked.append(str(p)) or False)
+    share = tmp_path / "nas"
+    (share / ".Trash-1000/files").mkdir(parents=True)
+    (share / ".Trash-1000/files/photo.jpg").write_text("x")
+    host = make_host(tmp_path)
+    _share_mounts(host, share)
+    o = detect(cat, "enc.trash", make_scan(host))
+    assert asked == [str(share)] and o.status is Status.UNKNOWN
+    assert any("didn't answer" in n.text for n in o.notes)
+    monkeypatch.setattr(remote, "answers", lambda p, timeout=remote.SHARE_WAIT: True)       # back: looked in again
+    assert detect(cat, "enc.trash", make_scan(host)).status is Status.FAIL
+
+
+def test_folder_view_records_leave_a_share_that_doesnt_answer_and_stay_on_one_filesystem(cat, tmp_path, monkeypatch):
+    from daprivacyscanner.checks._util import tally
+    from daprivacyscanner.model import Status
+
+    from conftest import detect, make_host, make_scan
+    monkeypatch.setattr(remote, "answers", lambda p, timeout=remote.SHARE_WAIT: False)
+    host = make_host(tmp_path, installed=("dolphin",))
+    (host.sys_path("/mnt/nas")).mkdir(parents=True)
+    _share_mounts(host, "/mnt/nas")
+    o = detect(cat, "desk.folder_view_records", make_scan(host, desktop=("kde",)))
+    assert o.status is Status.UNKNOWN and any("/mnt/nas didn't answer" in n.text for n in o.notes)
+    # tally(one_fs=True) never goes on into another filesystem mounted inside (here: /proc, which is one)
+    top = tmp_path / "top"
+    (top / "a").mkdir(parents=True)
+    (top / "a" / "f").write_text("x")
+    assert tally(top, one_fs=True).files == 1
+
+
+def test_a_fix_that_deletes_on_a_share_that_doesnt_answer_changes_nothing(tmp_path, monkeypatch):
+    from daprivacyscanner.fix import DeleteFiles, FixPlan, prechecks
+
+    from conftest import make_host
+    monkeypatch.setattr(remote, "is_remote", lambda p, mountinfo=None: True)
+    monkeypatch.setattr(remote, "answers", lambda p, timeout=remote.SHARE_WAIT: False)
+    root = tmp_path / "share/.Trash-1000"
+    (root / "files").mkdir(parents=True)
+    (root / "files" / "a").write_text("x")
+    plan = FixPlan("enc.trash", "Empty the trash", [DeleteFiles(root, [root / "files" / "a"], "the trash", "/mnt/nas")])
+    why = prechecks(plan, make_host(tmp_path))
+    assert why and "didn't answer" in why[0] and (root / "files" / "a").exists()
+
+
+# ------------------------------------------------------------------ a scan has a Stop (3)
+
+def test_a_scan_can_be_stopped_and_gives_the_lock_back(cat, tmp_path, monkeypatch):
+    from daprivacyscanner.checks import load_all
+
+    from conftest import make_host
+    release = threading.Event()
+    cls = load_all()["enc.trash"]
+    real = cls.detect
+    monkeypatch.setattr(cls, "detect", lambda self, scan: release.wait(60) and real(self, scan))
+    host = make_host(tmp_path)
+    try:
+        with TestClient(create_app("t0ken", cat, make_host=lambda: host)) as c:
+            answer: dict = {}
+            t = threading.Thread(target=lambda: answer.update(r=c.post("/api/scan", headers=H)))
+            t.start()
+            time.sleep(1.0)
+            started = time.monotonic()
+            assert c.post("/api/scan/stop", headers=H).json() == {"stopping": True}
+            t.join(15)
+            assert answer["r"].json()["stopped"] is True and time.monotonic() - started < 8
+            state = c.get("/api/state", headers=H).json()
+            assert state["report"] is None                       # nothing of the stopped scan is used
+            # the scan lock is free again (the stuck check's thread let go of): nothing holds it to stop
+            assert c.post("/api/scan/stop", headers=H).json() == {"stopping": False}
+    finally:
+        release.set()

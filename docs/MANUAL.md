@@ -171,7 +171,12 @@ closes it.
    partly look, and say so. With it, you type your password once; the access lasts for the
    scan and the fixes that follow, and ends after 5 idle minutes, when you click **Drop**, or right after
    a scan that found nothing a root fix could act on.
-2. Click **Scan**. It takes a few seconds to a minute.
+2. Click **Scan**. It takes a few seconds to a minute. While it runs the button reads **Stop scan**: the scan ends
+   within seconds, nothing it found is used, and the report shown stays as it was.
+
+A check that reads a network share (a drive's trash on a NAS, a share mounted under `/mnt`) asks it first: one
+that hasn't answered in 10 seconds is taken as gone, left out, and the check says it couldn't check, never that all
+is well. So does a check whose system service didn't answer.
 
 The app opens on your last report next time, marked as saved until you scan again. The saved report
 leaves out names and addresses that are only worth showing while the app runs (what starts at login, the

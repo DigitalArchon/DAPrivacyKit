@@ -632,6 +632,21 @@ await window.scan(); await tick();
 }
 check(calls.includes("POST /api/scan"), "scan called the API");
 check($("#show button.on").dataset.show === "findings", "after a scan, only findings are shown");
+{ // a scan can be stopped: while it runs its button is Stop, and a stopped scan leaves the report shown as it was
+  const S = window.eval("S"), before = S.report;
+  let answer;
+  routes["POST /api/scan"] = () => new Promise(r => { answer = r; });
+  routes["POST /api/scan/stop"] = () => { answer({ stopped: true, admin_active: false }); return { stopping: true }; };
+  const running = window.scan(); await tick();
+  check(text("#scan-btn") === "Stop scan" && !$("#scan-btn").disabled, "while a scan runs, its button is Stop: "
+        + text("#scan-btn"));
+  $("#scan-btn").click(); await running; await tick();
+  check(calls.includes("POST /api/scan/stop"), "Stop asks the server to stop the scan");
+  check(S.report === before && text("#scan-btn") === "Scan again", "a stopped scan leaves the report as it was");
+  check(text("#status-text").startsWith("Scan stopped. Nothing was changed") && $("#status").className === "warned",
+        "and the status bar says so: " + text("#status-text"));
+  routes["POST /api/scan"] = () => ({ ...fixture.state.report, admin_active: false });
+}
 const shownIds = findingRows().map(e => e.id.slice(2));
 check(shownIds.every(id => results[id]?.is_finding && !fixture.state.accepted[id]), "every row shown is an unaccepted finding");
 check(!shownIds.includes("enc.partial_fde"), "the accepted finding is not among the findings");

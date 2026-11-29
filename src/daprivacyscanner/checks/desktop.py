@@ -996,20 +996,31 @@ class FolderViewRecords(Check):
     id = "desk.folder_view_records"
 
     def detect(self, scan: Scan) -> Outcome:
+        from ..remote import answers, gone_note, network_fs
         views = tally(scan.paths.data_home / "dolphin" / "view_properties")
-        on_drives, tagged = Tally(), 0
+        on_drives, tagged, gone = Tally(), 0, []
         for m in storage_mounts(scan.host):
             if m.target.startswith(REMOVABLE_ROOTS):
-                on_drives += tally(scan.host.sys_path(m.target), pattern=re.compile(r"^\.directory$"), max_depth=3,
-                                   limit=5000)
-                tagged += view_attributes(scan.host.sys_path(m.target))
+                top = scan.host.sys_path(m.target)
+                # a network share mounted there is asked first, by a process of its own: one that has gone held the
+                # walk (3 levels, 5000 entries, an attribute read on each folder) for good
+                if network_fs(m.fstype) and not answers(top):
+                    gone.append(m.target)
+                    continue
+                on_drives += tally(top, pattern=re.compile(r"^\.directory$"), max_depth=3, limit=5000, one_fs=True)
+                tagged += view_attributes(top)
+        notes = [Note("limitation", "A network share didn't answer", gone_note(g)) for g in gone]
         if not views.files and not on_drives.files and not tagged and not installed(scan.host, "dolphin"):
-            return absent("Dolphin isn't in use.")
+            return absent("Dolphin isn't in use.") if not gone else \
+                unknown("Couldn't check every drive: a network share didn't answer.", notes=notes)
         ev = [Evidence.val("Dolphin view records", views.describe()),
               Evidence.count(".directory files on removable drives", on_drives.files),
               Evidence.count("Folders on removable drives with Dolphin's view settings attached", tagged)]
         if views.files or on_drives.files or tagged:
-            return failed("Dolphin keeps a record of folders you've opened (including on removable drives).", *ev)
+            return failed("Dolphin keeps a record of folders you've opened (including on removable drives).", *ev,
+                          notes=notes)
+        if gone:
+            return unknown("Couldn't check every drive: a network share didn't answer.", *ev, notes=notes)
         return passed("No folder view records.", *ev)
 
 

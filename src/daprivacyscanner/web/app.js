@@ -17,6 +17,7 @@ const S = {
   report: null,       // the last scan
   open: new Set(),    // expanded check ids
   scanning: false,
+  scanStopping: false,          // the scan was told to stop, and its answer hasn't come yet
   adminActive: false, // the root helper is running (one polkit prompt covers what follows)
   band: null,         // show only findings of one severity band ("critical", "high", ...)
   show: "all",        // which checks to list: "findings", "hygiene", "info", "accepted" or "all"
@@ -5924,12 +5925,15 @@ function renderTop() {
   $("#helper-note").textContent = stale ? "helper out of date" : "helper not installed";
   $("#helper-note").title = stale ? "The installed administrator helper is from another version of the app"
     : "The administrator helper isn't installed root-owned";
-  $("#scan-btn").disabled = S.scanning;
+  // while a scan runs, the button is its Stop: the server ends what it runs, and the report shown stays as it was
+  $("#scan-btn").disabled = !!S.scanStopping;
+  $("#scan-btn").title = S.scanning ? "Stop the scan: nothing it found is used, and the report shown stays as it was"
+    : "Read-only: a scan changes nothing";
   $("#online-btn").disabled = S.scanning || jobBusy();
   $("#online-btn").title = jobRunning() ? "Online tests are running (see the bar above the checks)"
     : jobBusy() ? "The stopped test is still finishing in the background"
     : "Tests that contact other machines: you see who each one contacts before anything runs";
-  $("#scan-btn").textContent = S.scanning ? "Scanning…" : (r ? "Scan again" : "Scan");
+  $("#scan-btn").textContent = S.scanStopping ? "Stopping…" : S.scanning ? "Stop scan" : (r ? "Scan again" : "Scan");
 }
 
 function renderAll() {
@@ -5938,15 +5942,32 @@ function renderAll() {
   renderChecks();
 }
 
+// the scan button while a scan runs: the scan's own request then answers {stopped: true}, within seconds
+async function stopScan() {
+  if (!S.scanning || S.scanStopping) return;
+  S.scanStopping = true;
+  renderTop();
+  setStatus("Stopping the scan…", "busy");
+  try { await api("POST", "/api/scan/stop"); } catch (e) { toast(e.message, "error"); }
+}
+
 async function scan() {
-  if (S.scanning) return;
+  if (S.scanning) { await stopScan(); return; }
   S.scanning = true;
+  S.scanStopping = false;
   renderTop();
   setStatus("Scanning (read-only)…", "busy");
   const admin = $("#admin").checked;
   if (admin) setStatus("Waiting for administrator authorization…", "busy");
   try {
-    S.report = await api("POST", "/api/scan", { admin });
+    const got = await api("POST", "/api/scan", { admin });
+    if (got.stopped) {
+      S.adminActive = !!got.admin_active;
+      setStatus(S.report ? "Scan stopped. Nothing was changed, and the report below is the last one."
+        : "Scan stopped. Nothing was changed.", "warned");
+      return;
+    }
+    S.report = got;
     S.adminActive = !!S.report.admin_active;
     S.show = "findings";                           // the report starts with what needs attention
     S.band = null;
@@ -5969,6 +5990,7 @@ async function scan() {
     toast(`Scan failed: ${e.message}`, "error");
   } finally {
     S.scanning = false;
+    S.scanStopping = false;
     renderAll();
   }
 }

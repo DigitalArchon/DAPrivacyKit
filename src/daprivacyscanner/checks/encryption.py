@@ -19,6 +19,7 @@ from ..desktop import parse_gvariant
 from ..host import Host, Unreadable, unescape_mount
 from ..model import Evidence, Note, Outcome, Status
 from ..privileged import HelperError
+from ..remote import gone_note
 from . import Check, Scan, register
 from ._util import (ON_ENCRYPTED_DISK, Tally, absent, children, failed, human_size, isdir, link_note, mounts, needs_root,
                     on_encrypted_disk, own_dir, passed, read_json, read_text, sqlite_count, storage_mounts,
@@ -1275,17 +1276,24 @@ class JournalPersistent(Check):
 
 # ------------------------------------------------------------------ trash
 
-def trash_dirs(scan: Scan, passed_over: list[Path] | None = None) -> list[Path]:
+def trash_dirs(scan: Scan, passed_over: list[Path] | None = None, gone: list[Path] | None = None) -> list[Path]:
     """The user's trash folders, each once: the home's, and .Trash-UID or .Trash/UID at the top of every other
     filesystem (the freedesktop Trash spec). Only a real folder of the user's counts, reached through no link, with
     real files and info folders in it, as GLib checks: whoever can write a drive's top (its maker, another account on
     a shared disk) could make .Trash-1000/files a link to ~/Documents, which emptying the trash would then delete. The
     shared .Trash must be a folder with the sticky bit, not a link. `passed_over` gets each one left out because it,
-    or its files or info folder, is reached through a link (so the check can say so)."""
+    or its files or info folder, is reached through a link (so the check can say so). A network share (NFS, SMB,
+    sshfs, rclone) is asked first whether it answers, by a process of its own (remote.answers): one that has gone held
+    every look at it for good, a scan's check and Fix… with it. `gone` gets each one that didn't answer, left out."""
+    from ..remote import answers, network_fs
     host, uid = scan.host, scan.host.uid
     dirs = [scan.paths.data_home / "Trash"]
     for m in storage_mounts(host):
         mp = Path(m.target)
+        if network_fs(m.fstype) and not answers(mp):
+            if gone is not None:
+                gone.append(mp)
+            continue
         dirs.append(mp / f".Trash-{uid}")
         try:
             st = os.lstat(mp / ".Trash")
@@ -1315,7 +1323,8 @@ class Trash(Check):
         ev: list[Evidence] = []
         total = 0
         linked: list[Path] = []
-        for d in trash_dirs(scan, linked):
+        gone: list[Path] = []
+        for d in trash_dirs(scan, linked, gone):
             files = d / "files"
             if not isdir(files):
                 continue
@@ -1325,11 +1334,14 @@ class Trash(Check):
                 total += items
                 ev.append(Evidence.val(host.display(d), f"{items} item{'s' if items > 1 else ''}, {human_size(t.bytes)}"))
         notes = [Note("info", "A trash folder reached through a link isn't looked in", link_note(host, d)) for d in linked]
+        notes += [Note("limitation", "A network share didn't answer", gone_note(host.display(mp))) for mp in gone]
         if scan.context.desktop.is_gnome and scan.gnome.gsettings("org.gnome.desktop.privacy", "remove-old-trash-files") is False:
             notes.append(Note("info", "GNOME can empty old trash for you",
                               "Settings → Privacy → File History & Trash → Automatically Delete Trash Content."))
         if total:
             return failed(f"{total} item{'s are' if total > 1 else ' is'} in the trash.", *ev, notes=notes)
+        if gone:                                # what couldn't be looked in is never a pass (rule 2)
+            return unknown("Couldn't check every trash folder: a network share didn't answer.", notes=notes)
         return passed("The trash is empty.", notes=notes)
 
 
