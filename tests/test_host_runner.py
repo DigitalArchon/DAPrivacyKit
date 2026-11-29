@@ -127,3 +127,32 @@ def test_run_process_doesnt_wait_for_good_for_a_program_killed_at_its_timeout(mo
     finally:
         stuck.end()
     assert run_process(["sh", "-c", "exit 4"], timeout=10).returncode == 4
+
+
+def test_ending_a_program_ends_what_it_started_too():
+    """Remove metadata's Stop killed exiftool's sandbox (bwrap) only: the sandbox's own child, stuck in its set-up on a
+    network share that had gone (an fstat of the file bound in, a killable wait), has no parent-death signal yet and a
+    session of its own (--new-session), so it stayed until the share came back (lab's CachyOS VM, 2026-11-29)."""
+    import os
+    import subprocess
+
+    from daprivacyscanner.host import end_process
+    p = subprocess.Popen(["sh", "-c", "setsid sleep 60 & echo $!; wait"], stdout=subprocess.PIPE, text=True)
+    child = int(p.stdout.readline())
+
+    def alive(pid):
+        try:
+            with open(f"/proc/{pid}/stat") as f:
+                return f.read().rsplit(")", 1)[1].split()[0] not in ("Z", "X")
+        except OSError:
+            return False
+    assert alive(child)
+    end_process(p)
+    deadline = time.monotonic() + 5
+    while alive(child) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    try:
+        assert not alive(child)
+    finally:
+        if alive(child):
+            os.kill(child, 9)

@@ -36,13 +36,46 @@ class Stopped(Exception):
     answer (a failure, retried one file at a time, or a pass)."""
 
 
+def descendants(pid: int, limit: int = 256) -> list[int]:
+    """The processes `pid` started, and the ones they started (the kernel's /proc/PID/task/TID/children, which never
+    waits on a share), at most `limit`."""
+    out: list[int] = []
+    todo = [pid]
+    while todo and len(out) < limit:
+        p = todo.pop()
+        try:
+            tids = os.listdir(f"/proc/{p}/task")
+        except OSError:
+            continue
+        for tid in tids:
+            try:
+                with open(f"/proc/{p}/task/{tid}/children", encoding="ascii") as f:
+                    kids = [int(x) for x in f.read().split()]
+            except (OSError, ValueError):
+                continue
+            for k in kids:
+                if k not in out and k != pid:
+                    out.append(k)
+                    todo.append(k)
+    return out[:limit]
+
+
 def end_process(p: subprocess.Popen, close: bool = True) -> bool:
-    """Kills `p` and waits END_WAIT seconds at most for it to go; its pipes are closed (unless `close` is false: a pipe
-    another thread is still reading). Whether it went. One that hasn't is let go of: Popen reaps it once it does."""
+    """Kills `p`, and what it started, and waits END_WAIT seconds at most for it to go; its pipes are closed (unless
+    `close` is false: a pipe another thread is still reading). Whether it went. One that hasn't is let go of: Popen
+    reaps it once it does. What it started is killed too: a sandbox's (bwrap's) own child, stuck in its set-up on a
+    network share that had gone, has no parent-death signal yet and a session of its own (--new-session), and it
+    stayed until the share came back when only bwrap was killed (Remove metadata's Stop, lab's CachyOS VM)."""
+    kids = descendants(p.pid) if p.poll() is None else []
     try:
         p.kill()
     except OSError:
         pass
+    for k in kids:
+        try:
+            os.kill(k, 9)
+        except OSError:                         # gone already, or not ours to signal (a setuid program's)
+            pass
     try:
         p.wait(END_WAIT)
         ended = True
