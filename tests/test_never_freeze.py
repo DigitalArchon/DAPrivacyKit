@@ -63,6 +63,27 @@ def test_a_share_is_asked_by_a_process_of_its_own_ended_when_it_doesnt_answer(tm
     assert time.monotonic() - started < 5
 
 
+def test_a_share_whose_attributes_are_still_cached_is_asked_its_server_all_the_same(tmp_path, monkeypatch):
+    """A share pulled a moment before: the NFS client answers an lstat of its top from its cache (for up to a minute,
+    the mount's top for as long as it is mounted), and only statvfs reaches the server, which doesn't answer. The probe
+    said the share answered, and the trash check then waited in the kernel until it came back (seen on 2026-11-29)."""
+    import sys
+    cached = tmp_path / "cached-python"
+    cached.write_text(f"#!{sys.executable}\n"
+                      "import os, sys, time\n"
+                      "args = sys.argv[1:]\n"
+                      "i = args.index('-c')\n"
+                      "os.statvfs = lambda *a: time.sleep(30)          # the server doesn't answer\n"
+                      "sys.argv = ['-c'] + args[i + 2:]\n"
+                      "exec(compile(args[i + 1], '<ask>', 'exec'), {'__name__': '__main__'})\n")
+    cached.chmod(0o755)
+    monkeypatch.setattr(remote.sys, "executable", str(cached))
+    started = time.monotonic()
+    assert remote.answers(tmp_path, timeout=1.0) is False
+    assert remote.answers(tmp_path / "not-there", timeout=1.0) is False      # asked of the folder above it
+    assert time.monotonic() - started < 8
+
+
 def test_in_time_lets_go_of_what_doesnt_answer_and_stops_at_once(hang):
     started = time.monotonic()
     with pytest.raises(remote.NoAnswer):

@@ -85,13 +85,28 @@ for p in sys.argv[1:]:
         out.append(True)
     except OSError:
         out.append(False)
+    # an lstat can be answered from the kernel's cache, without the server: NFS keeps a folder's attributes up to a
+    # minute (a mount's top for as long as it is mounted), SMB a second. statvfs is always asked of the server (NFS
+    # FSSTAT, SMB QUERY_INFO, FUSE STATFS): of the path, or of the nearest folder above it that is there
+    q = p
+    while True:
+        try:
+            os.statvfs(q)
+            break
+        except OSError:
+            up = os.path.dirname(q)
+            if not up or up == q:
+                break
+            q = up
 print(json.dumps(out))
 """
 
 
 def answers(path: str | os.PathLike, timeout: float = SHARE_WAIT) -> bool:
     """Whether the filesystem `path` is on answers: a Python of its own looks at it (lstat, whether it is there or
-    not), and is ended if it hasn't in `timeout` seconds. False then: the share is taken as gone."""
+    not, then statvfs, which the kernel never answers from its cache), and is ended if it hasn't in `timeout` seconds.
+    False then: the share is taken as gone. An lstat alone was answered from the NFS client's cache for a share pulled
+    a moment before (seen on the lab's CachyOS VM): the trash check then waited in the kernel until it came back."""
     from .host import end_process
     try:
         p = subprocess.Popen([sys.executable, "-I", "-S", "-c", _ASK, str(path)], stdin=subprocess.DEVNULL,
