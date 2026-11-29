@@ -734,7 +734,14 @@ def unpack(host: Host, archive: Path, b: Browser, job: dict) -> Path:
                            "to start again with a fresh copy.")
     job.update(phase=f"Unpacking into ~/{DISK}/{b.folder}", done=0, total=0)
     with tarfile.open(archive, "r:xz") as tar:
-        members = tar.getmembers()
+        # the index read member by member, Stop looked at between them: getmembers() decompressed the whole archive
+        # first (about 5 s for Mullvad Browser on the lab's CachyOS VM). Still all of it before anything is checked
+        # or written (the checks below need every member, and the version file read out of turn), as before
+        members = []
+        for m in tar:
+            if job.get("cancel"):
+                raise Stopped("Stopped while unpacking: nothing was kept.")
+            members.append(m)
         size = 0
         for m in members:
             name = m.name.rstrip("/")

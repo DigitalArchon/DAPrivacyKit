@@ -142,6 +142,22 @@ def test_unpack_puts_it_in_the_ramdisk(host):  # noqa: F811
         B.unpack(host, archive, B.BROWSERS["tor"], {})
 
 
+def test_unpack_looks_at_stop_while_it_reads_the_archive(host, monkeypatch):  # noqa: F811
+    """getmembers() decompressed the whole archive before Stop was first looked at (about 5 s for Mullvad Browser on
+    the lab's CachyOS VM): the archive's index is now read member by member, Stop looked at between them."""
+    import tarfile
+    disk = open_ramdisk(host)
+    archive = disk / "tor-browser-linux-x86_64-15.0.24.tar.xz"
+    archive.write_bytes(tarball({**TOR, **{f"tor-browser/Browser/f{i}": b"x" for i in range(200)}}))
+    read = []
+    real = tarfile.TarFile.next
+    monkeypatch.setattr(tarfile.TarFile, "next", lambda self: read.append(1) or real(self))
+    with pytest.raises(B.Stopped, match="Stopped while unpacking"):
+        B.unpack(host, archive, B.BROWSERS["tor"], {"cancel": True})
+    assert len(read) <= 2                                       # not the 200-odd members
+    assert not (disk / "tor-browser").exists() and not list(disk.glob(".tor-browser*"))
+
+
 @pytest.mark.parametrize("extra", [{"tor-browser/../../escape": b"x"}, {"/etc/evil": b"x"},
                                    {"tor-browser/Browser/link": ("link", "/home/alice/.bashrc")},
                                    {"other-folder/x": b"x"}])
