@@ -305,7 +305,7 @@ def test_a_request_waits_a_limited_time_for_the_helper_to_be_free(monkeypatch):
     threading.Timer(8, h._lock.release).start()          # the old code returns then instead of hanging the suite
     h._exchange = lambda action, args, timeout: {"done": True}
     started = time.monotonic()
-    with pytest.raises(privileged.HelperBusy, match="busy with another tool"):
+    with pytest.raises(privileged.HelperBusy, match="busy with other work"):
         h._call("read_file", {"path": "/etc/crypttab"}, 60)
     assert time.monotonic() - started < 2
     assert h._call("keepalive", {}, 10, wait=False) is None   # keepalive never waits, as before

@@ -632,6 +632,28 @@ def test_quit_in_the_browser_ends_the_app_with_a_request_still_in_hand(monkeypat
     A.serve_until_quit(SimpleNamespace(should_exit=False), done)    # a server that stops by itself (Ctrl+C) returns
 
 
+def test_historys_reconcile_doesnt_queue_behind_a_busy_helper():
+    """Applying a fix first brings History into line with the helper's record (list_changes): with the helper busy
+    with another tool's request, that waited BUSY_WAIT, then the fix's own step waited it again, and the fix said the
+    helper was busy only after a minute (seen on the lab's CachyOS VM)."""
+    from daprivacyscanner.fix import helper_changes
+    from daprivacyscanner.privileged import Privileged
+
+    class Busy(Privileged):
+        asked = 0
+
+        def busy(self):
+            return True
+
+        def call(self, action, args, timeout=None):
+            Busy.asked += 1
+            time.sleep(30)
+
+    started = time.monotonic()
+    assert helper_changes(Busy()) is None and Busy.asked == 0
+    assert time.monotonic() - started < 1
+
+
 def test_historys_lock_held_elsewhere_is_said_plainly(cat, tmp_path, monkeypatch):
     """history.locked gives up after LOCK_WAIT: a route answered "an error it didn't expect (Busy)"."""
     from daprivacyscanner import history

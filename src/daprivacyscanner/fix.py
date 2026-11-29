@@ -2981,9 +2981,13 @@ def _call(ctx: FixContext, request: str, args: dict):
 def helper_changes(privileged) -> dict[str, dict] | None:
     """The administrator helper's record of the calling user's changes, by change id ({"change_id", "state": intent,
     applied, reverted or failed, "action", "time", "text"}): what History settles a step whose answer never came by, and
-    finds changes it has no entry for in. None from a helper that can't list them (an older one): nothing is settled."""
+    finds changes it has no entry for in. None from a helper that can't list them (an older one): nothing is settled.
+    None at once from a helper busy with another tool's request: History is settled next time. Waiting for it here
+    (BUSY_WAIT) came before the fix's own wait, so a fix said the helper was busy only after a minute (seen on the lab's
+    CachyOS VM)."""
     from .privileged import HelperError
-    if privileged is None:
+    busy = getattr(privileged, "busy", None)
+    if privileged is None or (callable(busy) and busy()):
         return None
     try:
         r = privileged.call("list_changes", {})

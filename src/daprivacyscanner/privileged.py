@@ -43,8 +43,9 @@ BUSY_WAIT = 30.0
 # helper's WATCH_END_WAIT for what it saw, then the watch let go of), each with a margin for the reply
 WATCH_POLL_TIMEOUT = 20.0
 WATCH_END_TIMEOUT = helper.WATCH_END_WAIT + helper.WATCH_GONE_WAIT + helper.END_WAIT + 5.0
-BUSY = ("The administrator helper is busy with another tool's work (the TRIM test, Deleted file names or a watch of an "
-        "app), so this wasn't asked of it and nothing was done. Try again once that has finished, or stop it.")
+BUSY = ("The administrator helper is busy with other work (the TRIM test, Deleted file names, a watch of an app or the "
+        "online tests' traffic watch), so this wasn't asked of it and nothing was done. Try again once that has "
+        "finished, or stop it.")
 STDERR_KEPT = 4096          # of what the helper (or pkexec) wrote to stderr, the last this many bytes
 # what pkexec runs to install or update the helper: the file read once, its hash checked against the one given, those
 # bytes run (helper.own_source then installs them, never the file read again)
