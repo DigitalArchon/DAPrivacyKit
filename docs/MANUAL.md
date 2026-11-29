@@ -421,7 +421,10 @@ The result says what is still in the copies, those that still say where, who, wh
 comment first, and **Open the folder** shows them. Hidden files and folders
 (names starting with a dot) are left out unless you tick **Include hidden files**; links aren't followed,
 and folders on another disk aren't entered. A folder of up to 5,000 files is read in one go; **Stop** ends
-reading or cleaning (what was cleaned by then stays). For a PDF, cleaning turns every page into a picture
+reading or cleaning at once (what was cleaned before stays; nothing of the files it was on is kept). The copies it
+cleans from are in hidden folders named `.daprivacyscanner-cleaning-…` while it works: quitting removes them, and
+so does the next start if the app was ended part-way (unless the computer was restarted in between: then delete
+any you find yourself). For a PDF, cleaning turns every page into a picture
 (you can't select the text any more); tick **Lightweight (keep PDF text)** to keep the text, which removes
 a little less. Needs `mat2` (the tool gives the install command). Right-click entries (below) open it on
 the files or folders you right-clicked.

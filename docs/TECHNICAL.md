@@ -2205,7 +2205,20 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
   afterwards: the page flags copies that still say where, who or which device, or carry a title, comment or
   description with something in it (`FileMeta.telling`; not what every file of its kind has: an MP3
   frame's copyright bit, a video track's handler, a codec's name). Stopping keeps what was
-  cleaned. For a PDF, mat2's normal mode redraws every page as an image (text can't be selected any
+  cleaned before, and is immediate: every exiftool and mat2 run is given the job's Stop (`host.run`'s `stop`), and so
+  are the runs one file at a time after a failed batch, the folder listing (`collect`, every name) and each working
+  copy (every MiB); before, Stop was looked at between batches of 40 only (an exiftool batch could take 700 s, a mat2
+  batch 1,500 s), and the batch's copies were still written after it. Nothing of a batch stopped under way is kept:
+  its working copies go, and its cleaned copies are never moved out. Work that doesn't end within `STOP_GRACE` (5 s)
+  of Stop (a share that has gone) is let go of, and what was cleaned before it is listed. The working folders
+  (`.daprivacyscanner-cleaning-*` beside a file chosen on its own or inside a cleaned folder, `.cleaning-*` on
+  `~/TempBrowser`) hold full copies of the user's files with every tag still in them: quitting mid-clean left them
+  there for good. Each is remembered while it exists (`_remember`), in memory and in a list of this copy's own in
+  `$XDG_RUNTIME_DIR/daprivacyscanner/cleaning/` (memory too: no record of the user's folders reaches the disk), locked
+  by the copy while it runs; quitting removes them (`remove_working_copies`, 5 s at most), and the next start removes
+  what a copy that has ended left (`clear_leftovers`: only lists nobody holds, only folders of the app's own names,
+  never through a link, a share that doesn't answer skipped). A reboot empties the runtime folder: what a power cut
+  left mid-clean is then not found. For a PDF, mat2's normal mode redraws every page as an image (text can't be selected any
   more); *Lightweight* keeps the text and removes less. Linux allows any bytes in a file name: one that
   isn't UTF-8 reaches Python as lone surrogates, which UTF-8 can't encode, so the server's JSON escapes
   everything beyond ASCII (`server.JSONResponse`, every response): the page shows such a name with a
@@ -2224,7 +2237,10 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
   `TMPDIR` of its own, unpacks an archive into the sandbox's `/tmp`, in memory, where before it used the computer's
   `/tmp` on the disk. One sandbox per batch, as the batches already are. Where bubblewrap can't run here the tools
   run as they did and both the panel and the TempOutbox say so (`status`'s `sandbox`, `browser.sandbox_status`'s
-  `mat2_sandbox`). Live-tested on Mint 22.3: exiftool read the same 54 and 23 tags from a JPEG and a PDF sandboxed
+  `mat2_sandbox`). A probe that timed out, or whose bubblewrap couldn't be started at all, says nothing of whether a
+  sandbox can be made (`sandbox.probe_result`): it is asked again a minute later rather than kept for the session,
+  and the tool isn't run unsandboxed for it (that run fails, saying why); a transient failure kept as "no sandbox"
+  had every tool run unsandboxed until the app was started again. Live-tested on Mint 22.3: exiftool read the same 54 and 23 tags from a JPEG and a PDF sandboxed
   and not; mat2 cleaned a file beside itself and a folder into `NAME (cleaned)` with its subfolders; and a shell in
   the tools' sandbox had an empty home, could not reach the real home or the network, could not write to the file it
   was given, and saw 44 entries in `/etc` with no `/etc/environment`.

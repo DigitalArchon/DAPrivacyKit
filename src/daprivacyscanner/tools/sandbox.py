@@ -832,18 +832,28 @@ def no_new_userns(host: Host) -> list[str]:
 
 def probe(host: Host) -> str | None:
     """Why the sandbox can't be used here, or None. Runs a sandbox like the browser's around `true`."""
+    return probe_result(host)[0]
+
+
+def probe_result(host: Host) -> tuple[str | None, bool]:
+    """probe's answer, and whether it says something lasting about this computer: a sandbox that ran, or one that
+    bubblewrap refused, is; a probe that timed out (a computer under load, a share in the way) or whose bubblewrap
+    couldn't be started at all says nothing of whether one can be made, and is asked again later rather than kept."""
+    from ..host import CANT_RUN, TIMED_OUT
     bwrap = program(host, BWRAP)
     if not bwrap:
-        return "bubblewrap (bwrap) isn't installed" + (" in a system folder." if host.runner.which(BWRAP) else ".")
+        return "bubblewrap (bwrap) isn't installed" + (" in a system folder." if host.runner.which(BWRAP) else "."), True
     r = host.run(bwrap, *namespaces(True), *system(host), "--", "/usr/bin/true", timeout=20)
     if r.ok:
-        return None
+        return None, True
     err = (r.stderr or r.stdout).strip().splitlines()
     detail = err[-1][:200] if err else f"exit status {r.returncode}"
+    if r.returncode in (TIMED_OUT, CANT_RUN):
+        return f"bubblewrap didn't answer ({detail})", False
     if re.search(r"uid map|Permission denied|Operation not permitted|No permissions to creat", detail, re.I):
         return (f"bubblewrap can't set up a sandbox here ({detail}). On Ubuntu 24.04 and later, AppArmor stops "
-                "programs without a profile of their own from doing that.")
-    return f"bubblewrap can't set up a sandbox here ({detail})."
+                "programs without a profile of their own from doing that."), True
+    return f"bubblewrap can't set up a sandbox here ({detail}).", True
 
 
 def probe_pasta(host: Host) -> str | None:

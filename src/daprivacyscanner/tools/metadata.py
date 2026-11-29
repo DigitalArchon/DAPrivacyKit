@@ -36,18 +36,20 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import fcntl
 import json
 import os
 import re
 import shutil
 import stat
 import tempfile
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 
-from ..host import Host
+from ..host import CANT_RUN, CommandResult, Host, Stopped as HostStopped
 
 MAX_VALUE = 300
 TIMEOUT = 300
@@ -241,17 +243,17 @@ def parse_mat2_show_files(out: str, paths: list[str]) -> dict[str, tuple[list[It
     return out_
 
 
-def show(host: Host, path: Path) -> FileMeta:
+def show(host: Host, path: Path, stop=None) -> FileMeta:
     """What the file carries. Reads it; changes nothing. The reader runs in a sandbox (`run_tool`): it parses
-    whatever the file holds."""
+    whatever the file holds. `stop()`: as run_tool's."""
     path = Path(path)
     if host.runner.which("exiftool"):
-        r = run_tool(host, ["exiftool", "-json", "-G1", "-a", "-s", "-q", "--", str(path)], read=[path])
+        r = run_tool(host, ["exiftool", "-json", "-G1", "-a", "-s", "-q", "--", str(path)], read=[path], stop=stop)
         if r.ok or r.stdout.strip().startswith("["):
             return FileMeta(path, parse_exiftool(r.stdout), "exiftool")
         return FileMeta(path, [], "exiftool", error=(r.stderr or r.stdout).strip()[:300] or "exiftool couldn't read it")
     if host.runner.which("mat2"):
-        r = run_tool(host, ["mat2", "--show", "--", str(path)], read=[path])
+        r = run_tool(host, ["mat2", "--show", "--", str(path)], read=[path], stop=stop)
         items, supported, error = parse_mat2_show(r.stdout + r.stderr, str(path))
         return FileMeta(path, items, "mat2", error=error, supported=supported)
     return FileMeta(path, [], "", error="Reading metadata needs exiftool or mat2, and neither is installed.")
@@ -292,17 +294,31 @@ TMP_PREFIX = ".daprivacyscanner-mat2-"
 # as the batches are. Where bubblewrap can't run here they run as before, and the panel and the result say so.
 TOOL_HOME = "/home/user"                 # an empty folder in the sandbox: perl and python write nothing there
 TOOL_TMP = "/tmp/work"                   # the working folder, bound: short, so mat2's workers' sockets fit in 107 bytes
-_SANDBOX: dict[str, str | None] = {}     # bubblewrap's path (or "") -> why a tool can't be sandboxed here, or None
+# bubblewrap's path (or "") -> (why a tool can't be sandboxed here, or None; whether that is lasting; until when it is
+# kept, monotonic). A lasting answer is kept for the session: it is asked for every batch.
+_SANDBOX: dict[str, tuple[str | None, bool, float]] = {}
+UNSURE_KEPT = 60.0                       # seconds a probe that couldn't tell (it timed out) is taken at its word
+
+
+def _sandbox_state(host: Host) -> tuple[str | None, bool]:
+    """(why exiftool and mat2 can't be run in a sandbox here, or None; whether that is lasting). A probe that timed
+    out or couldn't start bubblewrap says nothing of whether a sandbox can be made: it isn't kept for the session, as
+    it was (every tool then ran unsandboxed until the app was started again), and isn't a reason to run unsandboxed
+    (run_tool refuses then)."""
+    from . import sandbox
+    key = sandbox.program(host, sandbox.BWRAP) or ""
+    now = time.monotonic()
+    got = _SANDBOX.get(key)
+    if got is None or now >= got[2]:
+        why, lasting = sandbox.probe_result(host) if key else ("bubblewrap (bwrap) isn't installed.", True)
+        got = (why, lasting, float("inf") if lasting else now + UNSURE_KEPT)
+        _SANDBOX[key] = got
+    return got[0], got[1]
 
 
 def sandbox_why(host: Host) -> str | None:
-    """Why exiftool and mat2 can't be run in a sandbox here, or None (the answer is kept: it is asked for every
-    batch)."""
-    from . import sandbox
-    key = sandbox.program(host, sandbox.BWRAP) or ""
-    if key not in _SANDBOX:
-        _SANDBOX[key] = sandbox.probe(host) if key else "bubblewrap (bwrap) isn't installed."
-    return _SANDBOX[key]
+    """Why exiftool and mat2 can't be run in a sandbox here, or None."""
+    return _sandbox_state(host)[0]
 
 
 def sandboxed_argv(host: Host, argv: list[str], read: list[Path], write: list[Path], tmp: Path | None,
@@ -332,22 +348,35 @@ def sandboxed_argv(host: Host, argv: list[str], read: list[Path], write: list[Pa
 
 
 def run_tool(host: Host, argv: list[str], read: list[Path], write: list[Path] | None = None, tmp: Path | None = None,
-             env: dict | None = None, timeout: float = TIMEOUT):
+             env: dict | None = None, timeout: float = TIMEOUT, stop=None):
     """exiftool or mat2 on files the app doesn't vouch for, in the sandbox above where it can be built; as before
-    where it can't (`sandbox_why`), with `env` (mat2's TMPDIR) as its own. The sandbox's own /etc goes in a folder
-    in the runtime folder, else beside the working folder, and is removed afterwards."""
-    if sandbox_why(host):
-        return host.run(*argv, timeout=timeout, env=env or None)
-    base = host.environ.get("XDG_RUNTIME_DIR")
-    where = base if base and os.path.isdir(base) else (str(write[0]) if write else None)
+    where it can't (`sandbox_why`), with `env` (mat2's TMPDIR) as its own; never unsandboxed because the probe
+    couldn't tell (a failed run instead, said). The sandbox's own /etc goes in a folder in the runtime folder, else
+    beside the working folder, and is removed afterwards. `stop()` true ends the tool at once (Stopped): a batch of
+    40 files took up to 700 s (exiftool) or 1,500 s (mat2), and Stop waited for it."""
+    if stop is not None and stop():
+        raise Stopped()
+    why, lasting = _sandbox_state(host)
     try:
-        etc = Path(tempfile.mkdtemp(prefix=".daprivacyscanner-etc-", dir=where))
-    except OSError:
-        return host.run(*argv, timeout=timeout, env=env or None)
-    try:
-        return host.run(*sandboxed_argv(host, argv, read, write or [], tmp, etc), timeout=timeout)
-    finally:
-        shutil.rmtree(etc, ignore_errors=True)
+        if why and not lasting:
+            return CommandResult(tuple(argv), CANT_RUN, "", f"Its sandbox couldn't be checked ({why}), so it wasn't "
+                                                            "run: try again in a moment.")
+        if why:
+            return host.run(*argv, timeout=timeout, env=env or None, stop=stop)
+        base = host.environ.get("XDG_RUNTIME_DIR")
+        where = base if base and os.path.isdir(base) else (str(write[0]) if write else None)
+        try:
+            etc = Path(tempfile.mkdtemp(prefix=".daprivacyscanner-etc-", dir=where))
+        except OSError:
+            return host.run(*argv, timeout=timeout, env=env or None, stop=stop)
+        try:
+            return host.run(*sandboxed_argv(host, argv, read, write or [], tmp, etc), timeout=timeout, stop=stop)
+        finally:
+            shutil.rmtree(etc, ignore_errors=True)
+    except HostStopped as e:
+        if isinstance(e, Stopped):
+            raise
+        raise Stopped() from None
 
 
 @contextlib.contextmanager
@@ -392,10 +421,11 @@ def says(groups: list[str]) -> str:
     return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
 
 
-def clean(host: Host, path: Path, lightweight: bool = False, check_after: bool = True) -> CleanResult:
+def clean(host: Host, path: Path, lightweight: bool = False, check_after: bool = True, stop=None) -> CleanResult:
     """A cleaned copy beside the file, made by mat2. Never overwrites anything: refuses when the
     copy's name is taken. Its callers (the Outbox, the browser tool) give it a working copy of their
-    own that its owner may write to, as `_working_copy`'s."""
+    own that its owner may write to, as `_working_copy`'s. `stop()` true ends mat2 at once (Stopped), and its copy
+    isn't kept."""
     path = Path(path)
     if not host.runner.which("mat2"):
         return CleanResult(path, False, message="Cleaning needs mat2, which isn't installed.")
@@ -405,12 +435,17 @@ def clean(host: Host, path: Path, lightweight: bool = False, check_after: bool =
                                                 "isn't overwritten.")
     if not os.access(path.parent, os.W_OK | os.X_OK):
         return CleanResult(path, False, message=cant_write(host, path.parent))
-    ok, said = _mat2_each(host, lightweight, [path])[path]
+    ok, said = _mat2_each(host, lightweight, [path], stop)[path]
     if not ok:
         return CleanResult(path, False, message=said)
     res = CleanResult(path, True, out, said)
     if check_after:
-        res.remaining = show(host, out)
+        try:
+            res.remaining = show(host, out, stop)
+        except Stopped:
+            with contextlib.suppress(OSError):
+                os.unlink(out)                  # stopped before it was checked: not handed on as cleaned
+            raise
     return res
 
 
@@ -424,8 +459,9 @@ WORK_PREFIX = ".daprivacyscanner-cleaning-"
 UNFINISHED = re.compile(r"(\.part|\.crdownload|\.download|\.partial)$", re.I)
 
 
-class Stopped(Exception):
-    """The user stopped it. `run`: what a clean-up had done by then (kept, and listed)."""
+class Stopped(HostStopped):
+    """The user stopped it. `run`: what a clean-up had done by then (kept, and listed). A host.Stopped: the tools'
+    commands end at once (host.run's `stop`)."""
     run: "CleanRun | None" = None
 
 
@@ -473,12 +509,17 @@ def _mount_points() -> set[str]:
     return {re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), ln.split()[1]) for ln in lines if len(ln.split()) > 1}
 
 
-def collect(paths: list[Path], hidden: bool = False, limit: int = MAX_FILES) -> Selection:
+def collect(paths: list[Path], hidden: bool = False, limit: int = MAX_FILES, stop=None) -> Selection:
     """The files to work on: each file chosen, and every file in each folder chosen and its
     subfolders (sorted, a folder's files before its subfolders), without following links or entering
     another mount, hidden names (and the app's own working folders) left out unless `hidden`,
-    unfinished downloads always. The same file reached twice counts once. Stops at `limit`."""
+    unfinished downloads always. The same file reached twice counts once. Stops at `limit`; `stop()` true ends it
+    (Stopped), looked at for every name: a walk of 5,000 files never looked at it."""
     sel = Selection()
+
+    def check() -> None:
+        if stop is not None and stop():
+            raise Stopped()
     seen: set[tuple[int, int]] = set()
     mounts = _mount_points()
 
@@ -493,6 +534,7 @@ def collect(paths: list[Path], hidden: bool = False, limit: int = MAX_FILES) -> 
         return True
 
     def walk(d: Path, root: Path, depth: int) -> bool:
+        check()
         try:
             with os.scandir(d) as it:
                 entries = sorted(it, key=lambda e: e.name)
@@ -501,6 +543,7 @@ def collect(paths: list[Path], hidden: bool = False, limit: int = MAX_FILES) -> 
             return True
         subdirs = []
         for e in entries:
+            check()
             if e.name.startswith(WORK_PREFIX) or (e.name.startswith(".") and not hidden):
                 sel.skip("hidden")
                 continue
@@ -532,6 +575,7 @@ def collect(paths: list[Path], hidden: bool = False, limit: int = MAX_FILES) -> 
         return True
 
     for p in paths:
+        check()
         p = Path(p)
         try:
             st = os.stat(p)
@@ -550,12 +594,15 @@ def collect(paths: list[Path], hidden: bool = False, limit: int = MAX_FILES) -> 
     return sel
 
 
-def mat2_formats(host: Host) -> set[str] | None:
+def mat2_formats(host: Host, stop=None) -> set[str] | None:
     """The extensions mat2 cleans (`mat2 --list`: "  - image/jpeg (.jpe, .jpeg, .jpg)"), or None when
     there is no mat2 or no list."""
     if not host.runner.which("mat2"):
         return None
-    r = host.run("mat2", "--list", timeout=60)
+    try:
+        r = host.run("mat2", "--list", timeout=60, stop=stop)
+    except HostStopped:
+        raise Stopped() from None
     exts = {x.strip().lower() for m in re.finditer(r"\(([^)]*)\)", r.stdout) for x in m.group(1).split(",")}
     exts = {x for x in exts if x.startswith(".")}
     return exts or None
@@ -574,7 +621,7 @@ def cleanable(name: str, formats: set[str] | None) -> bool | None:
 def show_many(host: Host, paths: list[Path], progress=None, stop=None) -> list[FileMeta]:
     """`show` for many files, in batches: exiftool's JSON names each file, mat2 too. A file a batch
     didn't account for is read on its own. `progress(done, path)` after each batch; `stop()` true
-    ends it (Stopped)."""
+    ends it at once, the batch under way included (Stopped)."""
     exiftool, mat2 = host.runner.which("exiftool"), host.runner.which("mat2")
     out: list[FileMeta] = []
     for i in range(0, len(paths), BATCH):
@@ -584,26 +631,26 @@ def show_many(host: Host, paths: list[Path], progress=None, stop=None) -> list[F
         if exiftool:
             # one sandbox for the batch, with the batch's files read-only in it (run_tool)
             r = run_tool(host, ["exiftool", "-json", "-G1", "-a", "-s", "-q", "--", *map(str, batch)],
-                         read=list(batch), timeout=TIMEOUT + 10 * len(batch))
+                         read=list(batch), timeout=TIMEOUT + 10 * len(batch), stop=stop)
             got = parse_exiftool_files(r.stdout)
             for p in batch:
                 if str(p) in got:
                     items, error = got[str(p)]
                     out.append(FileMeta(p, items, "exiftool", error=error))
                 else:
-                    out.append(show(host, p))
+                    out.append(show(host, p, stop))
         elif mat2:
             r = run_tool(host, ["mat2", "--show", "--", *map(str, batch)], read=list(batch),
-                         timeout=TIMEOUT + 10 * len(batch))
+                         timeout=TIMEOUT + 10 * len(batch), stop=stop)
             shown = parse_mat2_show_files(r.stdout + r.stderr, [str(p) for p in batch])
             for p in batch:
                 if str(p) in shown:
                     items, supported, error = shown[str(p)]
                     out.append(FileMeta(p, items, "mat2", error=error, supported=supported))
                 else:
-                    out.append(show(host, p))
+                    out.append(show(host, p, stop))
         else:
-            out += [show(host, p) for p in batch]
+            out += [show(host, p, stop) for p in batch]
         if progress is not None:
             progress(len(out), batch[-1])
     return out
@@ -611,7 +658,7 @@ def show_many(host: Host, paths: list[Path], progress=None, stop=None) -> list[F
 
 def read_many(host: Host, sel: Selection, progress=None, stop=None) -> list[dict]:
     """Each chosen file's `summary`, in the selection's order."""
-    formats = mat2_formats(host)
+    formats = mat2_formats(host, stop)
     metas = show_many(host, [c.path for c in sel.files], progress, stop)
     return [m.summary(c.rel, c.root, cleanable(c.path.name, formats)) for c, m in zip(sel.files, metas)]
 
@@ -700,13 +747,13 @@ def cant_write(host: Host, folder: Path) -> str:
     return f"You can't write to {host.display(folder)}, where the cleaned copy would go."
 
 
-def _mat2(host: Host, lightweight: bool, files: list[Path]):
+def _mat2(host: Host, lightweight: bool, files: list[Path], stop=None):
     """mat2 on the app's own working copies, in the sandbox (`run_tool`): their folders are the only writable
     thing in it, so its cleaned copies and its temporary files land where they would."""
     with _tmp_beside(files[0].parent, host.environ.get("XDG_RUNTIME_DIR")) as (tmp, env):
         return run_tool(host, ["mat2", *(["--lightweight"] if lightweight else []), "--", *map(str, files)],
                         read=[], write=[f.parent for f in files], tmp=tmp, env=env,
-                        timeout=TIMEOUT + 30 * len(files))
+                        timeout=TIMEOUT + 30 * len(files), stop=stop)
 
 
 def _failure(r) -> str:
@@ -717,19 +764,22 @@ def _failure(r) -> str:
     return said[:300]
 
 
-def _mat2_each(host: Host, lightweight: bool, files: list[Path]) -> dict[Path, tuple[bool, str]]:
+def _mat2_each(host: Host, lightweight: bool, files: list[Path], stop=None) -> dict[Path, tuple[bool, str]]:
     """mat2 on `files`, in as few runs as can be trusted: {file: (whether its cleaned copy, `cleaned_name`, is there
     and can be trusted, what mat2 said of it)}. mat2's exit status is the run's (0 only when it cleaned every file,
     each in a process of its own), and a run that failed names the file only when mat2 complained of it ("[-] …"): a
     crash (a traceback) or a cleaner that gives up silently names none, and leaves a copy that looks cleaned. mat2 0.13
     to 0.15 crash on a read-only MP3, OGG or FLAC, whose copy they can't open for writing, leaving it with every tag,
     and on a binary PPM, leaving an empty one. So nothing a failed run made is kept: the files it complained of failed,
-    and the others are cleaned again, together while mat2 names a file to blame, else one at a time."""
+    and the others are cleaned again, together while mat2 names a file to blame, else one at a time. `stop()` true
+    ends it at once, between those runs too (Stopped): the copies a stopped run made are removed by its caller."""
     verdicts: dict[Path, tuple[bool, str]] = {}
     runs = [list(files)]
     while runs:
+        if stop is not None and stop():
+            raise Stopped()
         batch = runs.pop(0)
-        r = _mat2(host, lightweight, batch)
+        r = _mat2(host, lightweight, batch, stop)
         text, again = r.stdout + r.stderr, []
         for f in batch:
             out, said = cleaned_name(f), _problems(text, str(f))
@@ -748,7 +798,7 @@ def _mat2_each(host: Host, lightweight: bool, files: list[Path]) -> dict[Path, t
     return verdicts
 
 
-def _working_copy(c: Chosen, folder: Path, follow: bool = False) -> Path:
+def _working_copy(c: Chosen, folder: Path, follow: bool = False, stop=None) -> Path:
     """A copy of `c`'s file in `folder`, one of the app's own, for mat2: it is never given the file itself. Read from a
     descriptor of the file the listing saw (its device and inode, `Chosen.ident`), a folder's file opened without
     following a link (`follow` for one chosen on its own: a link the user chose is theirs): a program can replace a
@@ -757,7 +807,8 @@ def _working_copy(c: Chosen, folder: Path, follow: bool = False) -> Path:
     browser sees. Contents and permissions only: no extended attributes (browsers keep a download's address in one).
     The copy is its owner's to read and write, whatever the file's mode: mat2 0.13 to 0.15 clean an MP3, OGG or FLAC
     by copying it, mode and all, and writing to that copy, and crashed on a read-only one. Replaced when it isn't
-    that regular file any more."""
+    that regular file any more. `stop()` is looked at every MiB (Stopped, the part copied removed): a video of
+    gigabytes, or a file on a slow share, was copied to its end."""
     try:
         fd = os.open(c.path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC | (0 if follow else os.O_NOFOLLOW))
     except OSError as e:
@@ -770,9 +821,17 @@ def _working_copy(c: Chosen, folder: Path, follow: bool = False) -> Path:
             raise Replaced()
         copy = folder / c.path.name
         out = os.open(copy, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-        with open(fd, "rb", closefd=False) as src, open(out, "wb") as dst:
-            shutil.copyfileobj(src, dst, 1 << 20)
-            os.fchmod(out, (stat.S_IMODE(st.st_mode) & 0o777) | stat.S_IRUSR | stat.S_IWUSR)
+        try:
+            with open(fd, "rb", closefd=False) as src, open(out, "wb") as dst:
+                while chunk := src.read(1 << 20):
+                    if stop is not None and stop():
+                        raise Stopped()
+                    dst.write(chunk)
+                os.fchmod(dst.fileno(), (stat.S_IMODE(st.st_mode) & 0o777) | stat.S_IRUSR | stat.S_IWUSR)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(copy)
+            raise
     finally:
         os.close(fd)
     return copy
@@ -804,12 +863,15 @@ def _stage_for_browser(host: Host) -> Path:
 
 
 def clean_many(host: Host, files: list[Chosen], lightweight: bool = False, progress=None, stop=None,
-               check_after: bool = True) -> CleanRun:
+               check_after: bool = True, run: CleanRun | None = None) -> CleanRun:
     """Cleaned copies of `files`: beside each file chosen on its own (as `clean`), and for the files of
     a chosen folder, into a new folder beside it (`output_folder`) with the same subfolders. A file mat2
-    can't clean gets no copy. `progress(done, path)`; `stop()` true ends it after the batch (Stopped,
-    with what was cleaned so far kept and listed in `run`)."""
-    run = CleanRun()
+    can't clean gets no copy. `progress(done, path)`; `stop()` true ends it at once (Stopped, with what was
+    cleaned before kept and listed in `run`): mat2 is ended, and nothing of the batch it was on is kept, its working
+    copies removed. Before, Stop was looked at only between batches of 40, which took up to 1,500 s, and the batch's
+    copies were written after it. `run`: the caller's own CleanRun to fill (the server lists it when it lets go of a
+    clean-up that doesn't end)."""
+    run = run if run is not None else CleanRun()
     if not host.runner.which("mat2"):
         run.results = [Cleaned(c, False, message="Cleaning needs mat2, which isn't installed.") for c in files]
         return run
@@ -831,11 +893,13 @@ def clean_many(host: Host, files: list[Chosen], lightweight: bool = False, progr
         for i in range(0, len(singles), BATCH):
             if stop is not None and stop():
                 raise _stopped(run)
-            _clean_singles(host, singles[i:i + BATCH], lightweight, run, stage)
+            _clean_singles(host, singles[i:i + BATCH], lightweight, run, stage, stop)
             tick(singles[i:i + BATCH])
+    except Stopped:
+        raise _stopped(run) from None
     finally:
         for st in stage:
-            shutil.rmtree(st, ignore_errors=True)
+            _remove_working(st)
 
     roots: dict[Path, list[Chosen]] = {}
     for c in files:
@@ -844,7 +908,7 @@ def clean_many(host: Host, files: list[Chosen], lightweight: bool = False, progr
     try:
         for root, mine in roots.items():
             check()
-            _clean_folder(host, root, mine, lightweight, run, tick, check)
+            _clean_folder(host, root, mine, lightweight, run, tick, check, stop)
     except Stopped as e:
         e.run = run
         raise
@@ -866,10 +930,12 @@ def _stopped(run: CleanRun) -> Stopped:
     return e
 
 
-def _clean_singles(host: Host, batch: list[Chosen], lightweight: bool, run: CleanRun, stage: list[Path]) -> None:
+def _clean_singles(host: Host, batch: list[Chosen], lightweight: bool, run: CleanRun, stage: list[Path],
+                   stop=None) -> None:
     """A batch of files chosen on their own, each cleaned from a copy in a hidden folder of the app's (_working_copy)
     beside it, or for one on ~/TempBrowser in `stage` (_stage_for_browser, made once, kept in the list for the caller
-    to remove), its cleaned copy then moved beside it."""
+    to remove), its cleaned copy then moved beside it. Stopped (`stop()`) before any is moved: nothing of the batch
+    is kept."""
     todo = []
     for c in batch:
         out = cleaned_name(c.path)
@@ -888,16 +954,18 @@ def _clean_singles(host: Host, batch: list[Chosen], lightweight: bool, run: Clea
                 where = c.path.parent
                 if _on_browser_disk(host, c.path):
                     if not stage:
-                        stage.append(_stage_for_browser(host))
+                        stage.append(_remember(_stage_for_browser(host)))
                     where = stage[0]
-                works.append(Path(tempfile.mkdtemp(prefix=WORK_PREFIX, dir=where)))
-                copies.append((c, _working_copy(c, works[-1], follow=True), ""))
+                works.append(_remember(Path(tempfile.mkdtemp(prefix=WORK_PREFIX, dir=where))))
+                copies.append((c, _working_copy(c, works[-1], follow=True, stop=stop), ""))
             except Replaced as e:
                 copies.append((c, None, str(e)))
             except OSError as e:
                 copies.append((c, None, f"It couldn't be read: {e.strerror or e}."))
         made = [p for _, p, _ in copies if p is not None]
-        verdicts = _mat2_each(host, lightweight, made) if made else {}
+        verdicts = _mat2_each(host, lightweight, made, stop) if made else {}
+        if stop is not None and stop():
+            raise Stopped()                     # nothing of a batch stopped under way is moved out, or kept
         for c, copy, err in copies:
             out = cleaned_name(c.path)
             ok, said = verdicts[copy] if copy is not None else (False, err)
@@ -909,10 +977,11 @@ def _clean_singles(host: Host, batch: list[Chosen], lightweight: bool, run: Clea
             run.results.append(Cleaned(c, True, out, said) if ok else Cleaned(c, False, message=said))
     finally:
         for w in works:
-            shutil.rmtree(w, ignore_errors=True)
+            _remove_working(w)
 
 
-def _clean_folder(host: Host, root: Path, files: list[Chosen], lightweight: bool, run: CleanRun, tick, check) -> None:
+def _clean_folder(host: Host, root: Path, files: list[Chosen], lightweight: bool, run: CleanRun, tick, check,
+                  stop=None) -> None:
     parent = root.parent
     if not os.access(parent, os.W_OK | os.X_OK):
         run.outputs[root] = None
@@ -925,9 +994,11 @@ def _clean_folder(host: Host, root: Path, files: list[Chosen], lightweight: bool
     run.outputs[root] = out_root
     # its working copies in a hidden folder inside the cleaned folder, or for one on ~/TempBrowser in a folder of the
     # app's at its top (_on_browser_disk), out of the browser's reach
-    stage = _stage_for_browser(host) if _on_browser_disk(host, root) else None
+    stage = _remember(_stage_for_browser(host)) if _on_browser_disk(host, root) else None
     work = (stage or out_root) / f"{WORK_PREFIX}{os.urandom(6).hex()}"
     os.mkdir(work, 0o700)
+    if stage is None:
+        _remember(work)
     try:
         for i in range(0, len(files), BATCH):
             check()
@@ -948,13 +1019,14 @@ def _clean_folder(host: Host, root: Path, files: list[Chosen], lightweight: bool
                 slot = work / str(i + n)
                 os.mkdir(slot, 0o700)
                 try:
-                    copies.append((c, _working_copy(c, slot), ""))
+                    copies.append((c, _working_copy(c, slot, stop=stop), ""))
                 except Replaced as e:
                     copies.append((c, None, str(e)))
                 except OSError as e:
                     copies.append((c, None, f"It couldn't be read: {e.strerror or e}."))
             todo = [p for _, p, _ in copies if p is not None]
-            verdicts = _mat2_each(host, lightweight, todo) if todo else {}
+            verdicts = _mat2_each(host, lightweight, todo, stop) if todo else {}
+            check()                             # nothing of a batch stopped under way is moved into the folder
             for c, copy, err in copies:
                 if copy is None:
                     run.results.append(Cleaned(c, False, message=err))
@@ -973,7 +1045,7 @@ def _clean_folder(host: Host, root: Path, files: list[Chosen], lightweight: bool
                 shutil.rmtree(work / str(i + n), ignore_errors=True)
             tick(batch)
     finally:
-        shutil.rmtree(stage or work, ignore_errors=True)
+        _remove_working(stage or work)
         try:
             next(out_root.iterdir())
         except StopIteration:
@@ -981,6 +1053,162 @@ def _clean_folder(host: Host, root: Path, files: list[Chosen], lightweight: bool
             run.outputs[root] = None
         except OSError:
             pass
+
+
+# ------------------------------------------------------------------ working folders left behind
+
+# The working folders (WORK_PREFIX: beside a file chosen on its own, inside a cleaned folder; .cleaning- at
+# ~/TempBrowser's top) hold full copies of the user's files with every tag still in them. Quitting mid-clean ended the
+# process with them there, and nothing removed them. So each one is remembered while it exists: in memory, for quitting
+# (remove_working_copies), and in a list of this copy of the app's own in the runtime folder (memory too: no record of
+# the user's folders reaches the disk), locked by it while it runs, for the next start after a copy that was killed
+# (clear_leftovers). A reboot empties the runtime folder: what a power cut left mid-clean is then not found.
+LEFT_PREFIXES = (WORK_PREFIX, ".cleaning-")
+_MADE: dict[str, Path] = {}              # path -> the folder, made by this copy and not removed yet
+_MADE_LOCK = threading.Lock()
+_LIST: dict[str, int] = {}              # "fd": this copy's list's descriptor (locked while it runs)
+REMOVE_WAIT = 5.0                       # seconds removing them may take at quit (a share that has gone may not answer)
+
+
+def _lists_dir() -> Path | None:
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or ""
+    if not runtime.startswith("/") or not os.path.isdir(runtime):
+        return None
+    from ..paths import make_own_folder
+    d = make_own_folder(Path(runtime) / "daprivacyscanner") / "cleaning"
+    try:
+        d.mkdir(mode=0o700, exist_ok=True)
+        if d.is_symlink() or d.stat().st_uid != os.getuid():
+            return None
+    except OSError:
+        return None
+    return d
+
+
+def _write_list() -> None:
+    """This copy's list as it is now (called with _MADE_LOCK held): made and locked at the first folder."""
+    if "fd" not in _LIST:
+        d = _lists_dir()
+        if d is None:
+            return
+        path = d / f"{os.getpid()}-{os.urandom(6).hex()}.list"
+        try:
+            fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return
+        _LIST["fd"] = fd
+    fd = _LIST["fd"]
+    data = "".join(json.dumps(k) + "\n" for k in _MADE).encode()
+    try:
+        os.lseek(fd, 0, os.SEEK_SET)
+        os.ftruncate(fd, 0)
+        os.write(fd, data)
+    except OSError:
+        pass
+
+
+def _remember(folder: Path) -> Path:
+    with _MADE_LOCK:
+        _MADE[str(folder)] = folder
+        _write_list()
+    return folder
+
+
+def _remove_working(folder: Path) -> None:
+    shutil.rmtree(folder, ignore_errors=True)
+    with _MADE_LOCK:
+        if _MADE.pop(str(folder), None) is not None:
+            _write_list()
+
+
+def remove_working_copies(timeout: float = REMOVE_WAIT) -> int:
+    """At quit: every working folder this copy made and hasn't removed yet (a clean-up under way, or let go of), with
+    the copies in it, removed; `timeout` seconds at most in all (one on a share that has gone is left: the next start
+    tries again, its list being kept then). How many were removed."""
+    from ..remote import NoAnswer, in_time
+
+    def remove() -> int:
+        n = 0
+        with _MADE_LOCK:
+            folders = list(_MADE.values())
+        for f in folders:
+            shutil.rmtree(f, ignore_errors=True)
+            if not os.path.lexists(f):
+                n += 1
+                with _MADE_LOCK:
+                    _MADE.pop(str(f), None)
+                    _write_list()
+        return n
+    try:
+        return in_time(remove, timeout=timeout, name="working-copies")
+    except NoAnswer:
+        return 0
+
+
+def _left_folder(raw: object) -> Path | None:
+    """A folder a list names, when it is one the app made: an absolute path whose name has its prefix, a real
+    folder (never a link), the user's own."""
+    if not isinstance(raw, str) or not raw.startswith("/") or "\0" in raw:
+        return None
+    p = Path(raw)
+    if not p.name.startswith(LEFT_PREFIXES):
+        return None
+    try:
+        st = os.lstat(p)
+    except OSError:
+        return None
+    return p if stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() else None
+
+
+def clear_leftovers(timeout: float = 30.0) -> int:
+    """At the start: the working folders a copy of the app that has ended left (its list no longer locked: killed, or
+    ended before it could remove them), removed with their lists; a running copy's are left alone. Folders on a share
+    that doesn't answer are skipped (remote.reachable), and it all takes `timeout` seconds at most. How many folders
+    were removed."""
+    from ..remote import NoAnswer, in_time, reachable
+    d = _lists_dir()
+    if d is None:
+        return 0
+
+    def clear() -> int:
+        n = 0
+        for lst in sorted(d.glob("*.list")):
+            try:
+                fd = os.open(lst, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
+            except OSError:
+                continue
+            try:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError:
+                    continue                            # its copy is running (this one's own included)
+                text = os.read(fd, 1 << 20).decode("utf-8", "surrogateescape")
+                kept = False
+                for line in text.splitlines():
+                    try:
+                        folder = _left_folder(json.loads(line))
+                    except ValueError:
+                        continue
+                    if folder is None:
+                        continue
+                    if not reachable(folder):
+                        kept = True
+                        continue
+                    shutil.rmtree(folder, ignore_errors=True)
+                    if os.path.lexists(folder):
+                        kept = True
+                    else:
+                        n += 1
+                if not kept:
+                    lst.unlink(missing_ok=True)
+            finally:
+                os.close(fd)
+        return n
+    try:
+        return in_time(clear, timeout=timeout, name="working-leftovers")
+    except NoAnswer:
+        return 0
 
 
 # ------------------------------------------------------------------ installing what it needs

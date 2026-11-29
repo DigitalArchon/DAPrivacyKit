@@ -52,6 +52,7 @@ from .undo import UndoLog
 from .untrusted import loads
 
 PLAN_TTL = 15 * 60
+STOP_GRACE = 5.0                 # seconds a job told to stop has to end before it is let go of (stoppable)
 ADMIN_IDLE = 5 * 60              # administrator access ends after this long unused
 OUTBOX_EVERY = 2.0               # seconds between looks into the browsers' TempOutboxes
 KEEPS_EVERY = 2.0                # seconds between looks at a watched app (What does this app keep?)
@@ -1404,6 +1405,26 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
     def meta_running() -> bool:
         return jobs.running("meta")
 
+    class LetGo(Exception):
+        """Work told to stop that hadn't ended STOP_GRACE seconds later (stuck on a share that has gone, or a program
+        that doesn't end): let go of, and what it returns later dropped."""
+
+    async def stoppable(stopped: Callable[[], bool], fn: Callable, *args, name: str = "work", **kwargs):
+        """`fn(*args, **kwargs)` on a thread of its own (in_thread), awaited until it ends, or until STOP_GRACE seconds
+        after `stopped()` says so: then LetGo. A Stop gave control back only once the work looked at it, and a read
+        of a share that has gone never returns to look: the job stayed "running", and the page with it."""
+        task = asyncio.ensure_future(in_thread(fn, *args, name=name, **kwargs))
+        since = None
+        while True:
+            done, _ = await asyncio.wait({task}, timeout=0.2)
+            if done:
+                return task.result()
+            if stopped():
+                since = since if since is not None else time.monotonic()
+                if time.monotonic() - since >= STOP_GRACE:
+                    task.cancel()                      # its thread goes on, its answer dropped (in_thread's deliver)
+                    raise LetGo()
+
     meta_view = job_view
 
     def meta_roots(host: Host, body: dict) -> list[Path]:
@@ -1424,8 +1445,10 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         def stopping():
             return job["cancel"]
 
+        partial = metadata.CleanRun()               # what a clean-up has done so far, for a Stop that lets it go
+
         def work():
-            sel = metadata.collect(roots, hidden)
+            sel = metadata.collect(roots, hidden, stop=stopping)
             if only is not None:
                 sel.files = [c for c in sel.files if str(c.path) in only]
             job["selection"], job["total"] = sel.to_dict(host), len(sel.files)
@@ -1434,15 +1457,20 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
                 return {"files": metadata.read_many(host, sel, progress, stopping)}
             job["phase"] = "Making clean copies"
             try:
-                return metadata.clean_many(host, sel.files, light, progress, stopping).to_dict(host)
+                return metadata.clean_many(host, sel.files, light, progress, stopping, run=partial).to_dict(host)
             except metadata.Stopped as e:
                 if e.run is not None:
                     job["result"] = e.run.to_dict(host)
                 raise
         try:
-            job["result"] = await in_thread(work, name="metadata")
+            job["result"] = await stoppable(stopping, work, name="metadata")
             job["state"] = "done"
         except metadata.Stopped:
+            job["state"] = "stopped"
+        except LetGo:
+            # what was cleaned before it stopped answering stays, and is listed; whatever it does later is dropped
+            if job["kind"] == "clean":
+                job["result"] = partial.to_dict(host)
             job["state"] = "stopped"
         except OSError as e:
             job["state"], job["error"] = "failed", f"{e.strerror or e}" + (f": {e.filename}" if e.filename else "")
@@ -1495,7 +1523,8 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
 
     @app.post("/api/tools/metadata/stop", dependencies=[Depends(auth)])
     async def tools_metadata_stop():
-        """Stops after the batch it is on: what was cleaned by then stays, and is listed."""
+        """Stops now: exiftool or mat2 is ended, and nothing of the batch it was on is kept; what was cleaned before
+        stays, and is listed. Work that doesn't end (a share that has gone) is let go of STOP_GRACE seconds later."""
         job = app.state.meta_job
         if job is not None and job["state"] == "running":
             job["cancel"] = True
