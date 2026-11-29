@@ -23,6 +23,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+from .host import Stopped
+from .remote import NoAnswer, in_time
 from .untrusted import loads
 
 DEFAULT_TIMEOUT = 10.0
@@ -185,7 +187,12 @@ class TlsPeer:
 
 class Net:
     """Redirects are followed only to the host asked (http to https there, never back), or to one of
-    `hosts` where a call names them: every host contacted is one the page named first (rule 10)."""
+    `hosts` where a call names them: every host contacted is one the page named first (rule 10).
+
+    `stop`: the work's Stop (the online tests' Stop now, a tool's Stop), looked at while a request waits, from the name
+    lookup on: a request then ends at once with host.Stopped (a download with its "stopped" result)."""
+
+    stop: Callable[[], bool] | None = None
 
     def http_get(self, url: str, timeout: float = DEFAULT_TIMEOUT, hosts: tuple[str, ...] = ()) -> HttpResult:
         raise NotImplementedError
@@ -451,19 +458,43 @@ def _cut_when(r, stopped: Callable[[], bool], every: float | None = None):
         done.set()
 
 
+OPEN_SLACK = 2.0                # seconds beyond a request's timeout its connection may take in all (RealNet._open)
+
+
+def _close(r) -> None:
+    """An answer that came after it was given up on."""
+    try:
+        r.close()
+    except Exception:  # noqa: BLE001
+        pass
+
+
 class RealNet(Net):
     def __init__(self):
         self._opener = _opener()
 
-    def _open(self, req: urllib.request.Request, timeout: float):
+    def _open(self, req: urllib.request.Request, timeout: float, stop: Callable[[], bool] | None = None):
+        """The answer's headers, within `timeout` seconds in all, and as soon as `stop()` says so, host.Stopped.
+        Within it: the name looked up (getaddrinfo has no limit of its own), each of its addresses tried (each given
+        the whole timeout), the TLS handshake and every redirect (each starting again): the socket's timeout bounds
+        one wait, never all of them, and Stop was looked at only once the headers had come. Run on a thread of its own
+        (remote.in_time): an answer that comes after is closed."""
         check_url(req.full_url)
-        return self._opener.open(req, timeout=timeout)
+        try:
+            return in_time(lambda: self._opener.open(req, timeout=timeout), timeout=OPEN_SLACK + timeout,
+                           stop=stop or self.stop, name="connect", late=_close)
+        except NoAnswer:
+            raise TimeoutError(f"no answer within {timeout:g} s") from None
 
     def _request(self, req: urllib.request.Request, timeout: float) -> HttpResult:
         req.add_header("User-Agent", USER_AGENT)
+        stop = self.stop
         try:
-            with self._open(req, timeout) as r:
-                return HttpResult(r.status, _read_body(r, MAX_BODY, timeout))
+            with self._open(req, timeout) as r, (_cut_when(r, stop) if stop is not None else contextlib.nullcontext()):
+                body = _read_body(r, MAX_BODY, timeout)
+                if stop is not None and stop():
+                    raise Stopped()
+                return HttpResult(r.status, body)
         except urllib.error.HTTPError as e:
             try:          # its first words, within an answer's timeout: a server trickling one held Stop
                 body = _read_body(e, MAX_ERROR_BODY, timeout) if e.fp else b""
@@ -471,6 +502,8 @@ class RealNet(Net):
                 body = b""
             return HttpResult(e.code, body, str(e))
         except (urllib.error.URLError, OSError, ValueError) as e:
+            if stop is not None and stop():
+                raise Stopped() from None
             return HttpResult(None, b"", str(getattr(e, "reason", e)))
 
     def http_get(self, url, timeout=DEFAULT_TIMEOUT, hosts=()):
@@ -482,8 +515,11 @@ class RealNet(Net):
         return self._request(urllib.request.Request(url, data=body, headers=headers, method="POST"), timeout)
 
     def resolve(self, name):
-        try:
-            infos = socket.getaddrinfo(name, None, proto=socket.IPPROTO_TCP)
+        try:            # getaddrinfo has no limit of its own
+            infos = in_time(socket.getaddrinfo, name, None, timeout=DEFAULT_TIMEOUT, stop=self.stop, name="resolve",
+                            proto=socket.IPPROTO_TCP)
+        except NoAnswer:
+            return Resolved((), f"no answer within {DEFAULT_TIMEOUT:g} s")
         except socket.gaierror as e:
             return Resolved((), "not found" if e.errno in (socket.EAI_NONAME, getattr(socket, "EAI_NODATA", -5))
                             else str(e))
@@ -491,10 +527,15 @@ class RealNet(Net):
 
     def tls_peer(self, host, port=443, timeout=DEFAULT_TIMEOUT):
         ctx = ssl.create_default_context()
-        try:
+
+        def peer() -> TlsPeer:
             with socket.create_connection((host, port), timeout=timeout) as sock:
                 with ctx.wrap_socket(sock, server_hostname=host) as tls:
                     return TlsPeer(host, True, _name(tls.getpeercert().get("issuer")))
+        try:            # the name's lookup and each of its addresses, in `timeout` in all (as _open)
+            return in_time(peer, timeout=OPEN_SLACK + timeout, stop=self.stop, name="tls")
+        except NoAnswer:
+            return TlsPeer(host, False, {}, f"no connection: no answer within {timeout:g} s")
         except ssl.SSLCertVerificationError as e:
             return TlsPeer(host, False, {}, e.verify_message or str(e))
         except (OSError, ssl.SSLError) as e:
@@ -504,10 +545,10 @@ class RealNet(Net):
         req = urllib.request.Request(url)
         req.allowed_hosts = tuple(hosts)
         req.add_header("User-Agent", USER_AGENT)
-        stopped = lambda: stop is not None and stop()  # noqa: E731
+        stopped = lambda: (stop is not None and stop()) or (self.stop is not None and self.stop())  # noqa: E731
         limit = limit or MAX_DOWNLOAD
         try:
-            with self._open(req, timeout) as r, open(dest, "wb") as out, _cut_when(r, stopped):
+            with self._open(req, timeout, stopped) as r, open(dest, "wb") as out, _cut_when(r, stopped):
                 total = int(r.headers.get("Content-Length") or 0) or None
                 if limit and total and total > limit:
                     return HttpResult(None, b"", f"the file is larger than expected ({total} bytes)")
@@ -539,6 +580,8 @@ class RealNet(Net):
                 return HttpResult(r.status)
         except urllib.error.HTTPError as e:
             return HttpResult(e.code, b"", str(e))
+        except Stopped:                         # before the headers came
+            return HttpResult(None, b"", "stopped")
         except (urllib.error.URLError, OSError, ValueError) as e:
             if stopped():
                 return HttpResult(None, b"", "stopped")

@@ -119,27 +119,48 @@ def reachable(path: str | os.PathLike, timeout: float = SHARE_WAIT, mountinfo: s
 
 
 def in_time(fn: Callable[..., Any], *args: Any, timeout: float, stop: Callable[[], bool] | None = None,
-            name: str = "bounded", **kwargs: Any) -> Any:
+            name: str = "bounded", late: Callable[[Any], None] | None = None, **kwargs: Any) -> Any:
     """`fn(*args, **kwargs)` on a daemon thread, waited for `timeout` seconds at most: its value, or its exception
     raised here; NoAnswer once the time is up, host.Stopped as soon as `stop()` says so. Either way the thread is let
-    go of (a thread can't be ended): what it returns later is dropped, and it doesn't keep the app from quitting."""
+    go of (a thread can't be ended): what it returns later is dropped (handed to `late`, which closes it, if given),
+    and it doesn't keep the app from quitting."""
     from .host import Stopped
     done = threading.Event()
+    lock = threading.Lock()
     box: dict[str, Any] = {}
 
     def work() -> None:
         try:
-            box["value"] = fn(*args, **kwargs)
+            value, ok = fn(*args, **kwargs), True
         except BaseException as e:  # noqa: BLE001 - handed to the caller
-            box["error"] = e
+            value, ok = e, False
+        with lock:
+            box["value" if ok else "error"] = value
+            dropped = box.get("given_up", False)
         done.set()
+        if dropped and ok and late is not None:
+            try:
+                late(value)
+            except Exception:  # noqa: BLE001 - nobody waits for it any more
+                pass
+
+    def give_up(e: BaseException) -> BaseException:
+        with lock:
+            box["given_up"] = True
+            value = box.get("value")
+        if value is not None and late is not None:       # it came as it was given up on
+            try:
+                late(value)
+            except Exception:  # noqa: BLE001
+                pass
+        return e
     threading.Thread(target=work, name=f"daprivacyscanner-{name}", daemon=True).start()
     deadline = time.monotonic() + timeout
     while not done.wait(POLL if stop is not None else max(0.0, deadline - time.monotonic())):
         if stop is not None and stop():
-            raise Stopped()
+            raise give_up(Stopped())
         if time.monotonic() >= deadline:
-            raise NoAnswer(f"no answer within {timeout:g} s")
+            raise give_up(NoAnswer(f"no answer within {timeout:g} s"))
     if "error" in box:
         raise box["error"]
     return box.get("value")

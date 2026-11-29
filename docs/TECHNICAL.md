@@ -748,8 +748,13 @@ address with a dot after it (`192.168.1.50.`) is a name, which DNS resolves wher
 http. The same is asked of the addresses in `online.json`. It follows a redirect only to the host and port asked
 (http to https there) or to one the call names on the https port, never from https to http, never from the internet
 into this computer or the local network, and never for a request that sends something (urllib turned a redirected
-POST, a router's SOAP request, into a GET of the new address). A download reads
-what arrives as it arrives, and Stop shuts its connection down, so a stalled server doesn't hold Stop up; an
+POST, a router's SOAP request, into a GET of the new address). A request's headers come within its timeout in
+all (`RealNet._open`, on a thread of its own: `remote.in_time`): the name's lookup (getaddrinfo has no limit of its
+own), each of its addresses (each was given the whole timeout), the TLS handshake and every redirect (each started
+again); a name looked up for an online test, and a TLS test's connection, are bounded the same way. The work's Stop
+(`Net.stop`: the online tests' Stop now; a download's own `stop`) is looked at from the lookup on, not only once the
+headers have come: the request ends at once with `host.Stopped` (a download with its "stopped" result). A download
+reads what arrives as it arrives, and Stop shuts its connection down, so a stalled server doesn't hold Stop up; an
 online test's answer has its timeout as a whole. An answer is read up to 2 MiB (`MAX_BODY`), an error's only
 up to 64 KB (`MAX_ERROR_BODY`), and a download up to the size its caller names, never more than 1 GiB
 (`MAX_DOWNLOAD`); nothing is asked for compressed (urllib's `Accept-Encoding: identity`) and nothing is

@@ -348,3 +348,56 @@ def test_a_scan_can_be_stopped_and_gives_the_lock_back(cat, tmp_path, monkeypatc
             assert c.post("/api/scan/stop", headers=H).json() == {"stopping": False}
     finally:
         release.set()
+
+
+# ------------------------------------------------------------------ the online tests' Stop now (4)
+
+def test_stop_now_ends_the_updates_tests_downloads_at_once(cat, tmp_path):
+    """kern.updates_refreshed never looked at Stop: apt-get update went on for up to 600 s after "Stop now"."""
+    from daprivacyscanner.host import SystemRunner
+    from daprivacyscanner.online import DEFAULTS, FakeNet
+    from daprivacyscanner.runner import Runner
+
+    from conftest import make_host
+    fixture = make_host(tmp_path)
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / "apt-get").write_text("#!/bin/sh\nexec sleep 30\n")
+    (bindir / "apt-get").chmod(0o755)
+    env = {"HOME": str(fixture.home), "PATH": f"{bindir}"}
+    host = Host(fixture.home, env, SystemRunner(env), root=fixture.root, uid=1000)
+    stop = threading.Event()
+    got = {}
+    started = time.monotonic()
+    threading.Timer(1.0, stop.set).start()
+    try:
+        Runner(cat, host, net=FakeNet(), online=dict(DEFAULTS), stop=stop.is_set).scan_online(
+            ["kern.updates_refreshed"], on_result=lambda cid, r, s, n: got.update({cid: r}))
+    except Stopped:
+        pass
+    assert time.monotonic() - started < 6
+    if got:                                             # the result, if one came, says it was stopped
+        assert got["kern.updates_refreshed"].status.value == "unknown"
+
+
+# ------------------------------------------------------------------ requests: one deadline, and Stop from the start (13)
+
+def test_a_request_whose_name_lookup_hangs_ends_at_its_timeout_and_at_stop(monkeypatch, hang):
+    import socket
+
+    from daprivacyscanner import online
+    monkeypatch.setattr(socket, "getaddrinfo", hang)
+    net = online.RealNet()
+    started = time.monotonic()
+    r = net.http_get("https://localhost/", timeout=0.5)
+    assert r.status is None and "no answer" in r.error and time.monotonic() - started < 5
+    net.stop = lambda: time.monotonic() - started > 1.5
+    with pytest.raises(Stopped):
+        net.http_get("https://localhost/", timeout=30)
+    assert time.monotonic() - started < 6
+    stopped_at = time.monotonic()
+    d = net.download("https://localhost/x", Path(os.devnull), stop=lambda: True, timeout=30)
+    assert d.error == "stopped" and time.monotonic() - stopped_at < 3
+    monkeypatch.setattr(online, "DEFAULT_TIMEOUT", 0.5)
+    net.stop = None
+    assert net.resolve("localhost").error.startswith("no answer")

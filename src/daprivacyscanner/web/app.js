@@ -6197,7 +6197,7 @@ function renderOnlineStrip() {
             title: "The test running now finishes and its result is kept; the rest don't run" },
           asking === "after" ? "Stopping…" : "Stop after this test") : null,
       jobRunning() ? h("button", { class: "small danger", key: "now", disabled: asking === "now", onclick: () => stopJob(true),
-        title: "Cancels the test running now and discards its result; results of tests already finished are kept" },
+        title: "Cancels the test running now (what it runs or downloads ends at once) and discards its result; results of tests already finished are kept" },
         asking === "now" ? "Stopping…" : "Stop now") : null,
       !jobRunning() && done ? h("button", { class: "small", key: "source", onclick: () => setSource(S.source === "online" ? "all" : "online") },
         S.source === "online" ? "Show all results" : "Show only online results") : null,

@@ -978,13 +978,22 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
                 except RuntimeError:                       # the loop has closed: the app has quit
                     pass
 
-            runner = Runner(catalogue, host, net=make_net(), online=settings)
+            # "Stop now" (abort) ends what the test under way runs at once: its commands (apt-get update for up to
+            # 600 s, flatpak and snap's lists: kern.updates_refreshed never looked at Stop, and the downloads went on)
+            # and its requests (online.RealNet.stop); work that doesn't end in STOP_GRACE seconds is let go of
+            aborted = lambda: bool(job["abort"])  # noqa: E731
+            net = make_net()
+            net.stop = aborted
+            runner = Runner(catalogue, host, net=net, online=settings, stop=aborted)
             # administrator access is held while the tests use it: the traffic watch's requests go to the helper given
             # here, never through get(), so the idle end, a scan finding nothing to fix as root or a watch of an app
             # ending closed it in the middle of the watch, and the watch was lost
             with admin.hold() if host.privileged is not None else contextlib.nullcontext():
-                await in_thread(runner.scan_online, job["ids"], progress, lambda: job["cancel"], on_result,
-                                name="online-tests")
+                try:
+                    await stoppable(aborted, runner.scan_online, job["ids"], progress, lambda: job["cancel"],
+                                    on_result, name="online-tests")
+                except (Stopped, LetGo):            # "Stop now": the job says so already; nothing of it is used
+                    pass
             await asyncio.sleep(0)                         # let the last merge run first
             if not job["abort"]:
                 job["state"] = "stopped" if job["cancel"] and job["done"] < job["total"] else "done"
