@@ -553,6 +553,35 @@ def test_signals_while_quitting_hurry_it_then_end_the_app(monkeypatch):
     assert ended == [1]
 
 
+def test_a_signal_after_quit_in_the_browser_hurries_quitting_at_once(cat, tmp_path):
+    """--browser: Quit in the page stood at the RAM disk's password prompt; a logout's SIGTERM then only began quitting
+    again (KeyboardInterrupt, finish() waiting for the quit under way), and a second signal was needed to hurry it
+    (seen on the lab's CachyOS VM). Ctrl+C before any Quit still only begins quitting."""
+    from types import SimpleNamespace
+
+    from daprivacyscanner import app as A
+    hurried = threading.Event()
+    state = SimpleNamespace(quit_begun=threading.Event(), hurry_quit=hurried.set)
+    app = SimpleNamespace(state=state)
+    ended = {"by_signal": False}
+    with pytest.raises(KeyboardInterrupt):
+        A.signalled(app, ended)                       # nothing has begun quitting: this signal begins it
+    assert not hurried.wait(0.3)
+    state.quit_begun.set()                            # Quit in the page, under way
+    ended = {"by_signal": False}
+    with pytest.raises(KeyboardInterrupt):
+        A.signalled(app, ended)
+    assert hurried.wait(2)
+    A.signalled(app, ended)                           # the next ones are finish()'s (quit_signals): no second raise
+    # the server says when quitting begins
+    from conftest import make_host
+    host = make_host(tmp_path)
+    real = create_app("t0ken", cat, make_host=lambda: host, on_quit=lambda: None)
+    assert not real.state.quit_begun.is_set()
+    real.state.shutdown(wait=0.1, changes_wait=0.1)
+    assert real.state.quit_begun.is_set()
+
+
 def test_a_page_that_doesnt_answer_doesnt_keep_the_window_open(monkeypatch):
     from daprivacyscanner import app as A
     release, gone = threading.Event(), threading.Event()

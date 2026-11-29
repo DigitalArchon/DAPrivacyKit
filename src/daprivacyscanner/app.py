@@ -980,9 +980,7 @@ def main(argv: list[str] | None = None) -> None:
     ended = {"by_signal": False}
 
     def told_to_end(*_):
-        if not ended["by_signal"]:                      # once: a second signal mustn't cut the close short
-            ended["by_signal"] = True
-            raise KeyboardInterrupt
+        signalled(app, ended)
     try:
         if use_browser:
             signal.signal(signal.SIGTERM, told_to_end)  # else Python ends at once, ~/TempBrowser's files left in it
@@ -1045,6 +1043,20 @@ def main(argv: list[str] | None = None) -> None:
     finally:
         recentguard.put_back()                  # GTK writes the list from its model as the loop ends
         finish(app, server, thread, launched)
+
+
+def signalled(app, ended: dict) -> None:
+    """--browser: SIGTERM, SIGHUP or SIGINT (a logout, Ctrl+C) begins quitting as Quit does (KeyboardInterrupt, once:
+    finish() then hears the next ones, quit_signals). Quitting already begun in the page (it may stand at the RAM disk's
+    password prompt) is told to hurry by this one: it waited for the prompt's answer, and only a second signal
+    hurried it (seen on the lab's CachyOS VM)."""
+    if ended["by_signal"]:                          # once: a second signal mustn't cut the close short
+        return
+    ended["by_signal"] = True
+    begun, hurry = getattr(app.state, "quit_begun", None), getattr(app.state, "hurry_quit", None)
+    if begun is not None and begun.is_set() and hurry is not None:
+        threading.Thread(target=hurry, name="quit-hurry", daemon=True).start()
+    raise KeyboardInterrupt
 
 
 def serve_until_quit(server, thread: threading.Thread) -> None:

@@ -3482,6 +3482,8 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
     # set when quitting is told to hurry (a signal while it runs, app.finish): its waits end, a password prompt still up
     # is withdrawn, and what is under way is let go of; the RAM disk's overwrite, under way, still finishes
     hurry = app.state.quit_hurry = threading.Event()
+    # set as quitting begins: a signal then hurries it (app.told_to_end), whoever began it
+    begun = app.state.quit_begun = threading.Event()
 
     def shutdown(wait: float | None = None, changes_wait: float | None = None) -> dict:
         """Quitting, however it comes (the page's Quit in --browser mode, the window closed, a logout's SIGTERM or
@@ -3506,6 +3508,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
             except Exception as e:  # noqa: BLE001 - quitting goes on; its kind only (a message can name a path)
                 print(f"{what} couldn't be ended at quit: {type(e).__name__}", file=sys.stderr)
 
+        begun.set()
         with quit_done:
             if quit_state:
                 return quit_state
