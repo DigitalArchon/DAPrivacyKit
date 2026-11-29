@@ -3,9 +3,12 @@ starts it. pkexec is replaced with a stand-in, so nothing here runs as root."""
 
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
+import threading
+import time
 
 import pytest
 
@@ -253,3 +256,112 @@ def test_a_copy_that_cant_be_made_is_said_not_raised(monkeypatch):
     monkeypatch.setattr(privileged, "fallback_command", fail)
     with pytest.raises(privileged.HelperUnavailable, match="where root can read it"):
         privileged.install_helper()
+
+
+# ------------------------------------------------------------------ never waiting without a limit (the helper's side:
+# test_helper_never_freeze.py)
+
+needs_sleep = pytest.mark.skipif(not shutil.which("sleep") or not shutil.which("sh"), reason="needs sh and sleep")
+
+
+def test_the_app_says_when_it_stops_waiting(monkeypatch):
+    written = []
+    h = privileged.PkexecHelper.__new__(privileged.PkexecHelper)
+    h._lock, h._wlock, h._next, h._inflight = threading.Lock(), threading.Lock(), 0, None
+    import queue
+    h._lines = queue.Queue()
+    h._lines.put('{"id": 1, "ok": true, "result": {}}')
+    h._write = written.append
+    before = time.monotonic()
+    h._call("keepalive", {}, 42)
+    assert before + 42 <= written[0]["until"] <= time.monotonic() + 42
+
+
+@needs_sleep
+def test_ending_a_watch_that_doesnt_answer_takes_less_than_a_minute(monkeypatch, tmp_path):
+    """watch_end waited 120 s for the watch's answer and the app 180 s for the helper's: ending a watch that didn't
+    answer took about five minutes. Now the helper's limit is within the app's, both under a minute."""
+    assert privileged.WATCH_END_TIMEOUT < 60
+    assert helper.WATCH_END_WAIT + helper.WATCH_GONE_WAIT + helper.END_WAIT < privileged.WATCH_END_TIMEOUT
+    monkeypatch.setattr(helper, "WATCH_MOUNT_DIR", str(tmp_path / "watch"))
+    monkeypatch.setattr(helper, "WATCH_END_WAIT", 0.5)
+    monkeypatch.setattr(helper, "CALLER", (os.getuid(), os.getgid(), str(tmp_path)))
+    proc = subprocess.Popen(["sleep", "30"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    monkeypatch.setitem(helper._WATCH, "proc", proc)
+    monkeypatch.setitem(helper._WATCH, "uid", os.getuid())
+    started = time.monotonic()
+    with pytest.raises(helper.Refused, match="didn't answer"):
+        helper.watch_end({})
+    assert time.monotonic() - started < 0.5 + helper.WATCH_GONE_WAIT + helper.END_WAIT + 3 and not helper._WATCH
+
+
+def test_a_request_waits_a_limited_time_for_the_helper_to_be_free(monkeypatch):
+    """_call took the helper's one-request lock with no limit before its own timeout began, behind fstrim (900 s) or
+    a listing of deleted names (600 s). Now it is refused, with words for the page, and nothing is sent."""
+    monkeypatch.setattr(privileged, "BUSY_WAIT", 0.3)
+    h = privileged.PkexecHelper.__new__(privileged.PkexecHelper)
+    h._lock = threading.Lock()
+    h._lock.acquire()
+    threading.Timer(8, h._lock.release).start()          # the old code returns then instead of hanging the suite
+    h._exchange = lambda action, args, timeout: {"done": True}
+    started = time.monotonic()
+    with pytest.raises(privileged.HelperBusy, match="busy with another tool"):
+        h._call("read_file", {"path": "/etc/crypttab"}, 60)
+    assert time.monotonic() - started < 2
+    assert h._call("keepalive", {}, 10, wait=False) is None   # keepalive never waits, as before
+    assert isinstance(privileged.HelperBusy("x"), privileged.HelperError)
+
+
+@needs_sleep
+def test_a_password_prompt_nobody_answers_can_be_withdrawn(monkeypatch, tmp_path):
+    """PkexecHelper.start waited up to 300 s for the user's answer, and nothing could end it: quitting waited for it."""
+    fake = tmp_path / "pkexec"
+    fake.write_text("#!/bin/sh\nexec sleep 30\n")
+    fake.chmod(0o755)
+    monkeypatch.setattr(privileged.shutil, "which", lambda name: str(fake))
+    got: dict = {}
+
+    def start():
+        try:
+            privileged.PkexecHelper.start(timeout=30, argv=[str(fake), "--prompt"])
+        except Exception as e:  # noqa: BLE001
+            got["error"] = e
+    t = threading.Thread(target=start)
+    started = time.monotonic()
+    t.start()
+    deadline = time.monotonic() + 5
+    while not privileged._PROMPTS and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert privileged.cancel_prompts() == 1
+    t.join(10)
+    assert isinstance(got.get("error"), privileged.HelperDeclined) and "withdrawn" in str(got["error"])
+    assert time.monotonic() - started < 8 and not privileged._PROMPTS
+
+
+def test_the_session_withdraws_prompts_and_the_helpers_own_password_question(monkeypatch):
+    from daprivacyscanner.server import AdminSession
+    asked = []
+
+    class Fake(privileged.Privileged):
+        def cancel(self, actions):
+            asked.append(set(actions))
+            return True
+    admin = AdminSession(lambda: Fake())
+    admin.get(prompt=True)
+    assert admin.cancel_consent() and asked == [set(helper.CONSENT_ACTIONS)]
+    monkeypatch.setattr(privileged, "cancel_prompts", lambda: 2)
+    assert admin.cancel_prompt() == 2
+    admin.drop()
+
+
+def test_a_fix_step_the_busy_helper_wasnt_asked_says_so_plainly(tmp_path):
+    from daprivacyscanner import fix
+    from daprivacyscanner.host import FakeRunner, Host
+
+    class Busy(privileged.Privileged):
+        def call(self, action, args, timeout=None):
+            raise privileged.HelperBusy(privileged.BUSY, {"busy": True})
+    host = Host(tmp_path, {}, FakeRunner(), privileged=Busy())
+    with pytest.raises(fix.FixError) as e:
+        fix._call(fix.FixContext(host, tmp_path), "set_service", {})
+    assert str(e.value) == privileged.BUSY and "refused" not in str(e.value) and e.value.data == {"busy": True}

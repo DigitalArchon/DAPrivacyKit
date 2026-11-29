@@ -590,9 +590,26 @@ listening have changed also when the list of them has, though some still listen.
   (`_loads`: deeper is a bad request, never the session's end). It exits at end of input, after `HELPER_IDLE` (6
   minutes) without a request, and after `HELPER_LIFETIME` (12 hours) however it is used; while work holds the access
   the app sends `keepalive` every minute. `{"action": "cancel", "args": {"id": n}}` stops request n while it runs
-  (the long loops look for it: the TRIM test's reads, the listing of deleted names, the traffic watch); it answers
-  "Stopped." and the cancel itself is never answered. The app sends it when the user stops a tool or closes its
-  panel.
+  (the long loops look for it: the TRIM test's reads, between each piece of a window a failing drive can't read
+  too, the listing of deleted names and its walk of the folders, every 64 of them, the traffic watch; fstrim, polled
+  every quarter of a second, and the password prompt asked again, below); it answers "Stopped." and the cancel itself
+  is never answered. The app sends it when the user stops a tool or closes its panel.
+- **Nothing waited for without a limit.** The helper does one request at a time, so a wait of its with no end wedged
+  it for good, every cancel unanswered. Every program it runs (`_launch`) is ended at its timeout (`COMMAND_TIMEOUT`,
+  20 s; fstrim `TRIM_TIMEOUT`, 900 s; pkcheck `CONSENT_WAIT`, 300 s) and then waited for `END_WAIT` (2 s) at most, its
+  pipes closed unread, and let go of: `subprocess.run` waited for it without a limit after its kill, and a program
+  stuck in the kernel (a drive or a share that no longer answers) can't end until it answers. The traffic watch's
+  `resolvectl monitor` and the watch's child are ended the same way. Each request carries `until`, when the app
+  stops waiting for its answer (`time.monotonic()` there, CLOCK_MONOTONIC, the same clock in both processes): a
+  request whose `until` has passed when the helper gets to it (it waited behind one that ran long) is never begun;
+  no change's command is started that couldn't finish (`COMMAND_TIMEOUT` and `REPLY_MARGIN`) before it, so the helper
+  no longer goes on changing the system after the app has said it had no answer (`set_service` could make about 39
+  systemctl calls of 20 s each against the app's 120); the long loops stop there too. A change cut short so is
+  journalled as any change that fails part way, its `change_id` sent with `timed_out`. On the app's side a request
+  waits for the helper to be free `privileged.BUSY_WAIT` (30 s) at most, behind the TRIM test's fstrim or a listing
+  of deleted names, and is then refused, nothing sent (`HelperBusy`: the page says the helper is busy with another
+  tool). Ending a watch of an app takes under a minute however it goes (`WATCH_END_WAIT`, the app's
+  `WATCH_END_TIMEOUT`), where a watch that didn't answer took about five.
 - **Asking again.** The session's prompt covers reads and reversible, journalled changes. What can't be undone as
   root (`clear_crash_dumps`, `vacuum_journal`, `clear_journal_files`, `clear_syslog`, `clear_opensnitch_log`,
   `snapper_cleanup`), what returns other accounts' data (`observe_traffic`: every account's lookups and
@@ -604,7 +621,11 @@ listening have changed also when the list of them has, though some still listen.
   --allow-user-interaction --detail what "<what it is about to do>"`, the prompt naming it (`$(what)` in the action's
   message), on the app's own process (its parent, checked to be the same one). Declined, nothing is done, and the
   answer says so (`declined`; `privileged.ConsentDeclined`); the app waits the prompt's time on top of the
-  request's (`call_timeout`).
+  request's (`call_timeout`). The app can withdraw the prompt with a cancel (the work it was for stopped, the app
+  quitting: `AdminSession.cancel_consent`): pkcheck is ended, and nothing is done. The session's own prompt (pkexec's,
+  `PkexecHelper.start`, up to `AUTH_TIMEOUT`) can be withdrawn the same way (`privileged.cancel_prompts`,
+  `AdminSession.cancel_prompt`): pkexec is ended while it still waits for the user, and what asked for the access is
+  told it was declined.
 - **Services.** `set_service` turns each unit on its list only the way the app does (`SERVICES`): the remote-access
   services, file sharing, crash reporters, syslog daemons and motd-news off (Avahi masked too), firewalld, the weekly
   TRIM timer and OpenSnitch on, tmp.mount enabled from the next boot. No request turns remote access on or a

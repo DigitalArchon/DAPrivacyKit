@@ -770,3 +770,34 @@ def test_the_helper_ends_a_watch_when_its_input_ends(monkeypatch):
     monkeypatch.setattr(sys, "stdin", io.StringIO(""))
     helper.main()
     assert ended == [True]
+
+
+def test_ending_a_watch_waits_less_than_a_minute_and_an_unanswered_poll_is_a_miss(cat, menu_host, monkeypatch):
+    """The end waited 180 s for the helper (which waited 120 for the watch, then for the watch's end with no limit),
+    and every poll CHANGE_TIMEOUT (120 s): ending a watch that didn't answer took about five minutes. A poll the app
+    gave up on is counted as a miss, as one the watch answered late is."""
+    from daprivacyscanner import privileged, server
+    monkeypatch.setattr(server, "KEEPS_EVERY", 0.05)
+    monkeypatch.setattr(appwatch, "running", lambda h, a: False)
+    monkeypatch.setattr(appwatch, "alive", lambda h, units: 1)
+    timeouts: dict = {}
+    late = {"n": 0}
+
+    class Watch(FakeWatch):
+        def call(self, action, args, timeout=None):
+            timeouts.setdefault(action, timeout)
+            if action == "watch_poll" and late["n"] > 0:
+                late["n"] -= 1
+                raise HelperError("no answer from the helper within 20 s", {"timed_out": True})
+            return super().call(action, args, timeout)
+
+    with TestClient(create_app("t0ken", cat, make_host=lambda: menu_host, start_helper=Watch,
+                               spawn_app=lambda argv, **kw: None)) as c:
+        late["n"] = 1
+        assert c.post("/api/tools/keeps/start", headers=H, json={"app": "foo.desktop"}).status_code == 200
+        _wait(c, lambda j: j["state"] == "running" and j["counts"] is not None)
+        c.post("/api/tools/keeps/stop", headers=H)
+        job = _wait(c, lambda j: j["state"] == "done")
+        assert job["result"]["app"] == "Foo"
+    assert timeouts["watch_end"] == privileged.WATCH_END_TIMEOUT < 60
+    assert timeouts["watch_poll"] == privileged.WATCH_POLL_TIMEOUT

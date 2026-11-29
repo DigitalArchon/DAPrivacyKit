@@ -22,6 +22,7 @@ import socket
 import subprocess
 import tempfile
 import threading
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -34,6 +35,16 @@ AUTH_TIMEOUT = 300.0
 CALL_TIMEOUT = 60.0
 CHANGE_TIMEOUT = 120.0      # restarting a service can take a while
 KEEPALIVE_TIMEOUT = 10.0
+# How long a request waits for the helper to be free (it does one thing at a time) before it is refused: it waited
+# with no limit, before its own timeout even began, behind the TRIM test's fstrim (up to 15 minutes) or a listing of
+# Deleted file names (up to 10).
+BUSY_WAIT = 30.0
+# What does this app keep?: a poll of the watch (the helper's own wait for its answer is 10 s), and its end (the
+# helper's WATCH_END_WAIT for what it saw, then the watch let go of), each with a margin for the reply
+WATCH_POLL_TIMEOUT = 20.0
+WATCH_END_TIMEOUT = helper.WATCH_END_WAIT + helper.WATCH_GONE_WAIT + helper.END_WAIT + 5.0
+BUSY = ("The administrator helper is busy with another tool's work (the TRIM test, Deleted file names or a watch of an "
+        "app), so this wasn't asked of it and nothing was done. Try again once that has finished, or stop it.")
 STDERR_KEPT = 4096          # of what the helper (or pkexec) wrote to stderr, the last this many bytes
 # what pkexec runs to install or update the helper: the file read once, its hash checked against the one given, those
 # bytes run (helper.own_source then installs them, never the file read again)
@@ -71,6 +82,36 @@ class HelperError(Exception):
 class ConsentDeclined(HelperError):
     """The helper asked for the password again (something that can't be undone, or reaches beyond the user's account)
     and it wasn't given: nothing was done."""
+
+
+class HelperBusy(HelperError):
+    """The helper didn't become free in time (BUSY_WAIT): the request was never sent, so nothing was done."""
+
+
+# pkexec's processes waiting for the user's answer to the password prompt (PkexecHelper.start): cancel_prompts ends
+# them, so that a prompt nobody answers doesn't hold what waits for it (the app quitting) for up to AUTH_TIMEOUT
+_PROMPTS: dict[int, subprocess.Popen] = {}
+_PROMPTS_LOCK = threading.Lock()
+_WITHDRAWN: set[int] = set()
+
+
+def cancel_prompts() -> int:
+    """Withdraws every password prompt this process is waiting on: pkexec is ended (polkit's agent closes its dialog)
+    and PkexecHelper.start raises HelperDeclined. A pkexec the user has already answered runs the helper as root by
+    then, which this process may not signal: that start goes on as it would have. How many were withdrawn."""
+    with _PROMPTS_LOCK:
+        waiting = list(_PROMPTS.items())
+    n = 0
+    for key, proc in waiting:
+        with _PROMPTS_LOCK:
+            _WITHDRAWN.add(key)             # before the kill: start() sees it as soon as pkexec's end reaches it
+        try:
+            proc.kill()
+            n += 1
+        except (PermissionError, ProcessLookupError, OSError):
+            with _PROMPTS_LOCK:
+                _WITHDRAWN.discard(key)
+    return n
 
 
 class Privileged:
@@ -293,11 +334,22 @@ class PkexecHelper(Privileged):
         finally:
             theirs.close()
         h = cls(proc, argv, mine)
+        key = id(h)
+        with _PROMPTS_LOCK:
+            _PROMPTS[key] = proc
         try:
             hello = h._call("hello", {}, timeout)
         except HelperError:
+            with _PROMPTS_LOCK:
+                withdrawn = key in _WITHDRAWN
             h.close()
+            if withdrawn:
+                raise HelperDeclined("The request for administrator access was withdrawn.") from None
             raise _why_not_started(h) from None
+        finally:
+            with _PROMPTS_LOCK:
+                _PROMPTS.pop(key, None)
+                _WITHDRAWN.discard(key)
         if hello.get("uid") != 0:
             h.close()
             raise HelperUnavailable("The helper did not start as root.")
@@ -359,8 +411,13 @@ class PkexecHelper(Privileged):
                 stdin.flush()
 
     def _call(self, action: str, args: dict, timeout: float = CALL_TIMEOUT, wait: bool = True) -> Any:
-        if not self._lock.acquire(blocking=wait):
-            return None
+        """One request, `timeout` seconds for its answer, once the helper is free: waited for BUSY_WAIT at most (or
+        its own timeout, if shorter), else HelperBusy and nothing is sent. With `wait` false, None at once if busy."""
+        got = self._lock.acquire(timeout=min(timeout, BUSY_WAIT)) if wait else self._lock.acquire(blocking=False)
+        if not got:
+            if not wait:
+                return None
+            raise HelperBusy(BUSY, {"busy": True})
         try:
             return self._exchange(action, args, timeout)
         finally:
@@ -371,7 +428,9 @@ class PkexecHelper(Privileged):
         rid = self._next
         unknown = {"change_id": args["change_id"]} if isinstance(args.get("change_id"), str) else {}
         try:
-            self._write({"id": rid, "action": action, "args": args})
+            # "until": when this side stops waiting for the answer (CLOCK_MONOTONIC, the same in the helper's process):
+            # the helper begins nothing once it has passed, and starts no change's command it couldn't finish by then
+            self._write({"id": rid, "action": action, "args": args, "until": time.monotonic() + timeout})
         except (BrokenPipeError, ValueError, OSError):
             raise HelperError("the helper has exited") from None
         self._inflight = (rid, action)
@@ -397,7 +456,7 @@ class PkexecHelper(Privileged):
         if reply.get("id") != rid:
             raise HelperError("unexpected reply from the helper")
         if not reply.get("ok"):
-            data = {k: reply[k] for k in ("change_id", "ran", "declined", "stopped") if k in reply}
+            data = {k: reply[k] for k in ("change_id", "ran", "declined", "stopped", "timed_out") if k in reply}
             raise (ConsentDeclined if reply.get("declined") else HelperError)(reply.get("error") or "the helper refused",
                                                                              data)
         return reply.get("result")
@@ -537,7 +596,8 @@ class FakePrivileged(Privileged):
             helper.ASK = saved
         if not reply["ok"]:
             raise (ConsentDeclined if reply.get("declined") else HelperError)(
-                reply["error"], {k: reply[k] for k in ("change_id", "ran", "declined", "stopped") if k in reply})
+                reply["error"], {k: reply[k] for k in ("change_id", "ran", "declined", "stopped", "timed_out")
+                                 if k in reply})
         return reply["result"]
 
     def empty_password_accounts(self) -> list[str]:

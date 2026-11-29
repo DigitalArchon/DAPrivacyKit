@@ -254,6 +254,21 @@ class AdminSession:
             helper = self.helper
         return bool(getattr(helper, "cancel", lambda a: False)(actions)) if helper is not None else False
 
+    def cancel_prompt(self) -> int:
+        """Withdraws the password prompts this process is waiting on (privileged.cancel_prompts: pkexec ended, its
+        dialog closed): what asked for the access is told it was declined, and nothing waits for a prompt nobody
+        answers (it stood for up to five minutes, the app quitting with it). The lock isn't taken: a prompt is waited
+        for without it. How many were withdrawn."""
+        from .privileged import cancel_prompts
+        return cancel_prompts()
+
+    def cancel_consent(self) -> bool:
+        """Withdraws the helper's own password prompt (asking again before what can't be undone, helper.CONSENT), if
+        the request in hand is waiting on one: the helper ends pkcheck and does nothing. A request already past its
+        prompt isn't stopped by it (a change's commands never look for a cancel)."""
+        from . import helper as _helper
+        return self.cancel(_helper.CONSENT_ACTIONS)
+
     def held(self) -> bool:
         with self.lock:
             return self.holds > 0
@@ -2439,6 +2454,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
     keeps_view = job_view
 
     async def run_keeps_job(job: dict, entry) -> None:
+        from .privileged import WATCH_END_TIMEOUT, WATCH_POLL_TIMEOUT
         from .tools import appwatch
         host = make_host()
         had_admin = admin.active()
@@ -2471,13 +2487,13 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
                             raise appwatch.WatchError("Administrator access ended, so the watch ended with it. "
                                                       "Nothing of what it saw is left.")
                         try:
-                            job["counts"] = await asyncio.to_thread(h.call, "watch_poll", {})
+                            job["counts"] = await asyncio.to_thread(h.call, "watch_poll", {}, WATCH_POLL_TIMEOUT)
                             missed = 0
                         except HelperError as e:
                             # a watch busy with a burst of events answers late: asked again at the next look (its late
                             # answer is passed over), and only given up after KEEPS_MISSES in a row
                             missed += 1
-                            if "didn't answer" not in str(e):
+                            if "didn't answer" not in str(e) and not e.data.get("timed_out"):
                                 raise
                             if missed >= KEEPS_MISSES:
                                 raise appwatch.WatchError("The watch stopped answering (it may have been overloaded), so "
@@ -2511,7 +2527,9 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
                         began = None
                         raise appwatch.WatchError("Administrator access ended, so the watch ended with it. "
                                                   "Nothing of what it saw is left.")
-                    raw = await in_thread(h.call, "watch_end", {}, 180, name="watch-end")
+                    # within the helper's own limit for it (privileged.WATCH_END_TIMEOUT): it took up to 180 s here,
+                    # and up to the watch's end with no limit there
+                    raw = await in_thread(h.call, "watch_end", {}, WATCH_END_TIMEOUT, name="watch-end")
                     watched, began = began, None
                 finally:
                     if began is not None:               # it failed on the way: the watch doesn't stay on

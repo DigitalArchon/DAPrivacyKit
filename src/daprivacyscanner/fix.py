@@ -2957,9 +2957,11 @@ UNANSWERED = ("no answer from the helper", "the helper has exited")
 
 
 def _call(ctx: FixContext, request: str, args: dict):
-    from .privileged import HelperError
+    from .privileged import HelperBusy, HelperError
     try:
         return _helper(ctx).call(request, args)
+    except HelperBusy as e:                     # never sent: nothing was done, and the words say why
+        raise FixError(str(e), data=dict(e.data)) from None
     except HelperError as e:
         data = dict(getattr(e, "data", None) or {})
         if str(e).startswith(UNANSWERED):
