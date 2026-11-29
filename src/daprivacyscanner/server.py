@@ -60,6 +60,7 @@ KEEPS_LEFT = 180.0               # seconds a watch goes on once its app has clos
 QUIT_WAIT = 10.0                 # seconds quitting waits for the jobs it told to stop
 CHANGES_WAIT = 120.0             # and for a fix, a revert or a set-up under way (never cut short half-way)
 SHORT_WORKERS = 16               # threads for requests' short work (asyncio.to_thread); long work has its own
+LOOK_WAIT = 15.0                 # seconds a look at a path the user chose may take (a share answers in 10, remote.py)
 
 # the page's own policy (index.html has it as a <meta> too), as a header on every answer, with what a <meta> can't say:
 # no other site may frame it
@@ -530,6 +531,26 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
             return {}
         return body if isinstance(body, dict) else {}
 
+    async def looked_at(fn: Callable, *args, **kwargs):
+        """`fn(*args, **kwargs)` where it looks at the user's own files or folders (a path they chose, their Downloads
+        folder): off the event loop, waited for LOOK_WAIT seconds at most. A path can be on a network share that has
+        gone, where a look waits for good: on the loop it held every request with it, Stop and Quit included.
+        PathRefused when it doesn't answer, its thread let go of."""
+        from .tools.pick import PathRefused, not_answering
+        try:
+            return await asyncio.wait_for(in_thread(fn, *args, name="look", **kwargs), LOOK_WAIT)
+        except TimeoutError:
+            raise PathRefused(not_answering("It")) from None
+
+    async def start_folder(host: Host) -> str:
+        """Where a file chooser starts: the Downloads folder, or the home folder when that doesn't answer in time
+        (tools.pick.downloads): the chooser looks at it on the window's thread as it opens."""
+        from .tools.pick import PathRefused, downloads
+        try:
+            return str(await looked_at(downloads, host))
+        except PathRefused:
+            return str(host.home)
+
     def auth(request: Request) -> None:
         if not token_ok(request):                 # the guard has refused it already; kept on each route all the same
             raise HTTPException(403, "bad token")
@@ -771,7 +792,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         the user alone (report.save). A download the window's WebKitGTK writes itself has the umask's mode: 0664 on
         Mint and Ubuntu, readable by every account. {"saved": the path as shown, "private": whether only the user can
         read it}, or {"cancelled": true}."""
-        from .tools.pick import PathRefused, checked, dialog, downloads, resolved
+        from .tools.pick import PathRefused, checked, dialog, resolved
         body = await body_of(request)
         what, fmt = body.get("what"), body.get("format", "text")
         if what not in ("report", "everything") or fmt not in ("text", "json"):
@@ -784,15 +805,19 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
             chooser = pick or dialog(host)
             if chooser is None:
                 return {"unavailable": True}
-            chosen = await in_thread(chooser, "folder", False, str(downloads(host)), name="file-chooser")
+            chosen = await in_thread(chooser, "folder", False, await start_folder(host), name="file-chooser")
             if not chosen:
                 return {"cancelled": True}
             folder = chosen[0]
-        try:
+
+        def where() -> tuple[Path, Path]:
             dest = checked(folder, host.home, folders=True)
             real = resolved(dest, host.home)
             if not real.is_dir():
                 raise PathRefused(f"{host.display(dest)} isn't a folder.")
+            return dest, real
+        try:
+            dest, real = await looked_at(where)
         except PathRefused as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         text = await export_text(host, what, fmt, bool(body.get("redact")))
@@ -1312,14 +1337,14 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
     async def tools_pick(request: Request):
         """Body {"multiple": bool} or {"folder": true}: the file (or folder) dialog; {"paths": [...]}
         ([] when cancelled), or {"unavailable": true} when there is none (the page then asks for a path)."""
-        from .tools.pick import dialog, downloads
+        from .tools.pick import dialog
         body = await body_of(request)
         host = make_host()
         chooser = pick or dialog(host)
         if chooser is None:
             return {"unavailable": True, "paths": []}
         kind = "folder" if body.get("folder") else "open"
-        paths = await in_thread(chooser, kind, bool(body.get("multiple")) and kind == "open", str(downloads(host)),
+        paths = await in_thread(chooser, kind, bool(body.get("multiple")) and kind == "open", await start_folder(host),
                                 name="file-chooser")
         return {"paths": list(paths or [])}
 
@@ -1331,8 +1356,8 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         body = await body_of(request)
         host = make_host()
         try:
-            path = tool_paths(host, body.get("path"))[0]
-            keys = tool_paths(host, body["key_files"]) if body.get("key_files") else []
+            path = (await looked_at(tool_paths, host, body.get("path")))[0]
+            keys = await looked_at(tool_paths, host, body["key_files"]) if body.get("key_files") else []
         except ValueError as e:
             return bad_path(e)
         expected = str(body.get("expected") or "")[:300]
@@ -1352,7 +1377,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         body = await body_of(request)
         host = make_host()
         try:
-            paths = tool_paths(host, body.get("paths"))
+            paths = await looked_at(tool_paths, host, body.get("paths"))
         except ValueError as e:
             return bad_path(e)
         files = await asyncio.to_thread(lambda: [metadata.show(host, p).to_dict() for p in paths])
@@ -1417,7 +1442,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
             return JSONResponse({"error": "Remove metadata is already busy: wait for it, or stop it."}, status_code=409)
         host = make_host()
         try:
-            roots = meta_roots(host, body)
+            roots = await looked_at(meta_roots, host, body)
         except ValueError as e:
             return bad_path(e)
         only = None
@@ -1471,8 +1496,14 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         allowed = {f["output_path"] for f in res.get("folders", []) if f.get("output_path")}
         allowed |= {str(Path(r["path"]).parent) for r in res.get("results", []) if r.get("ok") and not r.get("root")}
         folder = body.get("folder")
-        if not isinstance(folder, str) or folder not in allowed or not Path(folder).is_dir():
-            return JSONResponse({"error": "That isn't a folder the clean-up wrote into."}, status_code=400)
+        not_one = JSONResponse({"error": "That isn't a folder the clean-up wrote into."}, status_code=400)
+        if not isinstance(folder, str) or folder not in allowed:
+            return not_one
+        try:
+            if not await looked_at(Path(folder).is_dir):
+                return not_one
+        except ValueError as e:
+            return bad_path(e)
         host = make_host()
         r = await asyncio.to_thread(host.run, "xdg-open", folder)
         return {"ok": r.ok}
@@ -1712,7 +1743,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         archive, source = None, "download"
         try:
             if body.get("archive"):
-                archive, source = tool_paths(host, body["archive"])[0], "file"
+                archive, source = (await looked_at(tool_paths, host, body["archive"]))[0], "file"
                 b = B.which(archive)
                 plat = B.platform_name()
                 if plat is None or plat not in archive.name:
@@ -1907,7 +1938,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         if problem or not B.installed(host, b):
             return JSONResponse({"error": problem or f"{b.name} isn't in the RAM disk."}, status_code=409)
         try:
-            paths = tool_paths(host, body.get("paths"))
+            paths = await looked_at(tool_paths, host, body.get("paths"))
         except ValueError as e:
             return bad_path(e)
         added, errors = [], []
@@ -1994,6 +2025,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         the folder the user chose (a new file, never over one, never executable), from a copy judged
         again out of the browser's reach: only when it is what the page showed (`check`, from the list)."""
         from .tools import browser as B, transfer
+        from .tools.pick import answering
         body = await body_of(request)
         host = make_host()
         b = browser_of(body)
@@ -2008,7 +2040,15 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         elif folder.startswith("~"):               # ~name: another account's home, which this doesn't resolve
             return JSONResponse({"error": "Give the whole path of the folder, starting with / or ~/."}, status_code=400)
         dest = Path(folder)
-        if not dest.is_absolute() or not dest.is_dir():
+
+        def is_folder() -> bool:
+            answering(dest)
+            return dest.is_dir()
+        try:
+            there = dest.is_absolute() and await looked_at(is_folder)
+        except ValueError as e:
+            return bad_path(e)
+        if not there:
             return JSONResponse({"error": f"{folder} isn't a folder."}, status_code=400)
         try:
             saved = await asyncio.to_thread(transfer.save, host, b.folder, body.get("name"), dest, body.get("check"))
@@ -2619,7 +2659,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
                         return JSONResponse({"error": "Choose an app from the list."}, status_code=400)
                     app.state.trial = await in_thread(trial.prepare_app, host, entry, where, name="trial-prepare")
                 else:
-                    path = tool_paths(host, body.get("path"))[0]
+                    path = (await looked_at(tool_paths, host, body.get("path")))[0]
                     app.state.trial = await in_thread(trial.prepare_file, host, path, where, name="trial-prepare")
             except (PathRefused, ValueError) as e:
                 return trial_error(e)

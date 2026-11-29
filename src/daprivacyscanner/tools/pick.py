@@ -27,10 +27,15 @@ def end_dialogs() -> int:
 
 
 def downloads(host: Host) -> Path:
+    """The Downloads folder, where the file choosers start and Verify a download lists the newest files; the home
+    folder when there is none, or when it is on a network share that doesn't answer (remote.reachable): the chooser
+    looks at its start folder on the window's own thread as it opens, and one on a share that has gone froze the
+    window."""
     from ..checks._util import xdg_user_dir
     from ..paths import PathResolver
+    from ..remote import reachable
     d = xdg_user_dir(host, PathResolver(host.home, host.environ), "DOWNLOAD")
-    return d if d and d.is_dir() else host.home
+    return d if d and reachable(d) and d.is_dir() else host.home
 
 
 def dialog(host: Host) -> Picker | None:
@@ -114,6 +119,20 @@ def resolved(p: Path, home: Path) -> Path:
     return cur
 
 
+def answering(p: Path) -> None:
+    """Refuses (PathRefused) a path on a network share that doesn't answer (remote.reachable, a look of its own ended
+    after SHARE_WAIT seconds): every look at it here would wait for good."""
+    from ..remote import reachable
+    if not reachable(p):
+        raise PathRefused(not_answering(p))
+
+
+def not_answering(p: Path | str) -> str:
+    from ..remote import SHARE_WAIT
+    return (f"{p} didn't answer within {SHARE_WAIT:g} seconds: it is on a network share or a drive that has gone "
+            "away (or a folder another program provides that no longer answers). Try again once it is back.")
+
+
 def checked(raw, home: Path, folders: bool = False) -> Path:
     """A path the page sent: absolute (or ~/...), an existing regular file the user can read (or, with
     `folders`, a folder they can open and list), not under /proc, /sys or /dev, and not reached through a link
@@ -129,6 +148,7 @@ def checked(raw, home: Path, folders: bool = False) -> Path:
     p = Path(text)
     if not p.is_absolute():
         raise PathRefused("Give the whole path of the file, starting with / or ~/.")
+    answering(p)
     real = resolved(p, home)
     if any(str(x) == d or str(x).startswith(d + "/") for x in (real, Path(os.path.normpath(p)))
            for d in ("/proc", "/sys", "/dev")):
