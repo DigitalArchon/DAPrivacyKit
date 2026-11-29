@@ -613,7 +613,17 @@ listening have changed also when the list of them has, though some still listen.
 ## 5. The privileged helper
 
 - **How it starts.** A session is always the root-owned copy with its own polkit action
-  (`/usr/libexec/daprivacyscanner/daprivacyscanner-helper`), run as `pkexec <that path>`. Until it is installed
+  (`/usr/libexec/daprivacyscanner/daprivacyscanner-helper`), run as `pkexec <that path> --session`. Quitting (or a
+  logout) with `~/TempBrowser` open and no administrator access open runs it as `pkexec <that path>
+  --closing-ram-disk` instead (`privileged.start_closing`): an action of its own
+  (`au.com.digitalarchon.daprivacyscanner.close-ram-disk`), whose prompt says the app is closing and unmounting
+  `~/TempBrowser` (the session's said "to check or change system privacy settings", nothing of why it asked as the app
+  closed), and a helper that does nothing but that close (`helper.CLOSING_ACTIONS`, mode "closing"). pkexec picks the
+  action by the program's path and its first argument (`org.freedesktop.policykit.exec.argv1`), taking the first that
+  matches in the order polkitd lists them, a hash table's, which differs between systems: so every action names its
+  argument (`helper.START_ARGS`), and anything else run as the helper gets pkexec's own prompt. The actions are
+  installed with the helper (`install_self`), so changing them bumps `PROTOCOL` (a test holds each protocol's
+  actions). Until it is installed
   (or while the installed one is another version's, `PROTOCOL`), administrator access isn't available
   (`privileged.HelperNotInstalled`): the page, `--scan --admin` and the error say to install it, and the page offers
   it. Installing (`--install-helper`, the page, `packaging/install-helper.sh` with sudo) runs this version's
@@ -1875,9 +1885,10 @@ note in the runtime folder (`daprivacyscanner/tempbrowser-left-open.json`, 0600,
 without a runtime folder), taken by the copy that owns the disk then as its browser panel is shown, shown there until
 OK, and removed once the disk is closed. When the app is told to end by a signal (SIGTERM or SIGHUP: logging out, shutting down;
 `--browser` mode handles them too, where Python would otherwise end without closing anything), it closes the RAM disk
-as on Quit, asking for the password if it has to (the owner's decision of 2026-10-17): the files are overwritten in a
-thread of their own while administrator access is asked for, never after the password, and it is unmounted once both
-are done. At a logout the prompt can't come up: systemd stops Plasma's polkit agent (`plasma-polkit-agent.service`)
+as on Quit, asking for the password if it has to (the owner's decision of 2026-10-17), with the prompt of its own
+(section 5, `--closing-ram-disk`; declined or withdrawn, the files are still overwritten and the note says it stayed
+mounted): the files are overwritten in a thread of their own while administrator access is asked for, never after the
+password, and it is unmounted once both are done. At a logout the prompt can't come up: systemd stops Plasma's polkit agent (`plasma-polkit-agent.service`)
 as the logout begins, and a menu-started app, in a scope of its own, gets its SIGTERM only when the user's manager
 stops, about 10 seconds after the last session (tested on CachyOS: the files were gone 0.3 s after the SIGTERM, pkexec
 found no agent). So the helper's drop-in for the mount unit (step 7 of opening) binds it to the user's manager:

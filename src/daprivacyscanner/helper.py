@@ -25,7 +25,9 @@ changes. What can't be undone, what returns other accounts' data, installing or 
 revert that turns remote access back on (CONSENT, revert) ask polkit again, each time, for SENSITIVE_ACTION
 (auth_admin, never kept), with pkcheck on the app's own process; declined, nothing is done. Started with
 --install-only (privileged.install_helper: a copy that isn't installed yet), it does nothing but install or
-remove itself, which that start's own prompt was for.
+remove itself, which that start's own prompt was for. Started with --closing-ram-disk (privileged.start_closing: the
+app quitting with ~/TempBrowser open and no session), whose prompt is a polkit action of its own that says so, it
+does nothing but close ~/TempBrowser.
 
 Journal: a change request may carry "change_id" (32 lowercase hex, never used before), which the journal
 entry then has; without one the helper makes one. Before anything changes, the entry is written (state
@@ -113,7 +115,7 @@ Retire a drive (a tool: reads only; erasing is done by the user's own commands, 
                                     enabled, locked, frozen, enhanced erase, its time estimates), the Sanitize
                                     feature set, NVMe sanitize and format capabilities. Identify data only
 Installing itself (for the AppImage, which has no source tree to run packaging/install-helper.sh from):
-    install_self                    copy this running helper root-owned to INSTALLED, with its polkit action
+    install_self                    copy this running helper root-owned to INSTALLED, with its polkit actions
     uninstall_self                  remove both again
     revert       {change_id, force} put a journalled change back; refuses if it was changed since, unless forced
 
@@ -183,7 +185,15 @@ MAX_NESTING = 200                              # levels a request may nest (_loa
 HELPER_IDLE = 6 * 60                           # seconds without a request before the helper ends (the app ends its own
                                                # access after 5 minutes unused, and sends keepalive while work holds it)
 HELPER_LIFETIME = 12 * 3600                    # and at most this long, however it is used
-MODE = "session"                               # "install": started only to install or remove itself (main)
+MODE = "session"                               # "install": started only to install or remove itself (main);
+                                               # "closing": only to close ~/TempBrowser as the app quits
+# What the app starts the installed helper with (`pkexec INSTALLED ARG`): the argument is what pkexec matches a polkit
+# action by (POLICY, org.freedesktop.policykit.exec.argv1), so the password prompt says what it is for: a session, or
+# closing ~/TempBrowser as the app quits (its own message: the general one said nothing of why it asked then). pkexec
+# takes the first action whose path and argument match, in the order polkitd lists them (a hash table's, which
+# differs from one system to the next), so every action of the helper's names its argument: one that named none would
+# match the other's start too, and win or not by chance.
+START_ARGS = {"session": "--session", "closing": "--closing-ram-disk"}
 # what polkit is asked for, each time, before what can't be undone or reaches beyond the caller's account
 SENSITIVE_ACTION = "au.com.digitalarchon.daprivacyscanner.sensitive"
 CONSENT_WAIT = 300                             # seconds the password prompt may stand
@@ -5438,9 +5448,12 @@ POLICY = """<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
   "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
 <!-- DA Privacy Kit's administrator helper: only this root-owned program, and the password is
-     asked every time it starts (auth_admin, not auth_admin_keep). What can't be undone, what reaches
-     other accounts' data, installing or removing the helper, and turning remote access back on ask
-     again, each time (the helper checks the second action itself, with pkcheck). -->
+     asked every time it starts (auth_admin, not auth_admin_keep). The argument the app starts it with
+     picks the action, and so the prompt's message: one for a session, one for closing the browser's
+     RAM disk as the app quits (that helper does nothing else). Each action names its argument: pkexec
+     takes the first that matches, in no fixed order. What can't be undone, what reaches other
+     accounts' data, installing or removing the helper, and turning remote access back on ask again,
+     each time (the helper checks the last action itself, with pkcheck). -->
 <policyconfig>
   <vendor>DA Privacy Kit</vendor>
   <action id="au.com.digitalarchon.daprivacyscanner.helper">
@@ -5452,6 +5465,18 @@ POLICY = """<?xml version="1.0" encoding="UTF-8"?>
       <allow_active>auth_admin</allow_active>
     </defaults>
     <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/daprivacyscanner/daprivacyscanner-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">--session</annotate>
+  </action>
+  <action id="au.com.digitalarchon.daprivacyscanner.close-ram-disk">
+    <description>Let DA Privacy Kit unmount its browser's RAM disk as it closes</description>
+    <message>DA Privacy Kit is closing, and needs administrator access to unmount ~/TempBrowser, the browser's RAM disk. Its files are overwritten and deleted either way.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/daprivacyscanner/daprivacyscanner-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">--closing-ram-disk</annotate>
   </action>
   <action id="au.com.digitalarchon.daprivacyscanner.sensitive">
     <description>Let DA Privacy Kit do something that can't be undone, or that reaches beyond your account</description>
@@ -7002,6 +7027,9 @@ def _deadline_of(req: dict) -> float | None:
 
 
 INSTALL_ACTIONS = frozenset({"hello", "install_self", "uninstall_self"})
+# what the helper started to close ~/TempBrowser as the app quits does (its prompt says only that): the close, of that
+# disk alone
+CLOSING_ACTIONS = frozenset({"hello", "keepalive", "ramdisk_close"})
 
 
 def handle(line: str) -> dict:
@@ -7021,6 +7049,9 @@ def handle(line: str) -> dict:
             raise TooLate("it wasn't begun: the app had stopped waiting for its answer. Nothing was done")
         if MODE == "install" and action not in INSTALL_ACTIONS:
             raise Refused("this copy of the helper only installs or removes itself")
+        if MODE == "closing" and (action not in CLOSING_ACTIONS or
+                                  (action == "ramdisk_close" and args.get("name") != "TempBrowser")):
+            raise Refused("this copy of the helper only closes ~/TempBrowser")
         # (revert names the change it puts back by its own "change_id")
         change_id = args.pop("change_id", None) if action in JOURNALLED else None
         if change_id is not None:
@@ -7113,6 +7144,8 @@ def main() -> None:
         return
     if sys.argv[1:] == ["--install-only"]:             # privileged.install_helper's loader starts it so
         MODE = "install"
+    elif sys.argv[1:] == [START_ARGS["closing"]]:      # quitting's close of ~/TempBrowser (privileged.start_closing)
+        MODE = "closing"
     try:
         own_source()                                   # now, before any request: what install_self installs
     except OSError:

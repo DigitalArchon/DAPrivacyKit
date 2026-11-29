@@ -60,23 +60,98 @@ def test_quitting_says_what_happened_on_a_terminal_only(cat, host, monkeypatch, 
 
 
 def test_quitting_at_a_logout_asks_for_the_password_as_quit_does(cat, host, monkeypatch):  # noqa: F811
-    """The owner's decision of 2026-10-17: unmounted properly at a logout too, not left mounted and empty."""
+    """The owner's decision of 2026-10-17: unmounted properly at a logout too, not left mounted and empty. Asked with
+    the quit's own prompt (start_closing_helper), never the session's."""
     asked = []
 
     def close_disk(host, helper):
         helper()
         return ""
     monkeypatch.setattr(B, "close_disk", close_disk)
-    app = create_app("t0ken", cat, make_host=lambda: host, start_helper=lambda: asked.append(True))
-    app.state.close_browser_disk()
-    assert asked == [True]
+
+    def make():
+        return create_app("t0ken", cat, make_host=lambda: host, start_helper=lambda: asked.append("session"),
+                          start_closing_helper=lambda: asked.append("closing"))
+    make().state.close_browser_disk()
+    assert asked == ["closing"]
     # every way a run ends goes through app.finish, which quits as Quit does (app.state.shutdown, which closes it)
     src = inspect.getsource(app_module.main)
     assert "finish(app, server, thread" in src[src.index("finally:"):]
     assert "signal.SIGTERM, told_to_end" in src                       # --browser mode: Python would end at once
-    app = create_app("t0ken", cat, make_host=lambda: host, start_helper=lambda: asked.append(True))
-    app.state.shutdown()
-    assert asked == [True, True]
+    make().state.shutdown()
+    assert asked == ["closing", "closing"]
+
+
+class Started(Helper):
+    """A helper started for the quit's close: what it was asked, and whether it was closed."""
+    def __init__(self):
+        super().__init__()
+        self.closed = False
+
+    def alive(self):
+        return True
+
+    def close(self):
+        self.closed = True
+
+
+def test_quitting_closes_tempbrowser_with_a_prompt_that_says_so(cat, host, monkeypatch):  # noqa: F811
+    """The prompt as the app closed was the session's ("needs administrator access to check or change system privacy
+    settings"), which said nothing of why it asked then: with no administrator access open, the close asks through a
+    helper of its own (its own polkit action and message, privileged.start_closing), used for the close and closed
+    after it. Administrator access already open is used as before, with no prompt."""
+    disk = open_ramdisk(host)
+    quiet(monkeypatch)
+    assert owner.claim(host, "TempBrowser", disk)
+    (disk / "page.html").write_text("visited")
+    sessions, closing = [], []
+
+    def start_session():
+        sessions.append(Started())
+        return sessions[-1]
+
+    def start_closing():
+        closing.append(Started())
+        return closing[-1]
+    app = create_app("t0ken", cat, make_host=lambda: host, start_helper=start_session,
+                     start_closing_helper=start_closing)
+    msg = app.state.close_browser_disk()
+    assert "was closed: 1 file overwritten" in msg and not sessions
+    assert len(closing) == 1 and closing[0].calls == [("ramdisk_close", {"name": "TempBrowser"})] and closing[0].closed
+    # administrator access open: no prompt at all, the session's helper closes it (and stays the session's)
+    assert owner.claim(host, "TempBrowser", disk)                     # (the stand-in's close left it in the table)
+    app = create_app("t0ken", cat, make_host=lambda: host, start_helper=start_session,
+                     start_closing_helper=start_closing)
+    assert app.state.admin.get(prompt=True) is sessions[0]
+    assert "was closed" in app.state.close_browser_disk()
+    assert len(closing) == 1 and sessions[0].calls == [("ramdisk_close", {"name": "TempBrowser"})]
+    assert not sessions[0].closed
+
+
+def test_quitting_with_the_closing_prompt_declined_leaves_the_disk_empty_and_says_why(cat, host, monkeypatch):  # noqa: F811
+    """Declined (or withdrawn), the files are overwritten and deleted all the same, and the panel says next time why it
+    is still open: the declined prompt raised through close_disk before, which left no note. Told to hurry (a signal
+    while quitting), no prompt is put up at all."""
+    from daprivacyscanner.privileged import HelperDeclined
+    note = runtime_folder(host)
+    disk = open_ramdisk(host)
+    quiet(monkeypatch)
+    assert owner.claim(host, "TempBrowser", disk)
+    (disk / "page.html").write_text("visited")
+
+    def declined():
+        raise HelperDeclined("Request dismissed")
+    app = create_app("t0ken", cat, make_host=lambda: host, start_closing_helper=declined)
+    msg = app.state.close_browser_disk()
+    assert "overwritten and deleted, but it couldn't be unmounted without administrator access" in msg
+    assert not (disk / "page.html").exists() and "administrator access" in json.loads(note.read_text())["why"]
+    asked = []
+    (disk / "page.html").write_text("visited")
+    assert owner.claim(host, "TempBrowser", disk)
+    app = create_app("t0ken", cat, make_host=lambda: host, start_closing_helper=lambda: asked.append(1) or Started())
+    app.state.quit_hurry.set()
+    assert "couldn't be unmounted" in app.state.close_browser_disk() and not asked
+    assert not (disk / "page.html").exists()
 
 
 def test_the_files_are_overwritten_while_the_password_is_asked_for(host, monkeypatch):  # noqa: F811

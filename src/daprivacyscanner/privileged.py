@@ -258,15 +258,26 @@ def fallback_command() -> list[str]:
             hashlib.sha256(data).hexdigest()]
 
 
-def helper_command() -> list[str]:
-    """A session's helper: the installed one, of this version. HelperNotInstalled otherwise (the app offers to install
-    it): a session never runs the fallback, whose file the user's own processes can reach."""
+def helper_command(mode: str = "session") -> list[str]:
+    """A session's helper (or, `mode` "closing", the one that only closes ~/TempBrowser as the app quits): the
+    installed one, of this version, with the argument that picks its polkit action, and so what the password prompt
+    says (helper.START_ARGS). HelperNotInstalled otherwise (the app offers to install it): a session never runs the
+    fallback, whose file the user's own processes can reach."""
     installed = installed_helper()
     if installed is None:
         raise HelperNotInstalled(NOT_INSTALLED)
     if installed_helper_protocol() != helper.PROTOCOL:
         raise HelperNotInstalled(STALE_HELPER)
-    return ["pkexec", str(installed)]
+    return ["pkexec", str(installed), helper.START_ARGS[mode]]
+
+
+def start_closing(timeout: float = AUTH_TIMEOUT) -> "PkexecHelper":
+    """The helper that closes ~/TempBrowser as the app quits, or as the session ends, when no administrator access is
+    open then (browser.close_disk): a polkit action of its own, so the prompt says why it asks as the app closes (the
+    session's said "to check or change system privacy settings"), and a helper that does nothing but that close
+    (helper.CLOSING_ACTIONS). Raises as PkexecHelper.start does: HelperDeclined when the prompt is declined or
+    withdrawn."""
+    return PkexecHelper.start(timeout, mode="closing")
 
 
 def install_helper(uninstall: bool = False) -> dict:
@@ -317,12 +328,12 @@ class PkexecHelper(Privileged):
     @classmethod
     def start(cls, timeout: float = AUTH_TIMEOUT, argv: list[str] | None = None, mode: str = "session") -> "PkexecHelper":
         """Asks for authorization (polkit shows its dialog) and starts the helper (`argv`, or
-        helper_command()). Blocks until the user answers. `mode`: what the helper must say it is ("install" for the
-        loader's copy)."""
+        helper_command(mode)). Blocks until the user answers. `mode`: what the helper must say it is ("install" for the
+        loader's copy, "closing" for start_closing's)."""
         if not shutil.which("pkexec"):
             raise HelperUnavailable("pkexec (polkit) is not installed.")
         if argv is None:
-            argv = helper_command()
+            argv = helper_command(mode)
         if argv[1] == SYSTEM_PYTHON and not os.path.exists(SYSTEM_PYTHON):
             raise HelperUnavailable(f"{SYSTEM_PYTHON} is not installed.")
         mine, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -356,7 +367,7 @@ class PkexecHelper(Privileged):
             raise HelperUnavailable("The helper did not start as root.")
         if hello.get("version") != helper.PROTOCOL:
             h.close()
-            raise HelperUnavailable(STALE_HELPER if mode == "session" else "The helper answered with another protocol version.")
+            raise HelperUnavailable(STALE_HELPER if mode != "install" else "The helper answered with another protocol version.")
         if hello.get("mode") != mode:
             h.close()
             raise HelperUnavailable("The helper didn't start the way it was asked to.")

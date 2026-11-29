@@ -199,7 +199,7 @@ SURFACES = {4: "afe8f5a5be1c5b48", 5: "87c08bf809a1a000", 6: "f74cc3bd8d4bdd5f",
             30: "eeefe6d32bd215ed",                             # 30: the watch's child runs the code read at start, its folders its own, its words numbered, network shares not watched, its tallies bounded; deleted folders named only when the caller could have opened them, btrfs entries older than their folder left out, a crafted journal map refused; mount points' escapes all undone; the traffic monitor writes to a file; snapper/Timeshift limits only lowered; set_service's unit names checked as text
             31: "69c71130e06756e4",                                  # 31: a socket pair, bounded lines, idle end, keepalive, cancel; consent for what can't be undone or reaches others' data; install-only fallback; units only their directions; intent journal with the app's change ids, list_changes; mounts through the folder opened; btrfs blocks tied to their chunks; the dnf-countme drop-in (DNF5's repository overrides)
             32: "69c71130e06756e4",                                  # 32: the same actions; the helper undumpable and its JSON read to 200 levels, so an installed 31 is replaced
-            33: "69c71130e06756e4"}                                  # 33: the same actions; no command waited for without a limit after its kill, a request's "until" (nothing begun, no change's command started, once the app has stopped waiting), fstrim and the password prompt ended at the app's cancel, cancels looked for between a failing drive's pieces and in the folder walk, a watch's end within a minute: so an installed 32, which could wedge for good, is replaced
+            33: "69c71130e06756e4"}                                  # 33: the same actions; no command waited for without a limit after its kill, a request's "until" (nothing begun, no change's command started, once the app has stopped waiting), fstrim and the password prompt ended at the app's cancel, cancels looked for between a failing drive's pieces and in the folder walk, a watch's end within a minute: so an installed 32, which could wedge for good, is replaced; the quit's own prompt (an action of its own, --closing-ram-disk, a helper that only closes ~/TempBrowser)
 
 
 def test_changing_what_the_helper_does_bumps_its_protocol():
@@ -207,6 +207,117 @@ def test_changing_what_the_helper_does_bumps_its_protocol():
     PROTOCOL stays, this app would accept an older copy and fail on what it lacks."""
     assert SURFACES.get(helper.PROTOCOL) == helper_surface(), \
         "The helper's actions or allowlists changed: bump helper.PROTOCOL and record the new surface in SURFACES."
+
+
+# the polkit actions each protocol version installs (install_self writes POLICY): changed, the protocol is bumped, or an
+# installed helper of the same protocol keeps the old actions (33: the quit's own prompt, each action's argument)
+POLICIES = {33: "b293e6b5cbe49a1c"}
+
+
+def test_changing_the_polkit_actions_bumps_the_protocol():
+    import hashlib
+    assert POLICIES.get(helper.PROTOCOL) == hashlib.sha256(helper.POLICY.encode()).hexdigest()[:16], \
+        "The helper's polkit actions changed: bump helper.PROTOCOL and record them in POLICIES."
+
+
+def policy_actions() -> dict[str, dict]:
+    """POLICY's actions: {id: {"message", "defaults", annotation key: value}}."""
+    import xml.etree.ElementTree as ET
+    actions = {}
+    for a in ET.fromstring(helper.POLICY).iter("action"):
+        d = a.find("defaults")
+        actions[a.get("id")] = {"message": a.findtext("message"), "defaults": [x.text for x in d] if d is not None else [],
+                                **{x.get("key"): x.text for x in a.iter("annotate")}}
+    return actions
+
+
+def pkexec_picks(actions: list[tuple[str, dict]], path: str, argv1: str | None) -> str:
+    """The action pkexec takes for `pkexec PATH ARGV1...`, its own way (pkexec.c, find_action_for_path): the first, in the
+    order polkitd lists them, whose exec.path is PATH and whose exec.argv1, if it has one, is ARGV1."""
+    for action_id, a in actions:
+        if a.get("org.freedesktop.policykit.exec.path") != path:
+            continue
+        if a.get("org.freedesktop.policykit.exec.argv1") not in (None, argv1):
+            continue
+        return action_id
+    return "org.freedesktop.policykit.exec"
+
+
+def test_the_quit_prompt_is_an_action_of_its_own_whatever_order_polkit_lists_them_in():
+    """The prompt as the app closed ~/TempBrowser was the session's, whose message says nothing of why it asks then.
+    pkexec takes the first action that matches, in polkitd's hash-table order (differing between systems): the
+    session's action named no argument, so it would match the quit's start too, and win or not by chance."""
+    import itertools
+    actions = policy_actions()
+    closing = actions["au.com.digitalarchon.daprivacyscanner.close-ram-disk"]
+    assert "closing" in closing["message"] and "~/TempBrowser" in closing["message"]
+    assert closing["defaults"] == ["auth_admin"] * 3                    # asked every time, as the session's is
+    assert actions["au.com.digitalarchon.daprivacyscanner.helper"]["defaults"] == ["auth_admin"] * 3
+    for order in itertools.permutations(actions.items()):
+        for mode, action_id in (("session", "au.com.digitalarchon.daprivacyscanner.helper"),
+                                ("closing", "au.com.digitalarchon.daprivacyscanner.close-ram-disk")):
+            assert pkexec_picks(list(order), helper.INSTALLED, helper.START_ARGS[mode]) == action_id
+        # anything else run as the helper gets pkexec's own prompt, never one of the app's messages
+        assert pkexec_picks(list(order), helper.INSTALLED, None) == "org.freedesktop.policykit.exec"
+
+
+def test_the_app_starts_the_installed_helper_with_its_actions_argument(tmp_path, monkeypatch):
+    installed = tmp_path / "daprivacyscanner-helper"
+    installed.write_text(f"PROTOCOL = {helper.PROTOCOL}\n")
+    monkeypatch.setattr(privileged, "installed_helper", lambda: installed)
+    assert privileged.helper_command() == ["pkexec", str(installed), "--session"]
+    assert privileged.helper_command("closing") == ["pkexec", str(installed), "--closing-ram-disk"]
+    started = []
+
+    def start(timeout=privileged.AUTH_TIMEOUT, argv=None, mode="session"):
+        started.append(mode)
+    monkeypatch.setattr(privileged.PkexecHelper, "start", staticmethod(start))
+    privileged.start_closing()
+    assert started == ["closing"]
+
+
+def test_a_closing_start_must_be_answered_by_a_closing_helper(tmp_path, monkeypatch):
+    """pkexec INSTALLED --closing-ram-disk: the helper says it is the one that only closes ~/TempBrowser; an installed
+    helper that doesn't know the argument (it would run a whole session under the quit's prompt) is refused."""
+    installed = tmp_path / "daprivacyscanner-helper"
+    installed.write_text(f"PROTOCOL = {helper.PROTOCOL}\n")
+    monkeypatch.setattr(privileged, "installed_helper", lambda: installed)
+
+    def stand_in(mode):
+        """A pkexec that notes its arguments, then answers hello as a helper of that mode would."""
+        fake_pkexec(tmp_path / mode, monkeypatch, f'echo "$@" >> {tmp_path}/argv\nread line\n'
+                    f"echo '{{\"id\": 1, \"ok\": true, \"result\": {{\"version\": {helper.PROTOCOL}, "
+                    f"\"uid\": 0, \"mode\": \"{mode}\"}}}}'\nread line\nexit 0\n")
+    (tmp_path / "closing").mkdir()
+    stand_in("closing")
+    h = privileged.start_closing(timeout=10)
+    h.close()
+    (tmp_path / "session").mkdir()
+    stand_in("session")
+    with pytest.raises(HelperUnavailable, match="didn't start the way it was asked"):
+        privileged.start_closing(timeout=10)
+    seen = (tmp_path / "argv").read_text().split("\n")
+    assert seen[:2] == [f"{installed} --closing-ram-disk"] * 2
+
+
+def test_the_closing_helper_does_nothing_but_close_tempbrowser():
+    """As pkexec runs it for the quit's close: `python3 -I helper.py --closing-ram-disk`."""
+    lines = [{"id": 1, "action": "hello"}, {"id": 2, "action": "read_file", "args": {"path": "/etc/crypttab"}},
+             {"id": 3, "action": "ramdisk_close", "args": {"name": "RAMDisk"}},
+             {"id": 4, "action": "ramdisk_open", "args": {"name": "TempBrowser", "size_mb": 64}},
+             {"id": 5, "action": "ramdisk_close", "args": {"name": "TempBrowser"}}]
+    p = subprocess.run([sys.executable, "-I", HELPER, "--closing-ram-disk"],
+                       input="".join(json.dumps(x) + "\n" for x in lines), capture_output=True, text=True,
+                       timeout=20, cwd="/")
+    replies = [json.loads(line) for line in p.stdout.splitlines()]
+    assert replies[0]["result"] == {"version": helper.PROTOCOL, "uid": os.geteuid(), "mode": "closing"}
+    for r in replies[1:4]:
+        assert r["error"] == "this copy of the helper only closes ~/TempBrowser"
+    if os.geteuid() != 0:
+        assert "need root" in replies[4]["error"]                    # past the mode's own check
+    p = subprocess.run([sys.executable, "-I", HELPER, "--session"], input=json.dumps(lines[0]) + "\n",
+                       capture_output=True, text=True, timeout=20, cwd="/")
+    assert json.loads(p.stdout)["result"]["mode"] == "session"
 
 
 def test_an_installed_helper_from_another_version_is_named_as_such(tmp_path, monkeypatch):

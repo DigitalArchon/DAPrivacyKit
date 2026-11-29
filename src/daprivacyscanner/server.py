@@ -46,7 +46,7 @@ from .jobs import Job, Jobs, Quitting, in_thread
 from .jobs import view as job_view
 from .paths import PathResolver
 from .privileged import (HelperDeclined, HelperError, HelperNotInstalled, HelperUnavailable, PkexecHelper, Privileged,
-                         installed_helper, installed_helper_stale)
+                         installed_helper, installed_helper_stale, start_closing)
 from .privileged import install_helper as install_helper_root
 from .runner import Runner
 from .undo import UndoLog
@@ -321,7 +321,8 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
                open_url: Callable[[str], None] | None = None, watch_outbox: bool = False,
                spawn_app: Callable = subprocess.Popen, close_window: Callable[[], None] | None = None,
                same_user: Callable[[tuple | None, tuple | None], bool] | None = None,
-               on_launched: Callable[[], None] | None = None) -> FastAPI:
+               on_launched: Callable[[], None] | None = None,
+               start_closing_helper: Callable[[], Privileged] = start_closing) -> FastAPI:
     """`token` is the session token (the X-Token header of every API call; the page gets it when the
     launch token is exchanged). `launch_token`, if given, is accepted once on GET /?t=..., and `on_launched` called
     then (app.py removes the launcher file that carried it). `allowed_hosts`: the Host
@@ -330,7 +331,8 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
     connection that isn't is refused, the page's shell included. `on_quit` ends the process (POST /api/quit): in
     the browser, closing the tab doesn't. `close_window` closes the app's window, which quits it (POST /api/quit in
     the window: the page's Quit anyway, once it has asked, app.CloseGuard). `start_helper` asks for administrator
-    access (polkit) and returns the privileged helper. `make_net` gives the network to the online tests, to the
+    access (polkit) and returns the privileged helper; `start_closing_helper` the one that only closes ~/TempBrowser as
+    the app quits with no administrator access open, whose prompt says so (privileged.start_closing). `make_net` gives the network to the online tests, to the
     browser download the user starts in the Tools panel and to Check for updates…; a scan never calls it (rule 10).
     `dev` shows detection hints, unverified notes and timings.
     `install_helper` installs this version's helper root-owned (or removes it), asking for access.
@@ -3230,10 +3232,31 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         the prompt waits (browser.close_disk). What happened is said on a terminal only: it names programs ("Tor
         Browser still uses it"), and off a terminal stderr is a log on the disk (~/.xsession-errors, the journal)."""
         from .tools import browser
+        started: list[Privileged] = []
+
+        def helper() -> Privileged | None:
+            """The administrator access open now, or else a helper asked for with a prompt of its own that says why it
+            asks as the app closes (its own polkit action: the session's said "to check or change system privacy
+            settings"), used for this close alone. None when it isn't given (declined, withdrawn by a hurry, no agent):
+            the files are overwritten and deleted all the same, and the disk stays mounted, which the panel says next
+            time (browser.close_disk's note; a declined prompt raised here and left no note)."""
+            h = admin.get(prompt=False)
+            if h is not None or hurry.is_set():
+                return h
+            try:
+                h = start_closing_helper()
+            except HelperUnavailable:
+                return None
+            if h is not None:
+                started.append(h)
+            return h
         try:
-            msg = browser.close_disk(make_host(), lambda: admin.get(prompt=True))
+            msg = browser.close_disk(make_host(), helper)
         except Exception as e:  # noqa: BLE001 - quitting goes on; the page shows it open next time
             msg = f"~/TempBrowser couldn't be closed: {type(e).__name__}"   # no message: it can name a path
+        finally:
+            for h in started:
+                h.close()
         if msg and sys.stderr.isatty():
             print(msg, file=sys.stderr)
         return msg

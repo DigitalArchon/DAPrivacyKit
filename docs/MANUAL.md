@@ -116,7 +116,9 @@ runs as administrator: scans leave out what needs it, and fixes that need it can
 
 You can also do this from the app when it offers. That one password prompt names "/usr/bin/python3": it runs
 this version's helper, checked by its fingerprint first, to install itself. After that the prompt names DA
-Privacy Kit. `--uninstall-helper` removes it.
+Privacy Kit. Quitting with `~/TempBrowser` open asks for the password once more, unless administrator access is
+open then: its prompt says DA Privacy Kit is closing and needs it to unmount `~/TempBrowser` (the files in it are
+overwritten and deleted whether you give it or not). `--uninstall-helper` removes it.
 
 A few things ask for your password again, every time, because they can't be undone or reach beyond your own
 account: deleting system logs, crash dumps or snapshots, watching every account's network traffic in the online
