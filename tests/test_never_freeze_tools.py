@@ -19,10 +19,11 @@ from pathlib import Path
 
 import pytest
 
+from daprivacyscanner import history
 from daprivacyscanner.host import CommandResult, FakeRunner, Host, Stopped, SystemRunner, TIMED_OUT
 from daprivacyscanner.tools import kept as K
 from daprivacyscanner.tools import metadata as M
-from daprivacyscanner.tools import trial
+from daprivacyscanner.tools import torgate, trial, xfocus
 
 from conftest import make_host
 from test_server_tools import H, app_for, host  # noqa: F401 - the fixture
@@ -412,3 +413,76 @@ def test_keeping_a_download_stops_before_it_is_put_in_place(tmp_path):
     with pytest.raises(K.KeepError, match="stopped"):
         K.keep(host, B.BROWSERS["tor"], archive, lambda h, p: {}, stop=lambda: True)
     assert not (K.folder(host) / "tor").exists() and not [p for p in K.folder(host).iterdir()]
+
+
+# ------------------------------------------------------------------ the small programs the sandboxes run
+
+def test_the_gate_lets_go_of_a_process_its_kill_doesnt_end():
+    class Stuck:
+        killed = False
+
+        def poll(self):
+            return None
+
+        def terminate(self):
+            pass
+
+        def kill(self):
+            self.killed = True
+
+        def wait(self, timeout=None):
+            threading.Event().wait(30 if timeout is None else timeout)
+            raise subprocess.TimeoutExpired("tor", timeout or 30)
+    p = Stuck()
+    started = time.monotonic()
+    torgate.stop(p, wait=0.2)
+    assert p.killed and time.monotonic() - started < 0.2 + torgate.END_WAIT + 2
+
+
+@pytest.mark.skipif(not shutil.which("sh"), reason="needs sh")
+def test_the_focus_keeper_ends_a_xephyr_that_doesnt_end_when_told(tmp_path):
+    """It passed SIGTERM on to Xephyr and then waited for it with no limit."""
+    fake = tmp_path / "Xephyr"
+    fake.write_text(f"#!/bin/sh\nexec {sys.executable} -c 'import signal, time; "
+                    "signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)'\n")
+    fake.chmod(0o755)
+    auth = tmp_path / "auth"
+    auth.write_bytes(b"")
+    p = subprocess.Popen([sys.executable, "-I", str(SRC / "xfocus.py"), str(fake), ":987", "-auth", str(auth)],
+                         stderr=subprocess.DEVNULL)
+    try:
+        time.sleep(1.0)
+        p.send_signal(signal.SIGTERM)
+        p.wait(xfocus.ENDING + xfocus.END_WAIT + 5)
+    finally:
+        if p.poll() is None:
+            p.kill()
+            p.wait(5)
+    assert p.returncode is not None
+
+
+# ------------------------------------------------------------------ History's lock
+
+def test_historys_lock_is_waited_for_with_a_limit(tmp_path):
+    """An flock with no limit: a process holding it that had stopped held every fix and revert with it."""
+    d = tmp_path / "state"
+    d.mkdir()
+    fd = os.open(d / ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    got: dict = {}
+
+    def take():
+        try:
+            with history.locked(d, wait=0.5):
+                got["took"] = True
+        except history.Busy as e:
+            got["busy"] = e
+    t = threading.Thread(target=take, daemon=True)
+    try:
+        t.start()
+        t.join(5)
+        assert not t.is_alive() and "busy" in got and isinstance(got["busy"], OSError)
+    finally:
+        os.close(fd)
+    with history.locked(d, wait=0.5):                     # free again: as before
+        pass

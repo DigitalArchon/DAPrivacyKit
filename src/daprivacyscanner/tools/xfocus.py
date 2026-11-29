@@ -304,21 +304,57 @@ def keep_focus(path: str, cookie: bytes, running, fill: bool = False) -> None:
         conn.sock.close()
 
 
+ENDING = 5.0            # seconds Xephyr has to end once told to (a signal passed on), before it is killed
+END_WAIT = 2.0          # and after the kill, before it is let go of
+
+
+def wait_end(xephyr, told: list) -> int:
+    """Xephyr's exit status, waited for as long as it runs; once it was told to end (`told`: when), ENDING seconds,
+    then it is killed and waited for END_WAIT more at most. It was waited for with no limit: a Xephyr that didn't end
+    kept this, and its sandbox, for good."""
+    while True:
+        try:
+            return xephyr.wait(0.5)
+        except subprocess.TimeoutExpired:
+            pass
+        if told and time.monotonic() - told[0] > ENDING:
+            try:
+                xephyr.kill()
+            except OSError:
+                pass
+            try:
+                return xephyr.wait(END_WAIT)
+            except subprocess.TimeoutExpired:
+                return 1
+
+
 def main(argv: list[str]) -> int:
     """argv: [--fill] then Xephyr's command (":N" second, "-auth FILE" in it)."""
     fill = bool(argv) and argv[0] == "--fill"
     argv = argv[1:] if fill else argv
     xephyr = subprocess.Popen(argv)
+    told: list[float] = []
+
+    def pass_on(sig, _frame) -> None:
+        if not told:
+            told.append(time.monotonic())
+        try:
+            xephyr.send_signal(sig)
+        except OSError:
+            pass
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-        signal.signal(sig, lambda s, _f: xephyr.send_signal(s))
+        signal.signal(sig, pass_on)
+
+    def running() -> bool:
+        return xephyr.poll() is None and not (told and time.monotonic() - told[0] > ENDING)
     try:
         path = f"/tmp/.X11-unix/X{argv[1].lstrip(':')}"
         with open(argv[argv.index("-auth") + 1], "rb") as f:
             cookie = cookie_from(f.read())
-        keep_focus(path, cookie, lambda: xephyr.poll() is None, fill)
+        keep_focus(path, cookie, running, fill)
     except Exception as e:  # noqa: BLE001 - the keeper stops; Xephyr goes on
         print(f"focus keeper stopped: {e}", file=sys.stderr)
-    return xephyr.wait()
+    return wait_end(xephyr, told)
 
 
 if __name__ == "__main__":

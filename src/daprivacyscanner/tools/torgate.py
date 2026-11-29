@@ -338,14 +338,23 @@ def halt(upstream, cookie, ended, wait=10):
         up.close()
 
 
+END_WAIT = 2.0          # seconds a process killed is waited for, then let go of (one stuck in the kernel can't end)
+
+
 def stop(proc, wait=10):
+    """`proc` told to end, killed `wait` seconds later if it hasn't, and waited for END_WAIT at most after that: the
+    wait after the kill had no limit, so a tor or gate stuck in the kernel kept the keeper, and the browser's end, for
+    good."""
     if proc.poll() is None:
         proc.terminate()
         try:
             proc.wait(wait)
         except subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait()
+            try:
+                proc.wait(END_WAIT)
+            except subprocess.TimeoutExpired:
+                pass
 
 
 def ender(proc, wait=5):

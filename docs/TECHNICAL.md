@@ -427,7 +427,10 @@ without following a link.
 `undo.py` keeps `$XDG_STATE_HOME/daprivacyscanner/undo.json` (directory 0700, written atomically through a
 temporary file of each write's own, fsynced, then the folder). Every change to it, as to the other files there, is a
 read-modify-write under the folder's lock (`history.locked`, an flock on `.lock`): the window, scheduled scans and
-other copies of the app write it too, and one saving what it had read before another's change lost that change. A log
+other copies of the app write it too, and one saving what it had read before another's change lost that change. The
+lock is waited for `LOCK_WAIT` (10 s) at most, then `history.Busy`, before anything is read or written: each holder
+keeps it for milliseconds, and the flock had no limit, so a process holding it that had stopped (a frozen copy, a state
+folder on a share that had gone) held every fix and revert with it. A log
 that can't be read (not JSON, not an undo log, not text, or an error reading it) is kept aside
 (`undo.json.unreadable-<time>`), never written over, and History says so until "Forget everything" deletes it.
 
@@ -1342,7 +1345,9 @@ Mullvad Browser then runs without pasta.
   each main window it maps the whole display (ConfigureWindow), or the largest size its WM_NORMAL_HINTS allow, centred,
   and again when the display is resized; a dialog (WM_TRANSIENT_FOR) keeps its size. Without it a program opened at a
   size of its own in the corner, and with no window manager inside it couldn't be moved or resized (live-tested on a
-  private Xvfb: GNOME Calculator in a trial and xreader for View offline… filled their displays).
+  private Xvfb: GNOME Calculator in a trial and xreader for View offline… filled their displays). A signal it passes
+  on to Xephyr (SIGTERM, SIGINT, SIGHUP) is followed by a kill 5 s later if Xephyr hasn't ended, and 2 s more at most
+  (`xfocus.wait_end`): it waited for Xephyr with no limit, its sandbox with it.
 - A viewer's display (View offline…) is started for it and named with it when ~/TempBrowser is closed
   (`viewer.displays`), never ended as the browser's while the viewer runs; it ends by itself once the viewer has
   (tested: both gone within 25 seconds of the viewer).
@@ -1433,7 +1438,8 @@ may be unmounted by the time the browser closes) and imports nothing of the app'
    died with the gate. SIGTERM to the keeper is passed to the browser's sandbox the same way;
 4. once the browser has ended, closes the pipe that tells the gate so; the gate stops tor (`halt`: `SIGNAL HALT`
    over its control port, so that it saves its state, as on SIGTERM, then waited for by its log's end; a signal to
-   tor's bubblewrap would end tor at once, unsaved). What is left after that is ended (SIGTERM, then SIGKILL), the
+   tor's bubblewrap would end tor at once, unsaved). What is left after that is ended (SIGTERM, then SIGKILL, then
+   2 s at most: `torgate.stop` waited after its kill with no limit), the
    links removed, and the keeper ends with the browser's status. Killing the keeper ends all three at once
    (`--die-with-parent`; tested on Ubuntu 26.04: nothing left).
 

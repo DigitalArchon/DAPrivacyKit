@@ -79,20 +79,38 @@ def kept_aside(path: Path) -> list[Path]:
         return []
 
 
+LOCK_WAIT = 10.0                # seconds a read-modify-write waits for another's to finish (each takes milliseconds)
+
+
+class Busy(TimeoutError):
+    """The state folder's lock wasn't free within LOCK_WAIT seconds: nothing was read or written."""
+
+
 @contextlib.contextmanager
-def locked(directory: Path):
+def locked(directory: Path, wait: float | None = None):
     """One read-modify-write of a file in the state folder at a time: the window, a scheduled scan, the Outbox and
     a second window are separate processes, and one that saved what it had read before another's change lost that
     change (a History entry). An flock on a lock file of the folder's own, held until the file is saved; not
-    re-entrant, so nothing slow, and no other lock, is taken inside it."""
+    re-entrant, so nothing slow, and no other lock, is taken inside it. Waited for `wait` (LOCK_WAIT) seconds at most,
+    then Busy, before anything is read or written: the flock had no limit, and a process holding it that had stopped
+    (a copy of the app frozen, a state folder on a share that had gone) held every fix and revert with it."""
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd = os.open(directory / ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     try:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
-        except OSError as e:
-            if e.errno not in (errno.ENOLCK, errno.EOPNOTSUPP):
-                raise                               # a filesystem without locks (some FUSE ones): as before, unlocked
+        deadline = time.monotonic() + (LOCK_WAIT if wait is None else wait)
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise Busy(errno.EAGAIN, "another copy of DA Privacy Kit (or its scheduled scan, or the Outbox) is "
+                                             "changing what the app keeps: try again in a moment") from None
+                time.sleep(0.05)
+            except OSError as e:
+                if e.errno not in (errno.ENOLCK, errno.EOPNOTSUPP):
+                    raise                           # a filesystem without locks (some FUSE ones): as before, unlocked
+                break
         yield
     finally:
         os.close(fd)
