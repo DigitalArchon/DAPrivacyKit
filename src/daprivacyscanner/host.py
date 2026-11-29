@@ -67,6 +67,19 @@ class _TimedOut(Exception):
     pass
 
 
+def run_process(argv: Sequence[str], timeout: float, **popen: Any) -> subprocess.CompletedProcess:
+    """subprocess.run for the app's own uses beyond host.run (its stdin, stdout and stderr as given, PIPE to capture),
+    except that a program killed at its timeout is waited for END_WAIT seconds at most (end_process), then
+    subprocess.TimeoutExpired is raised: subprocess.run waited for it with no limit."""
+    p = subprocess.Popen(list(argv), **popen)
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except BaseException:
+        end_process(p)
+        raise
+    return subprocess.CompletedProcess(list(argv), p.returncode, out, err)
+
+
 def _communicate(p: subprocess.Popen, timeout: float | None, stop: Callable[[], bool] | None) -> tuple[str, str]:
     """p.communicate(), ended at `timeout` (_TimedOut) or as soon as `stop()` says so (Stopped), looked at every
     STOP_POLL seconds: a program reading a share that has stalled prints nothing, so a Stop can't wait for its output.

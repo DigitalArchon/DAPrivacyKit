@@ -242,7 +242,8 @@ another program in between.
   (`pick.checked`), and the choosers start in the home folder instead (GTK's chooser looks at its start folder on
   the window's own thread). Every command (`host.SystemRunner`) is killed at its timeout and then waited for 2 s at
   most (`host.END_WAIT`), never `with Popen(...)` or `subprocess.run`, whose ends wait with no limit after the kill:
-  a program stuck on a share that has gone can't end until the share answers, and is let go of. `host.run` takes
+  a program stuck on a share that has gone can't end until the share answers, and is let go of (`host.run_process`
+  for what isn't a command of the host's; `packaging/ci/check_timeouts.py` refuses the other two). `host.run` takes
   a Stop (`stop`, or the host's `Host.stop`), looked at every 0.2 s while the program runs: the program is ended at
   once and `host.Stopped` raised, never a result taken for the program's own answer. What stopped work or a
   timeout leaves running is let go of, and what it returns later is never used or saved.

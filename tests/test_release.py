@@ -468,12 +468,17 @@ def test_programs_started_without_a_timeout_are_found(tmp_path):
         "def b():\n    subprocess.run(['x'], timeout=5)\n"
         "def c(**kw):\n    subprocess.call(['x'], **kw)\n"
         "def d(p):\n    co(['x'])\n    p.communicate()\n"
-        "def e():\n    subprocess.run(['viewer'])  # timeout: none (it runs for as long as the user looks)\n")
+        "def e():\n    subprocess.run(['viewer'])  # timeout: none (it runs for as long as the user looks)\n"
+        "def f():\n    with subprocess.Popen(['x']) as p:\n        p.communicate(timeout=5)\n"
+        "def g():\n    subprocess.run(['x'], timeout=5)  # timeout: waits (a CI tool's own child)\n")
     r = subprocess.run([sys.executable, str(ROOT / "packaging/ci/check_timeouts.py"), str(tmp_path)],
                        capture_output=True, text=True)
     assert r.returncode == 1
     assert [ln.split(" (in ")[1].split(")")[0] for ln in r.stdout.splitlines() if "without a timeout" in ln] == \
         ["a", "d", "d"]
+    # what waits with no limit once its program is killed at the timeout (the never-freeze rule): b and f, never g
+    assert [ln.split(" (in ")[1].split(")")[0] for ln in r.stdout.splitlines() if "once it is killed" in ln] == \
+        ["b", "f"]
 
 
 def test_the_pre_push_hook_is_installed_only_when_asked_and_never_over_anothers(tmp_path):

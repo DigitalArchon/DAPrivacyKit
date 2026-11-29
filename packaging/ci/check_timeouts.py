@@ -6,6 +6,12 @@ Flags subprocess.run, call, check_call and check_output, and Popen's communicate
 call that passes **kwargs is taken to pass it on). A call that must wait for as long as the program runs (a viewer,
 the browser) says so on its line: `# timeout: none (why)`.
 
+Flags too what waits with no limit once its program is killed (the never-freeze rule: a program killed at its timeout
+is never then waited for without a limit): subprocess.run, call, check_call and check_output with a timeout (they
+wait for the killed program to go, and one stuck on a network share that has gone never does), and `with Popen(...)`
+(its end waits for the program). The app's code uses host.run, host.run_process or host.end_process; a tool for which
+that wait is fine says so on its line: `# timeout: waits (why)`.
+
     python packaging/ci/check_timeouts.py [--baseline FILE] [--write-baseline FILE] PATH...
 
 The baseline (packaging/ci/timeouts-baseline.txt) lists the calls found when the check was introduced, as
@@ -29,6 +35,7 @@ class Finder(ast.NodeVisitor):
         self.stack: list[str] = []
         self.names: set[str] = set()              # names bound by `from subprocess import run, ...`
         self.found: list[tuple[int, str, str]] = []
+        self.waits: list[tuple[int, str, str]] = []   # killed, then waited for with no limit
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         if node.module == "subprocess":
@@ -51,14 +58,27 @@ class Finder(ast.NodeVisitor):
             what = f.id
         elif isinstance(f, ast.Attribute) and f.attr == "communicate":
             what = "communicate"
+        line = self.lines[node.lineno - 1] if node.lineno <= len(self.lines) else ""
         if what and not any(k.arg == "timeout" or k.arg is None for k in node.keywords):
-            line = self.lines[node.lineno - 1] if node.lineno <= len(self.lines) else ""
             if "# timeout: none" not in line:
                 self.found.append((node.lineno, what, ".".join(self.stack) or "<module>"))
+        elif what and what != "communicate" and any(k.arg == "timeout" for k in node.keywords) \
+                and "# timeout: waits" not in line:
+            self.waits.append((node.lineno, what, ".".join(self.stack) or "<module>"))
+        self.generic_visit(node)
+
+    def visit_With(self, node: ast.With) -> None:
+        for item in node.items:
+            c = item.context_expr
+            f = c.func if isinstance(c, ast.Call) else None
+            popen = (isinstance(f, ast.Attribute) and f.attr == "Popen") or (isinstance(f, ast.Name) and f.id == "Popen")
+            line = self.lines[node.lineno - 1] if node.lineno <= len(self.lines) else ""
+            if popen and "# timeout: waits" not in line:
+                self.waits.append((node.lineno, "with Popen", ".".join(self.stack) or "<module>"))
         self.generic_visit(node)
 
 
-def scan(paths: list[str]) -> list[tuple[str, int, str, str]]:
+def scan(paths: list[str], waits: list | None = None) -> list[tuple[str, int, str, str]]:
     out = []
     for root in paths:
         files = [Path(root)] if Path(root).is_file() else sorted(Path(root).rglob("*.py"))
@@ -67,6 +87,8 @@ def scan(paths: list[str]) -> list[tuple[str, int, str, str]]:
             finder = Finder(str(p), text.splitlines())
             finder.visit(ast.parse(text, str(p)))
             out += [(str(p), line, what, where) for line, what, where in finder.found]
+            if waits is not None:
+                waits += [(str(p), line, what, where) for line, what, where in finder.waits]
     return out
 
 
@@ -76,7 +98,8 @@ def main() -> int:
     ap.add_argument("--baseline")
     ap.add_argument("--write-baseline")
     a = ap.parse_args()
-    found = scan(a.paths)
+    waits: list = []
+    found = scan(a.paths, waits)
     keys = Counter(f"{path}::{where}" for path, _, _, where in found)
     if a.write_baseline:
         Path(a.write_baseline).write_text(
@@ -97,9 +120,12 @@ def main() -> int:
     for k in gone:
         print(f"note: {k} has fewer calls without a timeout than the baseline says: shrink "
               f"{a.baseline} (--write-baseline)")
+    for path, line, what, where in waits:
+        print(f"{path}:{line}: {what}() waits with no limit for its program once it is killed (in {where}); use "
+              "host.run, host.run_process or host.end_process, or say why: # timeout: waits (why)")
     if found and not new:
         print(f"{len(found)} known call(s) without a timeout, in the baseline ({sum(allowed.values())} listed)")
-    return 1 if new else 0
+    return 1 if new or waits else 0
 
 
 if __name__ == "__main__":

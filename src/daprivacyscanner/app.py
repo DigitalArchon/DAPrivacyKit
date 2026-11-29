@@ -360,8 +360,9 @@ def schedule(mode: str) -> int:
     def ctl(*args: str) -> subprocess.CompletedProcess:
         """systemctl --user, given a minute: a user manager that doesn't answer is a failure (exit status 124, as
         timeout(1) says it), never a command that waits for ever."""
-        try:
-            return subprocess.run(["systemctl", "--user", *args], check=False, env=host_env(), timeout=60)
+        from .host import run_process
+        try:            # killed at its timeout, then waited for 2 s at most (subprocess.run waited with no limit)
+            return run_process(["systemctl", "--user", *args], timeout=60, env=host_env())
         except subprocess.TimeoutExpired:
             return subprocess.CompletedProcess(["systemctl", "--user", *args], 124)
     made_mark = "# Folders made for this timer, removed with it while empty: "

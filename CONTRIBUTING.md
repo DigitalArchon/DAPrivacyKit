@@ -56,6 +56,11 @@ number), and the checks are [privacy-checks.yaml](privacy-checks.yaml) (read its
   and histories can't, and is confirmed on its own. No "secure delete": encryption is what protects deleted data.
 - **Nothing is guessed**: what couldn't be checked says so, never passes. Evidence holds counts and settings, never
   secrets, file contents or account names; reports can be redacted.
+- **Nothing freezes**: nothing that can wait runs on the event loop, every wait has a limit, a network share that
+  hasn't answered in 10 seconds is gone, every Stop gives control back within seconds, and quitting always ends the
+  app. Programs run through `host.run` or `host.run_process` (a killed one is waited for 2 seconds, then let go);
+  `packaging/ci/check_timeouts.py` refuses `subprocess.run` with a timeout and `with Popen(...)`, which wait for a
+  killed program with no limit. A timeout is "couldn't check" (`host.NoAnswer`), never a pass.
 - **The catalogue first**: change `privacy-checks.yaml`, then the code; never rename a shipped check id. A check that
   reads an app's files lists the app in `apps.yaml`.
 - The plain-words rule: what the user reads says what it means for them, then what to do, naming the button.

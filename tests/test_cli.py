@@ -75,7 +75,7 @@ def test_scheduling_says_when_the_timer_couldnt_be_turned_on(tmp_path, monkeypat
     monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/" + name)
     monkeypatch.setattr(app, "scan_command", lambda: [sys.executable])     # a program that is there, somewhere safe
     codes = {"enable": 1}
-    monkeypatch.setattr(subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, codes.get(argv[2], 0)))
+    monkeypatch.setattr("daprivacyscanner.host.run_process", lambda argv, **kw: subprocess.CompletedProcess(argv, codes.get(argv[2], 0)))
     assert app.schedule("daily") == 1
     out = capsys.readouterr()
     assert "couldn't be turned on" in out.err and "not scheduled" in out.err and "Scans run" not in out.out
@@ -101,7 +101,7 @@ def test_scheduling_off_removes_the_folders_it_made_and_keeps_others(tmp_path, m
         if argv[2] == "disable":
             (wants / argv[-1]).unlink(missing_ok=True)
         return subprocess.CompletedProcess(argv, 0)
-    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr("daprivacyscanner.host.run_process", run)
     assert app.schedule("daily") == 0 and app.schedule("weekly") == 0           # scheduled again: still known
     assert app.schedule("off") == 0
     assert not (tmp_path / "systemd").exists() and tmp_path.is_dir()
@@ -122,7 +122,7 @@ def test_scheduling_off_without_a_timer_says_only_that_they_are_off(tmp_path, mo
     monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/" + name)
     monkeypatch.setattr(app, "scan_command", lambda: [sys.executable])     # a program that is there, somewhere safe
     ran = []
-    monkeypatch.setattr(subprocess, "run", lambda argv, **kw: ran.append(argv[2]) or subprocess.CompletedProcess(argv, 0))
+    monkeypatch.setattr("daprivacyscanner.host.run_process", lambda argv, **kw: ran.append(argv[2]) or subprocess.CompletedProcess(argv, 0))
     assert app.schedule("off") == 0
     assert "disable" not in ran and capsys.readouterr().out == "Scheduled scans are off.\n"
     assert app.schedule("daily") == 0 and app.schedule("off") == 0 and "disable" in ran     # one to turn off

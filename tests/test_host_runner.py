@@ -110,3 +110,20 @@ def test_a_runner_that_takes_no_stop_still_runs_without_one(tmp_path):
 def test_a_command_still_gives_its_output_and_status():
     r = SystemRunner().run(["sh", "-c", "echo out; echo err >&2; exit 3"], timeout=10, stop=lambda: False)
     assert (r.returncode, r.stdout, r.stderr) == (3, "out\n", "err\n")
+
+
+@pytest.mark.skipif(not shutil.which("sleep"), reason="needs sleep")
+def test_run_process_doesnt_wait_for_good_for_a_program_killed_at_its_timeout(monkeypatch):
+    """subprocess.run(timeout=) waits for the killed program with no limit (the app's --schedule used it)."""
+    import subprocess
+
+    from daprivacyscanner.host import END_WAIT, run_process
+    stuck = _NoKill(monkeypatch)
+    try:
+        started = time.monotonic()
+        with pytest.raises(subprocess.TimeoutExpired):
+            run_process(["sleep", "30"], timeout=0.5)
+        assert stuck.procs and time.monotonic() - started < 0.5 + END_WAIT + 3
+    finally:
+        stuck.end()
+    assert run_process(["sh", "-c", "exit 4"], timeout=10).returncode == 4

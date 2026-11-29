@@ -64,14 +64,14 @@ def errors_of(report: dict) -> list[str]:
 
 if MODE == "fallback":
     # a terminal scan: the catalogue, every check and the report, with no window at all
-    r = subprocess.run([*APP, "--scan", "--json"], env=ENV, capture_output=True, text=True, timeout=300, check=False)
+    r = subprocess.run([*APP, "--scan", "--json"], env=ENV, capture_output=True, text=True, timeout=300, check=False)  # timeout: waits (the smoke test's own child)
     report = json.loads(r.stdout)["report"] if r.stdout.startswith("{") else None
     check(r.returncode in (0, 1) and report is not None and len(report["results"]) > 80,
           f"{NAME}: a terminal scan runs every check" + ("" if report else f"\n  | {r.stderr[-800:]}"))
     errs = errors_of(report)
     check(not errs, f"{NAME}: no check fails with an error" + "".join(f"\n  | {e}" for e in errs))
     # without its window it stops and says why: never the browser unasked
-    r = subprocess.run([*APP, "--port", str(PORT)], env=ENV, capture_output=True, text=True, timeout=60, check=False)
+    r = subprocess.run([*APP, "--port", str(PORT)], env=ENV, capture_output=True, text=True, timeout=60, check=False)  # timeout: waits (the smoke test's own child)
     check(r.returncode == 2 and "WebKitGTK" in r.stderr and "--browser" in r.stderr and "http://" not in r.stdout,
           f"{NAME}: without WebKitGTK it says why and doesn't open the browser by itself")
     # webbrowser honours $BROWSER: "echo" stands in for opening a browser
