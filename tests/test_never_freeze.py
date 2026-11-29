@@ -535,3 +535,18 @@ def test_the_app_doesnt_wait_for_good_for_its_own_server(monkeypatch):
     with pytest.raises(SystemExit, match="didn't start"):
         A.wait_for_server(SimpleNamespace(started=False), alive)
     assert time.monotonic() - started < 3
+
+
+def test_historys_lock_held_elsewhere_is_said_plainly(cat, tmp_path, monkeypatch):
+    """history.locked gives up after LOCK_WAIT: a route answered "an error it didn't expect (Busy)"."""
+    from daprivacyscanner import history
+
+    from conftest import make_host
+
+    def busy(*a, **k):
+        raise history.Busy("busy")
+    from daprivacyscanner.undo import UndoLog
+    monkeypatch.setattr(UndoLog, "expire_backups", busy)
+    c = TestClient(create_app("t0ken", cat, make_host=lambda: make_host(tmp_path)))
+    r = c.get("/api/undo", headers=H)
+    assert r.status_code == 409 and "busy" in r.json()["error"] and "didn't expect" not in r.json()["error"]

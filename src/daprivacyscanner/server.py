@@ -40,6 +40,7 @@ from .checks import load_all
 from .fix import FixPlan, apply_plan, revert_entry
 from .guide import Guide
 from .history import Accepted, Baseline, LastReport, forget_scans, hidden
+from .history import Busy as HistoryBusy
 from .host import Host, NoAnswer, Stopped
 from .jobs import Job, Jobs, Quitting, in_thread
 from .jobs import view as job_view
@@ -417,6 +418,13 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
     @app.exception_handler(Quitting)
     async def refused_at_quit(_request: Request, _e: Quitting):
         return quitting()
+
+    @app.exception_handler(HistoryBusy)
+    async def history_busy(_request: Request, _e: HistoryBusy):
+        # the state folder's lock, held by another copy of the app (or a scheduled scan) for longer than it ever takes
+        return JSONResponse({"error": "The app's records (History, accepted findings, the last report) are busy: "
+                                      "another copy of the app, or a scheduled scan, is writing them. Nothing was "
+                                      "changed; try again in a moment."}, status_code=409)
 
     def shell_route(request: Request) -> bool:
         """The page's shell, served without the token: the page itself (where the launch token is exchanged) and its
