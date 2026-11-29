@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from daprivacyscanner.host import CommandResult, FakeRunner, Host, Stopped, SystemRunner, TIMED_OUT
+from daprivacyscanner.tools import kept as K
 from daprivacyscanner.tools import metadata as M
 from daprivacyscanner.tools import trial
 
@@ -377,3 +378,37 @@ def test_the_unpacker_doesnt_wait_for_good_on_its_decompressor(tmp_path):
                        env={"PATH": f"{bindir}:/usr/bin:/bin"}, capture_output=True, timeout=60)
     assert time.monotonic() - started < 10, r.stderr
     assert (out / "hello.txt").read_bytes() == b"hi"
+
+
+# ------------------------------------------------------------------ the browser's set-up
+
+def test_a_stop_after_unpacking_removes_what_was_unpacked_and_keeps_nothing(cat, host, monkeypatch):  # noqa: F811
+    """The set-up went on after unpacking whatever Stop said, to its presets and to keeping the download."""
+    from daprivacyscanner.tools import browser as B
+    from test_browser_kept import download, kept_dir, tor_net
+    from test_browser_tool import good, open_ramdisk
+    monkeypatch.setattr(B.platform, "machine", lambda: "x86_64")
+    good(monkeypatch)
+    disk = open_ramdisk(host)
+    real = B.unpack
+
+    def unpack(host, archive, b, job):
+        target = real(host, archive, b, job)
+        job["cancel"] = True                          # Stop pressed as it finished
+        return target
+    monkeypatch.setattr(B, "unpack", unpack)
+    with app_for(cat, host, make_net=tor_net) as c:
+        job = download(c, keep=True)
+    assert job["state"] == "stopped" and "removed" in job["error"], job["error"]
+    assert not (disk / "tor-browser").exists() and not kept_dir(host).exists()
+
+
+def test_keeping_a_download_stops_before_it_is_put_in_place(tmp_path):
+    from daprivacyscanner.tools import browser as B
+    host = make_host(tmp_path)
+    archive = tmp_path / "tor-browser-linux-x86_64-15.0.24.tar.xz"
+    archive.write_bytes(b"x" * 100)
+    archive.with_name(archive.name + ".asc").write_bytes(b"sig")
+    with pytest.raises(K.KeepError, match="stopped"):
+        K.keep(host, B.BROWSERS["tor"], archive, lambda h, p: {}, stop=lambda: True)
+    assert not (K.folder(host) / "tor").exists() and not [p for p in K.folder(host).iterdir()]

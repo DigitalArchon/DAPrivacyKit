@@ -903,9 +903,10 @@ through a proxy set in the environment: when one is (`online.proxy_vars`), the d
 and the kept copy's checks and the start's check say so first, since those hosts then see this computer's own
 address (they went past `HTTPS_PROXY` and `ALL_PROXY` silently before the review of 2026-10-17).
 
-**Or an archive the user picked.** `browser.copy_in` opens it (and its `.asc`) with `O_NONBLOCK`, checks it
+**Or an archive the user picked.** `browser.copy_in` asks first whether it answers when it is on a network share
+(`remote.reachable`, 10 s at most), opens it (and its `.asc`) with `O_NONBLOCK`, checks it
 is a regular file of at most 600 MB and that there is room, and copies it into `.downloads` with
-`O_EXCL | O_NOFOLLOW`. What is verified and unpacked is that copy, never the user's file (which could
+`O_EXCL | O_NOFOLLOW`, Stop looked at every MiB. What is verified and unpacked is that copy, never the user's file (which could
 change between the check and the unpack on a shared or removable disk). The user's file is never touched.
 Then `check_latest` asks the project's index for the latest version and refuses an older archive.
 
@@ -958,7 +959,17 @@ same way: the card used to say how long before the set-up it was signed, which a
 5. Extracts into `.<folder>.unpacking/`: folders 0700, files created with `O_EXCL | O_NOFOLLOW` at 0600,
    then 0700 if the archive marked them executable. Owner-only permissions throughout.
 6. Renames the staging folder into place. On any error, or Stop, the staging folder is removed (Stop is looked
-   for between files: before the review of 2026-10-17 it went unheard until the end).
+   for between files: before the review of 2026-10-17 it went unheard until the end). A Stop that comes as it
+   finishes removes what was unpacked (`remove_copy`): the set-up went on to its presets and to keeping the download
+   whatever Stop said. The presets (the security level, Mullvad VPN's) then go together, never cut short, so a
+   browser is never left without them, and a download ticked to be kept isn't kept once Stop is pressed
+   (`kept.keep`'s `stop`, looked at between its MiBs and before the swap).
+
+Every step of the set-up runs on a thread of its own that the job waits for until it ends, or `STOP_GRACE` (5 s)
+after Stop (`server.stoppable`): a read of an archive the user picked on a share that has gone never came back to
+look at Stop, and the job, and the page, stayed "running". The work is then let go of (what it does later is
+dropped, its own Stop ending it if it ever returns), and the job says it was stopped. gpgv or sqv, verifying, end at
+Stop too (the job's `Host.stop`).
 
 The downloaded archive and signature are then deleted (`tidy`): they are public files, and their memory is
 given back. A copy of the app killed during a set-up left the staging folder (some 350 MB of memory) and the

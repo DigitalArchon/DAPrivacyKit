@@ -1685,47 +1685,68 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         return jobs.running("browser")
 
     async def run_browser_job(job: dict, b, archive: Path | None, held: int | None = None) -> None:
+        from .host import Stopped as HostStopped
         from .tools import browser as B, kept, owner
         host = make_host()
         state, error, unchecked = "failed", "", ""
+
+        def stopped() -> bool:
+            return bool(job["cancel"])
+        host.stop = stopped                             # gpgv or sqv, verifying, end at Stop too
         try:
             if archive is None:
-                archive = await in_thread(B.download, host, make_net(), b, job, lambda: job["cancel"])
+                archive = await stoppable(stopped, B.download, host, make_net(), b, job, stopped, name="browser-get")
             else:   # the user's own archive, or the kept copy: a copy of it in the RAM disk, only the latest version
-                archive = await in_thread(B.copy_in, host, archive, job)
+                # (a read of an archive on a share that has gone never came back to look at Stop: let go of then)
+                archive = await stoppable(stopped, B.copy_in, host, archive, job, name="browser-copy")
                 job.update(phase=f"Asking {B.index_host(b)} which version is the latest", done=0, total=0)
                 try:
-                    job["latest"] = await in_thread(B.check_latest, make_net(), b, archive.name, job["source"] == "kept")
+                    job["latest"] = await stoppable(stopped, B.check_latest, make_net(), b, archive.name,
+                                                    job["source"] == "kept", name="browser-latest")
                 except B.Unreachable as e:              # blocked here? decided once the signature is verified
                     unchecked = str(e)
                 except B.Outdated as e:                 # the page offers the download of the new one
                     job["newer"] = e.latest
                     raise
             job.update(phase=f"Checking {archive.name}'s signature", done=0, total=0)
-            job["verdict"] = await in_thread(B.verified, host, archive)
+            job["verdict"] = await stoppable(stopped, B.verified, host, archive, name="browser-verify")
             if unchecked:
                 job["warning"] = await asyncio.to_thread(B.accept_unchecked, archive, b, unchecked,
                                                          job["verdict"]["signed"])
             if job["cancel"]:
                 raise B.Stopped("Stopped before unpacking: nothing was unpacked.")
-            target = await in_thread(B.unpack, host, archive, b, job)
+            target = await stoppable(stopped, B.unpack, host, archive, b, job, name="browser-unpack")
+            if job["cancel"]:                           # it went on to its presets and the kept copy before
+                await asyncio.to_thread(B.remove_copy, host, b, True)
+                raise B.Stopped("Stopped after unpacking: what was unpacked was removed.")
+            # its presets go together, never cut short by a Stop: a browser is never left without its security level
+            host.stop = None
             security = await asyncio.to_thread(B.preset_security, host, b, target)
             vpn_preset = await asyncio.to_thread(B.preset_vpn, host, b, target, archive) if job["vpn"] else None
             job["release"] = await asyncio.to_thread(B.record_release, host, b, archive, job["source"], security,
                                                      bool(unchecked), job["verdict"]["signed"], vpn_preset)
             job["outbox"] = await asyncio.to_thread(B.default_outbox, host, b)
             job["version"] = job["version"] or job["release"]["version"]
-            if job.get("keep"):                         # ticked: from the verified file, verified again where it is kept
+            if job.get("keep") and job["cancel"]:      # set up in full; stopped before it was kept: it isn't
+                job["keep_error"] = "The download wasn't kept: it was stopped."
+            elif job.get("keep"):                       # ticked: from the verified file, verified again where it is kept
                 job.update(phase="Keeping the download for next time")
+                host.stop = stopped
                 try:
-                    k = await in_thread(kept.keep, host, b, archive, B.verified)
+                    k = await stoppable(stopped, kept.keep, host, b, archive, B.verified, stopped, name="browser-keep")
                     job["kept"] = {"version": k["version"], "folder": host.display(kept.folder(host))}
                 except (kept.KeepError, B.BrowserError, OSError) as e:
                     why = (e.strerror or e) if isinstance(e, OSError) else e
                     job["keep_error"] = f"The download wasn't kept: {why}"
+                except (HostStopped, LetGo):
+                    job["keep_error"] = "The download wasn't kept: it was stopped."
             state = "done"
         except B.Stopped as e:
             state, error = "stopped", str(e)
+        except HostStopped:
+            state, error = "stopped", "Stopped: nothing was kept."
+        except LetGo:
+            state, error = "stopped", "Stopped: it didn't answer, so it was left to end by itself. Nothing of it is kept."
         except B.BrowserError as e:
             error = str(e)
         except OSError as e:

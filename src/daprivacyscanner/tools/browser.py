@@ -650,10 +650,16 @@ def which(archive: Path) -> Browser:
 def copy_in(host: Host, archive: Path, job: dict) -> Path:
     """An archive the user picked, and its signature, copied into the RAM disk's downloads first: what is
     verified is then what is unpacked (the file the user picked could change between the two, on a shared
-    or removable disk), and the user's own file is never touched. Returns the copy's path."""
+    or removable disk), and the user's own file is never touched. Returns the copy's path. Stop (job["cancel"]) is
+    looked at every MiB; an archive on a network share is asked first whether the share answers (remote.reachable,
+    10 s at most), and a read that stalls later is let go of by the server's job (stoppable)."""
+    from ..remote import SHARE_WAIT, reachable
     problem = ready(host)
     if problem:
         raise BrowserError(problem)
+    if not reachable(archive):
+        raise BrowserError(f"{archive.name} didn't answer within {SHARE_WAIT:g} seconds: it is on a network share or a "
+                           "drive that has gone away. Try again once it is back.")
     dest = root(host) / DOWNLOADS
     dest.mkdir(mode=0o700, exist_ok=True)
     if archive.parent.resolve() == dest.resolve():
@@ -1164,20 +1170,24 @@ def tidy_leftovers(host: Host) -> list[str]:
     return removed
 
 
-def remove_copy(host: Host, b: Browser) -> int:
+def remove_copy(host: Host, b: Browser, setting_up: bool = False) -> int:
     """A copy whose set-up was interrupted after unpacking (no release record: check_before_start refuses to start it)
     removed on its own: its folder, its session folder and the app's private folder for it, every file overwritten
     and deleted as closing ~/TempBrowser does, the other browser left as it is. Only such a copy, never one that
-    runs or is being set up or started. Returns how many files were overwritten."""
+    runs or is being set up or started (`setting_up`: by the set-up itself, stopped after unpacking, which holds that
+    lock). Returns how many files were overwritten."""
     if not installed(host, b):
         raise BrowserError(f"{b.name} isn't in ~/{DISK}.")
     if release_info(host, b) is not None:
         raise BrowserError(f"This copy of {b.name} was set up in full: close ~/{DISK} to remove it.")
     if running(host, b):
         raise BrowserError(f"{b.name} is running.")
-    fd = None if owner.held_here(f"browser-{b.id}") else owner.hold(host, f"browser-{b.id}")
-    if fd is None:
-        raise BrowserError(f"{b.name} is being set up or started: try again once that has finished.")
+    if setting_up and owner.held_here(f"browser-{b.id}"):
+        fd = None
+    else:
+        fd = None if owner.held_here(f"browser-{b.id}") else owner.hold(host, f"browser-{b.id}")
+        if fd is None:
+            raise BrowserError(f"{b.name} is being set up or started: try again once that has finished.")
     try:
         dev = _ramdisk_dev(host)
         files = 0

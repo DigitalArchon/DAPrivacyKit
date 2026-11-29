@@ -92,15 +92,18 @@ def _make(host: Host, path: Path) -> None:
         os.chmod(p, 0o700)
 
 
-def _copy(src: Path, dest: Path) -> None:
-    """A regular file copied, owner-only, never through a link at either end."""
+def _copy(src: Path, dest: Path, stop: Callable[[], bool] | None = None) -> None:
+    """A regular file copied, owner-only, never through a link at either end; `stop()` looked at every MiB."""
     fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise KeepError(f"{src.name} isn't a file.")
         out = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
         with os.fdopen(out, "wb") as w, os.fdopen(os.dup(fd), "rb") as r:
-            shutil.copyfileobj(r, w, 1024 * 1024)
+            while chunk := r.read(1024 * 1024):
+                if stop is not None and stop():
+                    raise KeepError(STOPPED)
+                w.write(chunk)
             w.flush()
             os.fsync(w.fileno())
     finally:
@@ -114,10 +117,16 @@ def _remove(path: Path) -> None:
         shutil.rmtree(path, ignore_errors=True)
 
 
-def keep(host: Host, b, archive: Path, verify: Callable[[Host, Path], dict]) -> dict:
+STOPPED = "it was stopped."
+
+
+def keep(host: Host, b, archive: Path, verify: Callable[[Host, Path], dict],
+         stop: Callable[[], bool] | None = None) -> dict:
     """`archive` (in ~/TempBrowser, verified and unpacked) and its signature kept in place of an older kept copy of
     `b`: copied into a new folder beside it, verified there (`verify` raises unless it is: never an unverified file
-    kept), then swapped in. Returns kept()'s answer; raises KeepError (or what `verify` raises)."""
+    kept), then swapped in. Returns kept()'s answer; raises KeepError (or what `verify` raises). `stop()` true before
+    the swap: nothing is kept, the older copy stays as it was (KeepError); it was looked at nowhere, and a Stop
+    pressed meanwhile still had the archive written."""
     base = folder(host)
     _make(host, base)
     sig = archive.with_name(archive.name + ".asc")
@@ -133,8 +142,10 @@ def keep(host: Host, b, archive: Path, verify: Callable[[Host, Path], dict]) -> 
     old, placed = None, False
     try:
         for src in (sig, archive):
-            _copy(src, staging / src.name)
+            _copy(src, staging / src.name, stop)
         verify(host, staging / archive.name)
+        if stop is not None and stop():
+            raise KeepError(STOPPED)
         place = base / b.id
         if place.exists() or place.is_symlink():
             old = base / f".{b.id}.old-{os.urandom(4).hex()}"
