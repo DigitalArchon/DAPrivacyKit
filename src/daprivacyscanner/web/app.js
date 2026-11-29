@@ -4674,7 +4674,11 @@ async function openTrial(reloadTools) {
   let timer = null, closed = false;
   const shut = () => { closed = true; clearTimeout(timer); reloadTools?.(); };
   modal({ title: "Try an app", wide: true, body, buttons: [{ label: "Close", kind: "primary" }], onClose: shut });
-  const take = (r) => { data = { ...data, trial: r.trial }; render(); };
+  const take = (r) => {
+    data = { ...data, trial: r.trial };
+    if (r.stopped) toast("Stopped. Nothing of it was kept.", "info");
+    render();
+  };
   const call = async (path, payload, btn, busy) => {
     const label = btn?.textContent;
     if (btn) { btn.disabled = true; if (busy) btn.textContent = busy; }
@@ -4728,11 +4732,25 @@ function trialChoose(data, call) {
     h("span", { class: "small muted" }, p.id === "memory" ? ` ${trialMemoryWords(p)}`
       : " for something large; deleted when discarded, which doesn't erase it from the disk")));
   const picker = pathPicker(data, { label: "File", onPick: (paths) => { file = paths[0]; } });
+  // copying a large file in, or unpacking an archive, can take minutes: its Stop ends it, and nothing of it is kept
+  const stopPrepare = h("button", { class: "hidden" }, "Stop");
+  stopPrepare.addEventListener("click", async () => {
+    stopPrepare.disabled = true;
+    stopPrepare.textContent = "Stopping…";
+    try { await api("POST", "/api/tools/trial/prepare/stop"); } catch (e) { toast(e.message, "error"); }
+  });
+  const preparing = async (payload, btn, busy) => {
+    stopPrepare.classList.remove("hidden");
+    stopPrepare.disabled = false;
+    stopPrepare.textContent = "Stop";
+    await call("/api/tools/trial/prepare", payload, btn, busy);
+    stopPrepare.classList.add("hidden");
+  };
   const tryFile = h("button", { class: "primary", disabled: !st.available }, "Prepare it");
   tryFile.addEventListener("click", () => {
     const path = (picker.input.value || file || "").trim();
     if (!path) { toast("Choose a file first.", "info"); return; }
-    call("/api/tools/trial/prepare", { path, where }, tryFile, "Copying it in…");
+    void preparing({ path, where }, tryFile, "Copying it in…");
   });
   const pick = appChooser(data.apps, "trial-app");
   const tryApp = h("button", { class: "primary", disabled: !st.available }, "Try it with a throwaway home");
@@ -4777,7 +4795,7 @@ function trialChoose(data, call) {
     h("h4", {}, "A file you downloaded"),
     h("p", { class: "small muted" }, "An AppImage, a program, a script, an archive (tar, zip) or a .deb package. An archive "
       + "or package is unpacked inside a sandbox; a .deb is never installed."),
-    picker.row, h("div", { class: "orow" }, tryFile),
+    picker.row, h("div", { class: "orow" }, tryFile, stopPrepare),
     h("h4", {}, "Or an app that is installed"),
     h("p", { class: "small muted" }, "Started with a throwaway home, as on a first run: your real profile isn't touched. "
       + "A Flatpak app runs in Flatpak's own sandbox with the permissions it declares for itself dropped."),

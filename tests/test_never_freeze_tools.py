@@ -5,17 +5,23 @@ limit, and nothing a stopped piece of work made is kept (the working copies of t
 from __future__ import annotations
 
 import fcntl
+import io
 import json
 import os
 import shutil
+import signal
+import subprocess
+import sys
+import tarfile
 import threading
 import time
 from pathlib import Path
 
 import pytest
 
-from daprivacyscanner.host import CommandResult, Host, SystemRunner, TIMED_OUT
+from daprivacyscanner.host import CommandResult, FakeRunner, Host, Stopped, SystemRunner, TIMED_OUT
 from daprivacyscanner.tools import metadata as M
+from daprivacyscanner.tools import trial
 
 from conftest import make_host
 from test_server_tools import H, app_for, host  # noqa: F401 - the fixture
@@ -226,3 +232,148 @@ def test_a_probe_that_timed_out_isnt_kept_and_never_runs_a_tool_unsandboxed(tmp_
     M.show(host, host.home / "a.jpg")
     assert seen and seen[-1][0] == "exiftool", "asked again, and sandboxed once it answered"
     M._SANDBOX.clear()
+
+
+# ------------------------------------------------------------------ Try an app's prepare (finding 14)
+
+class _NoKill:
+    def __init__(self, monkeypatch):
+        self.procs = []
+        monkeypatch.setattr(subprocess.Popen, "kill", lambda p: self.procs.append(p))
+
+    def end(self):
+        for p in self.procs:
+            try:
+                os.kill(p.pid, signal.SIGKILL)
+                p.wait(5)
+            except Exception:  # noqa: BLE001
+                pass
+
+
+@pytest.mark.skipif(not shutil.which("sleep"), reason="needs sleep")
+def test_an_unpacker_killed_at_stop_that_doesnt_go_isnt_waited_for(monkeypatch):
+    """subprocess.run(timeout=900) waited for the unpacker with no limit after its kill: one stuck reading an archive
+    on a share that had gone kept Try an app, and its lock, for good. And it had no Stop."""
+    from daprivacyscanner.host import END_WAIT
+    stuck = _NoKill(monkeypatch)
+    try:
+        started = time.monotonic()
+        with pytest.raises(Stopped):
+            trial.unpack_run(["sleep", "30"], timeout=900, stop=after(0.3), stderr=subprocess.PIPE)
+        assert stuck.procs and time.monotonic() - started < 0.3 + END_WAIT + 3
+        started = time.monotonic()
+        with pytest.raises(subprocess.TimeoutExpired):
+            trial.unpack_run(["sleep", "30"], timeout=0.3, stderr=subprocess.PIPE)
+        assert time.monotonic() - started < 0.3 + END_WAIT + 3
+    finally:
+        stuck.end()
+
+
+def test_copying_a_file_in_stops_and_leaves_no_part(tmp_path):
+    src = tmp_path / "big.AppImage"
+    src.write_bytes(b"x" * (3 << 20))
+    dest = tmp_path / "copy"
+    calls = {"n": 0}
+
+    def stop():
+        calls["n"] += 1
+        return calls["n"] > 1
+    with pytest.raises(Stopped):
+        trial.copy_stoppable(src, dest, stop)
+    assert not dest.exists()
+
+
+def _trial_host(tmp_path, monkeypatch):
+    from daprivacyscanner.tools import sandbox
+    root = tmp_path / "root"
+    (root / "home/a/Downloads").mkdir(parents=True)
+    (root / "proc/self").mkdir(parents=True)
+    (root / "proc/self/mounts").write_text("/dev/sda2 / ext4 rw 0 0\n")
+    host = Host(home=root / "home/a", environ={"HOME": str(root / "home/a")}, runner=FakeRunner(), root=root,
+                uid=os.getuid())
+    monkeypatch.setattr(trial, "places", lambda h: [{"id": "disk", "words": "On the disk", "free": 4 << 30,
+                                                    "noexec": False, "folder": str(tmp_path / "trials/daprivacyscanner-trial")},
+                                                   {"id": "memory", "words": "In memory", "free": 4 << 30,
+                                                    "noexec": False, "folder": str(tmp_path / "rt/daprivacyscanner-trial")}])
+    monkeypatch.setattr(sandbox, "program", lambda h, n: "/usr/bin/bwrap")
+    return host
+
+
+def test_a_prepare_stopped_under_way_removes_its_folder(tmp_path, monkeypatch):
+    host = _trial_host(tmp_path, monkeypatch)
+    src = host.home / "Downloads/a.tar.gz"
+    src.write_bytes(b"\x1f\x8b\x08" + b"\0" * 20)
+    seen = {}
+
+    def run(argv, **kw):
+        seen["stop"] = kw.get("stop")
+        raise Stopped()
+    with pytest.raises(Stopped):
+        trial.prepare_file(host, src, "disk", run=run, stop=lambda: True)
+    assert seen["stop"] is not None, "the unpacker is given the Stop"
+    assert not list((tmp_path / "trials").rglob("*")) or not any(
+        p.is_dir() and p.parent.name == "daprivacyscanner-trial" for p in (tmp_path / "trials").rglob("*"))
+
+
+def test_preparing_has_a_stop_and_never_holds_start_stop_or_discard(cat, tmp_path, monkeypatch):
+    """Prepare held trial_lock for as long as copying or unpacking took (15 minutes at most), which Start, Stop and
+    Discard need too, and it had no Stop. Now its Stop gives control back within STOP_GRACE, and nothing is kept."""
+    from daprivacyscanner import server
+    monkeypatch.setattr(server, "STOP_GRACE", 0.5)
+    host = _trial_host(tmp_path, monkeypatch)
+    src = host.home / "Downloads/tool.AppImage"
+    src.write_bytes(b"\x7fELF" + b"\0" * 100)
+    release = threading.Event()
+    made = []
+
+    def stuck(h, path, where, stop=None, **kw):
+        made.append(1)
+        release.wait(60)                          # a copy from a share that has gone
+        raise Stopped()
+    monkeypatch.setattr(trial, "prepare_file", stuck)
+    try:
+        with app_for(cat, host) as c:
+            answer: dict = {}
+            t = threading.Thread(target=lambda: answer.update(r=c.post(
+                "/api/tools/trial/prepare", headers=H, json={"path": str(src), "where": "disk"})))
+            t.start()
+            for _ in range(50):
+                if made:
+                    break
+                time.sleep(0.05)
+            started = time.monotonic()
+            assert c.post("/api/tools/trial/stop", headers=H).status_code == 200      # not held by the prepare
+            assert c.post("/api/tools/trial/prepare", headers=H, json={"path": str(src)}).status_code == 409
+            assert c.post("/api/tools/trial/prepare/stop", headers=H).json() == {"stopping": True}
+            t.join(10)
+            assert answer["r"].json() == {"trial": None, "stopped": True}
+            assert time.monotonic() - started < 4
+            assert c.get("/api/tools/trial", headers=H).json()["trial"] is None
+    finally:
+        release.set()
+
+
+@pytest.mark.skipif(sys.version_info >= (3, 14) or not shutil.which("sh"), reason="the zstd branch is for Python < 3.14")
+def test_the_unpacker_doesnt_wait_for_good_on_its_decompressor(tmp_path):
+    """The unpacker waited for zstd (or dpkg-deb) with no limit once it had read its output."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as t:
+        info = tarfile.TarInfo("hello.txt")
+        info.size = 2
+        t.addfile(info, io.BytesIO(b"hi"))
+    tar = tmp_path / "a.tar"
+    tar.write_bytes(buf.getvalue())
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / "zstd").write_text(f"#!/bin/sh\ncat '{tar}'\nexec >&-\nexec sleep 30\n")
+    (bindir / "zstd").chmod(0o755)
+    src = tmp_path / "a.tar.zst"
+    src.write_bytes(b"\x28\xb5\x2f\xfd" + b"\0" * 16)
+    out = tmp_path / "out"
+    out.mkdir()
+    script = trial.UNPACK.replace("WAIT = 30", "WAIT = 1")
+    started = time.monotonic()
+    r = subprocess.run([sys.executable, "-I", "-c", script, str(src), str(out), str(1 << 30), "1000"],
+                       env={"PATH": f"{bindir}:/usr/bin:/bin"}, capture_output=True, timeout=60)
+    assert time.monotonic() - started < 10, r.stderr
+    assert (out / "hello.txt").read_bytes() == b"hi"

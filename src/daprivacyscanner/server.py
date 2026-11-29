@@ -2661,6 +2661,9 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
     # Try an app: one trial at a time: a file or an installed app, prepared (copied in, unpacked in a sandbox), run
     # in a sandbox with a throwaway home, watched, summed up, discarded. Nothing of it outlives the app.
     trial_lock = asyncio.Lock()
+    # a prepare under way: its Stop (threading.Event), set by Stop, Discard and quitting. Prepared outside trial_lock:
+    # copying in or unpacking can take minutes (15 at most), and Start, Stop and Discard waited for the lock meanwhile
+    app.state.trial_preparing = None
 
     def trial_view() -> dict | None:
         t = app.state.trial
@@ -2690,32 +2693,75 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
     @app.post("/api/tools/trial/prepare", dependencies=[Depends(auth)])
     async def tools_trial_prepare(request: Request):
         """Body {"path"} (a file the user chose) or {"app"} (a menu entry), and {"where": memory|disk}: makes the
-        trial's folder and copies or unpacks the file into it. Nothing is run."""
+        trial's folder and copies or unpacks the file into it. Nothing is run. Stopped (/prepare/stop, Discard,
+        quitting): {"trial": null, "stopped": true}, and nothing of it is kept."""
+        from .host import Stopped
         from .tools import menu, trial
         from .tools.pick import PathRefused
         body = await body_of(request)
         host = make_host()
         where = body.get("where") if body.get("where") in ("memory", "disk") else "memory"
+        stop = threading.Event()
         async with trial_lock:
             if app.state.trial is not None:
                 return JSONResponse({"error": "Discard the trial there is first.", "trial": trial_view()}, status_code=409)
+            if app.state.trial_preparing is not None:
+                return JSONResponse({"error": "A trial is being prepared already: wait for it, or stop it."},
+                                    status_code=409)
+            if jobs.quitting:
+                return quitting()
+            app.state.trial_preparing = stop
+        stopped = {"trial": None, "stopped": True}
+        try:
             try:
                 if body.get("app"):
                     entry = await asyncio.to_thread(menu.app, host, body.get("app"))
                     if entry is None:
                         return JSONResponse({"error": "Choose an app from the list."}, status_code=400)
-                    app.state.trial = await in_thread(trial.prepare_app, host, entry, where, name="trial-prepare")
+
+                    def made():
+                        return trial.prepare_app(host, entry, where)
                 else:
                     path = (await looked_at(tool_paths, host, body.get("path")))[0]
-                    app.state.trial = await in_thread(trial.prepare_file, host, path, where, name="trial-prepare")
+
+                    def made():
+                        return trial.prepare_file(host, path, where, stop=stop.is_set)
+
+                def prepare():
+                    t = made()
+                    if stop.is_set():               # stopped as it finished, or let go of: nothing of it is kept
+                        trial.discard(host, t)
+                        raise Stopped()
+                    return t
+                t = await stoppable(stop.is_set, prepare, name="trial-prepare")
+            except (Stopped, LetGo):
+                return stopped
             except (PathRefused, ValueError) as e:
                 return trial_error(e)
             except subprocess.TimeoutExpired:
                 return trial_error(ValueError("Unpacking it took too long."))
             except OSError as e:
                 return trial_error(ValueError(f"It couldn't be copied into the trial's folder: {e.strerror or type(e).__name__}"))
-            trial.CURRENT = app.state.trial             # what a Box can be made from (the guide of app.boxes)
+            async with trial_lock:
+                if stop.is_set():                   # stopped after it was ready
+                    await in_thread(trial.discard, host, t, name="trial-discard")
+                    return stopped
+                app.state.trial = t
+                trial.CURRENT = t                   # what a Box can be made from (the guide of app.boxes)
+        finally:
+            if app.state.trial_preparing is stop:
+                app.state.trial_preparing = None
         return {"trial": trial_view()}
+
+    @app.post("/api/tools/trial/prepare/stop", dependencies=[Depends(auth)])
+    async def tools_trial_prepare_stop():
+        """Stops a prepare under way: the unpacker is ended, the copy stops, its folder is removed. Answers at once; the
+        prepare's own request then answers {"stopped": true} (within STOP_GRACE seconds, the work let go of if it
+        hasn't ended by then)."""
+        preparing = app.state.trial_preparing
+        if preparing is not None:
+            preparing.set()
+        return {"stopping": preparing is not None}
 
     @app.post("/api/tools/trial/start", dependencies=[Depends(auth)])
     async def tools_trial_start(request: Request):
@@ -2759,6 +2805,8 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
 
     def discard_trial() -> None:
         from .tools import trial
+        if app.state.trial_preparing is not None:      # one being prepared goes too (its folder removed as it stops)
+            app.state.trial_preparing.set()
         t, app.state.trial = app.state.trial, None
         trial.CURRENT = None
         if t is not None:

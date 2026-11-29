@@ -1905,6 +1905,26 @@ check(text(".modal .trial .notebox.risk").includes("marking this one failed"), "
 while ($$(".modal").length) { $$(".modal .buttons button").at(-1).click(); await tick(); }
 Object.assign(trialStatus, { display: "x11", wayland_context: null, wayland_risky: null, wlroots: false });
 trialNow = null;
+// preparing has a Stop (the never-freeze round of 2026-11-29): a copy or an unpack that takes long ends at once, and
+// nothing of it is kept
+{ const realPrepare = routes["POST /api/tools/trial/prepare"];
+  let answer = null, stops = 0;
+  routes["POST /api/tools/trial/prepare"] = () => new Promise(done => { answer = done; });
+  routes["POST /api/tools/trial/prepare/stop"] = () => { stops++; answer?.({ trial: null, stopped: true }); return { stopping: true }; };
+  await window.openTrial(); await tick();
+  const stopBtn = () => $$(".modal .trial button").find(b => b.textContent === "Stop" || b.textContent === "Stopping…");
+  check(stopBtn()?.classList.contains("hidden"), "no Stop until something is being prepared");
+  $(".modal .trial input.path").value = "/home/a/Downloads/big.AppImage";
+  $$(".modal .trial button").find(b => b.textContent === "Prepare it").click(); await tick();
+  check(stopBtn() && !stopBtn().classList.contains("hidden") && $$(".modal .trial button").some(b => b.textContent === "Copying it in…"),
+        "while it is copied in, Stop is there beside it");
+  stopBtn().click(); await tick(); await tick();
+  check(stops === 1 && $$("#toasts .toast").some(t => t.textContent.includes("Stopped. Nothing of it was kept."))
+        && $$(".modal .trial button").some(b => b.textContent === "Prepare it"),
+        "Stop ends it, says nothing was kept, and the choice is offered again");
+  while ($$(".modal").length) { $$(".modal .buttons button").at(-1).click(); await tick(); }
+  routes["POST /api/tools/trial/prepare"] = realPrepare;
+  trialNow = null; }
 // a trial ended before it filled the runtime folder says so, and what discarding it gives back
 trialNow = { ...trialBase(), state: "ended", stopped: true, exit: -15, started: 1790000000,
   how: { engine: "bubblewrap", engine_name: "bubblewrap", network: "off", display: "x11", gpu: true, decoys: 34, whole: "bwrap …" },

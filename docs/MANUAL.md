@@ -583,6 +583,9 @@ give it those. Don't run what you know to be hostile, and don't take a quiet tri
 - **An app that is installed**: started with a throwaway home, as on a first run. Your real profile isn't
   touched.
 
+Copying a large file in, or unpacking an archive, can take a while: **Stop** beside **Prepare it** ends it, and
+nothing of it is kept.
+
 Before it starts you choose its **network** (none, or its own with your local network fenced off, its lookups
 filtered and the hosts it contacts listed; the second needs the `passt` package) and what it gets (the graphics card,
 sound, and on X11 a display of its own, ticked wherever Xephyr is installed: without it the program could read and

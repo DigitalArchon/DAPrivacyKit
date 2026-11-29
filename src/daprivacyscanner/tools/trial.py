@@ -52,7 +52,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..fix import make_writable
-from ..host import Host
+from ..host import Host, Stopped, end_process
 from ..hostenv import host_env
 from . import activity, bait, homewatch, menu, pcap, ramdisk, sandbox, seccomp, wayland
 from .viewer import _program, flatpak_open
@@ -329,6 +329,19 @@ def clear_leftovers(host: Host) -> None:
 UNPACK = r"""
 import io, os, subprocess, sys, tarfile, zipfile
 src, dst, limit, most = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+WAIT = 30
+def done(p):
+    # the decompressor's status once its output is read and closed: WAIT seconds at most, then it is killed and given
+    # 2 more (one stuck reading an archive on a share that has gone isn't waited for for good)
+    try:
+        return p.wait(WAIT)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        try:
+            p.wait(2)
+        except subprocess.TimeoutExpired:
+            pass
+        return 1
 def too_much():
     sys.exit("It unpacks to more than %d MB or %d files, the most there is room for here." % (limit >> 20, most))
 def tar(f):
@@ -358,7 +371,7 @@ with open(src, "rb") as f:
                         p = subprocess.Popen(["/usr/bin/dpkg-deb", "--fsys-tarfile", src], stdout=subprocess.PIPE)
                         tar(p.stdout)
                         p.stdout.close()
-                        sys.exit(p.wait())
+                        sys.exit(done(p))
                     p = subprocess.Popen(["zstd", "-dc"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
                     import threading
                     def pump(left=size):
@@ -390,7 +403,7 @@ with open(src, "rb") as f:
                      "it, or unpack it yourself and try the program in it.")
         tar(p.stdout)
         p.stdout.close()
-        sys.exit(p.wait())
+        sys.exit(done(p))
     else:
         tar(f)
 """
@@ -569,9 +582,54 @@ def candidates(tree: Path, deb: bool) -> list[dict]:
 
 # ------------------------------------------------------------------ preparing
 
-def prepare_file(host: Host, path: Path, where: str, run: Callable = subprocess.run) -> Trial:
+UNPACK_TIMEOUT = 900                    # seconds unpacking may take
+
+
+def unpack_run(argv: list[str], *, timeout: float, stop: Callable[[], bool] | None = None, **popen) -> subprocess.CompletedProcess:
+    """The unpacker started (subprocess.Popen's `popen` arguments, stderr a pipe), and waited for: ended at `timeout`
+    (TimeoutExpired) or as soon as `stop()` says so (host.Stopped), and waited for END_WAIT at most after it is ended
+    (host.end_process). subprocess.run waited for it with no limit after its kill: an unpacker reading an archive on a
+    share that has gone kept Try an app, and its lock, for good."""
+    p = subprocess.Popen(argv, **popen)
+    deadline = time.monotonic() + timeout
+    err = b""
+    try:
+        while True:
+            try:
+                _, err = p.communicate(timeout=min(0.2, max(0.0, deadline - time.monotonic())))
+                break
+            except subprocess.TimeoutExpired:
+                if stop is not None and stop():
+                    raise Stopped() from None
+                if time.monotonic() >= deadline:
+                    raise
+    except BaseException:
+        end_process(p)
+        raise
+    return subprocess.CompletedProcess(argv, p.returncode, None, err)
+
+
+def copy_stoppable(src: Path, dest: Path, stop: Callable[[], bool] | None = None) -> None:
+    """`src`'s contents copied to `dest` (a new file), a MiB at a time, `stop()` looked at between them (host.Stopped,
+    the part copied removed): shutil.copyfile of a file of gigabytes, or one on a slow share, couldn't be stopped."""
+    with open(src, "rb") as r:
+        fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            with open(fd, "wb") as w:
+                while chunk := r.read(1 << 20):
+                    if stop is not None and stop():
+                        raise Stopped()
+                    w.write(chunk)
+        except BaseException:
+            dest.unlink(missing_ok=True)
+            raise
+
+
+def prepare_file(host: Host, path: Path, where: str, run: Callable = unpack_run,
+                 stop: Callable[[], bool] | None = None) -> Trial:
     """A trial of the file `path` (checked by the server: a regular file of the user's): copied in, and an
-    archive or .deb unpacked in a sandbox. The file itself is neither changed nor run."""
+    archive or .deb unpacked in a sandbox. The file itself is neither changed nor run. `stop()` true ends it at once
+    (host.Stopped), and nothing of it is kept: its folder is removed."""
     sub = classify(path)
     if sub.problem:
         raise TrialError(f"{path.name} is {sub.what}. {sub.problem}")
@@ -595,8 +653,8 @@ def prepare_file(host: Host, path: Path, where: str, run: Callable = subprocess.
             filt = sandbox.make_filter(seccomp.STRICT)
             try:
                 r = run(unpack_argv(host, path, t.app, unpack_limit(place), filt=filt), cwd="/", env=host_env(host.environ),
-                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=900,
-                        **({"pass_fds": filt.fds()} if filt.fds() else {}))
+                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                        timeout=UNPACK_TIMEOUT, stop=stop, **({"pass_fds": filt.fds()} if filt.fds() else {}))
             finally:
                 filt.close()
             if r.returncode:
@@ -617,7 +675,7 @@ def prepare_file(host: Host, path: Path, where: str, run: Callable = subprocess.
             # the file's contents, whatever the path is (a link in Downloads to the real file: copying the link
             # would have left the trial a link to nowhere inside the sandbox, and the chmod below would have
             # reached the user's own file through it); the copy is the trial's, the original is left as it is
-            shutil.copyfile(path, dest)
+            copy_stoppable(path, dest, stop)
             os.chmod(dest, 0o700)
             t.argv = [f"{APP_IN}/{dest.name}"]
             t.nesting = seccomp.nesting_reason(dest)

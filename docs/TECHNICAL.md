@@ -2292,7 +2292,14 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
     inside the tree, never onto the computer); a .deb, unpacked the same way and never installed (its maintainer
     scripts aren't run, its dependencies aren't installed, and the page says so); an installed app from the menu,
     whose program must be in the system's folders; a Flatpak app. A Snap is refused. The file chosen is copied
-    into the trial's folder: the original is neither changed nor run.
+    into the trial's folder: the original is neither changed nor run. Preparing has a Stop (`/prepare/stop`, the
+    page's Stop beside *Prepare it*; Discard and quitting stop it too): the unpacker is ended at once and waited for
+    2 s at most after its kill (`unpack_run`; subprocess.run waited for it with no limit after the kill at its
+    15 minutes), the copy stops between its MiBs (`copy_stoppable`; shutil.copyfile couldn't), and the trial's folder
+    is removed: nothing of it is kept. It no longer holds the trial's lock while it copies or unpacks, which Start,
+    Stop and Discard waited for; work that doesn't end within `STOP_GRACE` of Stop (a copy from a share that has
+    gone) is let go of, and the trial it makes later is discarded at once. Inside the sandbox, the unpacker waits for
+    its decompressor (zstd, dpkg-deb) 30 s at most once it has read its output, then kills it.
   - **The trial's folder** (`places`): in memory (`$XDG_RUNTIME_DIR/daprivacyscanner-trial/<id>`, a tmpfs) or on
     the disk (`$XDG_CACHE_HOME/...`) for something large, 0700, holding `home` (the throwaway home), `app` (the
     copy or the unpacked tree) and `private` (the sandbox's own files, which it is never given). Discarding
