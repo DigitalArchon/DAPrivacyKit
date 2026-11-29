@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Collection, Mapping, Sequence
@@ -21,6 +22,61 @@ DEFAULT_TIMEOUT = 15.0
 NOT_FOUND = 127                 # the program isn't installed (as a shell says it)
 CANT_RUN = 126                  # it is there but couldn't be started: not executable, a wrong format, its input unopenable
 TIMED_OUT = 124
+# How long a program killed (at its timeout, or by a Stop) is waited for before it is let go: one waiting on a network
+# share that has gone (a hard NFS mount, a FUSE filesystem whose program died) can't end until the share answers, and
+# subprocess.run, or `with Popen(...)`, waited for it with no limit after the kill, so a "15 second timeout" became a
+# wait for good (rule: never wait without a limit). One that hasn't gone by then is left to end when it can.
+END_WAIT = 2.0
+STOP_POLL = 0.2                 # how often a command's Stop is looked at while it runs
+
+
+class Stopped(Exception):
+    """The work a command was run for was stopped (the user's Stop, quitting): the command was ended, and what it
+    would have answered isn't wanted. Raised, never returned as a result: a result would be taken for the program's own
+    answer (a failure, retried one file at a time, or a pass)."""
+
+
+def end_process(p: subprocess.Popen, close: bool = True) -> bool:
+    """Kills `p` and waits END_WAIT seconds at most for it to go; its pipes are closed (unless `close` is false: a pipe
+    another thread is still reading). Whether it went. One that hasn't is let go of: Popen reaps it once it does."""
+    try:
+        p.kill()
+    except OSError:
+        pass
+    try:
+        p.wait(END_WAIT)
+        ended = True
+    except subprocess.TimeoutExpired:
+        ended = False
+    for stream in (p.stdin, p.stdout, p.stderr) if close else ():
+        if stream is not None:
+            try:
+                stream.close()
+            except OSError:
+                pass
+    return ended
+
+
+class _TimedOut(Exception):
+    pass
+
+
+def _communicate(p: subprocess.Popen, timeout: float | None, stop: Callable[[], bool] | None) -> tuple[str, str]:
+    """p.communicate(), ended at `timeout` (_TimedOut) or as soon as `stop()` says so (Stopped), looked at every
+    STOP_POLL seconds: a program reading a share that has stalled prints nothing, so a Stop can't wait for its output.
+    communicate() may be called again after its TimeoutExpired without losing output."""
+    deadline = None if timeout is None else time.monotonic() + timeout
+    while True:
+        left = None if deadline is None else max(0.0, deadline - time.monotonic())
+        step = left if stop is None else STOP_POLL if left is None else min(left, STOP_POLL)
+        try:
+            out, err = p.communicate(timeout=step)
+            return out or "", err or ""
+        except subprocess.TimeoutExpired:
+            if stop is not None and stop():
+                raise Stopped() from None
+            if deadline is not None and time.monotonic() >= deadline:
+                raise _TimedOut() from None
 
 
 @dataclass(frozen=True)
@@ -50,9 +106,10 @@ class CommandRunner:
     """Runs a program without a shell, with C locale output so parsers see one format."""
 
     def run(self, argv: Sequence[str], timeout: float = DEFAULT_TIMEOUT, stdin: Path | None = None,
-            env: Mapping[str, str] | None = None) -> CommandResult:
+            env: Mapping[str, str] | None = None, stop: Callable[[], bool] | None = None) -> CommandResult:
         """`stdin`: a file the program reads as its standard input (default: none). `env`: variables added to its
-        environment (mat2's TMPDIR)."""
+        environment (mat2's TMPDIR). `stop`: asked while the program runs; once it says so, the program is ended and
+        Stopped raised (the user's Stop, quitting)."""
         raise NotImplementedError
 
     def which(self, name: str) -> bool:
@@ -84,41 +141,42 @@ class SystemRunner(CommandRunner):
         self._env = env
 
     def run(self, argv: Sequence[str], timeout: float = DEFAULT_TIMEOUT, stdin: Path | None = None,
-            env: Mapping[str, str] | None = None) -> CommandResult:
+            env: Mapping[str, str] | None = None, stop: Callable[[], bool] | None = None) -> CommandResult:
         argv = tuple(argv)
         if not self.which(argv[0]):
             return CommandResult(argv, NOT_FOUND, "", f"{argv[0]}: not found")
+        if stop is not None and stop():
+            raise Stopped()
         # every other failure is said as such: any OSError used to read as "not installed" (a program that may not be
         # run, a wrong format, an input that couldn't be opened), and checks took that for "not on this machine"
         try:
             source = open(stdin, "rb") if stdin is not None else open(os.devnull, "rb")
         except OSError as e:
             return CommandResult(argv, CANT_RUN, "", f"{argv[0]}: its input couldn't be opened ({e.strerror or e})")
+        # never `with Popen(...)`: its exit waits for the program with no limit, after a kill too (END_WAIT)
         try:
-            with source, subprocess.Popen(argv, stdin=source, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                          errors="replace", env={**self._env, **env} if env else self._env) as p:
-                with _RUNNING_LOCK:
-                    _RUNNING.add(p)
-                try:
-                    out, err = p.communicate(timeout=timeout)
-                except subprocess.TimeoutExpired:
-                    p.kill()
-                    try:                        # a child it started, still holding the pipes, mustn't hold the scan
-                        p.communicate(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        pass
-                    return CommandResult(argv, TIMED_OUT, "", f"timed out after {timeout:g} s")
-                except BaseException:
-                    p.kill()
-                    raise
-                finally:
-                    with _RUNNING_LOCK:
-                        _RUNNING.discard(p)
+            with source:
+                p = subprocess.Popen(argv, stdin=source, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                     errors="replace", env={**self._env, **env} if env else self._env)
         except FileNotFoundError as e:          # gone since `which` looked, or a script whose interpreter isn't there
             return CommandResult(argv, NOT_FOUND, "", f"{argv[0]}: not found ({e.strerror or e})")
         except OSError as e:
             return CommandResult(argv, CANT_RUN, "", f"{argv[0]} couldn't be started ({e.strerror or e})")
-        return CommandResult(argv, p.returncode, out, err)
+        with _RUNNING_LOCK:
+            _RUNNING.add(p)
+        try:
+            out, err = _communicate(p, timeout, stop)
+        except _TimedOut:
+            # a child it started, still holding the pipes, mustn't hold the scan either: the pipes are closed, unread
+            end_process(p)
+            return CommandResult(argv, TIMED_OUT, "", f"timed out after {timeout:g} s")
+        except BaseException:
+            end_process(p)
+            raise
+        finally:
+            with _RUNNING_LOCK:
+                _RUNNING.discard(p)
+        return CommandResult(argv, p.returncode if p.returncode is not None else TIMED_OUT, out, err)
 
     def which(self, name: str) -> bool:
         return shutil.which(name, path=self._env.get("PATH")) is not None
@@ -143,8 +201,10 @@ class FakeRunner(CommandRunner):
         self.envs: list[dict[str, str]] = []           # what each call added to the environment, in step with calls
 
     def run(self, argv: Sequence[str], timeout: float = DEFAULT_TIMEOUT, stdin: Path | None = None,
-            env: Mapping[str, str] | None = None) -> CommandResult:
+            env: Mapping[str, str] | None = None, stop: Callable[[], bool] | None = None) -> CommandResult:
         argv = tuple(argv)
+        if stop is not None and stop():         # as SystemRunner: a stopped command answers nothing
+            raise Stopped()
         self.calls.append(argv)
         self.envs.append(dict(env or {}))
         if argv[0] in self.handlers:
@@ -196,6 +256,9 @@ class Host:
     uid: int = field(default_factory=os.getuid)
     # the privileged helper, when the user granted administrator access for this scan
     privileged: "Privileged | None" = None
+    # the Stop of the work this host is for (a scan, the online tests' Stop now, Remove metadata): asked while each
+    # command runs, which is ended once it says so (host.Stopped is raised). None: commands run to their timeout.
+    stop: Callable[[], bool] | None = field(default=None, repr=False, compare=False)
 
     @classmethod
     def local(cls) -> "Host":
@@ -258,24 +321,32 @@ class Host:
         return str(path)
 
     def run(self, *argv: str, timeout: float = DEFAULT_TIMEOUT, stdin: Path | None = None,
-            env: Mapping[str, str] | None = None) -> CommandResult:
-        # only what is given: a runner tests put in place may take neither
-        extra: dict[str, Any] = {**({"stdin": stdin} if stdin is not None else {}), **({"env": env} if env else {})}
+            env: Mapping[str, str] | None = None, stop: Callable[[], bool] | None = None) -> CommandResult:
+        """`stop`: this command's Stop, else the host's (Host.stop)."""
+        stop = stop if stop is not None else self.stop
+        # only what is given: a runner tests put in place may take none of them
+        extra: dict[str, Any] = {**({"stdin": stdin} if stdin is not None else {}), **({"env": env} if env else {}),
+                                 **({"stop": stop} if stop is not None else {})}
         return self.runner.run(argv, timeout=timeout, **extra)
 
-    def run_flatpak(self, *args: str, timeout: float = DEFAULT_TIMEOUT) -> CommandResult:
+    def stopped(self) -> bool:
+        """Whether the work this host is for has been stopped (Host.stop)."""
+        return self.stop is not None and bool(self.stop())
+
+    def run_flatpak(self, *args: str, timeout: float = DEFAULT_TIMEOUT,
+                    stop: Callable[[], bool] | None = None) -> CommandResult:
         """flatpak, run as a user who has no Flatpak installation of their own, makes one: an empty repository in
         ~/.local/share/flatpak and a cache in ~/.cache/flatpak (seen on Fedora 44 with an empty home folder). A scan
         never writes (rule 4), and there is nothing of the user's to list then: flatpak gets data and cache folders of
         its own for the call, in the runtime folder where there is one, removed at once."""
         data = Path(self.environ.get("XDG_DATA_HOME") or self.home / ".local" / "share")
         if (data / "flatpak").is_dir():
-            return self.run("flatpak", *args, timeout=timeout)
+            return self.run("flatpak", *args, timeout=timeout, stop=stop)
         import tempfile
         runtime = self.environ.get("XDG_RUNTIME_DIR") or ""
         tmp = tempfile.mkdtemp(prefix="daprivacyscanner-flatpak.", dir=runtime if os.path.isdir(runtime) else None)
         try:
-            return self.run("flatpak", *args, timeout=timeout,
+            return self.run("flatpak", *args, timeout=timeout, stop=stop,
                             env={"XDG_DATA_HOME": f"{tmp}/data", "XDG_CACHE_HOME": f"{tmp}/cache"})
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
