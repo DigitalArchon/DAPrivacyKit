@@ -392,12 +392,12 @@ def test_turning_remote_access_back_on_in_a_revert_asks_again(root, monkeypatch)
 def test_pkcheck_asks_about_the_apps_own_process(monkeypatch):
     seen = []
 
-    def run(argv, **kw):
+    def run(argv):
         seen.append(argv)
-        return subprocess.CompletedProcess(argv, run.code, "", "")
+        return run.code, "", ""
     pid = os.getppid()
     monkeypatch.setattr(helper, "SUBJECT", (pid, helper._proc_start(pid), 1000))
-    monkeypatch.setattr(helper.subprocess, "run", run)
+    monkeypatch.setattr(helper, "PKCHECK", run)
     run.code = 0
     assert helper._pkcheck("delete the logs")
     assert seen[0] == ["pkcheck", "--action-id", helper.SENSITIVE_ACTION, "--process",

@@ -154,7 +154,7 @@ if TYPE_CHECKING:                   # annotations only: nothing more is imported
 # Bumped whenever the actions or their arguments change: an installed (root-owned) copy from an
 # older version is then refused with a clear message instead of failing on an unknown action. Also
 # bumped when an action's answer is corrected, so an installed copy is named out of date and replaced.
-PROTOCOL = 32
+PROTOCOL = 33
 # Prefix for every path the helper writes or journals. Empty in use; tests point it at a fixture
 # tree (and replace RUN), so nothing in the test suite touches the real system.
 ROOT = ""
@@ -170,6 +170,14 @@ OWN_DIRS = {STATE_DIR: 0o700, CHANGES_DIR: 0o700, RUN_DIR: 0o755, DONE_DIR: 0o70
             "/run/daprivacyscanner/ramdisk": 0o700}
 MAX_FILE = 256 * 1024
 COMMAND_TIMEOUT = 20
+# How long a program killed (at its timeout, or by the app's cancel) is waited for before it is let go of: one stuck in
+# the kernel (a drive or a share that no longer answers) can't end until it answers, and subprocess.run waited for it
+# with no limit after its kill, which wedged the helper's one-request-at-a-time loop for good, cancels unanswered.
+END_WAIT = 2.0
+CANCEL_POLL = 0.25                             # how often a command the app may cancel looks for its cancel
+# A change's command isn't started unless it could finish (COMMAND_TIMEOUT) this long before the app stops waiting for
+# the request's answer (its "until"): the helper went on, changing the system, after the app had given up on it.
+REPLY_MARGIN = 3.0
 MAX_REQUEST = 4 << 20                          # one request line at most (names_check's 500 paths fit many times)
 MAX_NESTING = 200                              # levels a request may nest (_loads)
 HELPER_IDLE = 6 * 60                           # seconds without a request before the helper ends (the app ends its own
@@ -233,15 +241,64 @@ def _block_device(device: object) -> str:
     return real
 
 
+class _TimedOut(Exception):
+    pass
+
+
+def _end(p: "subprocess.Popen[Any]") -> bool:
+    """Kills `p` and waits END_WAIT seconds at most for it to go, its pipes closed unread. Whether it went: one that
+    hasn't is let go of (Popen reaps it once it does)."""
+    try:
+        p.kill()
+    except OSError:
+        pass
+    try:
+        p.wait(END_WAIT)
+        gone = True
+    except subprocess.TimeoutExpired:
+        gone = False
+    for stream in (p.stdin, p.stdout, p.stderr):
+        if stream is not None:
+            try:
+                stream.close()
+            except OSError:
+                pass
+    return gone
+
+
+def _launch(argv: list[str], timeout: float, cancellable: bool = False) -> tuple[int, str, str]:
+    """`argv` run with no input, its output read, ended at `timeout` (_TimedOut) and, when `cancellable`, as soon as
+    the app cancels the request in hand (Stopped), looked at every CANCEL_POLL seconds: a program that hangs prints
+    nothing. Never subprocess.run or `with Popen(...)`: both wait for the program with no limit after its kill
+    (_end). FileNotFoundError when it isn't installed."""
+    p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                         errors="replace", env=_ENV)
+    until = time.monotonic() + timeout
+    try:
+        while True:
+            left = max(0.0, until - time.monotonic())
+            try:
+                out, err = p.communicate(timeout=min(left, CANCEL_POLL) if cancellable else left)
+                return p.returncode, out or "", err or ""
+            except subprocess.TimeoutExpired:
+                if cancellable:
+                    _check_cancel()
+                if time.monotonic() >= until:
+                    raise _TimedOut() from None
+    except BaseException:
+        _end(p)
+        raise
+
+
 def _system(argv: list[str]) -> tuple[int, str, str]:
     try:
-        p = subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=COMMAND_TIMEOUT,
-                           stdin=subprocess.DEVNULL, env=_ENV, check=False)
+        return _launch(argv, COMMAND_TIMEOUT)
     except FileNotFoundError:
         return 127, "", f"{argv[0]} is not installed"
-    except subprocess.TimeoutExpired:
+    except _TimedOut:
         return 124, "", f"{argv[0]} timed out"
-    return p.returncode, p.stdout, p.stderr
+    except OSError as e:
+        return 126, "", f"{argv[0]} couldn't be started: {e.strerror or type(e).__name__}"
 
 
 RUN = _system       # (argv) -> (returncode, stdout, stderr); tests replace it
@@ -267,14 +324,24 @@ def _did(argv: list[str]) -> None:
     DID.append(" ".join(shlex.quote(a) for a in argv))
 
 
+def _in_time_for(argv: list[str]) -> None:
+    """Refuses (TooLate) to start a change's command that couldn't finish before the app stops waiting for the
+    request's answer (DEADLINE): what it would change then is never known to the app, which has given up on it. What
+    the request did before is journalled as any failure part way is."""
+    if DEADLINE is not None and time.monotonic() + COMMAND_TIMEOUT + REPLY_MARGIN > DEADLINE:
+        raise TooLate(f"{argv[0]} wasn't run: the app would have stopped waiting for the answer before it finished")
+
+
 def _do(argv: list[str]) -> str:
-    """_run, listed in DID."""
+    """_run, listed in DID: a change's command, started only in time (_in_time_for)."""
+    _in_time_for(argv)
     _did(argv)
     return _run(argv)
 
 
 def _do_code(argv: list[str]) -> tuple[int, str, str]:
-    """RUN, listed in DID."""
+    """RUN, listed in DID (_do)."""
+    _in_time_for(argv)
     _did(argv)
     return RUN(argv)
 
@@ -3382,6 +3449,9 @@ def _read_window(fd: int, buf: mmap.mmap | bytearray, pos: int, want: int) -> tu
         n = 0
         bad: list[list[int]] = []
         for q in range(0, want, TRIM_PIECE):
+            # a failing drive takes seconds over each piece it can't read (its own retries): the app's Stop is looked
+            # for between them, as between windows, and not only once the whole window has been tried piece by piece
+            _check_cancel()
             k = min(TRIM_PIECE, want - q)
             try:
                 r = os.preadv(fd, [view[q:q + k]], pos + q)
@@ -3561,16 +3631,18 @@ def trim_result(args: dict) -> dict:
             "unreadable": p["bad_bytes"], "unreadable_ranges": p["bad"], "unreadable_more": p["bad_more"]}
 
 
+TRIM_TIMEOUT = 900                             # fstrim can take minutes on a large filesystem
+
+
 def _trim_command(argv: list[str]) -> tuple[int, str, str]:
-    """fstrim can take minutes on a large filesystem."""
+    """fstrim, ended as soon as the app cancels it (the tool's Stop, its panel closed, quitting): it couldn't be
+    before, the helper held for up to 15 minutes. Stopped then."""
     try:
-        p = subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=900,
-                           stdin=subprocess.DEVNULL, env=_ENV, check=False)
+        return _launch(argv, TRIM_TIMEOUT, cancellable=True)
     except FileNotFoundError:
         return 127, "", f"{argv[0]} is not installed"
-    except subprocess.TimeoutExpired:
+    except _TimedOut:
         return 124, "", f"{argv[0]} timed out"
-    return p.returncode, p.stdout, p.stderr
 
 
 TRIM_RUN = _trim_command                       # tests replace it
@@ -4325,6 +4397,9 @@ def _walk_folders(root: str, uid: int, groups: set[int], own_only: bool, ext4: b
         return _walk_folders_as(root, uid, groups, own_only, ext4)
 
 
+WALK_CANCEL_EVERY = 64                         # folders walked between looks for the app's cancel
+
+
 def _walk_folders_as(root: str, uid: int, groups: set[int], own_only: bool, ext4: bool) -> tuple[dict, list, bool, dict]:
     dirs: dict[tuple[int, int], str] = {}
     blocks: list = []
@@ -4340,8 +4415,13 @@ def _walk_folders_as(root: str, uid: int, groups: set[int], own_only: bool, ext4
     def allowed(st: os.stat_result) -> bool:
         return st.st_uid == uid if own_only else _caller_may(st, uid, groups, 0o5)
 
+    seen = 0
+
     def visit(fd: int, rel: str, depth: int) -> None:
-        nonlocal full
+        nonlocal full, seen
+        seen += 1
+        if not seen % WALK_CANCEL_EVERY:           # up to NAMES_DIRS_MAX folders: the app's Stop is looked for as it goes
+            _check_cancel()
         st = os.fstat(fd)
         if ext4:
             tree = 0
@@ -5606,8 +5686,7 @@ class _Monitor:
         try:
             self.proc.wait(timeout=MONITOR_END_WAIT)
         except subprocess.TimeoutExpired:
-            self.proc.kill()
-            self.proc.wait()
+            _end(self.proc)                 # never waited for without a limit: what it wrote is in the memory file
         with self.out:
             self.out.seek(0)
             return self.out.read(MONITOR_MAX).decode(errors="replace")
@@ -6540,10 +6619,9 @@ def _watch_forget() -> None:
         except OSError:
             pass
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=WATCH_GONE_WAIT)
         except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
+            _end(proc)                      # killed, waited for END_WAIT at most: never without a limit
     # the folders its private mounts were made on (never the mounts, which ended with it), and those of any watch
     # whose process has ended (killed before it could remove them). Never the folders of a watch still running (another
     # copy's, with a helper of its own): rmdir doesn't refuse a mount point that is one only in another mount namespace,
@@ -6657,12 +6735,18 @@ def watch_poll(args: dict) -> dict:
     return _watch_ask(_watch_running(), "poll", 10)
 
 
+WATCH_END_WAIT = 40.0                          # seconds the watch has to hand over what it saw (the app waits WATCH_END_CALL)
+WATCH_GONE_WAIT = 3.0                          # and to end once its input has, before it is killed
+
+
 def watch_end(args: dict) -> dict:
     """Ends the watch and hands over what it saw, once: the app's files and the files the caller's other
-    programs wrote, as records, and counts for the rest. Nothing of it stays here."""
+    programs wrote, as records, and counts for the rest. Nothing of it stays here. Its answer is waited for
+    WATCH_END_WAIT seconds at most (it was 120, then up to the watch's end with no limit: ending a watch took about five
+    minutes when it didn't answer), within the app's own wait."""
     w = _watch_running()
     try:
-        return _watch_ask(w, "end", 120)
+        return _watch_ask(w, "end", WATCH_END_WAIT)
     finally:
         _watch_forget()
 
@@ -6741,20 +6825,28 @@ def _pkcheck(what: str) -> bool:
     pid, start, uid = SUBJECT
     if os.getppid() != pid or _proc_start(pid) != start:
         raise Refused("the app that started the helper has ended")
+    # the prompt can be withdrawn by the app (its cancel: the work stopped, the app quitting): pkcheck is ended and its
+    # prompt goes with it; nothing is done (Stopped). It stood for up to CONSENT_WAIT before, whatever the app did.
     try:
-        p = subprocess.run(["pkcheck", "--action-id", SENSITIVE_ACTION, "--process", f"{pid},{start},{uid}",
-                            "--allow-user-interaction", "--detail", "what", what], capture_output=True, text=True,
-                           errors="replace", timeout=CONSENT_WAIT, stdin=subprocess.DEVNULL, env=_ENV, check=False)
+        code, out, err = PKCHECK(["pkcheck", "--action-id", SENSITIVE_ACTION, "--process", f"{pid},{start},{uid}",
+                                  "--allow-user-interaction", "--detail", "what", what])
     except FileNotFoundError:
         raise Refused("pkcheck (polkit) isn't installed, so the helper can't ask for the password again") from None
-    except subprocess.TimeoutExpired:
+    except _TimedOut:
         return False
-    if p.returncode == 2:
+    if code == 2:
         raise Refused("no password prompt can be shown here (no polkit agent is running in the desktop session)",
                       {"declined": True})
-    if p.returncode not in (0, 1, 3):
-        raise Refused(f"polkit couldn't be asked: {(p.stderr or p.stdout).strip()[:200]}")
-    return p.returncode == 0
+    if code not in (0, 1, 3):
+        raise Refused(f"polkit couldn't be asked: {(err or out).strip()[:200]}")
+    return code == 0
+
+
+def _pkcheck_command(argv: list[str]) -> tuple[int, str, str]:
+    return _launch(argv, CONSENT_WAIT, cancellable=True)
+
+
+PKCHECK = _pkcheck_command                     # (argv) -> (returncode, stdout, stderr); tests replace it
 
 
 def _consent(what: str) -> None:
@@ -6770,6 +6862,14 @@ def _consent(what: str) -> None:
 
 class Stopped(Refused):
     """The request in hand was cancelled by the app (the user stopped it, or closed its panel)."""
+
+
+class TooLate(Refused):
+    """The request in hand ran past the time the app waits for its answer (DEADLINE): it stops where it is, as a
+    cancel stops it, and nothing more is changed."""
+
+    def __init__(self, message: str = "") -> None:
+        super().__init__(message or "it took too long: the app stopped waiting for the answer", {"timed_out": True})
 
 
 _TOO_LONG = object()
@@ -6867,19 +6967,45 @@ def _cancel_of(line: bytes | bytearray) -> object:
 
 INPUT: _Input | None = None                    # the session's input (main); None when called in-process (tests)
 CURRENT = None                                 # the id of the request in hand
+# when the app stops waiting for the answer to the request in hand (time.monotonic(): CLOCK_MONOTONIC, the same in
+# every process), from the request's "until"; None: no limit was given (an older app, the tests' in-process calls)
+DEADLINE: float | None = None
 
 
 def _check_cancel() -> None:
-    """Called in the long loops: stops the request in hand when the app has cancelled it."""
+    """Called in the long loops: stops the request in hand when the app has cancelled it (Stopped), or when the app
+    has stopped waiting for its answer (TooLate): what it found then would go to nobody."""
     if INPUT is not None and INPUT.cancelled(CURRENT):
         raise Stopped("Stopped.", {"stopped": True})
+    if DEADLINE is not None and time.monotonic() > DEADLINE:
+        raise TooLate()
+
+
+def _cut_short(e: BaseException) -> bool:
+    """Whether `e` is TooLate, or was raised while handling one (`raise ... from None` keeps it as the context)."""
+    seen: set[int] = set()
+    x: BaseException | None = e
+    while x is not None and id(x) not in seen:
+        if isinstance(x, TooLate):
+            return True
+        seen.add(id(x))
+        x = x.__cause__ or x.__context__
+    return False
+
+
+def _deadline_of(req: dict) -> float | None:
+    """A request's "until" (the app's time.monotonic() when it stops waiting), when it is a number."""
+    until = req.get("until")
+    if isinstance(until, (int, float)) and not isinstance(until, bool) and until == until and abs(until) < 1e12:
+        return float(until)
+    return None
 
 
 INSTALL_ACTIONS = frozenset({"hello", "install_self", "uninstall_self"})
 
 
 def handle(line: str) -> dict:
-    global REQUEST_ID, ACTION, CURRENT
+    global REQUEST_ID, ACTION, CURRENT, DEADLINE
     rid = None
     try:
         req = _loads(line)
@@ -6888,7 +7014,11 @@ def handle(line: str) -> dict:
             return {"id": rid, "ok": False, "error": "unknown action"}
         action, args = req["action"], dict(req.get("args") or {})
         DID.clear()
-        REQUEST_ID, ACTION, CURRENT = None, action, rid
+        REQUEST_ID, ACTION, CURRENT, DEADLINE = None, action, rid, _deadline_of(req)
+        if DEADLINE is not None and time.monotonic() >= DEADLINE:
+            # queued behind a request that ran long: the app has given up on it, so it is never begun (a change
+            # applied after the app said it had no answer)
+            raise TooLate("it wasn't begun: the app had stopped waiting for its answer. Nothing was done")
         if MODE == "install" and action not in INSTALL_ACTIONS:
             raise Refused("this copy of the helper only installs or removes itself")
         # (revert names the change it puts back by its own "change_id")
@@ -6908,15 +7038,19 @@ def handle(line: str) -> dict:
             result = {**result, "ran": list(DID)}
         return {"id": rid, "ok": True, "result": result}
     except Refused as e:
-        # what it had run before it failed, and a change it journalled on the way (Refused.data)
+        # what it had run before it failed, and a change it journalled on the way (Refused.data); a change that failed
+        # part way for its deadline (TooLate, raised again with the change's id) is said to have timed out
+        if _cut_short(e):
+            e.data.setdefault("timed_out", True)
         return {"id": rid, "ok": False, "error": str(e), **({"ran": list(DID)} if DID else {}),
-                **{k: v for k, v in e.data.items() if k in ("change_id", "message", "declined", "stopped")}}
+                **{k: v for k, v in e.data.items() if k in ("change_id", "message", "declined", "stopped",
+                                                             "timed_out")}}
     except json.JSONDecodeError:
         return {"id": None, "ok": False, "error": "bad request"}
     except Exception as e:  # noqa: BLE001 - report, never crash mid-session
         return {"id": rid, "ok": False, "error": f"{type(e).__name__}"}
     finally:
-        REQUEST_ID, CURRENT = None, None
+        REQUEST_ID, CURRENT, DEADLINE = None, None, None
 
 
 OUT = 1                                        # where answers go (serve)
