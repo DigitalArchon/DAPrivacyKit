@@ -1344,8 +1344,14 @@ sockets gone, no page loading), and pasta, which ends with its command, would ha
 network. The sandbox's command is therefore a few lines of python3 around the start script (`sandbox.STAY`):
 a child subreaper, to which the sandbox's orphans come, that ends only once the start script has ended and
 no program from the browser's folder is left (by `/proc/PID/exe`; a program from `/usr` that lingers isn't
-waited for), with the script's status. It stays outside Landlock's scopes, which go round the start script
-alone. Without python3 on the computer (Mullvad Browser only: Tor Browser's sandbox needs it anyway) the start
+waited for), with the script's status, or a restarted browser's: the old process and the script end with 0,
+and the new process, which came to `STAY` by then (its child, from the folder, not one of Firefox's own child
+processes, which carry `-contentproc`), is the browser from then on, through further restarts too. Before
+(2026-11-29), the sandbox ended with the script's 0 whatever the restarted browser did, so the panel never said that
+it had crashed (tested on CachyOS: about:profiles' *Restart normally…*, then a SIGSEGV to the new process; now "it
+stopped (exit status 139)" within half a second). A browser that ends
+with an error hands nothing over: its child processes, which come to `STAY` as it dies, don't count. It stays
+outside Landlock's scopes, which go round the start script alone. Without python3 on the computer (Mullvad Browser only: Tor Browser's sandbox needs it anyway) the start
 script is the command, as before.
 
 ### 7.10 The display

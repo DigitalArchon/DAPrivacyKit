@@ -1202,6 +1202,68 @@ def test_the_sandbox_s_command_stays_until_the_browser_s_last_process_has_gone(t
     assert run('kill -TERM $$')[0] == 128 + signal.SIGTERM
 
 
+def test_a_browser_that_restarted_itself_ends_the_sandbox_with_its_own_status(tmp_path):
+    """Run for real, as above. Firefox restarts as a new process (about:profiles' Restart normally…, an add-on or a
+    language that asks for it): the old one ends with 0, and the start script with it, and the new one, which came to
+    STAY, is the browser from then on. Its crash ended the sandbox with the script's 0, so the panel never said it
+    (tested on CachyOS, 2026-11-29): now the restarted browser's own end is the sandbox's, through a second restart too.
+    Firefox's child processes (-contentproc), which come to STAY when the browser ends and may be killed then, don't
+    count."""
+    import shutil
+    import signal
+    import subprocess
+    import sys
+    import threading
+    import time
+    folder = tmp_path / "browser"
+    folder.mkdir()
+    real, sh = folder / "firefox.real", folder / "sh"
+    shutil.copy("/usr/bin/sleep", real)
+    shutil.copy("/bin/sh", sh)
+    try:
+        subprocess.run([str(real), "0"], check=True)
+        subprocess.run([str(sh), "-c", "exit 0"], check=True)
+    except (OSError, subprocess.CalledProcessError):
+        pytest.skip("programs can't be run from the temporary folder here")
+    pid_file = tmp_path / "pid"
+
+    # a crash leaves no dump (the app's own limit, sandbox.NO_CORE), set by the wrapper before STAY
+    no_core = [sys.executable, "-I", "-c", "import os, resource, sys; resource.setrlimit(resource.RLIMIT_CORE, (1, 1)); "
+               "os.execv(sys.argv[1], sys.argv[1:])"]
+
+    def run(script, then=None):
+        t = time.monotonic()
+        p = subprocess.Popen([*no_core, sys.executable, "-I", "-c", S.STAY, str(folder), "/bin/sh", "-c", script, "sh",
+                              str(real), str(pid_file), str(sh)])
+        if then is not None:
+            threading.Thread(target=then, daemon=True).start()
+        return p.wait(timeout=30), time.monotonic() - t
+
+    # restarted, then closed normally. The old process ends only after the new one has started (as Firefox's does):
+    # here a moment later, so that the new one is the browser's program by then, not a shell still about to run it
+    code, took = run('"$1" 0.8 & sleep 0.2; exit 0')
+    assert code == 0 and took >= 0.7
+
+    def crash():                                    # the restarted browser crashes a moment after it took over
+        deadline = time.monotonic() + 10
+        while not pid_file.exists() or not pid_file.read_text().strip():
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+        time.sleep(0.4)
+        os.kill(int(pid_file.read_text()), signal.SIGSEGV)
+    code, took = run('"$1" 20 & echo $! > "$2"; sleep 0.2; exit 0', crash)
+    assert code == 128 + signal.SIGSEGV and took < 15
+    # restarted twice: the second new process is the browser, and it is killed
+    code, took = run('"$3" -c \'"$0" -c "sleep 0.6; kill -KILL \\$\\$" & sleep 0.2; exit 0\' "$3" & sleep 0.2; exit 0')
+    assert code == 128 + signal.SIGKILL and took >= 0.3
+    # one of Firefox's own child processes, left when the browser closed and then killed: not the browser's end
+    code, took = run('"$3" -c \'sleep 0.6; kill -KILL $$\' -contentproc & sleep 0.2; exit 0')
+    assert code == 0 and took >= 0.3
+    # a browser that ends with an error hands nothing over: its status stands, whatever its children do after
+    code, took = run('"$1" 0.6 & exit 5')
+    assert code == 5 and took >= 0.5
+
+
 def test_the_keyring_wrapper_joins_a_new_session_keyring_then_runs_the_program(tmp_path):
     """Run for real: the wrapper on this machine's python3, around a program that reports whether a key
     put in the login session's keyring is still reachable. The key is removed afterwards."""

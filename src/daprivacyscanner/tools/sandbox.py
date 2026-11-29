@@ -280,7 +280,14 @@ os.execv(sys.argv[1], sys.argv[1:])
 # gone, every page failing), and pasta, ending with its command, would take Mullvad Browser's network. So: a
 # subreaper, to which the sandbox's orphans come, that waits until the start script has ended and no program from
 # the browser's folder is left (by /proc/PID/exe: what else lingers, from /usr, isn't waited for), then ends
-# with the script's status.
+# with the script's status, or, where the browser restarted itself, the restarted browser's: the script ended with 0
+# when the old process did, and the new one had come to STAY by then (its child, from the folder, not one of
+# Firefox's own child processes, which carry -contentproc), so its end is the browser's. Before, the sandbox ended
+# with the script's 0 whatever the restarted browser did, and a crash after a restart was never said (tested on
+# CachyOS, 2026-11-29: about:profiles' Restart normally…, then a SIGSEGV to the new process: nothing on the panel;
+# now "it stopped (exit status 139)" 0.4 s after). A restarted browser that restarts again hands over the same way;
+# one that ends with an error hands over nothing, so its child processes, which come to STAY as it dies and are
+# ended or end, don't count. /proc/PID/cmdline is read once per such child, as it comes.
 # STAY is the sandbox's PID 1 (--as-pid-1) and sets its own parent-death signal (prctl 1, SIGKILL) as it starts: Tor
 # Browser's sandbox must die with the keeper that holds tor's (--die-with-parent), and under Ubuntu's AppArmor profile for
 # bubblewrap the exec into its unpriv_bwrap domain clears the signal bubblewrap set before it, so the browser ran on with
@@ -310,14 +317,34 @@ def left():
             except OSError:
                 pass
     return False
+def heirs():
+    me, found = str(os.getpid()).encode(), set()
+    for p in os.listdir("/proc"):
+        if not p.isdigit():
+            continue
+        try:
+            with open("/proc/" + p + "/stat", "rb") as f:
+                st = f.read()
+            if st[st.rindex(b")") + 2:].split()[1] != me or not os.readlink("/proc/" + p + "/exe").startswith(folder):
+                continue
+            with open("/proc/" + p + "/cmdline", "rb") as f:
+                if b"\\0-contentproc\\0" not in f.read(1 << 16) + b"\\0":
+                    found.add(int(p))
+        except (OSError, ValueError, IndexError):
+            pass
+    return found
 status = None
+watched = {first}
 while True:
     try:
         pid, st = os.wait()
     except ChildProcessError:
         break
-    if pid == first:
+    if pid in watched:
+        watched.discard(pid)
         status = os.waitstatus_to_exitcode(st)
+        if status == 0:
+            watched |= heirs()
     if status is not None and not left():
         break
 status = status or 0
