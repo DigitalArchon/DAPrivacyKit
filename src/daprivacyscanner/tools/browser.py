@@ -967,12 +967,19 @@ def preset_security(host: Host, b: Browser, target: Path) -> str:
 # the browser made a profile of its own beside it). The grant is the legacy permission store (extension-preferences.json,
 # what release builds use), the proxy a storage.js the browser imports into the extension's storage at its first use
 # (keepStorageOnUninstall: without it a fresh install marks the extension's storage migrated and skips the file). Tested
-# headless on 15.0.24 (Firefox ESR 140) with extension 0.9.10: the grant kept through the extension's install, the file
-# imported, every connection to the proxy and none direct (on a normal start; a web address passed on the command line,
-# which the app never does, loads before the extension starts). These are the extension's and Firefox's internal
-# formats, so only for the versions tested (VPN_TESTED); otherwise nothing is preset and the card says why.
+# headless on 15.0.24 (Firefox ESR 140) with extension 0.9.10, and on 16.0.4 (ESR 153) with 0.9.11 (2026-12-19: ESR 153's
+# import of the file and its permission store are ESR 140's, line for line, and the extension keeps the same keys): the
+# grant kept through the extension's install, the file imported, and every page and background request through the
+# proxy, its name unresolved (16.0.4: 73 on the first start, 70 on the next), on a normal start. Before the extension is
+# up the browser isn't proxied: one request as it starts went direct to a Mullvad host, with a lookup through the
+# system's resolver (15.0.24: cdn.mullvad.net; 16.0.4: am.i.mullvad.net, the extension's own check), which Mullvad VPN's
+# tunnel carries when it is connected; and a web address passed on the command line, which the app never does, loads
+# before the extension starts. The browser's own proxy prefs would close that, but then turning the extension's proxy
+# off wouldn't let pages load direct (tested): the extension stays the one place to change it. These are the
+# extension's and Firefox's internal formats, so only for the versions tested (VPN_TESTED); otherwise nothing is preset
+# and the card says why.
 MULLVAD_EXTENSION = "{d19a89b9-76c1-4a61-bcd4-49e8de916403}"
-VPN_TESTED = {"browser": re.compile(r"15\.\d+(\.\d+)*"), "extension": re.compile(r"0\.9\.\d+")}
+VPN_TESTED = {"browser": re.compile(r"1[56]\.\d+(\.\d+)*"), "extension": re.compile(r"0\.9\.\d+")}
 VPN_DATA = "Data"
 VPN_PROFILE = "profile.default"
 VPN_ENV = {"MOZ_LEGACY_PROFILES": "1"}
@@ -1007,9 +1014,9 @@ def preset_vpn(host: Host, b: Browser, target: Path, archive: Path, proxy=None) 
     if not VPN_TESTED["browser"].fullmatch(version) or not VPN_TESTED["extension"].fullmatch(ext):
         this = version or "a version the app can't read"
         with_ext = f"extension {ext}" if ext else "no extension the app recognises"
-        return {"set": False, "why": f"The app's settings for Mullvad VPN were made for Mullvad Browser 15 with its "
-                f"extension 0.9; this is {this} with {with_ext}, so it starts as the browser leaves it. Update the app "
-                "for a version that sets it up."}
+        return {"set": False, "why": f"The app's settings for Mullvad VPN were made for Mullvad Browser 15 and 16 with "
+                f"its extension 0.9; this is {this} with {with_ext}, so it starts as the browser leaves it. Update the "
+                "app for a version that sets it up."}
     data = _dir(host, f"{b.folder}/{VPN_DATA}")
     store = _dir(host, f"{b.folder}/{VPN_DATA}/{VPN_PROFILE}/browser-extension-data/{MULLVAD_EXTENSION}")
     profile = data / VPN_PROFILE

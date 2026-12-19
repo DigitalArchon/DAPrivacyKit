@@ -215,7 +215,7 @@ providers:
       country: Switzerland
       country_code: ch
       source: https://api.mullvad.net/network/v1-beta1/socks-proxies
-      verified: 2026-10-11
+      verified: 2026-12-19
     verify: >-
       `mullvad status` output across versions (the relay name, e.g. se-got-wg-001); the network
       names of Mullvad-owned exits in RIPEstat. `mullvad lockdown-mode get` printed "Block traffic when the

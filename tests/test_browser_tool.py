@@ -649,11 +649,24 @@ def test_mullvad_browser_is_set_up_for_mullvad_vpn(host):  # noqa: F811
     assert B.preset_vpn(host, B.BROWSERS["tor"], target, archive) is None
 
 
+def test_mullvad_browser_16_is_set_up_too(host):  # noqa: F811
+    """16 (Firefox ESR 153) with its extension 0.9.11, tested as 15 was: the same files, the same proxy."""
+    disk = open_ramdisk(host)
+    b = B.BROWSERS["mullvad"]
+    archive = disk / "mullvad-browser-linux-x86_64-16.0.4.tar.xz"
+    archive.write_bytes(tarball(mullvad_with_extension("16.0.4", "0.9.11")))
+    target = B.unpack(host, archive, b, {})
+    done = B.preset_vpn(host, b, target, archive)
+    assert done["set"] is True and done["address"] == "10.124.0.241"
+    store = json.loads((target / f"Data/profile.default/browser-extension-data/{B.MULLVAD_EXTENSION}/storage.js").read_text())
+    assert json.loads(store["globalProxy"])["host"] == "10.124.0.241"
+
+
 def test_an_untested_mullvad_browser_isn_t_preset(host):  # noqa: F811
     """Its extension's and Firefox's internal formats: only the versions tested; otherwise the card says why."""
     disk = open_ramdisk(host)
     b = B.BROWSERS["mullvad"]
-    for version, ext, said in (("15.0.24", "1.0.0", "extension 1.0.0"), ("16.0", "0.9.10", "this is 16.0"),
+    for version, ext, said in (("15.0.24", "1.0.0", "extension 1.0.0"), ("17.0", "0.9.11", "this is 17.0"),
                                ("15.0.24", None, "no extension the app recognises")):
         shutil.rmtree(disk / "mullvad-browser", ignore_errors=True)
         archive = disk / f"mullvad-browser-linux-x86_64-{version}.tar.xz"
