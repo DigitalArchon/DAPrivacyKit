@@ -202,6 +202,30 @@ def test_chrome_history_exit_category_and_deletion_policy(cat, tmp_path):
     assert detect(cat, "br.history_retention", make_scan(host)).status is Status.PASS
 
 
+@pytest.mark.parametrize("root, policy_dir, version, sync_off", [
+    (".config/google-chrome", "/etc/opt/chrome/policies/managed", "159.0.8154.112", False),
+    # Chromium's own code stops syncing what it clears, as Chrome's does: judged by its version too
+    (".config/chromium", "/etc/chromium/policies/managed", "159.0.8154.112", False),
+    (".config/google-chrome", "/etc/opt/chrome/policies/managed", "110.0.5481.77", True),      # before 115
+    # Brave numbers its own releases: only with sync off does the check know the list is applied
+    (".config/BraveSoftware/Brave-Browser", "/etc/brave/policies/managed", "1.101.67", True),
+], ids=["chrome-159", "chromium-159", "chrome-110", "brave"])
+def test_the_guides_clear_on_exit_policy_is_one_the_check_then_accepts(cat, tmp_path, root, policy_dir, version, sync_off):
+    """After the review of 2026-12-19 the guide offered Chromium (and Brave, Edge, Vivaldi) the list without
+    SyncDisabled, while the check judged only Chrome by its version: applied, Chromium 159 scanned as couldn't tell."""
+    from test_guides import build
+    host = make_host(tmp_path)
+    (chrome(host.home, root=root).parent / "Last Version").write_text(version)
+    step = next(s for s in build(cat, host, "br.history_retention").steps if s.title == "Chromium-based browsers")
+    [settings] = [o.plan.actions[0].args["settings"] for o in step.options
+                  if "ClearBrowsingDataOnExitList" in o.plan.actions[0].args["settings"]]
+    assert ("SyncDisabled" in settings) is sync_off
+    host.sys_path(f"{policy_dir}/daprivacyscanner.json").parent.mkdir(parents=True, exist_ok=True)
+    host.sys_path(f"{policy_dir}/daprivacyscanner.json").write_text(json.dumps(settings))
+    o = detect(cat, "br.history_retention", make_scan(host))
+    assert o.status is Status.PASS, ev(o)
+
+
 def test_a_firefox_profile_groups_other_profiles_are_read(tmp_path):
     """Firefox's profile manager lists only a group's first profile in profiles.ini (StoreID=); the rest are in
     "Profile Groups/<StoreID>.sqlite", paths relative to the profiles' root."""

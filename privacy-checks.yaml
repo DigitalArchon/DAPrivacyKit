@@ -2230,8 +2230,10 @@ checks:
     fix: >
       Offer clear-on-exit for cookies, cache and history, with exceptions for sites the user wants to stay logged
       in to. Chromium-based browsers, for every user by policy: DefaultCookiesSetting=4 (site data kept only until
-      the browser closes), or ClearBrowsingDataOnExitList including browsing_history. Chrome 115 and later disables sync for the selected
-      types. Chrome versions 89 through 114 require SyncDisabled. A policy forbidding deletion takes precedence.
+      the browser closes), or ClearBrowsingDataOnExitList including browsing_history. From 115, Chromium's own code
+      stops syncing the types it clears, so the list alone does, judged by the version where Last Version is Chromium's
+      (Chrome, Chromium, ungoogled-chromium, Cromite, Helium); 89 to 114, and the browsers numbered their own way
+      (Brave, Edge, Vivaldi), need SyncDisabled with it. A policy forbidding deletion takes precedence.
       deleted at exit, the cache can still be recovered from the disk (snapshots, SSD spare blocks); a cache that
       never reaches the disk avoids that, which is a small gain on top of clearing.
     remedy: >

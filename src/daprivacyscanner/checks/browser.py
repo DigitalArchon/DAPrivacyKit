@@ -557,6 +557,20 @@ BRAVE_ON_EXIT = "browser.clear_data.{}_on_exit"
 ON_EXIT_BROWSERS = {"brave", "brave_origin", "helium"}        # browsers.yaml ids
 
 
+# ClearBrowsingDataOnExitList, from 89; from 115 it stops syncing the data types it clears (with sync on, it had
+# cleared nothing before: SyncDisabled was needed). That is Chromium's own code (components/browsing_data/core/
+# browsing_data_policies_utils.cc, no branding switch), so every build of it does so; judged by the version for the
+# browsers whose Last Version is Chromium's own: Chrome's channels, Chromium's folder (which ungoogled-chromium and
+# Cromite share) and Helium. Brave, Edge, Opera, Vivaldi and Yandex number their own releases, and their own code may
+# differ: there only SyncDisabled tells.
+CHROMIUM_NUMBERED = frozenset({"chrome", "chromium", "ungoogled_chromium", "cromite", "helium"})
+
+
+def exit_list_version(d: BrowserDir) -> tuple[int, ...] | None:
+    """The Chromium version that says how ClearBrowsingDataOnExitList applies in this folder; None where it can't."""
+    return chromium_version(d) if CHROMIUM_NUMBERED & set(d.ids) else None
+
+
 def chromium_exit_history(d: BrowserDir, prefs: dict, policy: dict) -> tuple[bool | None, bool, bool]:
     """History cleared at exit, history cleared by policy, and cookies cleared at exit."""
     categories = policy.get("ClearBrowsingDataOnExitList")
@@ -567,7 +581,7 @@ def chromium_exit_history(d: BrowserDir, prefs: dict, policy: dict) -> tuple[boo
         return browser_exit_prefs and dig(prefs, *BRAVE_ON_EXIT.format(key).split(".")) is True
 
     effective: bool | None = True if policy.get("SyncDisabled") is True else None
-    if categories and d.browser == "Google Chrome" and (version := chromium_version(d)):
+    if categories and (version := exit_list_version(d)):
         effective = version[0] >= 115 or (version[0] >= 89 and effective is True)
     default_cookies = policy.get("DefaultCookiesSetting", dig(prefs, "profile", "default_content_setting_values", "cookies"))
     cookies = (enabled("cookies") or default_cookies == 4 or
