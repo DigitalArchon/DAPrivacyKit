@@ -683,6 +683,26 @@ def test_quitting_stops_the_online_tests_and_closes_what_it_must(cat, tmp_path, 
         assert c.app.state.shutdown() is said and closed == [1]
 
 
+def test_fastapis_own_telemetry_is_off_whatever_the_environment_says(cat, tmp_path, monkeypatch, caplog):
+    """FastAPI's OpenTelemetry (request spans, metrics, logs) is off, and FASTAPI_OTEL_AUTO_CONFIGURE=true with an
+    OTLP endpoint adds no exporter (nor logs its failure to)."""
+    import inspect
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from daprivacyscanner.server import create_app
+    if "telemetry" not in inspect.signature(FastAPI).parameters:
+        pytest.skip("this FastAPI has no telemetry of its own")
+    monkeypatch.setenv("FASTAPI_OTEL_AUTO_CONFIGURE", "true")
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318")
+    app = create_app(T, cat, make_host=lambda: make_host(tmp_path))
+    assert not any(app._telemetry[k] for k in ("tracing", "metrics", "logs", "operation_spans", "auto_configure"))
+    with TestClient(app):
+        pass
+    assert "telemetry" not in caplog.text.lower()
+
+
 def test_quitting_waits_for_a_fix_under_way(cat, tmp_path, monkeypatch):
     """A fix applied as the window closes is finished, not cut off half-way by the process ending."""
     import threading

@@ -21,6 +21,7 @@ import contextlib
 import copy
 import hmac
 import html
+import inspect
 import subprocess
 import sys
 import threading
@@ -310,6 +311,17 @@ def needs_root_to_fix(catalogue: Catalogue, result: dict) -> bool:
                           or (impl is not None and impl.fix_needs_root)))
 
 
+# FastAPI's own OpenTelemetry (its `telemetry` setting, in the releases that have it): request spans, metrics and logs
+# on by default, and with FASTAPI_OTEL_AUTO_CONFIGURE=true in the environment OTLP exporters added from OTEL_EXPORTER_*
+# variables, which would send what the app's API is asked to wherever they point (where the exporter is installed, as
+# a source install's system Python can have it; without it, FastAPI logs an error at each start). Nothing leaves the
+# app that the user didn't start (docs/TECHNICAL.md, design rule 10): every part off, the environment's setting
+# overridden.
+NO_TELEMETRY = ({"telemetry": {"tracing": False, "metrics": False, "logs": False, "operation_spans": False,
+                               "auto_configure": False}}
+                if "telemetry" in inspect.signature(FastAPI).parameters else {})
+
+
 def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] = Host.local,
                on_quit: Callable[[], None] | None = None,
                start_helper: Callable[[], Privileged] = PkexecHelper.start,
@@ -355,7 +367,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         yield
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, default_response_class=JSONResponse,
-                  lifespan=lifespan)
+                  lifespan=lifespan, **NO_TELEMETRY)
     app.state.report = None
     app.state.restored = False             # whether the saved last report was looked for
     # the jobs the page follows, one of each kind (jobs.KINDS), as app.state.<kind>_job: the online tests; the TRIM
