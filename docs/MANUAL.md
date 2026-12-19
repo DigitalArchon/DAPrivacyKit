@@ -234,7 +234,7 @@ These are listed first, never hidden. Most need administrator access: use **Scan
 access** at the top of the list. A check that couldn't look is never counted as a pass.
 
 Others can't be told from this computer: a browser the app doesn't know (it reads Firefox, LibreWolf, Waterfox,
-Zen and Floorp, and Chrome, Chromium, Brave, Edge, Vivaldi, Opera, Helium, ungoogled-chromium and Cromite), a
+Zen and Floorp, and Chrome, Chromium, Brave, Edge, Vivaldi, Opera, Yandex, Helium, ungoogled-chromium and Cromite), a
 setting left at a default the app doesn't know for that browser, a clipboard manager on a desktop without one of its
 own (Hyprland, Sway, COSMIC), or a public DNS service answering while your lookups may leave outside the VPN. The
 result says what wasn't read, and a pass only ever says what was: "none of the clipboard managers the app knows",
@@ -334,11 +334,12 @@ made that History had no entry for appears as **Recovered**, and can be reverted
 DAPrivacyKit-report-*date* (or DAPrivacyKit-everything-*date*), never over a file there, readable by you only
 where the disk keeps permissions (the app says when it doesn't).
 
-- **Redact** removes your name, the computer's name, account and network names, addresses, and paths in
-  your home folder, so you can share the report for help. A path in a folder of your own goes whole, whatever its
-  names (`~/[redacted]`); in a program's hidden folder the program's folders stay, for what they say, and the rest
-  goes from the first name a person chose (`~/.var/app/org.example.Notes/data/[redacted]`). Read it before you
-  post it all the same: a name that runs on like a sentence may be cut where the sentence seems to go on.
+- **Redact** removes your name, the computer's name, account and network names, addresses, browser profile names,
+  and paths in your home folder, so you can share the report for help. A path in a folder of your own goes whole,
+  whatever its names (`~/[redacted]`); in a program's hidden folder the program's folders stay, for what they say,
+  and the rest goes from the first name a person chose (`~/.var/app/org.example.Notes/data/[redacted]`). Read it
+  before you post it all the same: a name that runs on like a sentence may be cut where the sentence seems to go
+  on.
 - **Export everything…** also includes accepted findings and every change in History, with everything
   History shows: what each step ran and wrote, how to undo it by hand, what reverting ran, where the change
   came from, and failed attempts. Keep it with your backups. It never includes the backed-up files themselves.
@@ -412,7 +413,8 @@ From a terminal: `daprivacyscanner --verify FILE` (exit status 0 when verified, 
 
 Photos and documents carry hidden details: where a photo was taken, who wrote a document, with which
 device and software. Click **Choose files…**, then add what to look at: **Add files…** (one or several),
-**Add a folder…** (with everything in its subfolders), or type a path and press Enter. **Show what they
+**Add a folder…** (with everything in its subfolders), or type a path and press Enter (exactly as the file is
+named: a space at the start or end of a name counts). **Show what they
 carry** lists every file with what it gives away. With many files, the buttons above the list narrow it
 (**Where it was made**, **Who made it**, **The device**, **Nothing found**, **Can't be cleaned**), the box
 finds a file by name, and clicking a file opens what it carries (**Show everything** for the rest).
@@ -480,6 +482,12 @@ is left on your disk afterwards.
      checks the signature again. Kept on the disk, they tell anyone who looks at this computer that the browser was set
      up here (nothing of your browsing is in them), and deleting them (**Delete…** in the panel's list of
      kept downloads) doesn't erase them from the disk. One copy is kept per browser: a newer one replaces it.
+   - **Set it up for Mullvad VPN** (Mullvad Browser only, ticked at first): its extension then sends every website
+     through Mullvad's proxy in Zurich, which only Mullvad VPN's tunnel reaches, so with the VPN not connected no
+     page loads until you turn the proxy off in the extension. Its permissions are granted, so it doesn't ask when
+     first opened, and secure DNS is off, as the extension advises with the VPN. Untick it if you don't use Mullvad
+     VPN. The browser's card then says it is set up, and how to undo each part in the browser. It is made for the
+     Mullvad Browser versions it was tried with (15 and 16): for another, the card says it wasn't set up, and why.
 4. Choose the options:
    - **Run it in a sandbox** (keep it ticked): the browser can't see your files, keys or other
      programs. Untick only if you need a screen reader or an input method for Chinese, Japanese or Korean.
@@ -735,8 +743,10 @@ with its last result and its fix, guide or instructions.
 
 Before you share your screen, **Turn on…** hides notification banners and pauses clipboard history
 (on KDE Plasma 6, Klipper is turned off in the system tray and back on afterwards; where the app can't
-reach it, it says so). **Presentation mode · Turn off** in the top bar puts everything back as it was. Closing the window that turned it on also restores those settings. While it is on, **What it changed…** lists each setting it changed, the commands that did
-it, and how each goes back by hand. It isn't a fix: nothing of it is in History.
+reach it, it says so). **Presentation mode · Turn off** in the top bar puts everything back as it was: use it in
+the window that turned it on. Closing that window puts everything back too; closing another window of the app (one
+the right-click entries opened, say) leaves it on. While it is on, **What it changed…** lists each setting it
+changed, the commands that did it, and how each goes back by hand. It isn't a fix: nothing of it is in History.
 
 ### Camera and microphone
 
@@ -788,7 +798,7 @@ in the window, where each one is shown before it is made.
 |---|---|
 | `daprivacyscanner` | Opens the window. `--browser` opens it in your web browser instead. |
 | `daprivacyscanner --scan` | Scans and prints the report. Add `--json`, `--redact`, `--admin`. Exit status 1 when there are findings. |
-| `daprivacyscanner --schedule daily` | Scans every day (or `weekly`; `off` stops it) and notifies you only of new or worse findings, fixes that were undone, and new programs that start at login. It says how many, never which: a notification can show on the lock screen and stay in its history, so open the app to see which. |
+| `daprivacyscanner --schedule daily` | Scans every day (or `weekly`; `off` stops it) and notifies you only of new or worse findings, fixes that were undone, and new programs that start at login. It says how many, never which: a notification can show on the lock screen and stay in its history, so open the app to see which. A scheduled scan that finds something has still done its job: systemd shows it as failed only when the scan couldn't run. |
 | `daprivacyscanner --dry-run [CHECK]` | Prints what a fix or guide would do, without doing it. `--dry-run easy` shows the Easy fixes. For an online test, the guide is built from its result in the saved last report, once it has run. |
 | `daprivacyscanner --online` | Runs the online tests (after listing who they contact). |
 | `daprivacyscanner --verify FILE` | Verify a download. `--key KEYFILE`, `--checksum HEX` add a key or a checksum. Exit status 0 when verified. |
