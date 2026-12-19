@@ -117,8 +117,8 @@ def history_retention(check, scan, outcome):
         check, scan, {"SyncDisabled": True, "ClearBrowsingDataOnExitList": CLEAR_ON_EXIT},
         "Turn off sync, and clear history, downloads and cache when the browser closes",
         skip=lambda d: d.label not in legacy,
-        side_effects=["Sync stops for every profile (bookmarks, passwords, history): before version 115 the browser "
-                      "clears data at exit only with sync off."])
+        side_effects=["This version requires sync to stop for every profile (bookmarks, passwords, history): before "
+                      "115 the browser clears data at exit only with sync off."])
     clear_options += chromium_policy_options(
         check, scan, {"SyncDisabled": True, "ClearBrowsingDataOnExitList": CLEAR_ON_EXIT},
         "Turn off sync, and clear history, downloads and cache when the browser closes",
