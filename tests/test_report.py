@@ -34,7 +34,26 @@ def test_drive_labels_uuids_and_profile_names_are_redacted(tmp_path):
     assert r.text("/run/media/user/My Passport") == "/run/media/[redacted]/[drive]"
     assert r.text("/mnt/clientwork/sub") == "/mnt/[drive]/sub"
     assert r.text("encrypted (luks-3f2a9c1e-1b2c-4d5e-8f90-0a1b2c3d4e5f)") == "encrypted (luks-[uuid])"
+    assert r.text("Firefox profile k3j9x2ab.Work, Project Orchid") == "Firefox profile [profile]"
+    assert r.text("~/.mozilla/firefox/k3j9x2ab.Work, Project Orchid/prefs.js") == \
+        "~/.mozilla/firefox/[profile]/prefs.js"
     assert r.text("Firefox profile k3j9x2ab.work-acme, flatpak") == "Firefox profile [profile], flatpak"
+
+
+def test_complete_profile_name_is_redacted_in_both_exports(cat, tmp_path):
+    from daprivacyscanner.report import export
+    from daprivacyscanner.runner import Runner
+    from test_checks_telemetry_browser import firefox
+    host = make_host(tmp_path)
+    name = "abcdefgh.Work, Project Orchid"
+    profile = firefox(host.home, name=name)
+    report = Runner(cat, host).scan(only=["br.history_retention"]).to_dict()
+    report["results"]["br.history_retention"]["notes"] = [
+        {"kind": "info", "title": "Location", "text": str(profile / "prefs.js")}]
+    report["results"]["br.history_retention"]["summary"] = "Seen in Firefox profile " + name + "."
+    for fmt in ("text", "json"):
+        output = export(report, cat, fmt, host=host, redact=True)
+        assert "Orchid" not in output and "Firefox profile [profile]" in output
 
 
 def test_profile_folders_in_paths_are_redacted(tmp_path):

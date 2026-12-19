@@ -79,6 +79,7 @@ def test_scheduling_says_when_the_timer_couldnt_be_turned_on(tmp_path, monkeypat
     assert app.schedule("daily") == 1
     out = capsys.readouterr()
     assert "couldn't be turned on" in out.err and "not scheduled" in out.err and "Scans run" not in out.out
+    assert "--scheduled" in (tmp_path / "systemd/user/daprivacyscanner-scan.service").read_text()
     codes.clear()
     assert app.schedule("weekly") == 0
     out = capsys.readouterr().out

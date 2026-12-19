@@ -377,6 +377,14 @@ def test_a_file_name_that_isnt_utf8_is_exported_as_text(cat, tmp_path):
     c = TestClient(create_app(TOKEN, cat, make_host=lambda: host))
     h = {"X-Token": TOKEN}
     c.post("/api/scan", headers=h)
+    import os
+    folder = host.home / ".config/autostart"
+    folder.mkdir(parents=True, exist_ok=True)
+    name = os.fsdecode(b"archived-\xff.desktop")
+    (folder / name).write_text("[Desktop Entry]\nType=Application\nName=Calendar\nExec=calendar\n")
+    result = c.post("/api/scan", headers=h)
+    assert result.status_code == 200 and result.json()["changes"]["new_items"]["app.login_items"] == [
+        "~/.config/autostart/" + name]
     for path in ("/api/report", "/api/export"):
         r = c.get(f"{path}?format=text", headers=h)
         assert r.status_code == 200 and b"~/Projekt-M\xfcnchen/.env" in r.content, path

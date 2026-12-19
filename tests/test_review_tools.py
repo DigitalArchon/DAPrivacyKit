@@ -137,6 +137,18 @@ def test_the_scheduled_scan_prints_nothing(cat, tmp_path, monkeypatch, capsys):
     assert out.out == "" and out.err == ""
 
 
+def test_completed_scan_with_findings_succeeds_for_new_and_existing_timers(cat, tmp_path, monkeypatch):
+    from daprivacyscanner import app
+    from daprivacyscanner.host import Host
+    host = make_host(tmp_path, files={"/proc/self/cgroup": "0::/user.slice/terminal.scope\n"})
+    monkeypatch.setattr(Host, "local", staticmethod(lambda: host))
+    flags = dict(as_json=False, notify=True, admin=False, quiet=True, redact=False)
+    assert app.scan_cli(cat, **flags) == 1
+    assert app.scan_cli(cat, **flags, scheduled=True) == 0
+    host.sys_path("/proc/self/cgroup").write_text("0::/user.slice/app.slice/daprivacyscanner-scan.service\n")
+    assert app.scan_cli(cat, **flags) == 0
+
+
 # ------------------------------------------------------------------ 2. the RAM disk
 
 def ramdisk_host(tmp_path):

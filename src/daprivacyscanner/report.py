@@ -35,9 +35,14 @@ _MOUNT = re.compile(rf"({MOUNT_ROOTS})[^/\s,;:()]+(?: (?![a-z])[^/\s,;:()]+)*")
 # a Firefox-family profile's folder: a random prefix of the install's and the profile's name, in words ("Firefox
 # profile k3j9x2ab.work-acme") and in a path (~/.mozilla/firefox/<it>/prefs.js, its cache ~/.cache/mozilla/firefox/<it>,
 # the forks' and Thunderbird's, Flatpak's and Snap's copies of them)
-FF_PROFILE = re.compile(r"( profile )[a-z0-9]{8}\.[^\s,;:)]+")
+# A NUL cannot occur in a Linux pathname. Keep the replacement a single component
+# during path parsing, then render the human-readable placeholder.
+_PROFILE_COMPONENT = "\0"
+# When a saved text has no structured profile name, its punctuation or spaces do not
+# delimit the name. Keep only a recognized trailing install/closed annotation in prose.
+FF_PROFILE = re.compile(r"( profile )[a-z0-9]{8}\..+?(?=(?:, (?:flatpak|snap)| closed\))?\Z)", re.S)
 FF_PROFILE_PATH = re.compile(r"((?<![^/.])(?:mozilla/firefox|librewolf|waterfox|zen|floorp|thunderbird)/)"
-                             r"[a-z0-9]{8}\.[^/\s,;:)]+")
+                             r"[a-z0-9]{8}\.[^/]+")
 # names a key file, keyring or wallet has when nobody chose one: left readable
 DEFAULT_NAMES = frozenset({"login.keyring", "default.keyring", "Default_keyring.keyring", "user.keystore", "kdewallet.kwl",
                            "kdewallet.salt", "kdewallet", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "id_ecdsa_sk",
@@ -108,6 +113,7 @@ class Redactor:
         self._home = re.compile(re.escape(self.home.rstrip("/")) + r"(?![\w.-])")     # not /home/user in /home/username
         self._base = [self.hostname, self.login, *self.words, *saved_network_names(host)]
         self.known: list[str] = []          # whole paths a report names (add_paths), replaced first, longest first
+        self.profiles: re.Pattern | None = None
         self._set_names(chosen)
 
     # ------------------------------------------------------------------ paths under home
@@ -125,7 +131,7 @@ class Redactor:
             if part == "" and i == len(parts) - 1:          # a trailing slash
                 kept.append(part)
                 continue
-            if not PLAIN_PART.match(part) or tuple(kept[-2:]) in USER_CONTENT:
+            if (part != _PROFILE_COMPONENT and not PLAIN_PART.match(part)) or tuple(kept[-2:]) in USER_CONTENT:
                 return "~/" + "/".join(kept + ["[redacted]"])
             kept.append(part)
         return p
@@ -215,6 +221,32 @@ class Redactor:
                         found.add(v)
         self.known = sorted((p for p in found if self.path(p) != p), key=len, reverse=True)
 
+    def add_profiles(self, report: dict | None, entries: Iterable[dict] = ()) -> None:
+        # Browser checks use MozProfile.label as an evidence label. Learn the
+        # exact folder from the report itself, even after the profile has been removed.
+        from .browsers import family_names
+        prefixes = tuple(f"{name} profile " for name in (*family_names("mozilla"), "Thunderbird"))
+        names = {Path(r["profile"]).name for entry in entries for r in entry.get("records", [])
+                 if r.get("kind") == "ffpref" and r.get("profile")}
+        results = (report or {}).get("results") or {}
+        for result in results.values():
+            for e in result.get("evidence", []):
+                label = e.get("label", "")
+                if isinstance(label, str) and label.startswith(prefixes):
+                    name = label.split(" profile ", 1)[1]
+                    folder, sep, install = name.rpartition(", ")
+                    names.add(folder if sep and install in ("flatpak", "snap") else name)
+        names.discard("")
+        if names:
+            choices = "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
+            self.profiles = re.compile(r"(?:^|(?<=/)|(?<= profile ))(?:" + choices + r")(?![\w-])")
+
+    def _profile_names(self, s: str) -> str:
+        if self.profiles:
+            s = self.profiles.sub(lambda _: _PROFILE_COMPONENT, s)
+        s = FF_PROFILE_PATH.sub(lambda m: m[1] + _PROFILE_COMPONENT, s)
+        return FF_PROFILE.sub(lambda m: m[1] + _PROFILE_COMPONENT, s)
+
     def _set_names(self, chosen: Iterable[str]) -> None:
         # longest first, so "alice-laptop" goes before "alice"
         names = [n for n in dict.fromkeys([*self._base, *(c for c in chosen if c not in DEFAULT_NAMES)]) if len(n) >= 3]
@@ -232,14 +264,14 @@ class Redactor:
         hardware and network addresses, UUIDs, drive labels and browser profiles."""
         if not isinstance(s, str) or not s:
             return s
-        return self._rest(self.paths_in(self._home.sub("~", s)))
+        return self._rest(self.paths_in(self._profile_names(self._home.sub("~", s))))
 
     def value(self, s):
         """A value or label: one that is a path from start to end is redacted as one (whole_path), however its names
         run; anything else as prose."""
         if not isinstance(s, str) or not s:
             return s
-        t = self._home.sub("~", s)
+        t = self._profile_names(self._home.sub("~", s))
         return self._rest(self.path(t)) if self.whole_path(t) else self.text(s)
 
     def _rest(self, s: str) -> str:
@@ -250,16 +282,14 @@ class Redactor:
         s = replace_addresses(s, "[ipv4]", "[ipv6]")
         whole = _WHOLE_MOUNT.fullmatch(s.strip())
         s = f"{whole.group(1)}[drive]{whole.group(2) or ''}" if whole else _MOUNT.sub(r"\1[drive]", s)
-        s = FF_PROFILE.sub(r"\1[profile]", s)
-        s = FF_PROFILE_PATH.sub(r"\1[profile]", s)
-        return s
+        return s.replace(_PROFILE_COMPONENT, "[profile]")
 
     def evidence(self, e: dict) -> dict:
         out = dict(e)
         if NAMED_LABELS.match(str(e.get("label", ""))):
             out["value"] = "[redacted]" if e.get("value") not in (None, "", True, False) else e.get("value")
         elif isinstance(out.get("value"), str):
-            v = self._home.sub("~", out["value"])
+            v = self._profile_names(self._home.sub("~", out["value"]))
             # evidence of the kind path is a path whole, whatever is in its names
             out["value"] = self._rest(self.path(v)) if e.get("kind") == "path" and v.startswith("~/") else self.value(v)
         out["label"] = self.value(str(out["label"]))
@@ -280,7 +310,8 @@ class Redactor:
             out["items"] = [self.value(i) for i in r["items"]]
         return out
 
-    def report(self, report: dict) -> dict:
+    def report(self, report: dict, entries: Iterable[dict] = ()) -> dict:
+        self.add_profiles(report, entries)
         self.add_names(report)
         self.add_paths(report)
         out = json.loads(json.dumps(report))
@@ -512,11 +543,12 @@ def export_all(report: dict | None, catalogue: Catalogue, entries: list[dict], a
     if redact:
         assert host is not None                     # refused above
         red = Redactor(host)
-        red.add_names(report)
-        red.add_paths(report)
+        if report:
+            report = red.report(report, entries)
+        else:
+            red.add_profiles(None, entries)
         changes = _deep(changes, red.value)         # a record's path whole, a step's words and commands as prose
         accepted = _deep(accepted, red.text)
-        report = red.report(report) if report else None
     if fmt == "json":
         return json.dumps({"format": "daprivacyscanner-export", "version": 1, "exported": time.time(),
                            "redacted": redact, "report": report, "accepted": accepted, "changes": changes,

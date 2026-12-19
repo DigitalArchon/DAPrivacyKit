@@ -156,7 +156,7 @@ def write_json(path: Path, data: dict, own_folder: bool = True) -> None:
 def item_hash(salt: str, item: str) -> str:
     import hashlib
     import hmac
-    return hmac.new(bytes.fromhex(salt), item.encode(), hashlib.sha256).hexdigest()[:16]
+    return hmac.new(bytes.fromhex(salt), item.encode("utf-8", "surrogateescape"), hashlib.sha256).hexdigest()[:16]
 
 
 def snapshot(report: dict, salt: str | None = None, previous: dict | None = None) -> dict:
