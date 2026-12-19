@@ -40,6 +40,16 @@ def test_nothing_remembered_passes(cat, tmp_path):
     assert ev(o)["Firefox profile abcd.default-release"] == "camera: 0 sites; microphone: 0 sites; location: 0 sites"
 
 
+def test_unread_database_is_unknown_unless_another_grant_is_known(cat, tmp_path):
+    host = make_host(tmp_path)
+    (firefox(host.home) / "permissions.sqlite").write_bytes(b"damaged database")
+    only = detect(cat, CHECK, make_scan(host))
+    assert only.status is Status.UNKNOWN and only.partial
+    chrome(host.home, prefs={"profile": {"default_content_setting_values": {"geolocation": 1}}})
+    mixed = detect(cat, CHECK, make_scan(host))
+    assert mixed.status is Status.FAIL and mixed.partial and mixed.notes
+
+
 def test_firefox_rows_are_counted_never_named(cat, tmp_path):
     host = make_host(tmp_path)
     prof = firefox(host.home, prefs=pref("permissions.default.geo", 2))

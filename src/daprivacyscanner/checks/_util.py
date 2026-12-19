@@ -370,12 +370,9 @@ def _memory_dir() -> str | None:
 
 
 def sqlite_count(path: Path, sql: str, optional: bool = False) -> int | None:
-    """A count from an SQLite database, opened read-only, never written. Immutable (no lock an app holding it would
-    notice) unless it has a write-ahead log with records in it: those are only seen by a reader that takes part in
-    its locking, so it is then opened read-only as the app's other readers are (a shared read lock, which never holds
-    the app up; tested with Vorta's database: immutable saw no tables, read-only all 22), else read from a copy made
-    in memory. None if missing or unreadable. A table or column the database lacks (it has others) raises
-    FormatChanged, unless `optional`: one that only some versions or builds of the app make."""
+    """A count from an SQLite database. A live WAL is read from a verified, private RAM copy
+    of the database and log. Without WAL records the main file is read as immutable. None if missing or
+    unreadable. A missing table or column in a populated database raises FormatChanged unless it is optional."""
     return _sqlite_read(path, sql, optional, rows=False)
 
 
@@ -385,33 +382,52 @@ def sqlite_rows(path: Path, sql: str, optional: bool = False) -> list[tuple] | N
 
 
 def _sqlite_read(path: Path, sql: str, optional: bool, rows: bool):
-    import shutil
     import tempfile
-    from urllib.parse import quote
-    if not isfile(path):
-        return None
+    from urllib.parse import quote_from_bytes
+
+    def stamp(p: Path):
+        st = p.stat()
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError("not a regular database file")
+        return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+    def wal_stamp():
+        try:
+            return stamp(wal)
+        except FileNotFoundError:
+            return None
+
+    def copy_bytes(src: Path, dest: Path, size: int) -> None:
+        # Even if the writer appends continuously, never copy beyond the measured size.
+        with os.fdopen(os.open(src, os.O_RDONLY | os.O_NONBLOCK), "rb") as f, dest.open("wb") as out:
+            while size:
+                chunk = f.read(min(size, 1024 * 1024))
+                if not chunk:
+                    raise OSError("database changed while copying")
+                out.write(chunk)
+                size -= len(chunk)
+
     wal = path.with_name(path.name + "-wal")
+    source = None if optional else path
     try:
-        live = isfile(wal) and wal.stat().st_size > 0
-    except OSError:
-        live = False
-    if live:
-        try:
-            return _sqlite_query(f"file:{quote(str(path))}?mode=ro", sql, None if optional else path, rows)
-        except sqlite3.Error:
-            pass
-        mem = _memory_dir()
-        try:
-            if mem and path.stat().st_size + wal.stat().st_size <= MAX_SQLITE_COPY:
-                with tempfile.TemporaryDirectory(prefix="daprivacyscanner-db-", dir=mem) as d:
-                    shutil.copyfile(path, os.path.join(d, "db"))
-                    shutil.copyfile(wal, os.path.join(d, "db-wal"))
-                    return _sqlite_query(f"file:{quote(os.path.join(d, 'db'))}", sql, None if optional else path, rows)
-        except (OSError, sqlite3.Error):
-            pass
-    try:
-        return _sqlite_query(f"file:{quote(str(path))}?mode=ro&immutable=1", sql, None if optional else path, rows)
-    except sqlite3.Error:
+        db_before, wal_before = stamp(path), wal_stamp()
+        if wal_before and wal_before[2]:
+            # SQLite may create or modify a -shm even with mode=ro. Only open the copy,
+            # and discard it if either original changed while the pair was copied.
+            mem = _memory_dir()
+            if not mem or db_before[2] + wal_before[2] > MAX_SQLITE_COPY:
+                return None
+            with tempfile.TemporaryDirectory(prefix="daprivacyscanner-db-", dir=mem) as d:
+                copy = Path(d) / "db"
+                copy_bytes(path, copy, db_before[2])
+                copy_bytes(wal, copy.with_name("db-wal"), wal_before[2])
+                if (db_before, wal_before) != (stamp(path), wal_stamp()):
+                    return None
+                return _sqlite_query(copy.as_uri(), sql, source, rows)
+        uri = "file:" + quote_from_bytes(os.fsencode(path)) + "?mode=ro&immutable=1"
+        result = _sqlite_query(uri, sql, source, rows)
+        return result if (db_before, wal_before) == (stamp(path), wal_stamp()) else None
+    except (OSError, sqlite3.Error):
         return None
 
 

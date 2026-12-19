@@ -156,6 +156,52 @@ def test_the_guide_offers_no_pref_a_clear_on_shutdown_policy_locks(cat, tmp_path
     assert "Set by a policy" not in [s.title for s in g.steps] and next(s for s in g.steps if s.title == "Firefox").options
 
 
+def test_partial_firefox_policy_leaves_history_configurable(cat, tmp_path):
+    from test_guides import apply, build, revert
+    host = make_host(tmp_path, files={"/etc/firefox/policies/policies.json": json.dumps(
+        {"policies": {"ClearOnShutdown": {"CookiesAndStorage": True}}})})
+    key = "privacy.clearOnShutdown_v2.browsingHistoryAndDownloads"
+    prof = firefox(host.home, prefs=pref("privacy.sanitize.clearOnShutdown.hasMigratedToNewPrefs3", True) + pref(key, False))
+    (prof / "compatibility.ini").write_text("[Compatibility]\nLastVersion=162.0.1\n")
+    g = build(cat, host, "br.history_retention")
+    [option] = next(s for s in g.steps if s.title == "Firefox").options
+    assert [a.key for a in option.plan.actions] == [key] and "logged in" not in option.label
+    log, res = apply(host, option.plan)
+    assert detect(cat, "br.history_retention", make_scan(host)).status is Status.PASS
+    revert(host, log, res)
+    assert detect(cat, "br.history_retention", make_scan(host)).status is Status.FAIL
+
+
+def test_partial_firefox_policy_with_unknown_version_offers_a_change_for_both_versions(cat, tmp_path):
+    from test_guides import apply, build
+    host = make_host(tmp_path, files={"/etc/firefox/policies/policies.json": json.dumps(
+        {"policies": {"ClearOnShutdown": {"CookiesAndStorage": True}}})})
+    firefox(host.home, prefs=pref("privacy.clearOnShutdown.history", False))
+    g = build(cat, host, "br.history_retention")
+    [choice] = next(s for s in g.steps if s.title == "Firefox").options
+    assert {a.key for a in choice.plan.actions} == {"privacy.clearOnShutdown.history", "privacy.sanitize.sanitizeOnShutdown"}
+    apply(host, choice.plan)
+    assert detect(cat, "br.history_retention", make_scan(host)).status is Status.PASS
+
+
+def test_chrome_history_exit_category_and_deletion_policy(cat, tmp_path):
+    from test_guides import build
+    path = "/etc/opt/chrome/policies/managed/company.json"
+    host = make_host(tmp_path, files={path: json.dumps({"ClearBrowsingDataOnExitList": ["cached_images_and_files"]})})
+    (chrome(host.home).parent / "Last Version").write_text("159.0.0.0")
+    def options():
+        step = next(s for s in build(cat, host, "br.history_retention").steps if s.title == "Chromium-based browsers")
+        return [o.plan.actions[0].args["settings"] for o in step.options]
+    assert detect(cat, "br.history_retention", make_scan(host)).status is Status.FAIL
+    [clear] = [settings for settings in options() if "ClearBrowsingDataOnExitList" in settings]
+    assert "browsing_history" in clear["ClearBrowsingDataOnExitList"] and "SyncDisabled" not in clear
+    host.sys_path(path).write_text(json.dumps({**clear, "AllowDeletingBrowserHistory": False}))
+    assert detect(cat, "br.history_retention", make_scan(host)).status is Status.FAIL
+    assert not any("ClearBrowsingDataOnExitList" in settings for settings in options())
+    host.sys_path(path).write_text(json.dumps(clear))
+    assert detect(cat, "br.history_retention", make_scan(host)).status is Status.PASS
+
+
 def test_a_firefox_profile_groups_other_profiles_are_read(tmp_path):
     """Firefox's profile manager lists only a group's first profile in profiles.ini (StoreID=); the rest are in
     "Profile Groups/<StoreID>.sqlite", paths relative to the profiles' root."""
@@ -252,6 +298,10 @@ def test_edge_https_without_a_setting_is_unknown_not_upstreams(cat, tmp_path):
     assert detect(cat, "br.https_only", make_scan(host)).status is Status.UNKNOWN
 
 
+# Chromium's stored key for the fixture Gaia ID 10001.
+ACCOUNT_10001 = "5EMWkRehhPkRhrQBEzsgvmcMfAiW+YhgdeXZuB6dB2s="
+
+
 @pytest.mark.parametrize("prefs, state", [
     ({"sync": {"has_setup_completed": True, "cached_passphrase_type": 2}}, "readable"),       # keystore: Google holds it
     ({"sync": {"has_setup_completed": True, "cached_passphrase_type": 4}}, "passphrase"),     # custom
@@ -260,15 +310,32 @@ def test_edge_https_without_a_setting_is_unknown_not_upstreams(cat, tmp_path):
     ({"sync": {"has_setup_completed": True, "encryption_bootstrap_token": "x"}}, "readable"),  # obsolete, any kind
     ({"account_info": [{"x": 1}]}, "account"),                # signed in without sync: passwords etc. in the account
     # as Chromium writes them: each type's pref name as a literal key (SetAccountKeyedPrefDictEntry)
-    ({"account_info": [{"x": 1}], "sync": {"selected_types_per_account": {"h": {
+    ({"google": {"services": {"account_id": "10001"}}, "sync": {"selected_types_per_account": {ACCOUNT_10001: {
         "sync.passwords": False, "sync.autofill": False, "sync.payments": False}}}}, "off"),
-    ({"account_info": [{"x": 1}], "sync": {"selected_types_per_account": {"h": {"sync.passwords": False}}}}, "account"),
+    ({"google": {"services": {"account_id": "10001"}}, "sync": {"selected_types_per_account": {
+        ACCOUNT_10001: {"sync.passwords": False}}}}, "account"),
 ], ids=["keystore", "custom", "frozen", "old-pref", "old-token", "signed-in", "account-types-off", "one-type-off"])
 def test_chrome_sync_states(tmp_path, prefs, state):
     from daprivacyscanner.checks.browser import sync_states
     host = make_host(tmp_path)
     chrome(host.home, prefs=prefs)
     assert [s.state for s in sync_states(make_scan(host))] == [state]
+
+
+def test_chrome_account_storage_uses_only_the_primary_account(cat, tmp_path):
+    import base64
+    import hashlib
+    host = make_host(tmp_path)
+    keys = [base64.b64encode(hashlib.sha256(n.encode()).digest()).decode() for n in ("10001", "10002")]
+    prefs = {"account_info": [{"gaia": "10001"}, {"gaia": "10002"}], "sync": {"selected_types_per_account": {
+        keys[0]: {"sync.passwords": False}, keys[1]: {"sync.autofill": False, "sync.payments": False}}}}
+    chrome(host.home, prefs)
+    assert detect(cat, "br.account_sync", make_scan(host)).status is Status.UNKNOWN
+    prefs["google"] = {"services": {"account_id": "10001"}}
+    chrome(host.home, prefs)
+    result = detect(cat, "br.account_sync", make_scan(host))
+    assert result.status is Status.FAIL and "addresses, payment methods" in result.evidence[0].value
+    assert "10001" not in repr(result.evidence)
 
 
 def test_helium_delete_on_exit_and_private_sync(cat, tmp_path):

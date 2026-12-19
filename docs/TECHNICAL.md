@@ -389,11 +389,10 @@ ports (forwarded before its input rules), the system's DNS is judged on the link
 list is "over HTTPS" only when it asks for HTTPS mirrors, a clipboard or crash-reporting pass names the programs it
 knows, and an online test's public resolver or hosting network passes only where this computer's own routes agree.
 
-Databases are only read through `sqlite_count()`: read-only, `immutable=1`, so a scan never takes a lock
-on an app's database. An immutable reader doesn't see a write-ahead log, where an app using one keeps its newest records
-until a checkpoint (KDE's activity database, Klipper's history, Vorta's settings): when the `-wal` file holds records,
-the database is opened read-only as the app's own readers are (a shared read lock, which never holds the app up), or
-read from a copy made in memory (`$XDG_RUNTIME_DIR` or `/dev/shm`, never the disk). A scan modifies nothing (rule 4)
+SQLite queries open the source database as immutable when it has no WAL records. With a nonempty write-ahead
+log, the reader copies both files into a private directory on tmpfs, checks that their identities, sizes and
+timestamps stayed stable, then opens the copy. A changing, unreadable or oversized snapshot gives an unknown count.
+This keeps recent commits visible and avoids creating shared-memory files inside the profile. A scan modifies nothing (rule 4)
 and never touches the network (rule 10).
 
 ### After a scan

@@ -116,7 +116,7 @@ def test_rejects_escaping_paths(home, rel):
         PathResolver(home, {}).locate(Base.CONFIG, rel)
 
 
-def test_sqlite_count_sees_what_is_still_in_the_write_ahead_log(tmp_path):
+def test_sqlite_count_sees_what_is_still_in_the_write_ahead_log(tmp_path, monkeypatch):
     """An app's newest records can be only in its -wal file (KDE's activity database, Klipper's history, Vorta's
     settings): an immutable reader doesn't see them. They are counted, with the app still writing, after a crash left
     no -shm file, and with characters a URI would misread in the name; nothing is written to the database."""
@@ -134,5 +134,33 @@ def test_sqlite_count_sees_what_is_still_in_the_write_ahead_log(tmp_path):
     (tmp_path / "a?b#c.sqlite-shm").unlink()
     assert sqlite_count(db, "select count(*) from t") == 5
     assert db.read_bytes() == before
+    assert not (tmp_path / "a?b#c.sqlite-shm").exists()
+    monkeypatch.setattr("daprivacyscanner.checks._util._memory_dir", lambda: None)
+    assert sqlite_count(db, "select count(*) from sqlite_master") is None
     con.close()
     assert sqlite_count(tmp_path / "missing.sqlite", "select 1") is None
+
+
+def test_changed_wal_snapshot_is_discarded(tmp_path, monkeypatch):
+    import sqlite3
+    from daprivacyscanner.checks._util import sqlite_count
+    db = tmp_path / "records.sqlite"
+    writer = sqlite3.connect(db)
+    try:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("CREATE TABLE t(x)")
+        writer.commit()
+        original = type(db).open
+
+        def open_during_write(path, *args, **kwargs):
+            if path.name == "db-wal":
+                writer.execute("INSERT INTO t VALUES (1)")
+                writer.commit()
+            return original(path, *args, **kwargs)
+
+        with monkeypatch.context() as m:
+            m.setattr(type(db), "open", open_during_write)
+            assert sqlite_count(db, "SELECT COUNT(*) FROM t") is None
+        assert sqlite_count(db, "SELECT COUNT(*) FROM t") == 1
+    finally:
+        writer.close()

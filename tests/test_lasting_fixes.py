@@ -692,7 +692,8 @@ def test_trash_expires_on_cinnamon_and_kde(cat, tmp_path):
 def test_chromium_clear_on_exit_by_policy(cat, tmp_path):
     from test_checks_telemetry_browser import chrome
     host = make_host(tmp_path)
-    chrome(host.home)
+    profile = chrome(host.home)
+    (profile.parent / "Last Version").write_text("114.0.0.0")
     check = load_all()["br.history_retention"](cat["br.history_retention"])
     g = check.plan_guide(make_scan(host), Outcome(Status.WARN, "x"))
     labels = list(options(g))
@@ -700,7 +701,7 @@ def test_chromium_clear_on_exit_by_policy(cat, tmp_path):
     plan = options(g)["Turn off sync, and clear history, downloads and cache when the browser closes: Google Chrome, "
                       "for every user (policy)"]
     assert plan.actions[0].args["settings"] == {"SyncDisabled": True, "ClearBrowsingDataOnExitList": helper.CLEAR_ON_EXIT}
-    assert any("Sync stops" in s for s in plan.side_effects)
+    assert any("sync to stop" in s for s in plan.side_effects)
     signed_out = options(g)["Keep site data only until the browser closes: Google Chrome, for every user (policy)"]
     assert any("signs you out" in s for s in signed_out.side_effects)
     assert any(s.title == "About the cache" for s in g.steps)

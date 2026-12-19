@@ -4,17 +4,12 @@ from __future__ import annotations
 
 from ...fix import DeleteFiles, InUse
 from ...guide import Guide, Step
-from .._util import chromium_dirs, files_under, mozilla_cache, mozilla_profiles
+from .._util import MozProfile, chromium_dirs, files_under, mozilla_cache, mozilla_profiles
 from ...helper import CLEAR_ON_EXIT
 from . import guide, option, evidence, ff_prefs, chromium_policy_options, chromium_step, firefox_family, mozilla_open
 
 
 SESSION_LOST = "Firefox no longer reopens the tabs you had open: restoring them needs the history it clears."
-
-
-def _ff_keeping(prefs, p) -> bool:
-    from ..browser import _ff_clears_history
-    return not _ff_clears_history(prefs, {})
 
 
 def _ff_clearing(more: dict):
@@ -40,19 +35,31 @@ def _chromium_flagged(scan, outcome, bad) -> set[str]:
 
 @guide("br.history_retention")
 def history_retention(check, scan, outcome):
-    from .._util import chromium_policies
-    from ..browser import _browsers, _ff_clears_history, ff_clear_on_shutdown_decides, ff_major, ff_policies
-    # a Firefox whose ClearOnShutdown policy decides (158 and later) has the prefs locked: a change to its prefs.js
-    # would do nothing, so none is offered for it, and where it keeps history the step says where that is set
+    from .._util import read_json
+    from ..browser import (_browsers, _ff_clears_history, chromium_exit_history, chromium_policy, chromium_version,
+                           ff_clear_on_shutdown_decides, ff_history_pref, ff_major, ff_policies)
     locked: list[str] = []
+    partial: dict[MozProfile, dict[str, bool]] = {}
+    uncertain = set()
 
     def keeping(prefs, p) -> bool:
         policies, major = ff_policies(scan, p), ff_major(scan.host, p)
-        if ff_clear_on_shutdown_decides(policies, major) is not False:
-            if not _ff_clears_history(prefs, policies, p, major):
-                locked.append(p.label)
+        if _ff_clears_history(prefs, policies, p, major) is True:
             return False
-        return _ff_keeping(prefs, p)
+        decides = ff_clear_on_shutdown_decides(policies, major)
+        if decides is False:
+            return True
+        clear = policies["ClearOnShutdown"]
+        if isinstance(clear, dict) and "BrowsingHistoryAndDownloads" not in clear:
+            partial[p] = {ff_history_pref(prefs): True}
+            if decides is None:
+                # A pre-158 installation ignores this policy and needs the sanitizer enabled in the profile.
+                partial[p]["privacy.sanitize.sanitizeOnShutdown"] = True
+        elif decides is None:
+            uncertain.add(p.label)
+        else:
+            locked.append(p.label)
+        return False
     opts = ff_prefs(check, scan, "Clear history, cookies and site data when Firefox closes",
                     _ff_clearing({}), want=keeping,
                     side_effects=["You're logged out of sites each time; keep the ones you want under Settings → "
@@ -63,30 +70,63 @@ def history_retention(check, scan, outcome):
                                    "privacy.clearOnShutdown.cookies": False,
                                    "privacy.clearOnShutdown.offlineApps": False}),
                      want=keeping, side_effects=[SESSION_LOST])
+    opts += ff_prefs(check, scan, "Clear browsing and download history when Firefox closes",
+                     lambda p, current: partial[p],
+                     want=lambda prefs, p: p in partial, side_effects=[SESSION_LOST])
     policy_step = [Step("Set by a policy", "For " + ", ".join(dict.fromkeys(locked)) + ", what Firefox clears as it "
                         "closes is set by the ClearOnShutdown policy in /etc/firefox/policies/policies.json (or the "
                         "policies.json in Firefox's own folder), which locks it: change it there, as administrator. "
                         "Settings can't, and neither can a change to the profile.")] if locked else []
-    # the check counts a Chromium-based profile as clearing only with the policy's list: those without it
-    keeping = {d.label for d, profiles in _browsers(scan)[1]
-               if not chromium_policies(scan.host, d.browser).get("ClearBrowsingDataOnExitList")}
-    skip = lambda d: d.label not in keeping  # noqa: E731
+    if uncertain:
+        policy_step.append(Step("Check the Firefox version", "For " + ", ".join(sorted(uncertain)) +
+                                ", the installed version is unknown. Firefox 158 and later uses ClearOnShutdown. "
+                                "Check about:policies to see whether history clearing is locked."))
+    keeping_browsers = set()
+    legacy = set()
+    manual = []
+    policy_targets = set()
+    for d, profiles in _browsers(scan)[1]:
+        policy = chromium_policy(scan, d)
+        if all(chromium_exit_history(d, read_json(scan.host, prof / "Preferences") or {}, policy)[0] is True
+               for prof in profiles):
+            continue
+        keeping_browsers.add(d.label)
+        categories = policy.get("ClearBrowsingDataOnExitList", [])
+        version = chromium_version(d) if d.browser == "Google Chrome" else None
+        if policy.get("AllowDeletingBrowserHistory") is False:
+            manual.append(f"{d.label}: an administrator has disabled history deletion.")
+        elif not isinstance(categories, list) or any(t not in CLEAR_ON_EXIT for t in categories):
+            manual.append(f"{d.label}: have the administrator add browsing_history to the existing list of data "
+                          "to clear on exit, preserving its other categories.")
+        elif version and version[0] < 89:
+            manual.append(f"{d.label}: this Chrome version predates the clear-on-exit policy.")
+        elif version and version[0] <= 114:
+            legacy.add(d.label)
+        else:
+            policy_targets.add(d.label)
+    clear_options = chromium_policy_options(
+        check, scan, {"ClearBrowsingDataOnExitList": CLEAR_ON_EXIT},
+        "Clear browsing history, download history and cache when the browser closes",
+        skip=lambda d: d.label not in policy_targets,
+        side_effects=["Chrome 115 and later stops syncing the selected data types. Older Chrome and other browsers "
+                      "may require sync to be turned off separately."])
+    clear_options += chromium_policy_options(
+        check, scan, {"SyncDisabled": True, "ClearBrowsingDataOnExitList": CLEAR_ON_EXIT},
+        "Turn off sync, and clear history, downloads and cache when the browser closes",
+        skip=lambda d: d.label not in legacy, side_effects=["This Chrome version requires sync to stop for every profile."])
     return Guide(check.id, "Clear browsing data when the browser closes", "", [
         Step("Firefox", options=opts, done=not opts),
         chromium_step(scan,
              "Settings → Privacy and security → Site settings → On-device site data → \"Delete data sites have saved "
              "to your device when you close all windows\" (Brave: Settings → Privacy → Clear browsing data → On exit; "
-             "Helium: Settings → Privacy and security → Delete browsing data → Delete on exit).",
+             "Helium: Settings → Privacy and security → Delete browsing data → Delete on exit)."
+             + (" " + " ".join(manual) if manual else ""),
              chromium_policy_options(check, scan, {"DefaultCookiesSetting": 4},
-                                             "Keep site data only until the browser closes", skip=skip, side_effects=[
-                                                 "Every site, your Google or Microsoft account included, signs you out "
-                                                 "each time the browser closes."])
-             + chromium_policy_options(check, scan, {"SyncDisabled": True, "ClearBrowsingDataOnExitList": CLEAR_ON_EXIT},
-                                       "Turn off sync, and clear history, downloads and cache when the browser closes",
-                                       skip=skip,
-                                       side_effects=["Sync stops for every profile (bookmarks, passwords, history): "
-                                                     "Chromium only clears data at exit with sync off."]),
-             not keeping),
+                                     "Keep site data only until the browser closes",
+                                     skip=lambda d: d.label not in keeping_browsers, side_effects=[
+                                         "Every site, your Google or Microsoft account included, signs you out "
+                                         "each time the browser closes."]) + clear_options,
+             not keeping_browsers),
         *policy_step,
         Step("About the cache", "Cleared at exit, cached pages are deleted, not wiped: they can still be recovered "
              "from the disk for a while (see enc.deleted_data_recoverable). Private windows never write their cache "

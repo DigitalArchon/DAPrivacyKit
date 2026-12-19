@@ -80,7 +80,8 @@ def test_a_policy_in_place_is_not_offered_again(cat, tmp_path, system, monkeypat
 
 def test_history_retention_reads_the_cookie_policy_and_its_firefox_step_ends(cat, tmp_path, system, monkeypatch):
     host = rooted(make_host(tmp_path), system, monkeypatch)
-    chrome(host.home, prefs={})
+    profile = chrome(host.home, prefs={})
+    (profile.parent / "Last Version").write_text("159.0.0.0")
     d = host.root / "etc/opt/chrome/policies/managed"
     d.mkdir(parents=True)
     (d / "corp.json").write_text(json.dumps({"DefaultCookiesSetting": 4}))
@@ -91,7 +92,7 @@ def test_history_retention_reads_the_cookie_policy_and_its_firefox_step_ends(cat
     assert _step(g, "Firefox").done                  # Firefox clears its history already: nothing left there
     step = _step(g, "Chromium-based browsers")
     assert not step.done and [o.label for o in step.options] == [
-        "Turn off sync, and clear history, downloads and cache when the browser closes: Google Chrome, for every user "
+        "Clear browsing history, download history and cache when the browser closes: Google Chrome, for every user "
         "(policy)"]
     log, res = apply(host, step.options[0].plan)
     assert detect(cat, "br.history_retention", make_scan(host)).status is Status.PASS

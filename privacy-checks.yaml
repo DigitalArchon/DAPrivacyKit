@@ -2224,19 +2224,20 @@ checks:
         Flatpak or a fork'
       - 'Firefox''s policies: SanitizeOnShutdown (true, or History); from Firefox 158 ClearOnShutdown (true or false,
         or BrowsingHistoryAndDownloads, else the profile''s own pref with sanitizeOnShutdown locked on), which wins over
-        SanitizeOnShutdown and locks the prefs, so the guide offers no profile change for it; by the version in the
+        SanitizeOnShutdown and locks only the categories it sets, so the guide can change an omitted history category; by the version in the
         profile''s compatibility.ini (LastVersion), and where it isn''t known, the answer only where both agree.
         Older releases (ESR 153) ignore ClearOnShutdown'
     fix: >
       Offer clear-on-exit for cookies, cache and history, with exceptions for sites the user wants to stay logged
       in to. Chromium-based browsers, for every user by policy: DefaultCookiesSetting=4 (site data kept only until
-      the browser closes), or ClearBrowsingDataOnExitList, which Chromium only honours with SyncDisabled. Side note:
+      the browser closes), or ClearBrowsingDataOnExitList including browsing_history. Chrome 115 and later disables sync for the selected
+      types. Chrome versions 89 through 114 require SyncDisabled. A policy forbidding deletion takes precedence.
       deleted at exit, the cache can still be recovered from the disk (snapshots, SSD spare blocks); a cache that
       never reaches the disk avoids that, which is a small gain on top of clearing.
     remedy: >
       Guide… makes the browser clear history, cookies and cache when it closes, with exceptions for
       sites you want to stay signed in to.
-    verify: That ClearBrowsingDataOnExitList still needs SyncDisabled, and Brave and Vivaldi honour both policies.
+    verify: How Brave and Vivaldi apply the exit policy alongside sync.
 
   - id: br.tracking_protection
     title: Weak tracking protection
@@ -2539,8 +2540,8 @@ checks:
         entered (sync.encryption_bootstrap_token_per_account). There is no sync.passphrase_type, and the old
         encryption_bootstrap_token is no proof of a passphrase'
       - 'Chrome signed in without sync: passwords, addresses and payment methods are kept in the account by default
-        (IsTypeSelectedByDefaultInTransportMode), unless turned off for it (sync.selected_types_per_account): a
-        problem. Another Chromium-family browser signed in without sync: couldn''t tell'
+        (IsTypeSelectedByDefaultInTransportMode). Read only the active account''s entry in
+        sync.selected_types_per_account. If that entry cannot be identified, report uncertainty. Another Chromium-family browser signed in without sync: couldn''t tell'
       - 'Brave (sync chain) and Vivaldi (encryption password) always encrypt end to end'
       - 'Firefox: services.sync.username in prefs.js (only whether it is set, never the address)'
     fix: Sign out, or sync fewer data types; in Chrome set a sync passphrase so Google can't read it.

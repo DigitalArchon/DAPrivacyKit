@@ -557,6 +557,31 @@ BRAVE_ON_EXIT = "browser.clear_data.{}_on_exit"
 ON_EXIT_BROWSERS = {"brave", "brave_origin", "helium"}        # browsers.yaml ids
 
 
+def chromium_exit_history(d: BrowserDir, prefs: dict, policy: dict) -> tuple[bool | None, bool, bool]:
+    """History cleared at exit, history cleared by policy, and cookies cleared at exit."""
+    categories = policy.get("ClearBrowsingDataOnExitList")
+    categories = categories if isinstance(categories, list) else []
+    browser_exit_prefs = bool(ON_EXIT_BROWSERS.intersection(d.ids))
+
+    def enabled(key: str) -> bool:
+        return browser_exit_prefs and dig(prefs, *BRAVE_ON_EXIT.format(key).split(".")) is True
+
+    effective: bool | None = True if policy.get("SyncDisabled") is True else None
+    if categories and d.browser == "Google Chrome" and (version := chromium_version(d)):
+        effective = version[0] >= 115 or (version[0] >= 89 and effective is True)
+    default_cookies = policy.get("DefaultCookiesSetting", dig(prefs, "profile", "default_content_setting_values", "cookies"))
+    cookies = (enabled("cookies") or default_cookies == 4 or
+               (effective is True and "cookies_and_other_site_data" in categories))
+    if policy.get("AllowDeletingBrowserHistory") is False:
+        return False, False, cookies
+    if "browsing_history" in categories:
+        if effective:
+            return True, True, cookies
+        if effective is None and not enabled("browsing_history"):
+            return None, False, cookies
+    return enabled("browsing_history"), False, cookies
+
+
 @register
 class HistoryRetention(ProfileCheck):
     id = "br.history_retention"
@@ -577,32 +602,26 @@ class HistoryRetention(ProfileCheck):
             policy = chromium_policy(scan, d)
             days = chromium_default(d, "history_days", installed)
             kept = f"kept for {days} days" if isinstance(days, int) else "kept (for how long, the browser decides)"
-            is_brave = bool(ON_EXIT_BROWSERS & set(d.ids))
-            # Helium deletes history on exit only where history may be deleted at all (its patch reads the pref the
-            # AllowDeletingBrowserHistory policy sets)
-            no_deleting = "helium" in d.ids and policy.get("AllowDeletingBrowserHistory") is False
             for prof in profiles:
                 prefs = read_json(scan.host, prof / "Preferences") or {}
-
-                def brave(what: str, prefs: dict = prefs, on: bool = is_brave, no_deleting: bool = no_deleting) -> bool:
-                    if what == "browsing_history" and no_deleting:
-                        return False
-                    return on and dig(prefs, *BRAVE_ON_EXIT.format(what).split(".")) is True
-                if policy.get("ClearBrowsingDataOnExitList"):
+                clears, by_policy, cookies = chromium_exit_history(d, prefs, policy)
+                if clears is None:
+                    ev.append(Evidence.val(f"{d.label}, {prof.name}", "the policy lists browsing history, but whether "
+                                           "this browser applies it with sync enabled is unknown"))
+                    unsure.append(f"{d.label}, {prof.name}")
+                    continue
+                if by_policy:
                     state = "cleared when it closes (policy)"
-                elif brave("browsing_history") and brave("cookies"):
+                elif clears and cookies:
                     state = "history, cookies and site data cleared when it closes"
-                elif brave("browsing_history"):
+                elif clears:
                     state = "history cleared when it closes, cookies and site data kept"
-                elif policy.get("DefaultCookiesSetting") == 4 or brave("cookies"):    # the policy wins over the profile
+                elif cookies:
                     state = f"cookies cleared when it closes{' (policy)' if policy.get('DefaultCookiesSetting') == 4 else ''}, history {kept}"
-                elif dig(prefs, "profile", "default_content_setting_values", "cookies") == 4:
-                    state = f"cookies cleared when it closes, history {kept}"
                 else:
                     state = f"history {kept}, cookies and site data until they expire"
                 ev.append(Evidence.val(f"{d.label}, {prof.name}", state))
-                if not state.startswith(("cleared when it closes", "history, cookies")) and \
-                        not state.startswith("history cleared"):
+                if not clears:
                     keeping.append(f"{d.label}, {prof.name}")
         notes = [Note("info", "How long it is kept",
                       "Firefox-based browsers keep history until you clear it; Chromium-based ones delete what is older "
@@ -948,17 +967,26 @@ def firefox_site_permissions(scan: Scan, p: MozProfile) -> tuple[dict[str, int |
     """(sites allowed each permission for good, or until a date not yet passed; the default for
     each: 0 ask, 1 allow, 2 block) of a Firefox-family profile. Counted read-only in permissions.sqlite."""
     import time
-    from ._util import sqlite_count
+    from ._util import sqlite_rows
     now_ms = int(time.time() * 1000)
     prefs = firefox_prefs(scan.host, p.path)
     policy = ff_policies(scan, p).get("Permissions") or {}
-    counts, defaults = {}, {}
     db = p.path / "permissions.sqlite"
+    rows: list[tuple] | None
+    try:
+        db.stat()
+    except FileNotFoundError:
+        rows = []   # the profile has never remembered a permission
+    except OSError:
+        rows = None
+    else:
+        rows = sqlite_rows(db, "SELECT type, COUNT(*) FROM moz_perms WHERE type IN ('camera','microphone','geo') "
+                               f"AND permission = 1 AND (expireType = 0 OR (expireType = 2 AND expireTime > {now_ms})) "
+                               "GROUP BY type")
+    grants = dict(rows or [])
+    counts, defaults = {}, {}
     for name, ff, _, label in SITE_PERMISSIONS:
-        # no database yet: the profile has never remembered a permission
-        counts[name] = sqlite_count(db, f"SELECT COUNT(*) FROM moz_perms WHERE type = '{ff}' AND permission = 1 AND "
-                                        f"(expireType = 0 OR (expireType = 2 AND expireTime > {now_ms}))") \
-            if isfile(db) else 0
+        counts[name] = grants.get(ff, 0) if rows is not None else None
         value = prefs.get(f"permissions.default.{ff}", 0)
         if isinstance(policy.get(label), dict) and policy[label].get("BlockNewRequests") is True:
             value = BLOCK
@@ -1019,10 +1047,12 @@ class SitePermissions(ProfileCheck):
         findings = {"site_default_allow": bool(everyone)}
         if everyone:
             return failed(f"Every website can use the camera, microphone or location without asking in "
-                          f"{', '.join(everyone)}.", *ev, findings=findings, notes=notes)
+                          f"{', '.join(everyone)}.", *ev, findings=findings, notes=notes, partial=bool(unread))
         if allowed:
             return failed(f"{allowed} permission{'s' if allowed > 1 else ''} for websites to use your camera, microphone "
-                          "or location are remembered.", *ev, findings=findings, notes=notes)
+                          "or location are remembered.", *ev, findings=findings, notes=notes, partial=bool(unread))
+        if unread:
+            return unknown("Couldn't check all saved camera, microphone and location permissions.", *ev, notes=notes)
         return passed("No website is allowed to use your camera, microphone or location without asking.", *ev,
                       findings=findings, notes=notes)
 
@@ -1056,17 +1086,22 @@ TRUSTED_VAULT = 5
 ACCOUNT_STORAGE = {"passwords": "passwords", "autofill": "addresses", "payments": "payment methods"}
 
 
-def _account_types_off(prefs: dict) -> set[str]:
-    """The data types turned off for the signed-in account (sync.selected_types_per_account: an entry per account,
-    each type a boolean under its pref's name, "sync.passwords", as a literal key: SyncPrefs::GetPrefNameForType,
-    SetAccountKeyedPrefDictEntry, read at Chromium 154 and 159; a type missing is at its default, on). The bare
-    name is read too: it is what this read before, and nothing has been seen to write it."""
+def _account_types_off(prefs: dict) -> set[str] | None:
+    """Chrome keys account preferences by the base64 SHA-256 of the primary Gaia ID.
+    Only the data types leave this function. An unidentified account cannot establish an opt-out."""
+    import base64
+    import hashlib
     per = dig(prefs, "sync", "selected_types_per_account")
-    off: set[str] = set()
-    for entry in (per.values() if isinstance(per, dict) else ()):
-        if isinstance(entry, dict):
-            off |= {k for k in ACCOUNT_STORAGE if entry.get(f"sync.{k}") is False or entry.get(k) is False}
-    return off
+    if per is None or per == {}:
+        return set()
+    primary = dig(prefs, "google", "services", "account_id")
+    if not isinstance(per, dict) or not isinstance(primary, str) or not primary.isascii() or not primary.isdigit():
+        return None
+    key = base64.b64encode(hashlib.sha256(primary.encode("ascii")).digest()).decode("ascii")
+    entry = per.get(key, {})
+    if not isinstance(entry, dict):
+        return None
+    return {k for k in ACCOUNT_STORAGE if entry.get(f"sync.{k}", entry.get(k)) is False}
 
 
 def chromium_sync_state(d: BrowserDir, prefs: dict) -> tuple[str, str]:
@@ -1097,7 +1132,10 @@ def chromium_sync_state(d: BrowserDir, prefs: dict) -> tuple[str, str]:
         return "off", "not signed in"
     b = _browser_of(d)
     if b is not None and b.id == "chrome" and not d.browser.startswith(E2E_SYNC_BROWSERS):
-        kept = [w for k, w in ACCOUNT_STORAGE.items() if k not in _account_types_off(prefs)]
+        off = _account_types_off(prefs)
+        if off is None:
+            return "signed_in", "signed in, sync off (the active account's storage settings couldn't be identified)"
+        kept = [w for k, w in ACCOUNT_STORAGE.items() if k not in off]
         if kept:
             return "account", (f"signed in, sync off: {', '.join(kept)} are kept in the Google Account, which Google can "
                                "read")
