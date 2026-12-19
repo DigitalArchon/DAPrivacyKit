@@ -56,8 +56,6 @@ it showed goes into the code and its comments, and its line goes.
 - What starts at login: the apps the background portal lets run in the background, which the list doesn't show.
 - Refreshing the bundled signing keys from inside the app, as a user-started online action (subkeys rotate, e.g.
   Tor Browser's). Until then, `packaging/check-signing-keys.py` before each release.
-- Projects whose keys need a chain (Qubes: a master key certifies per-release keys) or whose pages turn scripts
-  away (openSUSE): add once they can be checked properly.
 - Tor or Mullvad Browser in memory: Tor Browser for 64-bit ARM once the project publishes a stable build (only
   x86_64 and i686 have a download index now).
 - The RAM disk: offer to close it when the app quits, optionally close it at logout or after idle time, and a
@@ -90,9 +88,9 @@ it showed goes into the code and its comments, and its line goes.
     `ipv6.dhcp-duid=stable-uuid`; the helper's Chromium policy allowlist lacks UrlKeyedAnonymizedDataCollectionEnabled;
     a remote session is checked at plan time, not again at apply.
   - Detection: `vpn_active` doesn't see IPsec; defaults tables for Edge, Vivaldi, Opera and Brave (cookie defaults
-    per Chromium fork aren't in data); cliphist and clipse in apps.yaml, and Helium's and Cromite's package names
-    confirmed; the checks that still list system folders with `children(host.sys_path(…))` (the test's
-    LISTS_AS_THE_USER exemption) moved to `sys_children`.
+    per Chromium fork aren't in data); cliphist and clipse in apps.yaml, and Cromite's package names confirmed; the
+    checks that still list system folders with `children(host.sys_path(…))` (the test's LISTS_AS_THE_USER exemption)
+    moved to `sys_children`.
   - Tools: XLM macro sheets inside old OLE2 .xls files (needs an OLE reader); after a crash during a folder rebuild's
     swap, a file deleted in that moment may come back (the note keeps no per-file list); mat2 and exiftool still
     running after quitting's 10 s wait ended by process group; Snap browsers can't open the --browser launcher file
@@ -100,11 +98,23 @@ it showed goes into the code and its comments, and its line goes.
   - Updates: uninstall.sh doesn't yet know the copy Check for updates… keeps (`.<name>.<version>.old`) or a staging
     folder a crash left (it could read update.json); the dialog shows the release page's address as text only
     (/api/open opens its fixed links); releases/latest skips pre-releases, so betas stay normal releases.
-  - The browser in memory: Mullvad Browser 16 is out and the Mullvad VPN preset is tested for 15.x only
-    (`VPN_TESTED`), so it is skipped on 16 until it is tried with the VPN connected; a Tor gate that crashes leaves
-    status.json saying "connected".
+  - The browser in memory: a Tor gate that crashes leaves status.json saying "connected".
   - Tests and CI: tests whose fixture hosts name /run/user/1000 now keep their locks in their own tree, so check.sh's
     bubblewrap isolation of each suite could go; a coverage floor once the suite is stable at a level.
+
+- From the update round and the review of 0.1.0b12 (2026-12-19; the notes repository has the details):
+  - Checks that read less than they could (none of it new in the releases reviewed): Firefox's sponsored stories on
+    the new tab (`browser.newtabpage.activity-stream.showSponsored`; 162 shows twice as many) in br.ad_features, with
+    each fork's default; Chrome's passwords kept in the Google Account (`Login Data For Account`) in
+    auth.chromium_basic_store; br.https_only taking an unset Chromium 154–156 profile with Enhanced Safe Browsing on as
+    upgrading; VS Code's `TelemetryLevel` policy (`/etc/vscode/policy.json`) in tel.devtools; Recoll's `topdirs` read
+    whatever its case, and its `dbdir` and `cachedir` followed.
+  - Back In Time 2.0 (a release candidate now) drops `profiles=` and EncFS profiles and adds `ssh_gocryptfs`: list
+    profiles by their `profileN.snapshots.mode` keys.
+  - Clear on exit: whether Brave, Edge, Vivaldi and Opera apply ClearBrowsingDataOnExitList while syncing, as
+    Chromium does from 115; until that is known the guide offers it to them with SyncDisabled.
+  - Vivaldi 8.3, within what apps.yaml allows, wasn't reviewed.
+  - Presentation mode's lock is a folder named `presentation-lock` holding a `.lock` (history.locked takes a folder).
 
 ## Not planned
 
@@ -120,8 +130,8 @@ Decided 2026-10-12:
 
 ## Tests still needed
 
-What unit tests, a CachyOS VM (KDE Plasma 6.7, Wayland), a Mint PC (Cinnamon, X11, LUKS on NVMe) and containers
-couldn't show. Grouped by what each needs.
+What unit tests, virtual machines (CachyOS with KDE Plasma 6 on Wayland, Fedora and Ubuntu with GNOME, Omarchy with
+Hyprland), a Mint PC (Cinnamon, X11, LUKS on NVMe) and containers couldn't show. Grouped by what each needs.
 
 ### The review round of 2026-11-12
 
@@ -147,13 +157,14 @@ Built and unit-tested, some live on the lab VMs; what still needs a real system:
   folder rebuild on real ext4 with protected_hardlinks, a sync client running, and recovery after `kill -9`; the Outbox
   with a video larger than the runtime folder and a stalled copy from Nemo; whether pasta forwards IPv6 fragments and
   routing headers; the TRIM test's headline on a drive with coarse discard granularity.
-- Detection: Ubuntu with TPM-backed encryption (the ubuntu-fde token JSON); systemd-tpm2 and FIDO2 tokens' JSON; Clevis
-  on LUKS1; `zfs get` as a user; zypper cache times and openSUSE's sysconfig autologin; COSMIC and NixOS autologin;
-  Secure Boot with MokSBStateRT set and with sbctl's own keys; GNOME's disable-lock-screen; DNF5 overrides on the
-  Fedora VM; Zen, Waterfox, Floorp and Helium installed; Chrome 157's HTTPS-First default and
-  `sync.selected_types_per_account`; NetworkManager with iwd; Mullvad VPN with a LAN DNS server; an IPv4-only
-  WireGuard tunnel on a dual-stack network; strongSwan; the metalink sed and `dnf makecache` on Fedora 44; GeoClue's
-  address source on KDE; Ubuntu Insights' consent; the Omarchy clipboard check on its VM; Docker with ufw.
+- Detection: Ubuntu with TPM-backed encryption (the ubuntu-fde token JSON); systemd-tpm2 and FIDO2 tokens' JSON;
+  Clevis on LUKS1; `zfs get` as a user; zypper cache times and openSUSE's sysconfig autologin; COSMIC and NixOS
+  autologin; Secure Boot with MokSBStateRT set and with sbctl's own keys; GNOME's disable-lock-screen; DNF5 overrides
+  on the Fedora VM; Zen, Waterfox, Floorp and Helium installed (Helium's Last Version, which holds Chromium's
+  version); Chrome 157's HTTPS-First default, and `sync.selected_types_per_account` read for the active account only;
+  NetworkManager with iwd; Mullvad VPN with a LAN DNS server; an IPv4-only WireGuard tunnel on a dual-stack network;
+  strongSwan; the metalink sed and `dnf makecache` on Fedora 44; GeoClue's address source on KDE; Ubuntu Insights'
+  consent; the Omarchy clipboard check on its VM; Docker with ufw.
 - Tor Browser's three sandboxes side by side: Mullvad Browser live on Ubuntu 26.04 and CachyOS after the change; X11
   without Xephyr; sound and the graphics card with Tor Browser; Firefox's own content sandbox under Ubuntu's AppArmor
   profile (the panel now says it has no namespaces there).
@@ -163,6 +174,25 @@ Built and unit-tested, some live on the lab VMs; what still needs a real system:
   AppImageLauncher integrated.
 - Release: the second build from the pushed tag (second-build.sh's default, cloned from GitHub on the other
   machine), and the update check downloading the release on a lab VM.
+
+### The update round and the review of 0.1.0b12 (2026-12-19)
+
+Built and unit-tested, the browser preset tried headless on the lab; what still needs a real system:
+- Profiles where new installs put them: Thunderbird and LibreWolf installed fresh (`~/.config/thunderbird`,
+  `~/.config/librewolf/librewolf`), and a Firefox profile group of two profiles made with its profile manager: the
+  browser checks, the Primary Password check and What does this app keep? read them.
+- Firefox 162 with `ClearOnShutdown` in /etc/firefox/policies (`true`, and `{"CookiesAndStorage": true}`), and Firefox
+  ESR 153 with the same: the history check and the guide's options.
+- MEGAsync 7 signed in; Back In Time with a local profile encrypted by gocryptfs and one by EncFS; VS Code from the
+  .deb and from Flathub with its built-in Copilot, then with Disable AI Features on.
+- Helium's Delete on exit and its private sync set up in its own settings; Chrome signed in with two accounts, saving
+  passwords in the account turned off for one of them.
+- Presentation mode with two windows open, on Cinnamon and on KDE: closing the window the right-click entries opened
+  leaves it on; Turn off in each window.
+- A browser in use while a scan reads its history and cookies: how often a check says it couldn't read them (the
+  copy is tried again for under half a second when the browser writes meanwhile).
+- Fedora 45, where `python3` is 3.15: the helper and the sandbox's scripts on a real system (the CI runs the suite on
+  3.15; the smoke test's `fedora:latest` is still 44).
 
 ### The repository made public, and the first release
 
@@ -260,6 +290,9 @@ Built and unit-tested, some live on the lab VMs; what still needs a real system:
   over HTTPS off (the profile holds network.trr.mode 5); turning the proxy off in the extension, and choosing
   another location there (one in 10.124.2.x too); the same with Local network sharing off; started unsandboxed;
   unticked and set up again: the browser starts as before, no Data/profiles.ini.
+- Mullvad Browser 16 (16.0.4, Firefox ESR 153, its extension 0.9.11) set up for it, tried headless only (2026-12-19:
+  every request through the proxy, names unresolved; one request as it starts goes direct to a Mullvad host, the
+  extension's own check, as on 15): the same in the sandbox with the VPN connected, and after a restart.
 
 ### Other distributions and kernels
 
