@@ -5,9 +5,12 @@ project's own page, and how old each confirmation is.
 Run by hand (`.venv/bin/python packaging/check-signing-keys.py`), never from the test suite, which
 stays offline. It fetches each `source` page once and looks for each pinned fingerprint in it (spaces
 and case ignored). A page that turns scripts away is listed apart, to open in a browser; a project
-whose `note` says how it was confirmed otherwise (Linux Mint, Arch, Qubes OS) shows that note. The
+whose `note` says how it was confirmed otherwise (Linux Mint, Arch, Qubes OS) shows that note; a pinned key
+that isn't on its page counts as confirmed when a fingerprint the note gives is (Qubes OS: the page gives only the
+master key that certifies each release's key, and the note names it). The
 checksums a project publishes for files it doesn't sign are looked for on their pages too. Each bundled key's
-and subkey's expiry is shown, warned about within EXPIRY_WARN_DAYS. For the browser in memory, the current Tor
+and subkey's expiry is shown, warned about within EXPIRY_WARN_DAYS (a revoked subkey is only listed: it is kept for
+the releases it signed, and nothing re-exported would extend it). For the browser in memory, the current Tor
 Browser and Mullvad Browser releases' signatures (RELEASE_PROBES: the projects' own download indexes, then the
 .asc they name, a few hundred bytes) must name a subkey the app carries: Tor Browser's signing subkey is
 replaced every year or two, and the app refuses to unpack anything else. Exit status 1 if a fingerprint has
@@ -61,6 +64,10 @@ def main() -> int:
     for p in keys.load():
         text, code = fetch(p.source)
         page = re.sub(r"[\s ]", "", text).upper() if text else ""
+        # fingerprints the note gives (a certifying key, as Qubes OS's note does), spaces and case ignored
+        vouchers = {f for f in (re.sub(r"\s", "", m).upper() for m in re.findall(
+            r"(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{4}\s{0,2}){9}[0-9A-Fa-f]{4}(?![0-9A-Fa-f])", p.note or ""))
+                    if f in page and f not in p.subkeys}         # a subkey the note quotes vouches for nothing
         age = (today - p.checked).days
         print(f"{p.name}: {p.source} ({code}), confirmed {p.checked.isoformat()} ({age} days ago"
               + (", over a year: confirm it again" if age > STALE_DAYS else "") + ")")
@@ -69,6 +76,9 @@ def main() -> int:
                 state = "page turned the script away: check it in a browser"
             elif fpr in page or fpr[-16:] in page:
                 state = "on the page"
+            elif vouchers:
+                state = f"not on the page; {', '.join(keys.group(v) for v in sorted(vouchers))}, which its note says " \
+                        "certifies it, is"
             else:
                 state = "NOT ON THE PAGE"
                 missing += 1
@@ -90,11 +100,19 @@ def main() -> int:
         now = dt.datetime.now(dt.timezone.utc).timestamp()
         expiries = keys.key_expiries(p.key) if p.key else {}       # none for an unsigned project
         primaries = {f for f, _ in p.keys}
+        revoked = keys.revoked_keys(p.key) if p.key else set()
         subkeys = {f: e for f, e in expiries.items() if f not in primaries}
-        # a project keeps its old subkeys in its key, expired, for the releases they signed (Tails does):
-        # only a primary key that has run out, or every subkey, is something a re-export could mend
-        all_gone = bool(subkeys) and all(e is not None and e < now for e in subkeys.values())
+        # a project keeps its old subkeys in its key, expired or revoked, for the releases they signed (Tails and
+        # Mozilla do): only a primary key that has run out, or every subkey, is something a re-export could mend
+        all_gone = bool(subkeys) and all(f in revoked or (e is not None and e < now) for f, e in subkeys.items())
         for fpr, expires in expiries.items():
+            if fpr in revoked and fpr not in primaries:
+                if all_gone:
+                    print(f"    subkey {keys.group(fpr)} REVOKED, and no subkey is current: re-export it from {p.key_from}")
+                    missing += 1
+                else:
+                    print(f"    subkey {keys.group(fpr)} revoked (an old one: others are current)")
+                continue
             if expires is None:
                 continue
             days = int((expires - now) // 86400)
