@@ -735,8 +735,7 @@ with its last result and its fix, guide or instructions.
 
 Before you share your screen, **Turn on…** hides notification banners and pauses clipboard history
 (on KDE Plasma 6, Klipper is turned off in the system tray and back on afterwards; where the app can't
-reach it, it says so). **Presentation mode · Turn off** in the top bar puts everything back as it was. Quitting the app also
-turns it off. While it is on, **What it changed…** lists each setting it changed, the commands that did
+reach it, it says so). **Presentation mode · Turn off** in the top bar puts everything back as it was. Closing the window that turned it on also restores those settings. While it is on, **What it changed…** lists each setting it changed, the commands that did
 it, and how each goes back by hand. It isn't a fix: nothing of it is in History.
 
 ### Camera and microphone

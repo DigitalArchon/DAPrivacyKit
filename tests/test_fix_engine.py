@@ -30,6 +30,22 @@ def test_gsettings_apply_and_revert(tmp_path):
     assert r.ok and gs.values[SCREEN] == "false" and log.get(res.entry_id)["state"] == "reverted"
 
 
+def test_gsettings_verification_failure_keeps_undo_and_restores_setting(tmp_path):
+    host, gs, log = setup(tmp_path)
+
+    def verify_fails(argv):
+        if argv[1] == "get" and gs.values[SCREEN] == "true":
+            return fail("verification unavailable")
+        return gs(argv)
+
+    host.runner.handlers["gsettings"] = verify_fails
+    res = apply_plan(FixPlan("auth.screen_lock", "lock", [GSettingsSet(*SCREEN, "true")]), host, log)
+    assert not res.ok and res.entry_id and gs.values[SCREEN] == "false"
+    entry = log.get(res.entry_id)
+    [record] = entry["records"]
+    assert entry["state"] == "failed" and record["before"] == "false" and record["reverted"]
+
+
 def test_revert_does_not_overwrite_a_later_change_unless_forced(tmp_path):
     host, gs, log = setup(tmp_path, {("org.gnome.desktop.session", "idle-delay"): "uint32 0"})
     res = apply_plan(FixPlan("x", "t", [GSettingsSet("org.gnome.desktop.session", "idle-delay", "uint32 300")]), host, log)

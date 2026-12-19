@@ -480,7 +480,7 @@ def test_quitting_lets_go_of_a_step_that_doesnt_end_and_hurries_when_told(cat, t
     from conftest import make_host
     release = threading.Event()
     monkeypatch.setattr(server, "QUIT_STEP_WAIT", 0.5)
-    monkeypatch.setattr(presentation, "turn_off", lambda host: release.wait(60))
+    monkeypatch.setattr(presentation, "end_session", lambda host, owner: release.wait(60))
     app = create_app("t0ken", cat, make_host=lambda: make_host(tmp_path))
     try:
         started = time.monotonic()

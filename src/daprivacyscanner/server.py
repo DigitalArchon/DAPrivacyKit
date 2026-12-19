@@ -3169,6 +3169,8 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
     # Presentation mode: notification banners and clipboard history off together, back together.
     # Not a fix (nothing in History); its own state file holds what to put back while it is on.
 
+    presentation_owner = uuid.uuid4().hex
+
     @app.get("/api/tools/presentation", dependencies=[Depends(auth)])
     async def tools_presentation():
         """On: what it changed and how to undo each by hand; off: what turning it on would change."""
@@ -3181,11 +3183,11 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         from .tools import presentation
         try:
             with changing():
-                return await asyncio.to_thread(presentation.turn_on, make_host())
+                return await asyncio.to_thread(presentation.turn_on, make_host(), presentation_owner)
         except presentation.AlreadyOn as e:
             return JSONResponse({"error": str(e)}, status_code=409)
         except FixError as e:
-            return JSONResponse({"error": f"It couldn't be turned on, and nothing was left changed: {e}"},
+            return JSONResponse({"error": f"Presentation mode couldn't be turned on: {e}"},
                                 status_code=400)
 
     @app.post("/api/tools/presentation/renew", dependencies=[Depends(auth)])
@@ -3195,7 +3197,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         from .tools import presentation
         try:
             with changing():
-                return await asyncio.to_thread(presentation.renew, make_host())
+                return await asyncio.to_thread(presentation.renew, make_host(), presentation_owner)
         except FixError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
 
@@ -3595,7 +3597,8 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
             closed = close_browser_disk()
             steps: list[tuple[str, Callable[[], object]]] = [
                 ("The trial", discard_trial), ("The update's download", update_discard),
-                ("Administrator access", admin.drop), ("Presentation mode", lambda: presentation.turn_off(make_host()))]
+                ("Administrator access", admin.drop),
+                ("Presentation mode", lambda: presentation.end_session(make_host(), presentation_owner))]
             for what, step in steps:
                 bounded(what, step)
             quit_state.update(told=told, left=left, settled=settled, browser_disk=closed)

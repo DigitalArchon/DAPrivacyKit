@@ -153,6 +153,23 @@ def test_kde_do_not_disturb_that_ended_with_the_app_is_said_and_taken_up_again(t
     assert P.turn_off(host)["on"] is False and restarted.active == set()
 
 
+def test_live_foreign_inhibitor_is_not_taken_over(tmp_path, monkeypatch):
+    host = make_host(tmp_path, env={"XDG_CURRENT_DESKTOP": "KDE", "KDE_SESSION_VERSION": "6"})
+    presenter = FakeInhibitor()
+    monkeypatch.setattr(P, "INHIBITOR", presenter)
+    monkeypatch.setattr(P, "owner_now", lambda: {"pid": 987654, "started": "test"})
+    monkeypatch.setattr(P, "owner_alive", lambda process: process == {"pid": 987654, "started": "test"})
+    P.turn_on(host, owner="presenter")
+    secondary = FakeInhibitor()
+    monkeypatch.setattr(P, "INHIBITOR", secondary)
+    assert not P.renew(host, owner="file chooser")["lapsed"] and not secondary.active
+    P.end_session(host, "file chooser")
+    assert P.is_on(host)
+    monkeypatch.setattr(P, "INHIBITOR", presenter)
+    P.end_session(host, "presenter")
+    assert not P.is_on(host)
+
+
 def test_xfce_and_copyq(tmp_path):
     xf = {"value": None}
     copyq = {"on": True}
@@ -234,5 +251,8 @@ def test_endpoints_and_quit_turns_it_off(cat, tmp_path):
     assert r["on"] and gs.values[NOTIF] == "false"
     assert c.post("/api/tools/presentation/on", headers=H).status_code == 409
     assert c.get("/api/state", headers=H).json()["presentation"]["on"] is True
+    other = TestClient(create_app("t0ken", cat, make_host=lambda: host))
+    other.post("/api/quit", headers=H)
+    assert gs.values[NOTIF] == "false" and P.is_on(host)
     c.post("/api/quit", headers=H)
     assert gs.values[NOTIF] == "true" and not P.is_on(host)

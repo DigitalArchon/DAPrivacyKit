@@ -26,6 +26,7 @@ user changed it meanwhile (theirs is kept, and said so); quitting the app turns 
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
 import time
@@ -35,8 +36,10 @@ from typing import Protocol
 
 from ..desktop import GNOME, DesktopInfo, detect_desktop
 from ..fix import ACTION_KINDS, Action, FixContext, FixError, GSettingsSet, RevertResult, action, shell
+from ..history import locked
 from ..host import Host
 from ..paths import PathResolver
+from ..undo import owner_alive, owner_now
 
 # GNOME Shell extensions that keep a clipboard history and show it in a panel menu.
 # VERIFY: the UUIDs on extensions.gnome.org (Clipboard Indicator, Pano, Clipboard History).
@@ -133,8 +136,8 @@ class GioInhibitor:
         return cookie
 
     def release(self, cookie: int) -> None:
-        self.held.discard(cookie)
         self._call("UnInhibit", ("(u)", (cookie,)))
+        self.held.discard(cookie)
 
     def holds(self, cookie: int) -> bool:
         return cookie in self.held
@@ -155,7 +158,7 @@ class NotificationInhibit(Action):
             cookie = INHIBITOR.inhibit("Presentation mode")
         except Exception as e:  # noqa: BLE001 - D-Bus errors come in several types
             raise FixError(f"The notification server didn't accept Do Not Disturb: {e}") from None
-        return {"kind": self.kind, "cookie": cookie, "text": "Do Not Disturb (held by the app)"}
+        return {"kind": self.kind, "cookie": cookie, "process": owner_now(), "text": "Do Not Disturb (held by the app)"}
 
     @staticmethod
     def undo_hint(record: dict) -> str:
@@ -165,8 +168,10 @@ class NotificationInhibit(Action):
     def revert(record: dict, ctx: FixContext, force: bool = False) -> RevertResult:
         try:
             INHIBITOR.release(int(record["cookie"]))
-        except Exception:  # noqa: BLE001 - after a restart the server has forgotten it already
-            pass
+        except Exception:
+            if not _lapsed([record]):
+                return RevertResult(False, "The notification server could not release Do Not Disturb. "
+                                    "Try turning it off in the window that enabled it.")
         return RevertResult(True, "Do Not Disturb ended")
 
 
@@ -297,6 +302,10 @@ def _lapsed(recs: list[dict]) -> list[dict]:
     out = []
     for r in recs:
         if r.get("kind") == NotificationInhibit.kind:
+            # A second app has a separate D-Bus connection and cannot see the first one's local cookies.
+            process = r.get("process") or {}
+            if process.get("pid") != os.getpid() and owner_alive(process):
+                continue
             try:
                 held = INHIBITOR.holds(int(r["cookie"]))
             except (KeyError, TypeError, ValueError):
@@ -329,30 +338,53 @@ class AlreadyOn(Exception):
     pass
 
 
-def turn_on(host: Host) -> dict:
+def turn_on(host: Host, owner: str = "") -> dict:
+    with locked(state_file(host).parent / "presentation-lock"):
+        return _turn_on(host, owner)
+
+
+def _turn_on(host: Host, owner: str) -> dict:
     """Applies every change of the plan; if one fails, those already made are put back and the
     error is raised (FixError)."""
     if _load(host) is not None:
         raise AlreadyOn("Presentation mode is already on.")
     p = plan(host)
-    ctx, records = _ctx(host), []
+    ctx = _ctx(host)
+    records: list[dict] = []
+    data = {"owner": owner, "since": time.time(), "desktop": p.desktop, "records": records}
     try:
         for what, a in p.changes:
             rec = a.apply(ctx)
             rec["what"] = what
             records.append(rec)
-            _save(host, {"since": time.time(), "desktop": p.desktop, "records": records})   # kept as it goes
+            _save(host, data)   # kept as it goes
     except Exception as e:
+        if isinstance(e, FixError) and e.record:
+            records.append(e.record)
+        left: list[dict] = []
         for rec in reversed(records):
-            ACTION_KINDS[rec["kind"]].revert(rec, ctx, force=True)
+            try:
+                restored = ACTION_KINDS[rec["kind"]].revert(rec, ctx, force=True).ok
+            except Exception:
+                restored = False
+            if not restored:
+                left.insert(0, rec)
+        if left:
+            _save(host, {**data, "records": left})
+            raise FixError(f"{e}. Some settings still need restoring. Turn Presentation mode off to retry.") from e
         state_file(host).unlink(missing_ok=True)
         raise e if isinstance(e, FixError) else FixError(f"{type(e).__name__}: {e}") from None
     if not records:
-        _save(host, {"since": time.time(), "desktop": p.desktop, "records": []})
+        _save(host, data)
     return status(host)
 
 
-def renew(host: Host) -> dict:
+def renew(host: Host, owner: str = "") -> dict:
+    with locked(state_file(host).parent / "presentation-lock"):
+        return _renew(host, owner)
+
+
+def _renew(host: Host, owner: str) -> dict:
     """Takes up again what ended by itself while Presentation mode stayed on (KDE's Do Not Disturb,
     after the app stopped). Raises FixError if the notification server refuses."""
     data = _load(host)
@@ -361,6 +393,8 @@ def renew(host: Host) -> dict:
     for rec in _lapsed(data["records"]):
         try:
             rec["cookie"] = INHIBITOR.inhibit("Presentation mode")
+            rec["process"] = owner_now()
+            data["owner"] = owner
         except Exception as e:  # noqa: BLE001 - D-Bus errors come in several types
             raise FixError(f"The notification server didn't accept Do Not Disturb: {e}") from None
     _save(host, data)
@@ -387,11 +421,23 @@ def kept_text(what: str) -> str:
     return f"“{what}” was changed meanwhile, so it is left as it is now."
 
 
+def end_session(host: Host, owner: str) -> None:
+    if (_load(host) or {}).get("owner") == owner:
+        with locked(state_file(host).parent / "presentation-lock"):
+            data = _load(host)
+            if data is not None and data.get("owner") == owner:
+                _turn_off(host, data)
+
+
 def turn_off(host: Host) -> dict:
+    with locked(state_file(host).parent / "presentation-lock"):
+        return _turn_off(host, _load(host))
+
+
+def _turn_off(host: Host, data: dict | None) -> dict:
     """Puts back what it changed. A setting the user changed meanwhile keeps their value (said in
     `kept`). What couldn't be put back (`failed`) stays in the state file, so it is still shown as
     on and can be tried again; the rest is forgotten."""
-    data = _load(host)
     if data is None:
         return {**status(host), "messages": [], "kept": [], "failed": []}
     ctx = _ctx(host)

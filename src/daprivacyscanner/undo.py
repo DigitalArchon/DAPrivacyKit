@@ -48,7 +48,7 @@ def owner_now() -> dict:
     return {"pid": pid, "started": _started(pid), "boot": _boot_id()}
 
 
-def _alive(owner: dict | None) -> bool:
+def owner_alive(owner: dict | None) -> bool:
     if not isinstance(owner, dict) or not isinstance(owner.get("pid"), int):
         return False
     if owner.get("boot") and owner["boot"] != _boot_id():
@@ -204,12 +204,12 @@ class UndoLog:
     @staticmethod
     def applying(entry: dict) -> bool:
         """Being applied now, by a process that is still running (this window or another copy of the app)."""
-        return entry.get("state") == APPLYING and _alive(entry.get("owner"))
+        return entry.get("state") == APPLYING and owner_alive(entry.get("owner"))
 
     @staticmethod
     def state_of(entry: dict) -> str:
         """The entry's state as History shows it: "interrupted" for one still "applying" whose process is gone."""
-        if entry.get("state") == APPLYING and not _alive(entry.get("owner")):
+        if entry.get("state") == APPLYING and not owner_alive(entry.get("owner")):
             return INTERRUPTED
         return entry.get("state", "applied")
 

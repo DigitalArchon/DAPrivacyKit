@@ -469,9 +469,15 @@ class GSettingsSet(Action):
         before = _run(ctx.host, "gsettings", "get", self.schema, self.key).strip()
         default = self.was_default(ctx.host, self.schema, self.key)
         _change(ctx.host, "gsettings", "set", self.schema, self.key, self.value)
-        after = _run(ctx.host, "gsettings", "get", self.schema, self.key).strip()
-        return {"kind": self.kind, "schema": self.schema, "key": self.key, "before": before, "after": after,
-                "was_default": default, "text": f"{self.schema} {self.key}: {before}{' (its default)' if default else ''} → {after}"}
+        record = {"kind": self.kind, "schema": self.schema, "key": self.key, "before": before,
+                  "after": self.value, "was_default": default, "ran": [self.describe()]}
+        prefix = f"{self.schema} {self.key}: {before}{' (its default)' if default else ''} → "
+        try:
+            after = _run(ctx.host, "gsettings", "get", self.schema, self.key).strip()
+        except Exception as e:
+            record["text"] = prefix + self.value + " (write succeeded, verification failed)"
+            raise FixError(str(e), record=record) from e
+        return {**record, "after": after, "text": prefix + after}
 
     @staticmethod
     def ran(record: dict) -> list[str]:
@@ -490,7 +496,10 @@ class GSettingsSet(Action):
 
     @staticmethod
     def revert(record: dict, ctx: FixContext, force: bool = False) -> RevertResult:
-        now = ctx.host.run("gsettings", "get", record["schema"], record["key"]).stdout.strip()
+        current = ctx.host.run("gsettings", "get", record["schema"], record["key"])
+        if not current.ok and not force:
+            return RevertResult(False, f"{record['schema']} {record['key']} couldn't be read. Try restoring it again.")
+        now = current.stdout.strip()
         if now not in (record["after"], record["before"]) and not force:     # already back by hand: nothing to resolve
             return RevertResult(False, f"{record['schema']} {record['key']} has changed since (now {now})", True,
                                 force_does=_over(f"{record['schema']} {record['key']}", record["before"], now,
