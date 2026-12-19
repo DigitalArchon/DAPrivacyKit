@@ -714,12 +714,17 @@ def test_quitting_waits_for_a_fix_under_way(cat, tmp_path, monkeypatch):
         cid = next(cid for cid, r in c.app.state.report["results"].items() if r.get("fixable")
                    and cat[cid].tier.value == "auto")
         plan = c.post(f"/api/fix/{cid}/plan", headers=HT).json()["plan"]
-        threading.Thread(target=lambda: c.post("/api/fix/apply", headers=HT, json={"plan_id": plan["id"],
-                                                                                   "confirm_irreversible": True}),
-                         daemon=True).start()
+        answers: list = []
+        applying = threading.Thread(target=lambda: answers.append(c.post(
+            "/api/fix/apply", headers=HT, json={"plan_id": plan["id"], "confirm_irreversible": True})), daemon=True)
+        applying.start()
         assert started.wait(5)
         said = c.app.state.shutdown(wait=0.1)
         assert finished.is_set() and said["settled"]
+        # its answer read before the client closes: since Starlette 1.9 the test client streams a response's body, and
+        # closing it while another thread still reads one waits for that thread, which waits for the client
+        applying.join(10)
+        assert answers and answers[0].json()["ok"]
 
 
 def test_a_file_chooser_left_open_is_closed_at_quit(tmp_path):

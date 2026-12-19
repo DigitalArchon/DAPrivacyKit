@@ -180,8 +180,10 @@ run_step() {  # step: its log in .ci/logs, its result in RESULT
 
 if [ "$mode" = lock ]; then
     before="$(date -u -d '14 days ago' +%Y-%m-%dT00:00:00Z)"      # nothing newer than two weeks
-    uv pip compile -q --universal --python-version 3.11 --generate-hashes --exclude-newer "$before" \
+    uv pip compile -q --upgrade --universal --python-version 3.11 --generate-hashes --exclude-newer "$before" \
         packaging/ci/requirements.in -o packaging/ci/requirements.lock
+    # from nothing, as uv does with --upgrade: npm otherwise builds on what node_modules holds and keeps its versions
+    rm -rf tests/web/node_modules tests/web/package-lock.json
     npm install --prefix tests/web --package-lock-only --ignore-scripts --no-audit --no-fund --before "${before%%T*}"
     git --no-pager diff --stat -- packaging/ci/requirements.lock tests/web/package-lock.json
     exit 0

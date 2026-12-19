@@ -47,12 +47,18 @@ if [ "$mode" = lock ]; then
     # first with the root gone from its own copy too. The build itself needs none of this: every
     # package it installs is checked against the lock's hashes.
     export PIP_CERT=/etc/ssl/certs/ca-certificates.crt
-    "$V/pip" install -q "pip==26.2.2" "pip-tools==7.6.1"
+    "$V/pip" install -q "pip==26.3.1" "pip-tools==7.7.0"
+    # nothing uploaded in the last two weeks, as packaging/check.sh --lock takes for the CI's tools: a release
+    # that turns out to be bad (broken, or published by someone who took over a maintainer's account) is
+    # usually found and pulled within days, before it can reach a lock (pip's --uploaded-prior-to, 26.3+)
+    before="$(date -u -d '14 days ago' +%Y-%m-%dT00:00:00Z)"
     cd "$P"
-    "$V/pip-compile" -q --generate-hashes --allow-unsafe --no-strip-extras --output-file /out/requirements.lock \
-        "$W/src/pyproject.toml"
-    "$V/pip-compile" -q --generate-hashes --allow-unsafe --output-file /out/build-requirements.lock build-requirements.in
-    "$V/pip-compile" -q --generate-hashes --allow-unsafe --output-file /out/sdists.lock sdists.in
+    "$V/pip-compile" -q --generate-hashes --allow-unsafe --no-strip-extras --pip-args "--uploaded-prior-to $before" \
+        --output-file /out/requirements.lock "$W/src/pyproject.toml"
+    "$V/pip-compile" -q --generate-hashes --allow-unsafe --pip-args "--uploaded-prior-to $before" \
+        --output-file /out/build-requirements.lock build-requirements.in
+    "$V/pip-compile" -q --generate-hashes --allow-unsafe --pip-args "--uploaded-prior-to $before" \
+        --output-file /out/sdists.lock sdists.in
     sed -i "s#$W/src/#./#g; s#/out/#packaging/appimage/#g" /out/*.lock
     exit 0
 fi

@@ -118,7 +118,7 @@ the runtime folder, and root runs that copy with the system's python3, which mus
 | PyGObject, pycairo (source archives, with hashes) | `appimage/sdists.lock` |
 | meson, meson-python, ninja, setuptools (with hashes) | `appimage/build-requirements.lock` |
 | The builder's own tools (gcc, mksquashfs, zsyncmake, desktop-file-validate), by the apt snapshot | `appimage/pins.sh`, `appimage/Containerfile` |
-| The local CI's tools: ruff, mypy, coverage, shellcheck, pytest, httpx, hypothesis (with hashes) | `ci/requirements.lock` (from `ci/requirements.in`) |
+| The local CI's tools: ruff, mypy, coverage, shellcheck, pytest, httpx2 (Starlette's test client), hypothesis (with hashes) | `ci/requirements.lock` (from `ci/requirements.in`) |
 | jsdom, for the front-end test (with integrity hashes) | `../tests/web/package-lock.json` |
 
 Changing any of these changes the AppImage, which is the point: an update is a reviewed commit.
