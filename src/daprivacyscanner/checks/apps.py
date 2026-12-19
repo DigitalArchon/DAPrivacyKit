@@ -1065,14 +1065,26 @@ def path_shadows(scan: Scan) -> tuple[list[Path], list[LoginItem]]:
     path = [p for p in (host.environ.get("PATH") or "").split(":") if p]
     first_system = next((i for i, p in enumerate(path) if p in SYSTEM_BIN), len(path))
     early = [d for d in user_path_dirs(host) if str(d) in path[:first_system]]
-    system = set()
-    for d in SYSTEM_BIN:
-        system |= {f.name for f in children(host.sys_path(d))}
+    system = [host.sys_path(d) for d in path[first_system:] if d in SYSTEM_BIN]
+
+    def executable(p: Path) -> bool:
+        return isfile(p) and os.access(p, os.X_OK)
     out = []
     for folder in early:
+        earlier = [Path(d) if Path(d).is_relative_to(host.home) else host.sys_path(d)
+                   for d in path[:path.index(str(folder))] if Path(d).is_absolute()]
         for f in children(folder)[:2000]:
-            if f.name in system and not f.name.startswith("."):
-                out.append(LoginItem(f"{f.name} on PATH ({host.display(f)})", "takes the place of the system's", True))
+            if f.name.startswith(".") or not executable(f):
+                continue
+            # The first runnable entry for this name is what an absolute PATH search selects.
+            if any(executable(d / f.name) for d in earlier):
+                continue
+            replaced = next((d / f.name for d in system if executable(d / f.name)), None)
+            try:
+                if replaced is not None and not f.samefile(replaced):
+                    out.append(LoginItem(f"{f.name} on PATH ({host.display(f)})", "takes the place of the system's", True))
+            except OSError:
+                continue   # an entry vanished during the scan
     return early, out
 
 

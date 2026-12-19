@@ -57,10 +57,22 @@ def test_programs_that_take_the_place_of_the_systems(cat, tmp_path):
     host = login_host(tmp_path, home={".local/bin/sudo": "#!/bin/sh\n", ".local/bin/mytool": "x"},
                       system={"/usr/bin/sudo": "", "/usr/bin/ls": ""}, crontab=None)
     host.environ = {**host.environ, "PATH": f"{host.home}/.local/bin:/usr/bin:{host.home}/late"}
+    (host.root / "usr/bin/sudo").chmod(0o755)
+    local = host.home / ".local/bin/sudo"
+    local.chmod(0o644)
+    assert not any(n.title == "Programs that see passwords are replaced" for n in detect(cat, CHECK, make_scan(host)).notes)
+    local.chmod(0o755)
     o = detect(cat, CHECK, make_scan(host))
     assert ev(o)["sudo on PATH (~/.local/bin/sudo)"] == "takes the place of the system's"
     assert ev(o)["Your folders on PATH before the system's"] == "~/.local/bin"
     assert any(n.title == "Programs that see passwords are replaced" for n in o.notes)
+    system = host.root / "usr/bin/sudo"
+    system.chmod(0o644)
+    assert "sudo on PATH (~/.local/bin/sudo)" not in ev(detect(cat, CHECK, make_scan(host)))
+    system.chmod(0o755)
+    local.unlink()
+    local.symlink_to(system)
+    assert "sudo on PATH (~/.local/bin/sudo)" not in ev(detect(cat, CHECK, make_scan(host)))
 
 
 def test_the_apps_own_units_are_named_and_not_counted_as_yours(cat, tmp_path):
@@ -122,6 +134,8 @@ def test_how_to_gives_this_desktops_place_and_commands(cat, tmp_path):
             ".config/autostart/my app.desktop": SYNC}
     host = login_host(tmp_path, home=home, system={"/usr/bin/sudo": ""}, crontab="0 * * * * x\n")
     host.environ = {**host.environ, "PATH": f"{host.home}/.local/bin:/usr/bin"}
+    (host.root / "usr/bin/sudo").chmod(0o755)
+    (host.home / ".local/bin/sudo").chmod(0o755)
     g = load_all()[CHECK](cat[CHECK]).plan_guide(make_scan(host, desktop=("x-cinnamon",)), Outcome(Status.WARN, "x"))
     cmds = [c for s in g.steps for c in s.commands]
     assert "cinnamon-settings startup" in cmds and "systemctl --user disable --now syncthing.service" in cmds
