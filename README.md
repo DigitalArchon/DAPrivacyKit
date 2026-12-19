@@ -168,7 +168,7 @@ whose prompt names python3, since it runs the copy in `src/`, checked by its SHA
 
 The catalogue of checks is [privacy-checks.yaml](privacy-checks.yaml); the rules the design is held to open
 [docs/TECHNICAL.md](docs/TECHNICAL.md#design-rules). `make check` runs the project's CI on your computer (lint,
-types, the suite on Python 3.11 to 3.14 with the AppImage's own packages); [CONTRIBUTING.md](CONTRIBUTING.md)
+types, the suite on Python 3.11 to 3.15 with the AppImage's own packages); [CONTRIBUTING.md](CONTRIBUTING.md)
 says how to set up, what matters most, and how releases are made and checked.
 
 ## Problems and security

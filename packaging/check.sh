@@ -6,7 +6,7 @@
 #   packaging/check.sh --quick          lint, types, shell scripts, and the suite on the dev venv (make quick)
 #   packaging/check.sh --release        everything, on a clean tree, then the AppImage built twice and compared, and
 #                                       smoke-tested extracted and mounted (make release-check)
-#   packaging/check.sh STEP...          only those steps: lint types shell web webkit dev py3.11 py3.12 py3.13 py3.14
+#   packaging/check.sh STEP...          only those steps: lint types shell web webkit dev py3.11 py3.12 py3.13 py3.14 py3.15
 #   packaging/check.sh --rebaseline     rewrite the lint and type baselines from what is found now (review the diff)
 #   packaging/check.sh --lock           re-resolve packaging/ci/requirements.lock and tests/web/package-lock.json
 #   -j N                                the test suites run N at a time (default 2)
@@ -22,7 +22,7 @@
 #            (tests/test_webkit_smoke.py), on the dev venv; skipped, and said, without Xvfb and xdotool.
 #            Screenshots in .ci/webkit-shots/
 #   dev      the suite on the dev venv (.venv: the system's Python and PyGObject, the versions pip gave)
-#   py3.X    the suite on Python 3.11, 3.12, 3.13 and 3.14 (uv's), with exactly the packages the AppImage ships
+#   py3.X    the suite on Python 3.11, 3.12, 3.13, 3.14 and 3.15 (uv's), with exactly the packages the AppImage ships
 #            (packaging/appimage/requirements.lock) and the test tools (packaging/ci/requirements.lock): the helper,
 #            torgate, xfocus and the sandbox's scripts run on the host's python3, which is any of these. py3.12 runs
 #            under coverage (branches, every module including helper.py, and what the tests start with python).
@@ -33,7 +33,7 @@ ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
 CI="$ROOT/.ci"
 LOCKS=(packaging/appimage/build-requirements.lock packaging/appimage/requirements.lock packaging/ci/requirements.lock)
-PYTHONS=(3.11 3.12 3.13 3.14)
+PYTHONS=(3.11 3.12 3.13 3.14 3.15)
 TOOLS="$CI/py3.12/bin"              # ruff, mypy, shellcheck, coverage: from the py3.12 venv
 jobs=2 mode=all steps=()
 
@@ -47,7 +47,9 @@ while [ $# -gt 0 ]; do
         -j) jobs="$2"; shift ;;
         -j*) jobs="${1#-j}" ;;
         -h|--help) usage ;;
-        lint|types|shell|web|webkit|dev|py3.1[1-4]) steps+=("$1") ;;
+        lint|types|shell|web|webkit|dev) steps+=("$1") ;;
+        py3.*) [[ " ${PYTHONS[*]} " == *" ${1#py} "* ]] || { echo "unknown step: $1 (Pythons: ${PYTHONS[*]})" >&2; exit 2; }
+               steps+=("$1") ;;
         *) echo "unknown step or option: $1" >&2; usage 2 >&2 ;;
     esac
     shift

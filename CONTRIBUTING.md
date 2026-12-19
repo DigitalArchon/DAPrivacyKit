@@ -26,10 +26,10 @@ The project's CI runs on your computer, not on GitHub: `make check` (or `packagi
 steps). It runs ruff and a check for programs started without a timeout, mypy, shellcheck on the packaging
 scripts, ESLint on the page's script, the page in a real WebKitGTK window on a private Xvfb display (where Xvfb and
 xdotool are installed: it never touches your display; screenshots in `.ci/webkit-shots/`), and the whole suite on
-the dev venv and on Python 3.11, 3.12, 3.13 and 3.14 with exactly the packages the
+the dev venv and on Python 3.11, 3.12, 3.13, 3.14 and 3.15 with exactly the packages the
 AppImage ships, the front-end test included (it fails, never skips, there), and coverage (the 3.12 run, branches,
 `.ci/coverage/html/index.html`). Every tool is pinned with hashes; the venvs are made under `.ci/` the first time,
-which takes a minute (`uv python install 3.11 3.13 3.14` first, if uv doesn't have those Pythons yet). `make quick`
+which takes a minute (`uv python install 3.11 3.13 3.14 3.15` first, if uv doesn't have those Pythons yet). `make quick`
 is the short version (lint, types, the page's checks and the dev venv's suite); `JOBS=3 make check` runs three
 suites at once.
 `packaging/install-hooks.sh` makes git run `make check` before every push, if you want that.

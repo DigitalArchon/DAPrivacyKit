@@ -4,7 +4,7 @@ JOBS ?= 2
 
 .PHONY: check quick release-check rebaseline lock hooks appimage appimage-check dev-appimage
 
-check:            ## lint, types, shell scripts, the front-end test, the suite on the dev venv and Python 3.11-3.14
+check:            ## lint, types, shell scripts, the front-end test, the suite on the dev venv and Python 3.11-3.15
 	packaging/check.sh -j $(JOBS)
 
 quick:            ## lint, types, shell scripts and the suite on the dev venv
