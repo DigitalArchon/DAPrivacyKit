@@ -428,9 +428,9 @@ apps:
     name: "Geary"
     packages: [geary]
     flatpak: [org.gnome.Geary]
-    checked: "46.0"
+    checked: "51.0"
     basis: current
-    checked_on: 2026-10-08
+    checked_on: 2026-12-19
     checks: [app.messengers_mail]
     data: [data:geary]
     relies_on: >-
@@ -445,16 +445,17 @@ apps:
     packages: [code, visual-studio-code-bin, code-oss, vscodium, vscodium-bin, codium]
     flatpak: [com.visualstudio.code, com.vscodium.codium]
     snap: [code, codium]
-    checked: "1.141.0"
-    basis: tested
-    checked_on: 2026-10-07
+    checked: "1.151.1"
+    basis: current
+    checked_on: 2026-12-19
     major_parts: 2
     tolerance: 6
-    checks: [app.editor_residue, app.electron_caches, tel.devtools, tel.browser_telemetry]
+    checks: [app.editor_residue, app.electron_caches, tel.devtools]
     data: [config:Code, config:VSCodium, "config:Code - OSS"]
     relies_on: >-
-      User/settings.json (telemetry.telemetryLevel, telemetry.enableTelemetry), User/History (local history), Backups
-      (unsaved files), ~/.vscode/extensions (Copilot)
+      User/settings.json (telemetry.telemetryLevel, telemetry.enableTelemetry, chat.disableAIFeatures), User/History
+      (local history), Backups (unsaved files), ~/.vscode/extensions (Copilot as an extension), and from 1.116 Copilot
+      built in: resources/app/extensions/copilot in the install
     upstream:
       repology: vscode
       notes: https://code.visualstudio.com/updates
@@ -767,9 +768,9 @@ apps:
   - id: backintime
     name: "Back In Time"
     packages: [backintime-qt, backintime-common, backintime]
-    checked: "1.6.1"
+    checked: "1.7.0"
     basis: current
-    checked_on: 2026-10-08
+    checked_on: 2026-12-19
     major_parts: 2
     checks: [enc.backups_unencrypted]
     data: [config:backintime]
@@ -913,9 +914,9 @@ apps:
     name: "Dropbox"
     packages: [dropbox, nautilus-dropbox]
     flatpak: [com.dropbox.Client]
-    checked: "279.4.5723"
+    checked: "283.4.6250"
     basis: current
-    checked_on: 2026-11-15
+    checked_on: 2026-12-19
     checks: [tel.cloud_sync]
     data: [home:.dropbox]
     relies_on: >-
@@ -928,13 +929,13 @@ apps:
     name: "MEGAsync"
     packages: [megasync]
     flatpak: [nz.mega.MEGAsync]
-    checked: "6.6.2"
+    checked: "7.0.1.0"
     basis: current
-    checked_on: 2026-10-08
+    checked_on: 2026-12-19
     checks: [tel.cloud_sync]
-    data: ["data:Mega Limited"]
+    data: ["data:data/Mega Limited"]
     relies_on: >-
-      Its data folder
+      Its data folder, ~/.local/share/data/Mega Limited (loadDataPath adds data/ to the XDG data folder)
     upstream:
       repology: megasync
       notes: https://github.com/meganz/MEGAsync/releases
@@ -1055,9 +1056,9 @@ apps:
     name: "Recoll"
     packages: [recoll]
     flatpak: [org.recoll.recoll]
-    checked: "1.44.2"
-    basis: tested
-    checked_on: 2026-10-07
+    checked: "1.46.2"
+    basis: current
+    checked_on: 2026-12-19
     major_parts: 2
     checks: [desk.indexers]
     data: [home:.recoll]

@@ -516,7 +516,9 @@ def _destination(scan: Scan, path: str) -> tuple[str, str]:
 def other_backups(scan: Scan) -> list[tuple[str, str, str]]:
     """(tool, "ok" | "bad" | "unsure", in words) for each backup set up in Back In Time, Kup, Vorta or Pika Backup.
     Read from their own settings: Back In Time's profileN.snapshots.mode (local, ssh, and the encrypting
-    local_encfs/ssh_encfs or, in newer releases, local_gocryptfs/ssh_gocryptfs) and snapshots.path; Kup's
+    local_encfs/ssh_encfs or, in newer releases, local_gocryptfs/ssh_gocryptfs) and the folder: snapshots.path, which
+    its window saves in mode local only, the encrypting local modes' own snapshots.local_encfs.path and
+    snapshots.local_gocryptfs.path (read from its source, 1.6.1 and 1.7.0); Kup's
     kuprc [Plan/N] (it never encrypts: Destination type 0, a folder, or 1, an external drive by UUID); Vorta's
     settings.db repomodel.encryption and Pika Backup's config.json encryption_mode (borg's modes; tested on
     CachyOS: Vorta 0.11.6's table, Pika Backup 0.8.4's field; Vorta 0.12.2's Borg 2 modes read from its source)."""
@@ -524,8 +526,10 @@ def other_backups(scan: Scan) -> list[tuple[str, str, str]]:
     for loc in scan.paths.config("backintime/config"):
         conf = dict(line.split("=", 1) for line in (read_text(host, loc.path) or "").splitlines() if "=" in line)
         for n in (conf.get("profiles") or "1").split(":"):
-            path = conf.get(f"profile{n}.snapshots.path", "")
             mode = conf.get(f"profile{n}.snapshots.mode", "local")
+            path = conf.get(f"profile{n}.snapshots.{mode}.path", "") if mode in ("local_encfs", "local_gocryptfs") \
+                else ""
+            path = path or conf.get(f"profile{n}.snapshots.path", "")
             if not path and not mode.startswith("ssh"):
                 continue
             if mode.endswith(("_encfs", "_gocryptfs")):

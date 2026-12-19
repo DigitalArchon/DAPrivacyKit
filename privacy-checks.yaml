@@ -377,7 +377,9 @@ checks:
       - 'Duplicity: volumes ending in .gpg are encrypted'
       - 'Borg: borg info <repo> shows Encrypted; restic always encrypts'
       - 'Back In Time: ~/.config/backintime/config profileN.snapshots.mode (local_encfs/ssh_encfs, newer
-        local_gocryptfs/ssh_gocryptfs encrypt; ssh doesn''t; local is judged by the drive of snapshots.path)'
+        local_gocryptfs/ssh_gocryptfs encrypt; ssh doesn''t; local is judged by the drive of snapshots.path). Its window
+        saves snapshots.path in mode local only: the encrypting local modes keep their folder in
+        snapshots.local_encfs.path and snapshots.local_gocryptfs.path (1.6.1 and 1.7.0, from its source)'
       - 'Kup: ~/.config/kuprc [Plan/N]: it never encrypts, so Destination type 0 (Filesystem destination path) or 1
         (External drive UUID) is judged by its drive'
       - 'Vorta: $XDG_DATA_HOME/Vorta/settings.db repomodel.encryption (Vorta 0.11.6, tested; 0.12.2 with Borg 2
@@ -1918,7 +1920,10 @@ checks:
     scope: user
     tier: auto
     detect:
-      - 'VS Code / VSCodium: settings.json "telemetry.telemetryLevel"; GitHub Copilot extension noted (sends code to GitHub)'
+      - 'VS Code / VSCodium: settings.json "telemetry.telemetryLevel"; GitHub Copilot noted (sends code to GitHub once
+        signed in): an extension in ~/.vscode/extensions, or built into VS Code 1.116 and later
+        (resources/app/extensions/copilot in /usr/share/code, /usr/share/code-insiders, /opt/visual-studio-code, the
+        Snap and the Flatpak; VSCodium removes it); none noted where every settings.json sets chat.disableAIFeatures'
       - 'JetBrains IDEs: ~/.config/JetBrains/<Product>/options/usage.statistics.xml'
       - 'Env vars: DOTNET_CLI_TELEMETRY_OPTOUT, HOMEBREW_NO_ANALYTICS, NEXT_TELEMETRY_DISABLED, CHECKPOINT_DISABLE (HashiCorp),
         AZURE_CORE_COLLECT_TELEMETRY, SAM_CLI_TELEMETRY, GATSBY_TELEMETRY_DISABLED, NUXT_TELEMETRY_DISABLED, ASTRO_TELEMETRY_DISABLED,
@@ -2004,7 +2009,7 @@ checks:
     detect:
       - 'GNOME Online Accounts: $XDG_CONFIG_HOME/goa-1.0/accounts.conf (provider types only)'
       - 'KDE: $XDG_CONFIG_HOME/libaccounts-glib/accounts.db (count)'
-      - 'Nextcloud, ownCloud, Dropbox, Insync, MEGA, OneDrive clients: their config directories, native and Flatpak'
+      - 'Nextcloud, ownCloud, Dropbox, Insync, MEGA, OneDrive clients: their config directories, native and Flatpak (MEGAsync''s is ~/.local/share/data/Mega Limited: it adds data/ to the XDG data folder)'
     fix: Informational; review what each account and client syncs, and whether it is end-to-end encrypted.
     remedy: >
       Nothing is wrong: these are the accounts and sync apps that copy data off this computer. Check

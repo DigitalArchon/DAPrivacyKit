@@ -334,12 +334,27 @@ def jetbrains_stats(scan: Scan) -> list[tuple[str, bool | None]]:
     return out
 
 
-def copilot_installed(scan: Scan) -> bool:
+# Since VS Code 1.116 Copilot Chat ships inside it (resources/app/extensions/copilot; its release notes: "GitHub Copilot
+# is now built-in"), so it is there without any extension in ~/.vscode/extensions. Microsoft's builds, where they install:
+# the .deb and .rpm, the AUR's visual-studio-code-bin, the Snap, the Flatpak (its extra data). VSCodium takes it out.
+COPILOT_BUILTIN = ("/usr/share/code", "/usr/share/code-insiders", "/opt/visual-studio-code",
+                   "/snap/code/current/usr/share/code")
+COPILOT_BUILTIN_FLATPAK = "com.visualstudio.code/current/active/files/extra/vscode"
+
+
+def copilot_installed(scan: Scan) -> str:
+    """"extension" (GitHub Copilot installed in a profile's extensions), "built in" (a VS Code that carries it, 1.116 and
+    later), or "" for neither."""
     for loc in scan.paths.dotdir(".vscode", flatpak=["com.visualstudio.code"], snap=["code"]) \
             + scan.paths.dotdir(".vscode-oss") + scan.paths.dotdir(".vscodium"):
         if any(COPILOT.match(p.name) for p in children(loc.path / "extensions")):
-            return True
-    return False
+            return "extension"
+    installs = [scan.host.sys_path(d) for d in COPILOT_BUILTIN]
+    installs += [apps / COPILOT_BUILTIN_FLATPAK for apps in (scan.host.sys_path("/var/lib/flatpak/app"),
+                                                             scan.paths.data_home / "flatpak/app")]
+    if any((d / "resources/app/extensions/copilot/package.json").is_file() for d in installs):
+        return "built in"
+    return ""
 _ENV_LINE = re.compile(r"^\s*(?:export\s+)?([A-Z_][A-Z0-9_]*)\s*=\s*['\"]?([^'\"\s#]*)", re.M)
 
 
@@ -359,10 +374,11 @@ class Devtools(Check):
     id = "tel.devtools"
 
     def detect(self, scan: Scan) -> Outcome:
-        host, ev, on = scan.host, [], []
+        host, ev, on, ai_off = scan.host, [], [], []
         for rel in VSCODE_DIRS:
             for loc in scan.paths.config(rel, flatpak=["com.visualstudio.code"], snap=["code"]):
                 settings = read_jsonc(host, loc.path / "settings.json") or {}
+                ai_off.append(settings.get("chat.disableAIFeatures") is True)
                 level = settings.get("telemetry.telemetryLevel")
                 if level is None and settings.get("telemetry.enableTelemetry") is False:
                     level = "off"
@@ -384,12 +400,19 @@ class Devtools(Check):
         if env.get("DO_NOT_TRACK") == "1":
             ev.append(Evidence.val("DO_NOT_TRACK", "1"))
         notes = []
-        if copilot_installed(scan):
-            ev.append(Evidence.val("GitHub Copilot", "installed"))
+        copilot = copilot_installed(scan)
+        if copilot and ai_off and all(ai_off):
+            ev.append(Evidence.val("GitHub Copilot", f"{copilot}, turned off (chat.disableAIFeatures)"))
+        elif copilot:
+            ev.append(Evidence.val("GitHub Copilot", "built into VS Code" if copilot == "built in" else "installed"))
             notes.append(Note("info", "An AI assistant sends your code to its service",
-                              "GitHub Copilot sends the code around the cursor, and with chat whole files, to GitHub's "
-                              "servers while you type. Keep it disabled in projects whose code shouldn't leave the "
-                              "machine (its status bar menu, per workspace)."))
+                              ("GitHub Copilot is part of VS Code since version 1.116, with no extension to install. "
+                               if copilot == "built in" else "") +
+                              "Once you sign in to it with a GitHub account, it sends the code around the cursor, and "
+                              "with chat whole files, to GitHub's servers as you work. To keep it from ever doing so, "
+                              "turn on Disable AI Features in VS Code's settings (\"chat.disableAIFeatures\": true); or "
+                              "keep it disabled in projects whose code shouldn't leave the machine (its status bar menu, "
+                              "per workspace)."))
         if not ev:
             return absent("No developer tools with telemetry were found.")
         if on:
@@ -613,13 +636,15 @@ class KdeFeedback(Check):
 
 # ------------------------------------------------------------------ what leaves the machine by design
 
-# (label, base, rel, flatpak id)
+# (label, base, rel, flatpak id). MEGAsync keeps its data one folder further down than XDG says: its
+# loadDataPath() adds "data/" to the data folder (~/.local/share/data/Mega Limited/MEGAsync, and in its Flatpak
+# ~/.var/app/nz.mega.MEGAsync/data/data/...), in every version read (5.2.1, 6.6.2, 7.0.1)
 SYNC_CLIENTS = (
     ("Nextcloud", "config", "Nextcloud", "com.nextcloud.desktopclient.nextcloud"),
     ("ownCloud", "config", "ownCloud", "com.owncloud.desktopclient"),
     ("Dropbox", "home", ".dropbox", "com.dropbox.Client"),
     ("Insync", "config", "Insync", None),
-    ("MEGAsync", "data", "Mega Limited", "nz.mega.MEGAsync"),
+    ("MEGAsync", "data", "data/Mega Limited", "nz.mega.MEGAsync"),
     ("OneDrive (abraunegg)", "config", "onedrive", None),
     ("Google Drive (GNOME Online Accounts)", None, None, None),
 )

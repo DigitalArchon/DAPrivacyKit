@@ -477,9 +477,14 @@ def test_backups_of_back_in_time_kup_vorta_and_pika(cat, tmp_path):
     import sqlite3
     devs = lsblk("fedora-40-btrfs-luks.json")
     host = make_host(tmp_path, home_files={
-        ".config/backintime/config": "profiles=1:2\nprofile1.snapshots.mode=local_gocryptfs\n"
-                                     "profile1.snapshots.path=/run/media/alice/STICK\n"
-                                     "profile2.snapshots.mode=ssh\nprofile2.snapshots.ssh.host=nas\n",
+        # as Back In Time's window saves them (1.6.1, 1.7.0): an encrypting local mode's folder in its own key,
+        # snapshots.path only in mode local; profile 4 was never set up
+        ".config/backintime/config": "profiles=1:2:3:4\nprofile1.snapshots.mode=local_gocryptfs\n"
+                                     "profile1.snapshots.local_gocryptfs.path=/run/media/alice/STICK\n"
+                                     "profile2.snapshots.mode=ssh\nprofile2.snapshots.ssh.host=nas\n"
+                                     "profile3.snapshots.mode=local_encfs\n"
+                                     "profile3.snapshots.local_encfs.path=/run/media/alice/OTHER\n"
+                                     "profile4.snapshots.mode=local\n",
         ".config/pika-backup/config.json": json.dumps([{"id": "a", "encryption_mode": "repokey"},
                                                        {"id": "b", "encryption_mode": "none"}])})
     (host.home / ".local/share/Vorta").mkdir(parents=True)
@@ -492,6 +497,7 @@ def test_backups_of_back_in_time_kup_vorta_and_pika(cat, tmp_path):
     assert o.status is Status.FAIL and o.summary == "Unencrypted backups: Back In Time, Pika Backup."
     e = [(x.label, x.value) for x in o.evidence]
     assert ("Back In Time", "profile 1: encrypted (local_gocryptfs)") in e
+    assert ("Back In Time", "profile 3: encrypted (local_encfs)") in e and not any("profile 4" in v for _, v in e)
     assert ("Vorta", "1 repository, encrypted") in e and ("Pika Backup", "1 of 2 backups not encrypted") in e
     kup = make_host(tmp_path / "kup", home_files={".config/kuprc": "[Plan/1]\nDestination type=1\nExternal drive UUID=nope\n"})
     o = detect(cat, "enc.backups_unencrypted", make_scan(kup, devices=devs))

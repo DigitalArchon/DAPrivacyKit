@@ -305,6 +305,18 @@ def test_cloud_sync_is_information(cat, tmp_path):
     assert detect(cat, "tel.cloud_sync", make_scan(make_host(tmp_path / "b"))).status is Status.PASS
 
 
+def test_megasync_is_found_where_it_keeps_its_data(cat, tmp_path):
+    """~/.local/share/data/Mega Limited/MEGAsync (its loadDataPath adds data/), and the same inside its Flatpak;
+    not the folder without data/, where it never kept anything."""
+    for rel, said in ((".local/share/data/Mega Limited/MEGAsync/megasync.cfg", "set up"),
+                      (".var/app/nz.mega.MEGAsync/data/data/Mega Limited/MEGAsync/megasync.cfg", "set up (flatpak)")):
+        host = make_host(tmp_path / str(len(said)), home_files={rel: "[General]\n"})
+        o = detect(cat, "tel.cloud_sync", make_scan(host))
+        assert o.status is Status.WARN and ev(o)["MEGAsync"] == said
+    host = make_host(tmp_path / "old", home_files={".local/share/Mega Limited/MEGAsync/megasync.cfg": "[General]\n"})
+    assert detect(cat, "tel.cloud_sync", make_scan(host)).status is Status.PASS
+
+
 def test_background_callers(cat, tmp_path):
     host = make_host(tmp_path, commands={"systemctl is-enabled fwupd-refresh.timer": "enabled\n",
                                          "systemctl is-active systemd-timesyncd": "active\n"},
@@ -325,6 +337,28 @@ def test_devtools_jetbrains_and_copilot(cat, tmp_path):
     plan, res, log = run_fix(cat, host, "tel.devtools")
     assert "CHECKPOINT_DISABLE=1" in (host.home / ".config/environment.d/60-daprivacyscanner-telemetry.conf").read_text()
     assert any("JetBrains" in s for s in plan.side_effects)
+
+
+def test_copilot_built_into_vs_code_is_noted_unless_ai_features_are_off(cat, tmp_path):
+    """VS Code 1.116 and later carry Copilot Chat (resources/app/extensions/copilot) without any extension in
+    ~/.vscode/extensions; chat.disableAIFeatures turns it off, and then nothing is noted."""
+    copilot = "resources/app/extensions/copilot/package.json"
+    for where, files in (("deb", {f"/usr/share/code/{copilot}": "{}"}),
+                         ("flatpak", {f"/var/lib/flatpak/app/com.visualstudio.code/current/active/files/extra/vscode/{copilot}": "{}"})):
+        host = make_host(tmp_path / where, files=files,
+                         home_files={".config/Code/User/settings.json": '{"telemetry.telemetryLevel": "off"}'})
+        o = detect(cat, "tel.devtools", make_scan(host))
+        assert ev(o)["GitHub Copilot"] == "built into VS Code", where
+        assert any("since version 1.116" in n.text and "chat.disableAIFeatures" in n.text for n in o.notes), where
+    host = make_host(tmp_path / "off", files={f"/usr/share/code/{copilot}": "{}"}, home_files={
+        ".config/Code/User/settings.json": '{"telemetry.telemetryLevel": "off", "chat.disableAIFeatures": true}'})
+    o = detect(cat, "tel.devtools", make_scan(host))
+    assert o.status is Status.PASS and ev(o)["GitHub Copilot"] == "built in, turned off (chat.disableAIFeatures)"
+    assert not o.notes
+    # VSCodium removes it: nothing of Copilot where only VSCodium is installed
+    host = make_host(tmp_path / "codium", files={"/usr/share/codium/resources/app/extensions/git/package.json": "{}"},
+                     home_files={".config/VSCodium/User/settings.json": "{}"})
+    assert "GitHub Copilot" not in ev(detect(cat, "tel.devtools", make_scan(host)))
 
 
 # ------------------------------------------------------------------ browsers
