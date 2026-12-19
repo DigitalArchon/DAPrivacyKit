@@ -1229,11 +1229,18 @@ class NmSet(Action):
     def apply(self, ctx: FixContext) -> dict:
         before = self._get(ctx.host, self.uuid, self.prop)
         _change(ctx.host, "nmcli", "connection", "modify", self.uuid, self.prop, self.value)
-        after = self._get(ctx.host, self.uuid, self.prop)
         # the connection's name (usually the Wi-Fi network's) is not written to the log: it is a
         # record of where this machine has been. History looks it up by UUID when shown.
-        return {"kind": self.kind, "uuid": self.uuid, "prop": self.prop, "before": before, "after": after,
-                "value": self.value, "text": f"Saved connection: {self.prop} {before or '(default)'} → {after}"}
+        record = {"kind": self.kind, "uuid": self.uuid, "prop": self.prop, "before": before, "after": self.value,
+                  "value": self.value}
+        try:
+            after = self._get(ctx.host, self.uuid, self.prop)
+        except FixError as e:
+            # changed, but not read back: the record goes with the error, so it is put back and kept in History
+            # (as GSettingsSet's: a change made, then lost to History, was the review of 2026-12-19's finding 3)
+            raise FixError(str(e), record={**record, "text": f"Saved connection: {self.prop} {before or '(default)'} "
+                                                     f"→ {self.value} (changed; reading it back failed)"}) from e
+        return {**record, "after": after, "text": f"Saved connection: {self.prop} {before or '(default)'} → {after}"}
 
     @staticmethod
     def ran(record: dict) -> list[str]:
@@ -1263,10 +1270,13 @@ class NmSet(Action):
     @staticmethod
     def revert(record: dict, ctx: FixContext, force: bool = False) -> RevertResult:
         r = ctx.host.run("nmcli", "-g", record["prop"], "connection", "show", record["uuid"])
-        if not r.ok:
-            return RevertResult(False, "That saved connection no longer exists")
+        if not r.ok and not force:
+            return RevertResult(False, "That saved connection couldn't be read: it no longer exists, or NetworkManager "
+                                "didn't answer")
+        # forced (a failed fix put back, or the user's force): set it even when the read failed; a connection that is
+        # gone makes the modify fail, and that is said
         name = NmSet.name_of(ctx.host, record["uuid"])
-        if r.stdout.strip() not in (record["after"], record["before"]) and not force:
+        if r.ok and r.stdout.strip() not in (record["after"], record["before"]) and not force:
             return RevertResult(False, f"{name} {record['prop']} has changed since", True,
                                 force_does=_over(f"{name}: {record['prop']}", record["before"] or "the default",
                                                  r.stdout.strip() or "the default"))

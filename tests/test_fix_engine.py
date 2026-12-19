@@ -46,6 +46,27 @@ def test_gsettings_verification_failure_keeps_undo_and_restores_setting(tmp_path
     assert entry["state"] == "failed" and record["before"] == "false" and record["reverted"]
 
 
+def test_a_saved_connection_change_whose_read_back_fails_is_kept_and_put_back(tmp_path):
+    """As GSettings' (above): nmcli changed the connection, then didn't answer the read back; the record went with
+    nothing, so the change stayed and History had nothing to undo."""
+    from daprivacyscanner.fix import NmSet
+    from fakes import FakeNmcli
+    host, _, log = setup(tmp_path)
+    nm = FakeNmcli({"u1": {"type": "802-11-wireless", "connection.id": "Home", "connection.autoconnect": "yes"}})
+
+    def read_back_fails(argv):
+        if argv[1] == "-g" and nm.connections["u1"]["connection.autoconnect"] == "no":
+            return fail("nmcli: timed out")
+        return nm(argv)
+    host.runner.handlers["nmcli"] = read_back_fails
+    res = apply_plan(FixPlan("net.wifi_history", "t", [NmSet("u1", "Home", "connection.autoconnect", "no")]), host, log)
+    assert not res.ok and res.entry_id and nm.connections["u1"]["connection.autoconnect"] == "yes"
+    entry = log.get(res.entry_id)
+    [record] = entry["records"]
+    assert entry["state"] == "failed" and record["before"] == "yes" and record["reverted"]
+    assert "Home" not in str(record)                                  # the network's name stays out of the log
+
+
 def test_revert_does_not_overwrite_a_later_change_unless_forced(tmp_path):
     host, gs, log = setup(tmp_path, {("org.gnome.desktop.session", "idle-delay"): "uint32 0"})
     res = apply_plan(FixPlan("x", "t", [GSettingsSet("org.gnome.desktop.session", "idle-delay", "uint32 300")]), host, log)
