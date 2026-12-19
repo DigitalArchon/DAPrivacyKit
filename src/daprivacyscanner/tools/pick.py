@@ -40,25 +40,32 @@ def downloads(host: Host) -> Path:
 
 def dialog(host: Host) -> Picker | None:
     """zenity or kdialog, for the browser."""
+    def selection(output: str, multiple: bool = False) -> list[str]:
+        # A dialog appends one newline to its output, even when a selected name ends in whitespace.
+        value = output.removesuffix("\n")
+        if not value:
+            return []
+        return value.split("\n") if multiple else [value]
+
     def zenity(kind: str, multiple: bool, start: str) -> list[str] | None:
         if kind == "folder":
             argv = ["zenity", "--file-selection", "--directory", "--title=Choose a folder", f"--filename={start.rstrip('/')}/"]
             r = host.run(*argv, timeout=DIALOG_TIMEOUT)
-            return [p for p in r.stdout.splitlines() if p][:1] if r.ok else []
+            return selection(r.stdout) if r.ok else []
         argv = ["zenity", "--file-selection", "--title=Choose " + ("files" if multiple else "a file"),
                 f"--filename={start.rstrip('/')}/"] + (["--multiple", "--separator=\n"] if multiple else [])
         r = host.run(*argv, timeout=DIALOG_TIMEOUT)
-        return [p for p in r.stdout.splitlines() if p] if r.ok else []
+        return selection(r.stdout, multiple) if r.ok else []
 
     def kdialog(kind: str, multiple: bool, start: str) -> list[str] | None:
         if kind == "folder":
             r = host.run("kdialog", "--title", "Choose a folder", "--getexistingdirectory", start, timeout=DIALOG_TIMEOUT)
-            return [p for p in r.stdout.splitlines() if p][:1] if r.ok else []
+            return selection(r.stdout) if r.ok else []
         argv = ["kdialog", "--title", "Choose " + ("files" if multiple else "a file"), "--getopenfilename", start]
         if multiple:
             argv += ["--multiple", "--separate-output"]
         r = host.run(*argv, timeout=DIALOG_TIMEOUT)
-        return [p for p in r.stdout.splitlines() if p] if r.ok else []
+        return selection(r.stdout, multiple) if r.ok else []
 
     if host.runner.which("kdialog") and "KDE" in host.environ.get("XDG_CURRENT_DESKTOP", "").upper():
         return kdialog
@@ -139,7 +146,7 @@ def checked(raw, home: Path, folders: bool = False) -> Path:
     inside ~/TempBrowser (`resolved`)."""
     if not isinstance(raw, str) or not raw.strip() or "\0" in raw:
         raise PathRefused("No file given.")
-    text = raw.strip()
+    text = raw
     if text.startswith("file://"):
         from urllib.parse import unquote
         text = unquote(text[7:])

@@ -2519,9 +2519,11 @@ function featureRow(id, reload = null) {
 // the box itself holds it (`input`). Its label says what to put there; the example under it is no instruction.
 function pathPicker(data, { multiple = false, onPick, label = "File", draft = null, redraw = null, name = "" }) {
   const id = name ? `path-${name}` : `path-${++modalSeq}`;          // a panel drawn in place needs it the same each time
+  let selected = null; // a text input normalizes line breaks that can be part of a chosen filename
   const input = h("input", { type: "text", class: "path", autocomplete: "off", spellcheck: "false", id,
     "aria-describedby": `${id}-hint`, value: draft ? draft.value : undefined,
-    oninput: draft ? (e) => { draft.value = e.currentTarget.value; } : undefined });
+    oninput: (e) => { selected = null; if (draft) draft.value = e.currentTarget.value; } });
+  const setPath = (path) => { selected = path; input.value = path; };
   const choose = async (e) => {
     const btn = e.currentTarget, shown = btn.parentElement.querySelector("input.path");
     btn.disabled = true;
@@ -2529,14 +2531,15 @@ function pathPicker(data, { multiple = false, onPick, label = "File", draft = nu
       const r = await api("POST", "/api/tools/pick", { multiple });
       if (r.unavailable) { toast("No file dialog here: type or paste the path.", "info"); shown?.focus(); return; }
       if (r.paths.length) {
-        if (shown) shown.value = r.paths.join("\n");
+        selected = r.paths.join("\n");
+        if (shown) shown.value = selected;
         if (draft) draft.value = r.paths.join("\n");
         onPick?.(r.paths);
         redraw?.();
       }
     } catch (err) { toast(err.message, "error"); } finally { btn.disabled = false; }
   };
-  return { input, row: h("div", { class: "orow pathpick", key: "pathpick" },
+  return { input, setPath, path: () => selected ?? input.value, row: h("div", { class: "orow pathpick", key: "pathpick" },
     h("label", { class: "small muted", for: id }, label), input,
     data.can_pick ? h("button", { class: "small", onclick: choose }, "Choose…") : null,
     h("div", { class: "small muted hint", id: `${id}-hint` }, data.can_pick ? "Choose it, or type or paste its full path "
@@ -2551,18 +2554,18 @@ async function openVerify(data, path = "") {
   data = data || await toolsInfo();
   const out = h("div", { class: "verdict-slot" });
   const file = pathPicker(data, { label: "File", onPick: () => run() });
-  file.input.value = path;
+  if (path) file.setPath(path);
   const keyfile = pathPicker(data, { label: "Key file (optional)" });
   const paste = h("input", { type: "text", class: "path", autocomplete: "off", spellcheck: "false", id: "verify-paste" });
   const keyring = h("input", { type: "checkbox", checked: true });
   const btn = h("button", { class: "primary" }, "Verify");
   const run = async () => {
-    if (!file.input.value.trim()) { file.input.focus(); return; }
+    if (!file.path().trim()) { file.input.focus(); return; }
     btn.disabled = true;
     fill(out, h("div", { class: "orow" }, h("span", { class: "spinner on" }), "Reading the file and checking its signatures…"));
     try {
-      const r = await api("POST", "/api/tools/verify", { path: file.input.value.trim(), expected: paste.value,
-        key_files: keyfile.input.value.trim() ? [keyfile.input.value.trim()] : [], use_keyring: keyring.checked });
+      const r = await api("POST", "/api/tools/verify", { path: file.path(), expected: paste.value,
+        key_files: keyfile.path().trim() ? [keyfile.path()] : [], use_keyring: keyring.checked });
       fill(out, verdictBox(r.verdict));
     } catch (e) { fill(out, h("div", { class: "warnbox bad" }, e.message)); }
     finally { btn.disabled = false; }
@@ -2570,7 +2573,7 @@ async function openVerify(data, path = "") {
   btn.addEventListener("click", run);
   const recent = data.downloads.length ? h("div", { class: "recent" }, h("span", { class: "small muted" }, `Newest in ${data.downloads_dir}:`),
     data.downloads.slice(0, 8).map(d => h("button", { class: "small ghost", title: `${fmtSize(d.size)}`,
-      onclick: () => { file.input.value = d.path; void run(); } }, nameText(d.name)))) : null;
+      onclick: () => { file.setPath(d.path); void run(); } }, nameText(d.name)))) : null;
   const body = h("div", { class: "verify" },
     h("p", { class: "small" }, "Checks that a file is the one its makers published. Put the signature (.asc, .sig, .gpg, "
       + ".sign) or the signed checksum list (SHA256SUMS and SHA256SUMS.gpg, sha256sum.txt and .gpg, CHECKSUM…) from the "
@@ -2741,7 +2744,7 @@ async function openMetadata(data, paths = []) {
   };
   typed.addEventListener("keydown", (e) => {
     if (e.key !== "Enter") return;
-    const v = typed.value.trim();
+    const v = typed.value;
     if (v) { addPaths([v]); typed.value = ""; }
   });
 
@@ -4461,7 +4464,7 @@ function browserCards(data, reload, opts = { sandbox: true, sound: false, nested
     redraw: ui.render, name: "browser-archive" });
   const unpacking = ui.pending.has("archive");
   const use = h("button", { class: "small", disabled: !usable || unpacking, onclick: ui.run("archive", async () => {
-    const path = ui.archive.trim();
+    const path = ui.archive;
     if (!path) { toast("Choose the .tar.xz archive first.", "error"); return; }
     try { await api("POST", "/api/tools/browser/get", { archive: path, vpn: browserSetup.vpn }); ui.archive = ""; await reload(); }
     catch (e) { toast(e.message, "error", 10000); }
@@ -4726,13 +4729,13 @@ function trialMemoryWords(p) {
 
 function trialChoose(data, call) {
   const st = data.status;
-  let where = "memory", file = null;
+  let where = "memory";
   const places = st.places.map(p => h("label", { class: "check" },
     h("input", { type: "radio", name: "trial-where", checked: p.id === where, onchange: () => { where = p.id; } }),
     h("span", {}, `${p.words} (${fmtSize(p.free)} free)`),
     h("span", { class: "small muted" }, p.id === "memory" ? ` ${trialMemoryWords(p)}`
       : " for something large; deleted when discarded, which doesn't erase it from the disk")));
-  const picker = pathPicker(data, { label: "File", onPick: (paths) => { file = paths[0]; } });
+  const picker = pathPicker(data, { label: "File" });
   // copying a large file in, or unpacking an archive, can take minutes: its Stop ends it, and nothing of it is kept
   const stopPrepare = h("button", { class: "hidden" }, "Stop");
   stopPrepare.addEventListener("click", async () => {
@@ -4749,7 +4752,7 @@ function trialChoose(data, call) {
   };
   const tryFile = h("button", { class: "primary", disabled: !st.available }, "Prepare it");
   tryFile.addEventListener("click", () => {
-    const path = (picker.input.value || file || "").trim();
+    const path = picker.path();
     if (!path) { toast("Choose a file first.", "info"); return; }
     void preparing({ path, where }, tryFile, "Copying it in…");
   });

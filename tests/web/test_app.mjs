@@ -1085,6 +1085,12 @@ check(text(".modal .verdict p").startsWith("It is signed through the checksum li
   check(text(".modal .verdict p") === "It is signed through the checksum list sha256sum.txt.",
         "a verdict that rests on no signature's date (a published checksum, an SSH signature) gives none");
   routes["POST /api/tools/verify"] = r; }
+{ const pick = routes["POST /api/tools/pick"];
+  const path = "/home/a/Downloads/notes.txt \n";
+  routes["POST /api/tools/pick"] = () => ({ paths: [path] });
+  $(".modal .pathpick button").click(); await tick(); await tick();
+  check(toolBodies.verify.path === path, "the native chooser's exact filename reaches verification");
+  routes["POST /api/tools/pick"] = pick; }
 while ($$(".modal").length) { $$(".modal .buttons button").at(-1).click(); await tick(); }
 
 // Remove metadata: what a file carries, then a clean copy beside it

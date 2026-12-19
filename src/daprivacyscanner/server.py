@@ -1612,10 +1612,13 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         finally:
             job["phase"], job["current"] = None, ""
 
+    def busy_metadata():
+        return JSONResponse({"error": "Remove metadata is already busy: wait for it, or stop it."}, status_code=409)
+
     async def start_meta_job(request: Request, kind: str):
         body = await body_of(request)
         if meta_running():
-            return JSONResponse({"error": "Remove metadata is already busy: wait for it, or stop it."}, status_code=409)
+            return busy_metadata()
         host = make_host()
         try:
             roots = await looked_at(meta_roots, host, body)
@@ -1627,6 +1630,9 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
             if not isinstance(files, list) or not files:
                 return JSONResponse({"error": "Tick at least one file to clean."}, status_code=400)
             only = {f for f in files if isinstance(f, str)}
+        # No await between checking the slot and registering the job on this event loop.
+        if meta_running():
+            return busy_metadata()
         job = Job("meta", "running", kind=kind, phase="Finding the files", done=0, total=0, current="", selection=None,
                   result=None, error="", lightweight=bool(body.get("lightweight")), paths=[str(r) for r in roots],
                   hidden=body.get("hidden") is True)

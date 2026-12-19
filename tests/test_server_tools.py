@@ -84,6 +84,9 @@ def test_verify_checks_the_path_it_is_given(cat, host):
     v = c.post("/api/tools/verify", headers=H, json={"path": "~/Downloads/notes.txt",
                                                      "expected": "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03"}).json()["verdict"]
     assert v["level"] == "intact" and v["path"] == "~/Downloads/notes.txt"
+    (f.parent / "notes.txt ").write_text("different file")
+    selected = c.post("/api/tools/verify", headers=H, json={"path": "~/Downloads/notes.txt "}).json()["verdict"]
+    assert selected["path"] == "~/Downloads/notes.txt " and selected["hashes"] != v["hashes"]
 
 
 def follow(c, path="/api/tools/metadata/job"):
@@ -93,6 +96,40 @@ def follow(c, path="/api/tools/metadata/job"):
             return job
         time.sleep(0.01)
     raise AssertionError("still running")
+
+
+def test_overlapping_metadata_starts_leave_one_stoppable_job(cat, host, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    from daprivacyscanner.tools import metadata, pick
+    original = pick.checked
+    checking = threading.Barrier(2)
+    release = threading.Event()
+
+    def checked(*args, **kwargs):
+        checking.wait(timeout=5)
+        return original(*args, **kwargs)
+
+    def read(*args):
+        release.wait(timeout=10)
+        return []
+
+    monkeypatch.setattr(pick, "checked", checked)
+    monkeypatch.setattr(metadata, "read_many", read)
+    paths = [host.home / name for name in ("one.txt", "two.txt")]
+    for path in paths:
+        path.touch()
+    with app_for(cat, host) as client, ThreadPoolExecutor(max_workers=2) as pool:
+        try:
+            requests = [pool.submit(client.post, "/api/tools/metadata/read", headers=H,
+                                    json={"paths": [str(path)]}) for path in paths]
+            replies = [request.result(timeout=10) for request in requests]
+            assert sorted(reply.status_code for reply in replies) == [200, 409]
+            [job] = [reply.json()["job"] for reply in replies if reply.status_code == 200]
+            stopped = client.post("/api/tools/metadata/stop", headers=H).json()["job"]
+            assert job["id"] == stopped["id"] and stopped["stopping"]
+        finally:
+            release.set()
 
 
 def test_metadata_show_read_and_clean_files_and_folders(cat, host):
