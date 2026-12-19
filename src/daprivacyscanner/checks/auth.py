@@ -1274,7 +1274,10 @@ class FirefoxNoPrimaryPassword(Check):
     id = "auth.firefox_no_primary_password"
 
     def detect(self, scan: Scan) -> Outcome:
-        profiles = mozilla_profiles(scan.host, scan.paths, ("Firefox", "LibreWolf", "Thunderbird"))
+        from ..browsers import family_names
+        # every Firefox-family browser browsers.yaml knows (Zen, Waterfox and Floorp keep logins.json and key4.db as
+        # Firefox does), and Thunderbird
+        profiles = mozilla_profiles(scan.host, scan.paths, (*family_names("mozilla"), "Thunderbird"))
         if not profiles:
             return absent("No Firefox or Thunderbird profiles were found.")
         ev, exposed, unsure = [], [], []

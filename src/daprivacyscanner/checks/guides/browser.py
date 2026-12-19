@@ -41,9 +41,20 @@ def _chromium_flagged(scan, outcome, bad) -> set[str]:
 @guide("br.history_retention")
 def history_retention(check, scan, outcome):
     from .._util import chromium_policies
-    from ..browser import _browsers
+    from ..browser import _browsers, _ff_clears_history, ff_clear_on_shutdown_decides, ff_major, ff_policies
+    # a Firefox whose ClearOnShutdown policy decides (158 and later) has the prefs locked: a change to its prefs.js
+    # would do nothing, so none is offered for it, and where it keeps history the step says where that is set
+    locked: list[str] = []
+
+    def keeping(prefs, p) -> bool:
+        policies, major = ff_policies(scan, p), ff_major(scan.host, p)
+        if ff_clear_on_shutdown_decides(policies, major) is not False:
+            if not _ff_clears_history(prefs, policies, p, major):
+                locked.append(p.label)
+            return False
+        return _ff_keeping(prefs, p)
     opts = ff_prefs(check, scan, "Clear history, cookies and site data when Firefox closes",
-                    _ff_clearing({}), want=_ff_keeping,
+                    _ff_clearing({}), want=keeping,
                     side_effects=["You're logged out of sites each time; keep the ones you want under Settings → "
                                   "Privacy & Security → Cookies and Site Data → Manage Exceptions.", SESSION_LOST],
                     recommended=True)
@@ -51,7 +62,11 @@ def history_retention(check, scan, outcome):
                      _ff_clearing({"privacy.clearOnShutdown_v2.cookiesAndStorage": False,
                                    "privacy.clearOnShutdown.cookies": False,
                                    "privacy.clearOnShutdown.offlineApps": False}),
-                     want=_ff_keeping, side_effects=[SESSION_LOST])
+                     want=keeping, side_effects=[SESSION_LOST])
+    policy_step = [Step("Set by a policy", "For " + ", ".join(dict.fromkeys(locked)) + ", what Firefox clears as it "
+                        "closes is set by the ClearOnShutdown policy in /etc/firefox/policies/policies.json (or the "
+                        "policies.json in Firefox's own folder), which locks it: change it there, as administrator. "
+                        "Settings can't, and neither can a change to the profile.")] if locked else []
     # the check counts a Chromium-based profile as clearing only with the policy's list: those without it
     keeping = {d.label for d, profiles in _browsers(scan)[1]
                if not chromium_policies(scan.host, d.browser).get("ClearBrowsingDataOnExitList")}
@@ -71,6 +86,7 @@ def history_retention(check, scan, outcome):
                                        side_effects=["Sync stops for every profile (bookmarks, passwords, history): "
                                                      "Chromium only clears data at exit with sync off."]),
              not keeping),
+        *policy_step,
         Step("About the cache", "Cleared at exit, cached pages are deleted, not wiped: they can still be recovered "
              "from the disk for a while (see enc.deleted_data_recoverable). Private windows never write their cache "
              "to the disk; for normal browsing, keeping the cache in memory (Firefox's option in the disk cache "

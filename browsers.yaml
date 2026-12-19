@@ -273,7 +273,7 @@ browsers:
         - {name: Firefox, home: .mozilla/firefox, config: mozilla/firefox, flatpak: org.mozilla.firefox, snap: firefox}
     defaults:
       source: https://github.com/mozilla-firefox/firefox/blob/release/browser/app/profile/firefox.js
-      verified: 2026-11-12
+      verified: 2026-12-19
       settings:
         browser.cache.disk.enable: true
         browser.sessionstore.privacy_level: 0
@@ -293,6 +293,8 @@ browsers:
         app.shield.optoutstudies.enabled: true
         datareporting.usage.uploadEnabled: true
         browser.search.suggest.enabled: true
+        # sponsored suggestions: where Firefox Suggest is offered (from 162 English speakers in Canada too, besides
+        # the US and others: QuickSuggest.sys.mjs)
         browser.urlbar.suggest.quicksuggest.sponsored: region
         browser.newtabpage.activity-stream.showSponsoredTopSites: region
         # Firefox Suggest's online suggestions (what you type goes to Mozilla's servers): offered to English
@@ -437,12 +439,14 @@ browsers:
     profiles:
       family: mozilla
       folders:
-        - {name: LibreWolf, home: .librewolf, flatpak: io.gitlab.librewolf-community}
+        # ~/.librewolf only where it holds a profiles.ini; otherwise ~/.config/librewolf/librewolf (its xdg-dir.patch,
+        # read at 157.0-1 and 162.0.1-1: the XDG folder, its app name, then its profile name)
+        - {name: LibreWolf, home: .librewolf, config: librewolf/librewolf, flatpak: io.gitlab.librewolf-community}
     defaults:
       inherits: firefox
       # librewolf.cfg, and distribution/policies.json for HTTPS-Only Mode (HttpsOnlyMode enabled: on, and changeable)
       source: https://codeberg.org/librewolf/settings/src/branch/master/librewolf.cfg
-      verified: 2026-11-12
+      verified: 2026-12-19
       settings:
         browser.cache.disk.enable: false
         browser.sessionstore.privacy_level: 2
@@ -458,6 +462,7 @@ browsers:
         browser.search.suggest.enabled: false
         browser.urlbar.suggest.quicksuggest.sponsored: false
         browser.urlbar.quicksuggest.online.enabled: false
+        browser.newtabpage.activity-stream.showSponsoredTopSites: false
         network.trr.mode: 5
     detect:
       desktop: [librewolf.desktop, io.gitlab.librewolf-community.desktop]
@@ -521,9 +526,9 @@ browsers:
         - {name: Zen, home: .zen, config: zen, flatpak: app.zen_browser.zen}
     defaults:
       inherits: firefox
-      # its default prefs, read from 1.24.2b's omni.ja (Firefox 160.0)
+      # its default prefs, read from 1.24.2b's omni.ja (Firefox 160.0); the same in 1.27b's prefs folder (Firefox 162.0.1)
       source: https://github.com/zen-browser/desktop/tree/dev/prefs
-      verified: 2026-11-12
+      verified: 2026-12-19
       settings:
         datareporting.healthreport.uploadEnabled: false
         app.shield.optoutstudies.enabled: false

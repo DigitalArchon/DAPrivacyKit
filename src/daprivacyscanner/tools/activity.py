@@ -50,6 +50,7 @@ SENSITIVE = (
     (".config/keepassxc", "KeePassXC's settings"),
     (".config/Bitwarden", "Bitwarden's data"),
     (".mozilla", "Firefox's profile (history, cookies, saved logins)"),
+    (".config/mozilla", "Firefox's profile (history, cookies, saved logins)"),     # profiles made since Firefox 147
     (".var/app/org.mozilla.firefox", "Firefox's profile (history, cookies, saved logins)"),
     (".config/google-chrome", "Chrome's profile (history, cookies, saved logins)"),
     (".config/chromium", "Chromium's profile (history, cookies, saved logins)"),
@@ -57,6 +58,7 @@ SENSITIVE = (
     (".config/microsoft-edge", "Edge's profile (history, cookies, saved logins)"),
     (".config/vivaldi", "Vivaldi's profile (history, cookies, saved logins)"),
     (".thunderbird", "Thunderbird's mail and accounts"),
+    (".config/thunderbird", "Thunderbird's mail and accounts"),         # where ~/.thunderbird isn't (nsXREDirProvider)
     (".var/app/org.mozilla.Thunderbird", "Thunderbird's mail and accounts"),
     (".config/Signal", "Signal's messages"),
     (".local/share/TelegramDesktop", "Telegram's data"),

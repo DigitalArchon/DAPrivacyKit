@@ -110,9 +110,11 @@ def test_a_newer_app_is_noted_on_its_checks(cat, tmp_path):
     r = report.results["br.webrtc"]
     assert r.status is not Status.UNKNOWN
     note = next(n for n in r.notes if n.title.startswith("Firefox 999.0 is newer"))
-    assert "Firefox 157" in note.text and "newer version of DA Privacy Kit" in note.text
-    # the version it was made for: nothing said
-    report = Runner(cat, _firefox(tmp_path / "same", "157.0.1", profile=True), {"br.webrtc": impl}).scan(only=["br.webrtc"])
+    made_for = appversions.load().apps["firefox"].checked_text                 # as apps.yaml has it now
+    assert f"Firefox {made_for}" in note.text and "newer version of DA Privacy Kit" in note.text
+    # the version it was made for (a later patch of it): nothing said
+    report = Runner(cat, _firefox(tmp_path / "same", f"{made_for.split('.')[0]}.0.9", profile=True),
+                    {"br.webrtc": impl}).scan(only=["br.webrtc"])
     assert not any("newer than this check" in n.title for n in report.results["br.webrtc"].notes)
 
 

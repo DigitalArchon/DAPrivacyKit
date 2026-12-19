@@ -338,13 +338,15 @@ def strip_jsonc(text: str) -> str:
 MAX_SQLITE_COPY = 256 * 1024 * 1024
 
 
-def _sqlite_query(uri: str, sql: str, path: Path | None = None) -> int:
-    """With `path`: a table or column the query names that the database lacks, while it has tables of its own, raises
-    FormatChanged (an empty database, one its app has only just made, is just unreadable)."""
+def _sqlite_query(uri: str, sql: str, path: Path | None = None, rows: bool = False):
+    """The query's count (the first column of its first row), or with `rows` every row. With `path`: a table or column
+    the query names that the database lacks, while it has tables of its own, raises FormatChanged (an empty database,
+    one its app has only just made, is just unreadable)."""
     con = sqlite3.connect(uri, uri=True, timeout=1)
     try:
         try:
-            return int(con.execute(sql).fetchone()[0])
+            cur = con.execute(sql)
+            return cur.fetchall() if rows else int(cur.fetchone()[0])
         except sqlite3.OperationalError as e:
             missing = re.match(r"no such (table|column): (\S+)", str(e))
             if path is not None and missing and con.execute("SELECT count(*) FROM sqlite_master WHERE type = 'table'").fetchone()[0]:
@@ -374,6 +376,15 @@ def sqlite_count(path: Path, sql: str, optional: bool = False) -> int | None:
     the app up; tested with Vorta's database: immutable saw no tables, read-only all 22), else read from a copy made
     in memory. None if missing or unreadable. A table or column the database lacks (it has others) raises
     FormatChanged, unless `optional`: one that only some versions or builds of the app make."""
+    return _sqlite_read(path, sql, optional, rows=False)
+
+
+def sqlite_rows(path: Path, sql: str, optional: bool = False) -> list[tuple] | None:
+    """Every row a query gives, from an SQLite database opened as sqlite_count opens it."""
+    return _sqlite_read(path, sql, optional, rows=True)
+
+
+def _sqlite_read(path: Path, sql: str, optional: bool, rows: bool):
     import shutil
     import tempfile
     from urllib.parse import quote
@@ -386,7 +397,7 @@ def sqlite_count(path: Path, sql: str, optional: bool = False) -> int | None:
         live = False
     if live:
         try:
-            return _sqlite_query(f"file:{quote(str(path))}?mode=ro", sql, None if optional else path)
+            return _sqlite_query(f"file:{quote(str(path))}?mode=ro", sql, None if optional else path, rows)
         except sqlite3.Error:
             pass
         mem = _memory_dir()
@@ -395,11 +406,11 @@ def sqlite_count(path: Path, sql: str, optional: bool = False) -> int | None:
                 with tempfile.TemporaryDirectory(prefix="daprivacyscanner-db-", dir=mem) as d:
                     shutil.copyfile(path, os.path.join(d, "db"))
                     shutil.copyfile(wal, os.path.join(d, "db-wal"))
-                    return _sqlite_query(f"file:{quote(os.path.join(d, 'db'))}", sql, None if optional else path)
+                    return _sqlite_query(f"file:{quote(os.path.join(d, 'db'))}", sql, None if optional else path, rows)
         except (OSError, sqlite3.Error):
             pass
     try:
-        return _sqlite_query(f"file:{quote(str(path))}?mode=ro&immutable=1", sql, None if optional else path)
+        return _sqlite_query(f"file:{quote(str(path))}?mode=ro&immutable=1", sql, None if optional else path, rows)
     except sqlite3.Error:
         return None
 
@@ -710,8 +721,10 @@ def chromium_profiles(d: BrowserDir) -> list[Path]:
 
 
 # Firefox-family profile roots: the browsers' are browsers.yaml's; Thunderbird, no browser, is here: (name, native
-# dot-dir, flatpak id, snap name)
-MOZILLA_OTHERS = (("Thunderbird", ".thunderbird", "org.mozilla.Thunderbird", "thunderbird"),)
+# dot-dir, folder in ~/.config, flatpak id, snap name). Thunderbird, built with MOZ_APP_PROFILE=thunderbird, makes its
+# profiles in $XDG_CONFIG_HOME/thunderbird when ~/.thunderbird isn't there (nsXREDirProvider's GetLegacyOrXDGHomePath
+# and AppendProfilePath, read at Thunderbird 157 and 162)
+MOZILLA_OTHERS = (("Thunderbird", ".thunderbird", "thunderbird", "org.mozilla.Thunderbird", "thunderbird"),)
 
 
 @dataclass(frozen=True)
@@ -727,12 +740,15 @@ class MozProfile:
 
 
 def mozilla_profiles(host: Host, paths: PathResolver, apps: Iterable[str] | None = None) -> list[MozProfile]:
-    """Profiles listed in each profiles.ini (native, Flatpak, Snap and the XDG location newer
-    Firefox may use; VERIFY that location against current releases)."""
+    """Profiles listed in each profiles.ini (native, Flatpak, Snap and the XDG location newer Firefox uses), and those
+    of a profile group: Firefox's profile manager (browser.profiles.enabled, on by default in 157 and 162) lists only a
+    group's first profile there, with StoreID=X, and the rest in "Profile Groups/X.sqlite" beside profiles.ini, table
+    Profiles, `path` relative to that folder (ProfilesDatastoreService.sys.mjs, SelectableProfileService's
+    getRelativeProfilePath)."""
     from ..browsers import load
     out, seen = [], set()
     folders = [(f.name, f.home, f.config, f.flatpak, f.snap) for f in load().folders("mozilla")]
-    for name, dotdir, config, fp, snap in folders + [(n, d, "", fp, s) for n, d, fp, s in MOZILLA_OTHERS]:
+    for name, dotdir, config, fp, snap in folders + list(MOZILLA_OTHERS):
         if apps is not None and name not in apps:
             continue
         roots = paths.dotdir(dotdir, flatpak=[fp] if fp else [], snap=[snap] if snap else []) if dotdir else []
@@ -747,9 +763,16 @@ def mozilla_profiles(host: Host, paths: PathResolver, apps: Iterable[str] | None
                     continue
                 rel = re.search(r"^IsRelative=(\d)", body, re.M)
                 prof = (root.path / p.group(1).strip()) if (not rel or rel.group(1) == "1") else Path(p.group(1).strip())
-                if isdir(prof) and prof.resolve() not in seen:
-                    seen.add(prof.resolve())
-                    out.append(MozProfile(name, prof, root.install))
+                found = [prof]
+                store = re.search(r"^StoreID=([A-Za-z0-9_.-]+)\s*$", body, re.M)
+                if store:
+                    group = sqlite_rows(root.path / "Profile Groups" / f"{store.group(1)}.sqlite",
+                                        'SELECT path FROM "Profiles"', optional=True) or []
+                    found += [root.path / r[0] for r in group if isinstance(r[0], str) and r[0]]
+                for prof in found:
+                    if isdir(prof) and prof.resolve() not in seen:
+                        seen.add(prof.resolve())
+                        out.append(MozProfile(name, prof, root.install))
     return out
 
 

@@ -489,23 +489,64 @@ def ff_history_pref(prefs: dict) -> str:
     return "privacy.clearOnShutdown.history"
 
 
-def _ff_clears_history(prefs: dict, policies: dict, p: MozProfile | None = None) -> bool | None:
+# Firefox 158's ClearOnShutdown policy (Policies.sys.mjs): true or false sets and locks privacy.sanitize.sanitizeOnShutdown
+# and every privacy.clearOnShutdown_v2 pref; an object locks sanitizeOnShutdown on and the categories it names
+# (BrowsingHistoryAndDownloads for history), leaving the rest to the profile; with it set, SanitizeOnShutdown is ignored.
+# Older releases (ESR 153 included) don't know it, and go by SanitizeOnShutdown.
+CLEAR_ON_SHUTDOWN_FROM = 158
+_FF_LAST_VERSION = re.compile(r"^\s*LastVersion\s*=\s*(\d+)\.", re.M)
+
+
+def ff_major(host, p: MozProfile) -> int | None:
+    """The major version that last ran a Firefox-family profile: compatibility.ini's LastVersion."""
+    m = _FF_LAST_VERSION.search(read_text(host, p.path / "compatibility.ini") or "")
+    return int(m.group(1)) if m else None
+
+
+def ff_clear_on_shutdown_decides(policies: dict, major: int | None) -> bool | None:
+    """Whether the ClearOnShutdown policy is what this Firefox goes by: None when it is set and the version that last
+    ran the profile isn't known."""
+    if policies.get("ClearOnShutdown") is None:
+        return False
+    return None if major is None else major >= CLEAR_ON_SHUTDOWN_FROM
+
+
+def _ff_clears_history(prefs: dict, policies: dict, p: MozProfile | None = None,
+                       major: int | None = None) -> bool | None:
     """Whether a Firefox-family profile clears its history as it closes; None when a default it rests on isn't known
-    for this browser. Without a profile, Firefox's own defaults."""
+    for this browser, or a policy decides and it can't be told which (ClearOnShutdown with the version unknown, where
+    the two answers differ). Without a profile, Firefox's own defaults."""
     from ..browsers import UNKNOWN, load
     get = (lambda k: ff_value(p, prefs, k)) if p is not None else \
         (lambda k: prefs[k] if k in prefs else load().default("firefox", k))  # noqa: E731
     autostart = get("browser.privatebrowsing.autostart")
     if autostart is True:
         return True
-    sanitize = policies.get("SanitizeOnShutdown")
-    if sanitize is True or (isinstance(sanitize, dict) and sanitize.get("History")):
-        return True
-    on = get("privacy.sanitize.sanitizeOnShutdown")
-    if on is True:
-        history = get(ff_history_pref(prefs))
+
+    def by_sanitize() -> bool | None:
+        sanitize = policies.get("SanitizeOnShutdown")
+        if sanitize is True or (isinstance(sanitize, dict) and sanitize.get("History")):
+            return True
+        on = get("privacy.sanitize.sanitizeOnShutdown")
+        if on is True:
+            history = get(ff_history_pref(prefs))
+            return None if history is UNKNOWN else history is True
+        return None if UNKNOWN in (on, autostart) else False
+
+    def by_clear() -> bool | None:
+        clear = policies["ClearOnShutdown"]
+        if isinstance(clear, bool):
+            return clear
+        if isinstance(clear, dict) and isinstance(clear.get("BrowsingHistoryAndDownloads"), bool):
+            return clear["BrowsingHistoryAndDownloads"]
+        history = get(ff_history_pref(prefs))             # sanitizeOnShutdown locked on, history left to the profile
         return None if history is UNKNOWN else history is True
-    return None if UNKNOWN in (on, autostart) else False
+
+    decides = ff_clear_on_shutdown_decides(policies, major)
+    if decides is None:
+        a, b = by_clear(), by_sanitize()
+        return a if a == b else None
+    return by_clear() if decides else by_sanitize()
 
 
 # Brave's own "Clear browsing data on exit" (brave://settings/clearBrowserData, On exit), all off by default (brave-core
@@ -521,7 +562,7 @@ class HistoryRetention(ProfileCheck):
         ev, keeping, unsure = [], [], []
         installed = installed_ids(scan) if chromium else set()
         for p in firefox:
-            clears = _ff_clears_history(firefox_prefs(scan.host, p.path), ff_policies(scan, p), p)
+            clears = _ff_clears_history(firefox_prefs(scan.host, p.path), ff_policies(scan, p), p, ff_major(scan.host, p))
             if clears is None:
                 ev.append(default_unknown(p.label, "whether it clears history as it closes"))
                 unsure.append(p.label)

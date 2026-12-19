@@ -40,17 +40,18 @@ apps:
     packages: [firefox, firefox-esr]
     flatpak: [org.mozilla.firefox]
     snap: [firefox]
-    checked: "157"
-    basis: tested
-    checked_on: 2026-10-07
+    checked: "162.0.1"
+    basis: current
+    checked_on: 2026-12-19
     tolerance: 3
     checks: [auth.firefox_no_primary_password, br.account_sync, br.ad_features, br.content_blocking, br.crashpad_dumps, br.default_browser, br.disk_cache, br.extensions_broad, br.history_retention, br.https_only, br.site_permissions, br.tracking_protection, br.vpn_extensions, br.webrtc, net.dns_unencrypted, tel.browser_telemetry]
     data: [home:.mozilla/firefox, config:mozilla/firefox]
     relies_on: >-
-      profiles.ini (in ~/.mozilla/firefox, and ~/.config/mozilla/firefox for profiles made since 147); in each profile
-      prefs.js and user.js (the preference names), logins.json and key4.db, extensions.json and
+      profiles.ini (in ~/.mozilla/firefox, and ~/.config/mozilla/firefox for profiles made since 147), and a profile
+      group's others in Profile Groups/<StoreID>.sqlite (table Profiles, path); in each profile prefs.js and user.js
+      (the preference names), compatibility.ini (LastVersion), logins.json and key4.db, extensions.json and
       extension-preferences.json, permissions.sqlite (moz_perms), the cache in ~/.cache/mozilla; policies.json in
-      /etc/firefox/policies and the install's distribution folder
+      /etc/firefox/policies and the install's distribution folder (ClearOnShutdown from 158, SanitizeOnShutdown)
     upstream:
       repology: firefox
       notes: https://www.mozilla.org/en-US/firefox/releases/
@@ -61,14 +62,14 @@ apps:
     packages: [thunderbird]
     flatpak: [org.mozilla.Thunderbird]
     snap: [thunderbird]
-    checked: "157.0.1"
+    checked: "162.0.0"
     basis: current
-    checked_on: 2026-10-08
+    checked_on: 2026-12-19
     tolerance: 3
     checks: [auth.firefox_no_primary_password, app.mail_remote_content, app.messengers_mail, tel.browser_telemetry]
-    data: [home:.thunderbird]
+    data: [home:.thunderbird, config:thunderbird]
     relies_on: >-
-      profiles.ini in ~/.thunderbird; prefs.js (mailnews.message_display.disable_remote_image, telemetry), logins.json
+      profiles.ini in ~/.thunderbird, or ~/.config/thunderbird where ~/.thunderbird isn't (new profiles); prefs.js (mailnews.message_display.disable_remote_image, telemetry), logins.json
       and key4.db
     upstream:
       repology: thunderbird
@@ -79,19 +80,19 @@ apps:
     name: "LibreWolf"
     packages: [librewolf, librewolf-bin]
     flatpak: [io.gitlab.librewolf-community]
-    checked: "157.0"
+    checked: "162.0.1_1"
     basis: current
-    checked_on: 2026-10-08
+    checked_on: 2026-12-19
     tolerance: 3
     checks: [auth.firefox_no_primary_password, br.account_sync, br.ad_features, br.content_blocking, br.crashpad_dumps, br.default_browser, br.disk_cache, br.extensions_broad, br.history_retention, br.https_only, br.site_permissions, br.tracking_protection, br.vpn_extensions, br.webrtc, net.dns_unencrypted, tel.browser_telemetry]
-    data: [home:.librewolf]
+    data: [home:.librewolf, config:librewolf/librewolf]
     relies_on: >-
-      As Firefox's, in ~/.librewolf
+      As Firefox's, in ~/.librewolf where it holds a profiles.ini, else in ~/.config/librewolf/librewolf (its
+      xdg-dir.patch)
     upstream:
       repology: librewolf
       notes: https://codeberg.org/librewolf/source/releases
       source: https://codeberg.org/librewolf/source
-    verify: "Whether newer releases keep profiles in ~/.config/librewolf"
 
   - id: waterfox
     name: "Waterfox"
@@ -114,9 +115,9 @@ apps:
     name: "Zen"
     packages: [zen-browser, zen-browser-bin]
     flatpak: [app.zen_browser.zen]
-    checked: "1.24.2b"
+    checked: "1.27b"
     basis: current
-    checked_on: 2026-11-12
+    checked_on: 2026-12-19
     major_parts: 2
     checks: [auth.firefox_no_primary_password, br.account_sync, br.ad_features, br.content_blocking, br.crashpad_dumps, br.default_browser, br.disk_cache, br.extensions_broad, br.history_retention, br.https_only, br.site_permissions, br.tracking_protection, br.vpn_extensions, br.webrtc, net.dns_unencrypted, tel.browser_telemetry]
     data: [home:.zen, config:zen]

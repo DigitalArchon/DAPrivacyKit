@@ -120,6 +120,65 @@ def test_firefox_policies_are_not_applied_to_its_flatpak_or_librewolf(cat, tmp_p
     assert detect(cat, "br.https_only", make_scan(host2)).status is Status.PASS
 
 
+@pytest.mark.parametrize("policies, version, said", [
+    # Firefox 158's ClearOnShutdown locks the prefs and wins over SanitizeOnShutdown
+    ({"ClearOnShutdown": True}, "162.0.1", "cleared when it closes"),
+    ({"ClearOnShutdown": False, "SanitizeOnShutdown": True}, "162.0.1", "kept until you clear it"),
+    ({"ClearOnShutdown": {"BrowsingHistoryAndDownloads": True}}, "162.0.1", "cleared when it closes"),
+    ({"ClearOnShutdown": {"CookiesAndStorage": True}}, "162.0.1", "cleared when it closes"),  # history: the profile's own, on
+    # ESR 153 doesn't know it: SanitizeOnShutdown, or the profile, decides
+    ({"ClearOnShutdown": True}, "153.9.0esr", "kept until you clear it"),
+    ({"ClearOnShutdown": False, "SanitizeOnShutdown": True}, "153.9.0esr", "cleared when it closes"),
+    # the version unknown: the answer where both agree, else couldn't tell
+    ({"ClearOnShutdown": True, "SanitizeOnShutdown": True}, None, "cleared when it closes"),
+    ({"ClearOnShutdown": True}, None, None),
+])
+def test_firefox_clear_on_shutdown_policy_by_version(cat, tmp_path, policies, version, said):
+    host = make_host(tmp_path, files={"/etc/firefox/policies/policies.json": json.dumps({"policies": policies})})
+    prof = firefox(host.home, prefs=pref("privacy.sanitize.clearOnShutdown.hasMigratedToNewPrefs3", True))
+    if version:
+        (prof / "compatibility.ini").write_text(f"[Compatibility]\nLastVersion={version}_20261208000000/20261208000000\n")
+    got = ev(detect(cat, "br.history_retention", make_scan(host))).get("Firefox profile abcd.default-release")
+    assert (got == said) if said else "couldn't tell" in str(got).lower() or "not known" in str(got).lower(), got
+
+
+def test_the_guide_offers_no_pref_a_clear_on_shutdown_policy_locks(cat, tmp_path):
+    from test_guides import build
+    host = make_host(tmp_path, files={"/etc/firefox/policies/policies.json": json.dumps(
+        {"policies": {"ClearOnShutdown": False}})})
+    prof = firefox(host.home, prefs=pref("privacy.sanitize.clearOnShutdown.hasMigratedToNewPrefs3", True))
+    (prof / "compatibility.ini").write_text("[Compatibility]\nLastVersion=162.0.1_20261208000000/20261208000000\n")
+    g = build(cat, host, "br.history_retention")
+    titles = [s.title for s in g.steps]
+    assert "Set by a policy" in titles and not next(s for s in g.steps if s.title == "Firefox").options
+    (prof / "compatibility.ini").write_text("[Compatibility]\nLastVersion=153.9.0esr_20261208000000/20261208000000\n")
+    g = build(cat, host, "br.history_retention")                   # ESR 153 ignores it: its prefs decide
+    assert "Set by a policy" not in [s.title for s in g.steps] and next(s for s in g.steps if s.title == "Firefox").options
+
+
+def test_a_firefox_profile_groups_other_profiles_are_read(tmp_path):
+    """Firefox's profile manager lists only a group's first profile in profiles.ini (StoreID=); the rest are in
+    "Profile Groups/<StoreID>.sqlite", paths relative to the profiles' root."""
+    import sqlite3
+    host = make_host(tmp_path)
+    root = host.home / ".config/mozilla/firefox"
+    for name in ("Profiles/a.default-release", "Profiles/b.Work"):
+        (root / name).mkdir(parents=True)
+    (root / "profiles.ini").write_text("[Profile0]\nName=default-release\nIsRelative=1\nPath=Profiles/a.default-release\n"
+                                       "StoreID=4d3f9a2c\n")
+    (root / "Profile Groups").mkdir()
+    con = sqlite3.connect(root / "Profile Groups/4d3f9a2c.sqlite")
+    con.execute('CREATE TABLE "Profiles" (id INTEGER NOT NULL, path TEXT NOT NULL UNIQUE, name TEXT NOT NULL, '
+                'avatar TEXT NOT NULL, themeId TEXT NOT NULL, themeFg TEXT NOT NULL, themeBg TEXT NOT NULL, PRIMARY KEY(id))')
+    con.executemany('INSERT INTO "Profiles" VALUES (?, ?, ?, "", "", "", "")',
+                    [(1, "Profiles/a.default-release", "Original"), (2, "Profiles/b.Work", "Work"),
+                     (3, "Profiles/c.Gone", "Deleted since")])
+    con.commit()
+    con.close()
+    found = sorted(p.path.name for p in mozilla_profiles(host, make_scan(host).paths, ("Firefox",)))
+    assert found == ["a.default-release", "b.Work"]                      # each once; one no longer there left out
+
+
 def test_helium_and_ungoogled_chromiums_flatpak_are_read(cat, tmp_path):
     host = make_host(tmp_path)
     chrome(host.home, root=".config/net.imput.helium")

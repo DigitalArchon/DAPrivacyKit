@@ -419,6 +419,22 @@ def test_firefox_snap_profile_is_found(cat, tmp_path):
     assert o.status is Status.FAIL and "snap" in o.summary
 
 
+@pytest.mark.parametrize("rel, app", [
+    (".config/thunderbird", "Thunderbird"),          # where ~/.thunderbird isn't (nsXREDirProvider, Thunderbird 157)
+    (".config/librewolf/librewolf", "LibreWolf"),    # LibreWolf's xdg-dir.patch, where ~/.librewolf has no profiles.ini
+    (".zen", "Zen"),                                 # every Firefox-family browser browsers.yaml knows, not only three
+])
+def test_profiles_in_the_xdg_folders_and_of_every_firefox_family_browser_are_read(cat, tmp_path, rel, app):
+    host = make_host(tmp_path)
+    root = host.home / rel
+    (root / "x.default").mkdir(parents=True)
+    (root / "profiles.ini").write_text("[Profile0]\nPath=x.default\nIsRelative=1\n")
+    (root / "x.default/logins.json").write_text(json.dumps({"logins": [{}]}))
+    host.runner.outputs[(sys.executable, "-I", "-c", NSS_SCRIPT, str(root / "x.default"))] = CommandResult((), 0, "0\n")
+    o = detect(cat, "auth.firefox_no_primary_password", make_scan(host))
+    assert o.status is Status.FAIL and app in o.summary
+
+
 MAKE_NSS_DB = r"""
 import ctypes, ctypes.util, sys
 nss = ctypes.CDLL(ctypes.util.find_library("nss3"))
