@@ -2216,7 +2216,8 @@ checks:
         (hasMigratedToNewPrefs2), else privacy.clearOnShutdown.history'
       - 'Chromium: ClearBrowsingDataOnExitList policy (native installs only: a Flatpak or Snap doesn''t read /etc);
         Brave''s own Clear browsing data → On exit (browser.clear_data.browsing_history_on_exit, cookies_on_exit:
-        brave-core''s pref_names.h); otherwise history is kept for 90 days (Chromium deletes older history:
+        brave-core''s pref_names.h), and Helium''s Delete on exit, which has the same names (0.22.5 and later; history
+        only where the AllowDeletingBrowserHistory policy doesn''t forbid it); otherwise history is kept for 90 days (Chromium deletes older history:
         history_backend.h kExpireDaysThreshold, browsers.yaml history_days), cookies until they expire'
       - 'Firefox-family: each browser''s defaults from browsers.yaml (LibreWolf clears cookies and site data, not
         history, as it closes); /etc/firefox policies count for Firefox''s native install and its Snap only, never its

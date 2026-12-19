@@ -75,7 +75,8 @@ def history_retention(check, scan, outcome):
         Step("Firefox", options=opts, done=not opts),
         chromium_step(scan,
              "Settings → Privacy and security → Site settings → On-device site data → \"Delete data sites have saved "
-             "to your device when you close all windows\" (Brave: Settings → Privacy → Clear browsing data → On exit).",
+             "to your device when you close all windows\" (Brave: Settings → Privacy → Clear browsing data → On exit; "
+             "Helium: Settings → Privacy and security → Delete browsing data → Delete on exit).",
              chromium_policy_options(check, scan, {"DefaultCookiesSetting": 4},
                                              "Keep site data only until the browser closes", skip=skip, side_effects=[
                                                  "Every site, your Google or Microsoft account included, signs you out "

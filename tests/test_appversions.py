@@ -218,10 +218,11 @@ def test_a_tarball_firefox_has_its_version_read_from_its_profile(cat, tmp_path):
 
 
 def test_a_chromium_family_folder_s_last_version_is_read(tmp_path):
-    host = _package_managers(make_host(tmp_path, home_files={".config/net.imput.helium/Last Version": "0.25.1.1\n",
+    """Helium writes Chromium's version there (its own is only in its About page): 0.(Chromium's major less 136)."""
+    host = _package_managers(make_host(tmp_path, home_files={".config/net.imput.helium/Last Version": "161.0.8200.50\n",
                                                              ".config/chromium/Last Version": "160.0.1\n"}))
     have = appversions.installed(host, appversions.load())
-    assert have["helium"].version == (0, 25, 1, 1)
+    assert have["helium"].version == (0, 25) and have["helium"].source == "its Last Version file (Chromium 161)"
     # Chromium's folder is ungoogled-chromium's and Cromite's too: which of them ran there it doesn't say
     assert not {"chromium", "ungoogled-chromium", "cromite"} & set(have)
 

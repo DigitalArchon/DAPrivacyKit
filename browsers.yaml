@@ -58,7 +58,7 @@ browsers:
     defaults:
       inherits: chromium
       source: https://chromium.googlesource.com/chromium/src/+/main/chrome/common/chrome_features.cc
-      verified: 2026-11-12
+      verified: 2026-12-19
       settings:
         # on by default for public sites from Chrome 157 (the feature's default); in 154 to 156 Google's field
         # trials turned it on for some people and not others (the Chrome Security blog, 28 October 2025)
@@ -337,7 +337,7 @@ browsers:
         - {name: Chromium, config: chromium, flatpak: org.chromium.Chromium, snap: chromium, snap_dir: chromium}
     defaults:
       source: https://chromium.googlesource.com/chromium/src/+/main/chrome/common/chrome_features.cc
-      verified: 2026-11-12
+      verified: 2026-12-19
       settings:
         search.suggest_enabled: true
         # with "default", websites see no local address unless they were allowed the camera or microphone (mDNS
@@ -616,7 +616,6 @@ browsers:
         text: After a crash it asks before sending a report; sending them automatically is a setting you turn on.
         source: https://github.com/imputnet/helium/releases/tag/0.14.6
         verified: 2026-10-04
-    verify: Helium's desktop file ids on Linux.
 
   - id: ungoogled_chromium
     name: ungoogled-chromium

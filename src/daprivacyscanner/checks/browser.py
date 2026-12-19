@@ -550,8 +550,11 @@ def _ff_clears_history(prefs: dict, policies: dict, p: MozProfile | None = None,
 
 
 # Brave's own "Clear browsing data on exit" (brave://settings/clearBrowserData, On exit), all off by default (brave-core
-# chromium_src/components/browsing_data/core/pref_names.h)
+# chromium_src/components/browsing_data/core/pref_names.h); Helium's "Delete browsing data, Delete on exit" (0.22.5 and
+# later, patches/helium/core/clear-data-on-exit.patch) has the same names, its cookies_on_exit clearing cookies and
+# other site data, history only where AllowDeletingBrowserHistory allows (true by default)
 BRAVE_ON_EXIT = "browser.clear_data.{}_on_exit"
+ON_EXIT_BROWSERS = {"brave", "brave_origin", "helium"}        # browsers.yaml ids
 
 
 @register
@@ -574,11 +577,16 @@ class HistoryRetention(ProfileCheck):
             policy = chromium_policy(scan, d)
             days = chromium_default(d, "history_days", installed)
             kept = f"kept for {days} days" if isinstance(days, int) else "kept (for how long, the browser decides)"
-            is_brave = d.browser.startswith("Brave")
+            is_brave = bool(ON_EXIT_BROWSERS & set(d.ids))
+            # Helium deletes history on exit only where history may be deleted at all (its patch reads the pref the
+            # AllowDeletingBrowserHistory policy sets)
+            no_deleting = "helium" in d.ids and policy.get("AllowDeletingBrowserHistory") is False
             for prof in profiles:
                 prefs = read_json(scan.host, prof / "Preferences") or {}
 
-                def brave(what: str, prefs: dict = prefs, on: bool = is_brave) -> bool:
+                def brave(what: str, prefs: dict = prefs, on: bool = is_brave, no_deleting: bool = no_deleting) -> bool:
+                    if what == "browsing_history" and no_deleting:
+                        return False
                     return on and dig(prefs, *BRAVE_ON_EXIT.format(what).split(".")) is True
                 if policy.get("ClearBrowsingDataOnExitList"):
                     state = "cleared when it closes (policy)"
@@ -1050,12 +1058,14 @@ ACCOUNT_STORAGE = {"passwords": "passwords", "autofill": "addresses", "payments"
 
 def _account_types_off(prefs: dict) -> set[str]:
     """The data types turned off for the signed-in account (sync.selected_types_per_account: an entry per account,
-    each type a boolean; a type missing is at its default, on)."""
+    each type a boolean under its pref's name, "sync.passwords", as a literal key: SyncPrefs::GetPrefNameForType,
+    SetAccountKeyedPrefDictEntry, read at Chromium 154 and 159; a type missing is at its default, on). The bare
+    name is read too: it is what this read before, and nothing has been seen to write it."""
     per = dig(prefs, "sync", "selected_types_per_account")
     off: set[str] = set()
     for entry in (per.values() if isinstance(per, dict) else ()):
         if isinstance(entry, dict):
-            off |= {k for k in ACCOUNT_STORAGE if entry.get(k) is False}
+            off |= {k for k in ACCOUNT_STORAGE if entry.get(f"sync.{k}") is False or entry.get(k) is False}
     return off
 
 
@@ -1068,6 +1078,12 @@ def chromium_sync_state(d: BrowserDir, prefs: dict) -> tuple[str, str]:
         dig(prefs, "google", "services", "consented_to_sync") is True
     kind = dig(prefs, "sync", SYNC_PASSPHRASE)
     entered = dig(prefs, "sync", "encryption_bootstrap_token_per_account")
+    # Helium's private sync (its settings page from 0.23; chrome/browser/sync/private_sync/private_sync_prefs.h): a
+    # dictionary while set up, cleared when disconnected; an encrypted vault at a provider the user picks, its key kept
+    # on the user's devices. Only that it is set up is said, never the provider or the vault's name
+    private = dig(prefs, "helium", "private_sync", "configuration")
+    if "helium" in d.ids and isinstance(private, dict) and private:
+        return "e2e", "syncing to a private sync vault (end-to-end encrypted)"
     if setup:
         if d.browser.startswith(E2E_SYNC_BROWSERS):
             return "e2e", "syncing, end-to-end encrypted"

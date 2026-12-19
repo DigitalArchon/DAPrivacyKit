@@ -829,10 +829,12 @@ def firefox_policies(host: Host) -> dict:
     return out
 
 
+# Helium, built without Google's branding and leaving policy_paths.cc alone, reads Chromium's (/etc/chromium/policies:
+# Chromium 159's kPolicyPath for every build that isn't Chrome or Chrome for Testing)
 CHROMIUM_POLICY_DIRS = {
     "Google Chrome": "/etc/opt/chrome/policies/managed", "Chromium": "/etc/chromium/policies/managed",
     "Brave": "/etc/brave/policies/managed", "Microsoft Edge": "/etc/opt/edge/policies/managed",
-    "Vivaldi": "/etc/vivaldi/policies/managed",
+    "Vivaldi": "/etc/vivaldi/policies/managed", "Helium": "/etc/chromium/policies/managed",
 }
 
 

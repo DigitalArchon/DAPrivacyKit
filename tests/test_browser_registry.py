@@ -259,14 +259,47 @@ def test_edge_https_without_a_setting_is_unknown_not_upstreams(cat, tmp_path):
     ({"sync": {"has_setup_completed": True, "passphrase_type": 2}}, "readable"),              # no such pref
     ({"sync": {"has_setup_completed": True, "encryption_bootstrap_token": "x"}}, "readable"),  # obsolete, any kind
     ({"account_info": [{"x": 1}]}, "account"),                # signed in without sync: passwords etc. in the account
+    # as Chromium writes them: each type's pref name as a literal key (SetAccountKeyedPrefDictEntry)
     ({"account_info": [{"x": 1}], "sync": {"selected_types_per_account": {"h": {
-        "passwords": False, "autofill": False, "payments": False}}}}, "off"),
-], ids=["keystore", "custom", "frozen", "old-pref", "old-token", "signed-in", "account-types-off"])
+        "sync.passwords": False, "sync.autofill": False, "sync.payments": False}}}}, "off"),
+    ({"account_info": [{"x": 1}], "sync": {"selected_types_per_account": {"h": {"sync.passwords": False}}}}, "account"),
+], ids=["keystore", "custom", "frozen", "old-pref", "old-token", "signed-in", "account-types-off", "one-type-off"])
 def test_chrome_sync_states(tmp_path, prefs, state):
     from daprivacyscanner.checks.browser import sync_states
     host = make_host(tmp_path)
     chrome(host.home, prefs=prefs)
     assert [s.state for s in sync_states(make_scan(host))] == [state]
+
+
+def test_helium_delete_on_exit_and_private_sync(cat, tmp_path):
+    """Helium 0.22.5's Delete on exit has Brave's pref names; its private sync (0.23's page) is an end-to-end
+    encrypted vault, said as such and never by its provider or name."""
+    host = make_host(tmp_path)
+    prof = chrome(host.home, root=".config/net.imput.helium", prefs={"browser": {"clear_data": {
+        "browsing_history_on_exit": True, "cookies_on_exit": True}}, "helium": {"private_sync": {"configuration": {
+            "version": 1, "provider_id": "vault.example", "vault_name": "Alice's laptop"}}}})
+    scan = make_scan(host)
+    assert ev(detect(cat, "br.history_retention", scan))["Helium, Default"] == \
+        "history, cookies and site data cleared when it closes"
+    from daprivacyscanner.checks.browser import sync_states
+    assert [s.state for s in sync_states(scan)] == ["e2e"]
+    o = detect(cat, "br.account_sync", scan)
+    assert "vault.example" not in str(o.evidence) and "Alice" not in str(o.evidence)
+    # where a policy forbids deleting history, Helium keeps it at exit too
+    (host.root / "etc/chromium/policies/managed").mkdir(parents=True)
+    (host.root / "etc/chromium/policies/managed/p.json").write_text('{"AllowDeletingBrowserHistory": false}')
+    assert "history kept" in ev(detect(cat, "br.history_retention", make_scan(host)))["Helium, Default"]
+    (prof / "Preferences").write_text("{}")                       # set up neither: as before
+    assert [s.state for s in sync_states(make_scan(host))] == ["off"]
+
+
+def test_brave_origins_p3a_is_off_by_default(cat, tmp_path):
+    """Brave Origin registers P3A off (p3a_service.cc, !IS_BRAVE_ORIGIN_BRANDED): unset reads as off there, not as
+    unconfirmed; its usage ping's default stays unconfirmed."""
+    host = make_host(tmp_path)
+    chrome(host.home, root=".config/BraveSoftware/Brave-Origin", local_state={})
+    e = ev(detect(cat, "tel.browser_telemetry", make_scan(host)))
+    assert "Brave Origin P3A analytics" not in e and e["Brave Origin daily usage ping"].startswith("browser default")
 
 
 def test_chrome_signed_in_without_sync_is_a_problem_and_edge_unknown(cat, tmp_path):

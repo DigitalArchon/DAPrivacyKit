@@ -252,7 +252,8 @@ class BrowserTelemetry(Check):
                 what.append("usage statistics and crash reports")
             if d.browser.startswith("Brave"):
                 # both are on unless turned off in Brave Browser, or by its policy (which the guide offers): the policy
-                # wins over the profile's own switch. VERIFY the defaults of other Brave editions.
+                # wins over the profile's own switch. Brave Origin's P3A is off by default (p3a_service.cc registers
+                # kP3AEnabled as !IS_BRAVE_ORIGIN_BRANDED, 1.101): a profile that never set it reads as off there.
                 for label, keys, name in (("P3A analytics", ("p3a", "enabled"), "BraveP3AEnabled"),
                                           ("daily usage ping", ("stats", "reporting_enabled"), "BraveStatsPingEnabled")):
                     if policy.get(name) is False:
@@ -260,6 +261,8 @@ class BrowserTelemetry(Check):
                     v = dig(state, "brave", *keys)
                     if v is True or (v is None and d.browser == "Brave"):
                         what.append(label)
+                    elif v is None and name == "BraveP3AEnabled" and d.browser.startswith("Brave Origin"):
+                        pass                                          # off by default in Brave Origin
                     elif v is None:
                         ev.append(Evidence.val(f"{d.label} {label}", "browser default (not confirmed for this edition)"))
             ev.append(Evidence.val(d.label, ", ".join(what) + " on" if what else "off"))

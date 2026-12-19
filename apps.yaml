@@ -29,6 +29,9 @@
 #                check". Left out for apps whose settings live in gsettings, /etc or a command's output.
 #   relies_on    What the checks and fixes rely on (files, keys, tables, commands): what to compare in a new release.
 #   upstream     repology (its project name there; absent: no version source), notes (release notes), source (code).
+#   chromium_base  For a Chromium-based app numbered 0.x on its own (Helium): its Last Version file holds Chromium's
+#                version, and its own minor version is Chromium's major less this; read so for a copy installed
+#                without a package (an AppImage). Absent: Last Version is the app's own version.
 #   verify       Developer note: something to confirm. Developer mode only.
 
 schema_version: 1
@@ -150,9 +153,9 @@ apps:
     name: "Google Chrome"
     packages: [google-chrome-stable, google-chrome, google-chrome-beta, google-chrome-unstable]
     flatpak: [com.google.Chrome]
-    checked: "154.0.8037.97"
+    checked: "159.0.8154.112"
     basis: current
-    checked_on: 2026-10-08
+    checked_on: 2026-12-19
     tolerance: 3
     checks: [auth.chromium_basic_store, br.account_sync, br.ad_features, br.content_blocking, br.crashpad_dumps, br.default_browser, br.disk_cache, br.extensions_broad, br.history_retention, br.https_only, br.site_permissions, br.surveillance_browsers, br.tracking_protection, br.vpn_extensions, br.webrtc, tel.browser_telemetry]
     data: [config:google-chrome]
@@ -170,9 +173,9 @@ apps:
     packages: [chromium, chromium-browser]
     flatpak: [org.chromium.Chromium]
     snap: [chromium]
-    checked: "155.0.8059.39"
+    checked: "159.0.8154.112"
     basis: current
-    checked_on: 2026-10-08
+    checked_on: 2026-12-19
     tolerance: 3
     checks: [auth.chromium_basic_store, br.account_sync, br.ad_features, br.content_blocking, br.crashpad_dumps, br.default_browser, br.disk_cache, br.extensions_broad, br.history_retention, br.https_only, br.site_permissions, br.tracking_protection, br.vpn_extensions, br.webrtc, tel.browser_telemetry]
     data: [config:chromium]
@@ -187,30 +190,34 @@ apps:
 
   - id: helium
     name: "Helium"
-    packages: [helium-browser-bin, helium-browser]
-    checked: "0.21.2"
+    packages: [helium-bin, helium-browser-bin, helium-browser]
+    checked: "0.23.4.1"
     basis: current
-    checked_on: 2026-11-12
+    checked_on: 2026-12-19
     major_parts: 2
     checks: [auth.chromium_basic_store, br.account_sync, br.ad_features, br.content_blocking, br.crashpad_dumps, br.default_browser, br.disk_cache, br.extensions_broad, br.history_retention, br.https_only, br.site_permissions, br.tracking_protection, br.vpn_extensions, br.webrtc, tel.browser_telemetry]
+    chromium_base: 136
     data: [config:net.imput.helium]
     relies_on: >-
-      As Chromium's, in ~/.config/net.imput.helium (helium-linux's change-chromium-branding.patch); its own defaults
-      (browsers.yaml: search suggestions off, WebRTC kept to the default route); mostly an AppImage, whose version
-      is read from the folder's Last Version
+      As Chromium's, in ~/.config/net.imput.helium (helium's patches/helium/linux/change-chromium-branding.patch since
+      0.22.7, helium-linux's before); its own defaults (browsers.yaml: search suggestions off, WebRTC kept to the
+      default route); mostly an AppImage, whose Last Version holds Chromium's version (0.23 is Chromium 159:
+      helium_version.py's CHROME_VERSION_BASE 136). Its Delete on exit (browser.clear_data.*_on_exit, Brave's names,
+      0.22.5 and later) and private sync (helium.private_sync.configuration); Chromium's policies (/etc/chromium).
+      Packaged as helium-bin (its own .deb and .rpm), helium-browser-bin (the AUR, Terra) and helium-browser (Artix);
+      its menu entry is helium.desktop
     upstream:
       repology: helium-browser
       notes: https://github.com/imputnet/helium-linux/releases
-      source: https://github.com/imputnet/helium-linux
-    verify: "The package names Helium is packaged under (the AUR's helium-browser-bin)"
+      source: https://github.com/imputnet/helium
 
   - id: ungoogled-chromium
     name: "ungoogled-chromium"
     packages: [ungoogled-chromium, ungoogled-chromium-bin]
     flatpak: [io.github.ungoogled_software.ungoogled_chromium]
-    checked: "157.0.8103.50"
+    checked: "159.0.8154.112"
     basis: current
-    checked_on: 2026-11-12
+    checked_on: 2026-12-19
     tolerance: 3
     checks: [auth.chromium_basic_store, br.account_sync, br.ad_features, br.content_blocking, br.crashpad_dumps, br.default_browser, br.disk_cache, br.extensions_broad, br.history_retention, br.https_only, br.site_permissions, br.tracking_protection, br.vpn_extensions, br.webrtc, tel.browser_telemetry]
     data: [config:chromium]
@@ -246,9 +253,9 @@ apps:
     packages: [brave-browser, brave-bin, brave]
     flatpak: [com.brave.Browser]
     snap: [brave]
-    checked: "1.97.56"
+    checked: "1.101.67"
     basis: current
-    checked_on: 2026-10-08
+    checked_on: 2026-12-19
     major_parts: 2
     tolerance: 3
     checks: [auth.chromium_basic_store, br.account_sync, br.ad_features, br.content_blocking, br.crashpad_dumps, br.default_browser, br.disk_cache, br.extensions_broad, br.history_retention, br.https_only, br.site_permissions, br.tracking_protection, br.vpn_extensions, br.webrtc, tel.browser_telemetry]
@@ -266,9 +273,9 @@ apps:
     name: "Microsoft Edge"
     packages: [microsoft-edge-stable, microsoft-edge-beta, microsoft-edge-dev]
     flatpak: [com.microsoft.Edge]
-    checked: "154.0.4258.62"
+    checked: "159.0.4402.72"
     basis: current
-    checked_on: 2026-10-08
+    checked_on: 2026-12-19
     tolerance: 3
     checks: [auth.chromium_basic_store, br.account_sync, br.ad_features, br.content_blocking, br.crashpad_dumps, br.default_browser, br.disk_cache, br.extensions_broad, br.history_retention, br.https_only, br.site_permissions, br.surveillance_browsers, br.tracking_protection, br.vpn_extensions, br.webrtc, tel.browser_telemetry]
     data: [config:microsoft-edge]
@@ -306,9 +313,9 @@ apps:
     packages: [opera, opera-stable]
     flatpak: [com.opera.Opera]
     snap: [opera]
-    checked: "137.0.6036.39"
+    checked: "142.0.6098.45"
     basis: current
-    checked_on: 2026-10-08
+    checked_on: 2026-12-19
     tolerance: 3
     checks: [auth.chromium_basic_store, br.account_sync, br.ad_features, br.content_blocking, br.crashpad_dumps, br.default_browser, br.disk_cache, br.extensions_broad, br.history_retention, br.https_only, br.site_permissions, br.surveillance_browsers, br.tracking_protection, br.vpn_extensions, br.webrtc, tel.browser_telemetry]
     data: [config:opera]

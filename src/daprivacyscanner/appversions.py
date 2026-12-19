@@ -37,7 +37,7 @@ SCHEMA_VERSION = 1
 BASES = {"config": Base.CONFIG, "data": Base.DATA, "cache": Base.CACHE, "state": Base.STATE, "home": Base.HOME}
 BASIS = {"tested": "tested with", "current": "the release current when it was written"}
 _KEYS = {"id", "name", "packages", "flatpak", "snap", "checked", "basis", "checked_on", "major_parts", "tolerance", "checks",
-         "data", "relies_on", "upstream", "verify"}
+         "data", "relies_on", "upstream", "verify", "chromium_base"}
 _UPSTREAM = {"repology", "notes", "source"}
 
 
@@ -63,6 +63,7 @@ class App:
     relies_on: str = ""
     upstream: tuple[tuple[str, str], ...] = ()
     verify: str = ""
+    chromium_base: int = 0          # Last Version holds Chromium's version; the app's own is 0.(major - this): Helium
 
     def major(self, version: tuple[int, ...]) -> tuple[int, ...]:
         return tuple((list(version) + [0] * self.major_parts)[:self.major_parts])
@@ -172,9 +173,12 @@ def parse(data: Any) -> "Apps":
         for k in ("notes", "source"):
             if up.get(k) and not up[k].startswith("https://"):
                 raise DataError(f"{where}.upstream.{k}: https only")
+        base = a.get("chromium_base", 0)
+        if not (isinstance(base, int) and not isinstance(base, bool) and 0 <= base < 1000):
+            raise DataError(f"{where}: chromium_base is the Chromium major version its own 0.x counts from")
         out[a["id"]] = App(a["id"], a["name"], checked, str(a["checked"]), a["basis"], a["checked_on"], checks, packages,
                            flatpak, snap, parts, tol, tuple(data_), " ".join(str(a.get("relies_on") or "").split()),
-                           tuple(sorted(up.items())), " ".join(str(a.get("verify") or "").split()))
+                           tuple(sorted(up.items())), " ".join(str(a.get("verify") or "").split()), base)
     return Apps(out)
 
 
@@ -277,7 +281,13 @@ def own_files_version(app: App, paths: "PathResolver", shared: set[tuple[str, st
             continue
         for loc in paths.locate(BASES[base], rel, flatpak=app.flatpak, snap=app.snap):
             text = _read_small(loc.path / "Last Version", 200)
-            if text and parse_version(text):
+            ver = parse_version(text) if text else None
+            if ver and app.chromium_base:
+                # Chromium's version (Helium writes it there, its own only in its About page): the app's own minor
+                # version is Chromium's major less the base (Helium's helium_version.py, CHROME_VERSION_BASE)
+                if ver[0] > app.chromium_base:
+                    out.append((f"0.{ver[0] - app.chromium_base}", f"its Last Version file (Chromium {ver[0]})"))
+            elif ver and text:
                 out.append((text.strip(), "its Last Version file"))
             roots = _read_small(loc.path / "profiles.ini")
             for m in re.finditer(r"^Path\s*=\s*(.+)$", roots or "", re.M):

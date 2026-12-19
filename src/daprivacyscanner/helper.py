@@ -1761,10 +1761,10 @@ POLICIES: dict[str, dict[str, tuple]] = {
     "firefox": {"DisableTelemetry": _BOOL, "DisableFirefoxStudies": _BOOL},
     "chromium": {"MetricsReportingEnabled": _BOOL, "BlockThirdPartyCookies": _BOOL,
                  "WebRtcIPHandling": ("default_public_interface_only", "disable_non_proxied_udp"),
-                 # VERIFY: the Privacy Sandbox policy names on current Chromium releases
+                 # the Privacy Sandbox policies: deprecated since Chromium 144, still read in 159 (its policy list)
                  "PrivacySandboxAdTopicsEnabled": _BOOL, "PrivacySandboxSiteEnabledAdsEnabled": _BOOL,
                  "PrivacySandboxAdMeasurementEnabled": _BOOL, "SearchSuggestEnabled": _BOOL,
-                 # VERIFY: Brave's policy names for P3A and the usage ping
+                 # Brave's policies for P3A and the usage ping (brave-core's policy definitions, 1.97 and 1.101)
                  "BraveP3AEnabled": _BOOL, "BraveStatsPingEnabled": _BOOL,
                  # 4: site data kept only until the browser closes ("session only")
                  "DefaultCookiesSetting": (4,),
