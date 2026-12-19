@@ -160,7 +160,36 @@ def test_changed_wal_snapshot_is_discarded(tmp_path, monkeypatch):
 
         with monkeypatch.context() as m:
             m.setattr(type(db), "open", open_during_write)
-            assert sqlite_count(db, "SELECT COUNT(*) FROM t") is None
-        assert sqlite_count(db, "SELECT COUNT(*) FROM t") == 1
+            assert sqlite_count(db, "SELECT COUNT(*) FROM t") is None          # written during every try
+        from daprivacyscanner.checks._util import SQLITE_RETRY_PAUSES
+        assert sqlite_count(db, "SELECT COUNT(*) FROM t") == 1 + len(SQLITE_RETRY_PAUSES)   # one write per try
+    finally:
+        writer.close()
+
+
+def test_a_snapshot_changed_once_is_read_again(tmp_path, monkeypatch):
+    """A browser in use writes now and then while it is read: the read is tried again (briefly, a few times) rather
+    than being couldn't read, and what it answers includes that write."""
+    import sqlite3
+    from daprivacyscanner.checks import _util
+    db = tmp_path / "places.sqlite"
+    writer = sqlite3.connect(db)
+    try:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("CREATE TABLE t(x)")
+        writer.execute("INSERT INTO t VALUES (1)")
+        writer.commit()
+        original, tries = type(db).open, []
+
+        def open_during_write(path, *args, **kwargs):
+            if path.name == "db-wal":
+                tries.append(1)
+                if len(tries) == 1:                                   # only while the first try copies
+                    writer.execute("INSERT INTO t VALUES (2)")
+                    writer.commit()
+            return original(path, *args, **kwargs)
+
+        monkeypatch.setattr(type(db), "open", open_during_write)
+        assert _util.sqlite_count(db, "SELECT COUNT(*) FROM t") == 2 and len(tries) == 2
     finally:
         writer.close()

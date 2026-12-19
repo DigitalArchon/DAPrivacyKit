@@ -391,7 +391,7 @@ knows, and an online test's public resolver or hosting network passes only where
 
 SQLite queries open the source database as immutable when it has no WAL records. With a nonempty write-ahead
 log, the reader copies both files into a private directory on tmpfs, checks that their identities, sizes and
-timestamps stayed stable, then opens the copy. A changing, unreadable or oversized snapshot gives an unknown count.
+timestamps stayed stable, then opens the copy. A snapshot that changed while it was read (an app writing, a browser in use) is read again, up to four times within half a second; one still changing, unreadable or oversized gives an unknown count.
 This keeps recent commits visible and avoids creating shared-memory files inside the profile. A scan modifies nothing (rule 4)
 and never touches the network (rule 10).
 

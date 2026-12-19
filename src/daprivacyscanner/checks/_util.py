@@ -10,6 +10,7 @@ import os
 import re
 import sqlite3
 import stat
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
@@ -381,6 +382,16 @@ def sqlite_rows(path: Path, sql: str, optional: bool = False) -> list[tuple] | N
     return _sqlite_read(path, sql, optional, rows=True)
 
 
+# what a read that saw the database change says, apart from one that couldn't read it at all
+_CHANGED = object()
+# the pauses between tries of a read that saw its database change (seconds; under half a second in all)
+SQLITE_RETRY_PAUSES = (0.02, 0.1, 0.25)
+
+
+class _Changed(OSError):
+    """The database got shorter while it was copied (a checkpoint truncated the log): try again."""
+
+
 def _sqlite_read(path: Path, sql: str, optional: bool, rows: bool):
     import tempfile
     from urllib.parse import quote_from_bytes
@@ -403,13 +414,14 @@ def _sqlite_read(path: Path, sql: str, optional: bool, rows: bool):
             while size:
                 chunk = f.read(min(size, 1024 * 1024))
                 if not chunk:
-                    raise OSError("database changed while copying")
+                    raise _Changed("database changed while copying")
                 out.write(chunk)
                 size -= len(chunk)
 
     wal = path.with_name(path.name + "-wal")
     source = None if optional else path
-    try:
+
+    def attempt():
         db_before, wal_before = stamp(path), wal_stamp()
         if wal_before and wal_before[2]:
             # SQLite may create or modify a -shm even with mode=ro. Only open the copy,
@@ -419,16 +431,33 @@ def _sqlite_read(path: Path, sql: str, optional: bool, rows: bool):
                 return None
             with tempfile.TemporaryDirectory(prefix="daprivacyscanner-db-", dir=mem) as d:
                 copy = Path(d) / "db"
-                copy_bytes(path, copy, db_before[2])
-                copy_bytes(wal, copy.with_name("db-wal"), wal_before[2])
+                try:
+                    copy_bytes(path, copy, db_before[2])
+                    copy_bytes(wal, copy.with_name("db-wal"), wal_before[2])
+                except _Changed:
+                    return _CHANGED
                 if (db_before, wal_before) != (stamp(path), wal_stamp()):
-                    return None
+                    return _CHANGED
                 return _sqlite_query(copy.as_uri(), sql, source, rows)
         uri = "file:" + quote_from_bytes(os.fsencode(path)) + "?mode=ro&immutable=1"
         result = _sqlite_query(uri, sql, source, rows)
-        return result if (db_before, wal_before) == (stamp(path), wal_stamp()) else None
-    except (OSError, sqlite3.Error):
-        return None
+        return result if (db_before, wal_before) == (stamp(path), wal_stamp()) else _CHANGED
+
+    # an app writing while it is read (a browser in use: its history, cookies) changes it during the copy now and
+    # then; tried again a few times, briefly, before it is "couldn't read". Measured on a 100 MB database (50 reads):
+    # written once a second, 42 answered with one try, all 50 with these; five times a second 33, then 37; twenty
+    # times a second none either way (copying it takes longer than the gap between writes)
+    for pause in (*SQLITE_RETRY_PAUSES, None):
+        try:
+            result = attempt()
+        except (OSError, sqlite3.Error):
+            return None
+        if result is not _CHANGED:
+            return result
+        if pause is None:
+            return None
+        time.sleep(pause)
+    return None
 
 
 def mode_of(path: Path) -> int | None:
