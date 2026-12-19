@@ -28,7 +28,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
@@ -317,9 +317,9 @@ def needs_root_to_fix(catalogue: Catalogue, result: dict) -> bool:
 # a source install's system Python can have it; without it, FastAPI logs an error at each start). Nothing leaves the
 # app that the user didn't start (docs/TECHNICAL.md, design rule 10): every part off, the environment's setting
 # overridden.
-NO_TELEMETRY = ({"telemetry": {"tracing": False, "metrics": False, "logs": False, "operation_spans": False,
-                               "auto_configure": False}}
-                if "telemetry" in inspect.signature(FastAPI).parameters else {})
+NO_TELEMETRY: dict[str, Any] = (
+    {"telemetry": {"tracing": False, "metrics": False, "logs": False, "operation_spans": False, "auto_configure": False}}
+    if "telemetry" in inspect.signature(FastAPI).parameters else {})
 
 
 def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] = Host.local,
