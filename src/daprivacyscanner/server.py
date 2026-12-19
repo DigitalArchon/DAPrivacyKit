@@ -43,7 +43,7 @@ from .guide import Guide
 from .history import Accepted, Baseline, LastReport, forget_scans, hidden
 from .history import Busy as HistoryBusy
 from .host import Host, NoAnswer, Stopped
-from .jobs import Job, Jobs, Quitting, in_thread
+from .jobs import Busy, Job, Jobs, NotStarted, Quitting, in_thread
 from .jobs import view as job_view
 from .paths import PathResolver
 from .privileged import (HelperDeclined, HelperError, HelperNotInstalled, HelperUnavailable, PkexecHelper, Privileged,
@@ -543,6 +543,22 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
 
     def quitting() -> JSONResponse:
         return JSONResponse({"error": "DA Privacy Kit is quitting."}, status_code=503)
+
+    # what a start refused by Jobs.start says (Busy: a job it can't run beside is running), as each route's own check
+    busy_text = {"online": "Online tests are already running.",
+                 "meta": "Remove metadata is already busy: wait for it, or stop it.",
+                 "browser": "A browser is already being set up.",
+                 "trim": "The TRIM test or another listing is still running.",
+                 "names": "The TRIM test or another listing is still running.",
+                 "clean": "The TRIM test or another listing is still running.",
+                 "keeps": "An app is being watched: end that first.",
+                 "update": "An update is being downloaded."}
+
+    def not_started(e: NotStarted) -> JSONResponse:
+        if isinstance(e, Busy):
+            return JSONResponse({"error": busy_text.get(e.kind, "Something else is running: try again once it has "
+                                                                "finished.")}, status_code=409)
+        return quitting()
 
     # The report is changed only on the event loop, and work on a thread gets a copy of it: a thread saving or
     # exporting it while the loop merged an online test's result into it could stop with "dictionary changed size
@@ -1088,8 +1104,8 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
                   privileged=False, abort=False, winding_down=True, cancelled=None)
         try:
             jobs.start(job, lambda j: run_online_job(j, settings, bool(body.get("admin"))))
-        except Quitting:
-            return quitting()
+        except NotStarted as e:
+            return not_started(e)
         return {"job": job_view(job)}
 
     @app.get("/api/online/status", dependencies=[Depends(auth)])
@@ -1639,8 +1655,8 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         try:
             jobs.start(job, lambda j: run_meta_job(j, roots, body.get("hidden") is True, only,
                                                    bool(body.get("lightweight"))))
-        except Quitting:
-            return quitting()
+        except NotStarted as e:
+            return not_started(e)
         return {"job": meta_view(job)}
 
     @app.post("/api/tools/metadata/read", dependencies=[Depends(auth)])
@@ -1983,9 +1999,9 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
                   keep=source == "download" and body.get("keep") is True)
         try:
             jobs.start(job, lambda j: run_browser_job(j, b, archive, held))
-        except Quitting:
+        except NotStarted as e:
             owner.let_go(held)
-            return quitting()
+            return not_started(e)
         return {"job": browser_view(job)}
 
     @app.post("/api/tools/browser/stop", dependencies=[Depends(auth)])
@@ -2336,9 +2352,9 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         job = Job("trim", "asking", mount=mount, phase="Starting", scan=None, done=0, total=0, phase_started=time.time(),
                   steps=[], created=time.time(), started=None, finished=None, result=None, error="")
         try:
-            jobs.start(job, lambda j: run_trim_job(j, mount))
-        except Quitting:
-            return quitting()
+            jobs.start(job, lambda j: run_trim_job(j, mount), besides=("names", "clean", "keeps"))
+        except NotStarted as e:
+            return not_started(e)
         return {"job": trim_view(job)}
 
     @app.post("/api/tools/trim/stop", dependencies=[Depends(auth)])
@@ -2438,9 +2454,10 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         job = Job("names", "asking", phase="Starting", done=0, total=0, unit="", phase_started=time.time(), result=None,
                   error="", mount=mount, trimmed=None)
         try:
-            jobs.start(job, lambda j: run_names_job(j, mount, body.get("trim_first") is True))
-        except Quitting:
-            return quitting()
+            jobs.start(job, lambda j: run_names_job(j, mount, body.get("trim_first") is True),
+                       besides=("trim", "clean", "keeps"))
+        except NotStarted as e:
+            return not_started(e)
         return {"job": trim_view(job)}
 
     @app.get("/api/tools/names/job", dependencies=[Depends(auth)])
@@ -2563,9 +2580,9 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
             return refused
         job = Job("clean", "asking", phase="Starting", steps=[], result=None, error="", mount=mount, started=time.time())
         try:
-            jobs.start(job, lambda j: run_clean_job(j, mount, rels, again))
-        except Quitting:
-            return quitting()
+            jobs.start(job, lambda j: run_clean_job(j, mount, rels, again), besides=("trim", "names", "keeps"))
+        except NotStarted as e:
+            return not_started(e)
         return {"job": trim_view(job)}
 
     @app.get("/api/tools/names/clean", dependencies=[Depends(auth)])
@@ -2802,9 +2819,9 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
                       closed=False, absent=False, quiet=False, watched=[], not_watched=[], result=None, error="",
                       away=None, ends_at=None, ended_itself="")
             try:
-                jobs.start(job, lambda j: run_keeps_job(j, entry))
-            except Quitting:
-                return quitting()
+                jobs.start(job, lambda j: run_keeps_job(j, entry), besides=("trim", "names", "clean"))
+            except NotStarted as e:
+                return not_started(e)
         return {"job": keeps_view(job)}
 
     @app.post("/api/tools/keeps/stop", dependencies=[Depends(auth)])
@@ -3418,9 +3435,9 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
                   created=time.time(), finished=None)
         try:
             jobs.start(job, lambda j: run_update_job(j, rel))
-        except Quitting:
+        except NotStarted as e:
             update_let_go()
-            return quitting()
+            return not_started(e)
         return await asyncio.to_thread(update_view, host)
 
     @app.post("/api/update/stop", dependencies=[Depends(auth)])

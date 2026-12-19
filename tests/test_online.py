@@ -624,6 +624,38 @@ def test_online_job_shows_progress_and_stops_between_tests(cat, tmp_path):
         assert job["state"] == "stopped" and list(job["results"]) == ["net.dnssec_validation"]
 
 
+def test_two_starts_at_once_leave_one_job_its_stop_reaches(cat, tmp_path, monkeypatch):
+    """Both requests passed the route's busy check, then waited for the settings: the second used to take the first's
+    place, its status and Stop no longer reaching the first, which ran on. Jobs.start checks again as it starts."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    gate, reading = threading.Event(), threading.Barrier(2)
+    real = online.load_settings
+
+    def settings(*a, **kw):
+        reading.wait(timeout=5)                         # both requests are past the busy check here
+        return real(*a, **kw)
+
+    def slow(name):
+        gate.wait(5)
+        return Resolved((), "not found")
+    monkeypatch.setattr(online, "load_settings", settings)
+    fake = FakeNet(resolver=slow)
+    with TestClient(create_app("t", cat, make_host=lambda: make_host(tmp_path), make_net=lambda: fake)) as c, \
+            ThreadPoolExecutor(max_workers=2) as pool:
+        c.post("/api/scan", headers=H)
+        try:
+            replies = [f.result(timeout=10) for f in [pool.submit(c.post, "/api/online/run", headers=H,
+                                                                  json={"ids": ["net.dnssec_validation"]})
+                                                      for _ in range(2)]]
+            assert sorted(r.status_code for r in replies) == [200, 409]
+            assert "already running" in next(r for r in replies if r.status_code == 409).json()["error"]
+            started = next(r for r in replies if r.status_code == 200).json()["job"]
+            assert c.get("/api/online/status", headers=H).json()["job"]["id"] == started["id"]
+        finally:
+            gate.set()
+
+
 def test_a_crashing_online_job_says_so(cat, tmp_path):
     def broken():
         raise RuntimeError("no network stack")

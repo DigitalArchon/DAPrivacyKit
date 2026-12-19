@@ -616,6 +616,41 @@ def test_work_on_a_thread_gets_a_copy_of_the_report(cat, tmp_path, monkeypatch):
 
 # ------------------------------------------------------------------ jobs and quitting
 
+def test_a_job_doesnt_start_beside_a_running_one_of_its_kind_or_those_it_names():
+    import asyncio
+
+    from daprivacyscanner.jobs import Busy, Job, Jobs, NotStarted, Quitting
+
+    class State:
+        pass
+    jobs = Jobs(State())
+
+    async def main():
+        hold = asyncio.Event()
+
+        async def work(job):
+            await hold.wait()
+            job["state"] = "done"
+        first = jobs.start(Job("online", "running"), work)
+        try:
+            jobs.start(Job("online", "starting"), work)
+            raise AssertionError("a second online job started")
+        except Busy as e:
+            assert e.kind == "online" and isinstance(e, NotStarted) and jobs.get("online") is first
+        jobs.start(Job("trim", "asking"), work)                      # another kind, nothing named: it starts
+        try:
+            jobs.start(Job("names", "asking"), work, besides=("trim",))
+            raise AssertionError("a listing started beside the TRIM test")
+        except Busy as e:
+            assert e.kind == "trim" and jobs.get("names") is None
+        hold.set()
+        await asyncio.sleep(0.05)
+        assert jobs.start(Job("online", "running"), work) is jobs.get("online")   # once the first has ended
+        hold.set()
+        assert issubclass(Quitting, NotStarted)
+    asyncio.run(main())
+
+
 def test_jobs_are_told_to_stop_and_waited_for_and_none_starts_after(cat, tmp_path):
     import asyncio
     import threading

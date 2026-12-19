@@ -54,8 +54,23 @@ class Job(dict):
         return running(self)
 
 
-class Quitting(Exception):
+class NotStarted(Exception):
+    """A job that wasn't started: the app is quitting (Quitting), or a job it can't run beside is running (Busy)."""
+
+
+class Quitting(NotStarted):
     """The app is quitting: nothing new starts."""
+
+
+class Busy(NotStarted):
+    """A job of `kind`, which the new one can't run beside, is running. Jobs.start checks as it puts the job in its
+    kind's place, with no await between: two requests that both passed a route's earlier check (an await came after
+    it: reading a path, the online tests' settings, the browser's set-up checks) can't both start, the second taking
+    the first's place, where its status and its Stop no longer reached it (review of 2026-12-19)."""
+
+    def __init__(self, kind: str):
+        super().__init__(kind)
+        self.kind = kind
 
 
 class Jobs:
@@ -76,10 +91,15 @@ class Jobs:
     def running(self, *kinds: str) -> bool:
         return any(running(self.get(k)) for k in kinds or KINDS)
 
-    def start(self, job: Job, work: Callable[[Job], Awaitable[None]]) -> Job:
-        """`work(job)` as a task on the running loop, the job kept as its kind's. Raises Quitting once quitting."""
+    def start(self, job: Job, work: Callable[[Job], Awaitable[None]], besides: tuple[str, ...] = ()) -> Job:
+        """`work(job)` as a task on the running loop, the job kept as its kind's. Raises Quitting once quitting, Busy
+        while a job of its own kind, or of one of `besides`, is running."""
         if self.quitting:
             raise Quitting()
+        for kind in (job.kind, *besides):
+            other = self.get(kind)
+            if other is not None and other is not job and running(other):
+                raise Busy(kind)
         self.put(job.kind, job)
 
         async def run() -> None:
