@@ -4388,7 +4388,7 @@ function browserCards(data, reload, opts = { sandbox: true, sound: false, nested
         if (b.release?.check_due && !await confirmModal(`Check for a newer ${b.name} first?`, [
           h("p", {}, `This copy was set up more than a day ago, so starting it first asks ${b.release.host} which `
             + "version is the latest, directly (not through Tor), as the download did: the server sees this computer's "
-            + "address, nothing else."),
+            + "address, nothing else about it."), directContact(b.tor),
           h("p", {}, "If a newer version is out, or it can't tell, it won't start: save what you need from its Downloads, "
             + "then close ~/TempBrowser and set it up again."), proxyWarning(data, [b.release.host])], "Check and start")) return;
         if (b.tor && opts.sound && opts.sandbox && !await confirmModal("Start Tor Browser with sound?", [
@@ -4473,7 +4473,9 @@ function browserCards(data, reload, opts = { sandbox: true, sound: false, nested
     h("div", { class: "muted" }, "Checking it first asks the project's server (aus1.torproject.org, or cdn.mullvad.net) "
       + "which version is the latest, directly, and refuses an older archive. Where that server can't be reached (blocked "
       + "where you are, say, and the archive came from GetTor or a mirror), it accepts one whose signature was made in the "
-      + "last 30 days, and says so."),
+      + "last 30 days, and says so. That check goes directly, not through Tor: your local network and your internet "
+      + "provider can see this computer contacting the Tor Project or Mullvad (the name it looks up, and the server's "
+      + "name in the connection), which, if you use bridges to hide that you use Tor, gives it away."),
     proxyWarning(data, ["aus1.torproject.org or cdn.mullvad.net"]),
     h("div", { class: "orow" }, use))];
 }
@@ -4515,9 +4517,9 @@ function browserFromKept(b, k, data, reload) {
   const host = b.tor ? "aus1.torproject.org" : "cdn.mullvad.net";
   modal({ title: `Set up ${b.name} from the kept copy?`, body: [
     h("p", {}, `The kept copy is ${b.name} ${k.version}, kept ${fmtDay(k.kept)}. Setting it up first asks ${host} which `
-      + "version is the latest, directly, as the download would: the server sees this computer's address, nothing else. "
-      + "If a newer version is out, the kept copy isn't used, and you can download the new one instead."),
-    proxyWarning(data, [host]),
+      + "version is the latest, directly, as the download would: the server sees this computer's address, nothing else "
+      + "about it. If a newer version is out, the kept copy isn't used, and you can download the new one instead."),
+    directContact(b.tor), proxyWarning(data, [host]),
     h("p", { class: "small muted" }, "It is copied into the RAM disk, its signature is checked again against the Tor Browser "
       + "Developers key the app carries, and the version inside it against its name; nothing is unpacked unless all of "
       + `that holds. If ${host} can't be reached (blocked where you are, say), it is used only if its signature was made in `
@@ -4560,6 +4562,18 @@ function deleteKept(c, data, done) {
 
 // The download and the version checks go out directly, never through a proxy set in the environment (as the online
 // tests): said before either, as the online tests' dialog does.
+// The version check and the download go to the project's server directly, never through Tor (the owner's decision of
+// 2026-12-22: kept so, and said plainly): the server sees this computer's address, and the local network and the
+// internet provider see which server it contacts, from the name looked up and the server's name in the connection.
+function directContact(tor) {
+  return h("p", { class: "small direct-contact" }, tor
+    ? "This goes directly, not through Tor. Your local network and your internet provider can see this computer "
+      + "contacting the Tor Project (the name it looks up, and the server's name in the connection), though not what it "
+      + "fetches. If you use bridges to hide that you use Tor, this gives it away."
+    : "This goes directly. Your local network and your internet provider can see this computer contacting Mullvad (the "
+      + "name it looks up, and the server's name in the connection), though not what it fetches.");
+}
+
 function proxyWarning(data, hosts) {
   if (!data.proxy_vars?.length) return null;
   return h("div", { class: "warnbox bad small" }, `Your proxy settings (${data.proxy_vars.join(", ")}) are not used: `
@@ -4591,7 +4605,7 @@ function browserDownload(b, data, reload, old = null) {
     h("p", {}, `This contacts ${b.hosts.join(" and ")}, the project's own servers: to learn the latest version, then for `
       + "the archive (about 120–140 MB) and its signature. They see this computer's address, as with any download; "
       + "nothing else about it is sent."),
-    proxyWarning(data, b.hosts),
+    directContact(b.tor), proxyWarning(data, b.hosts),
     h("p", { class: "small muted" }, "The download goes straight into the RAM disk. The signature is checked against the "
       + "Tor Browser Developers key the app carries, and nothing is unpacked unless it is verified."),
     b.id === "mullvad" ? h("p", { class: "small" }, browserSetup.vpn

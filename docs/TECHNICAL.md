@@ -977,7 +977,8 @@ The helper's `ramdisk_open`:
 
 ### 7.4 Step 2: getting the browser
 
-**Downloading** (user-started; the dialog names the hosts first):
+**Downloading** (user-started; the dialog names the hosts first, and says the request goes directly, not through
+Tor, so the local network and the internet provider see those hosts contacted: see the freshness check in 7.8):
 
 | | Tor Browser | Mullvad Browser |
 |---|---|---|
@@ -1102,7 +1103,11 @@ closing all of `~/TempBrowser` took it away before the review of 2026-10-17.
 - the start script is a regular file owned by the user, and the browser isn't already running;
 - **freshness** (`check_before_start`): a copy set up more than 24 hours ago first asks the project's index
   for the latest version (one https request, directly, not through Tor; the start dialog says so and names
-  the host). If a newer version is out, it doesn't start. If the index can't be reached, it starts only
+  the host). Kept direct (the owner's decision of 2026-12-22), and said plainly in every dialog that asks before such a
+  request (`directContact` in app.js: the start's check, the download, the kept copy, the picked archive's check):
+  besides the server, the local network and the internet provider see this computer contacting the Tor Project or
+  Mullvad, from the DNS lookup and the TLS server name, so for someone using bridges to hide Tor use, it reveals it.
+  If a newer version is out, it doesn't start. If the index can't be reached, it starts only
   while its signature is less than 30 days old. One successful check covers starts for the next hour. A
   release signed more than 56 days (`STALE_DAYS`) before it was set up is flagged on its card even when the
   index agreed (an old index and an old archive served together by someone in the way);

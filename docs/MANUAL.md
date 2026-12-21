@@ -482,6 +482,11 @@ is left on your disk afterwards.
    (torproject.org or mullvad.net), downloads the browser into memory, and checks its signature. Nothing
    is unpacked unless the signature is right. You can instead pick an archive you downloaded yourself
    (with its `.asc` file beside it) and click **Check and unpack**.
+   - **This goes directly, not through Tor**, and so does the check for the latest version (in **Check and
+     unpack** too, and before a later start, below). Your local network and your internet provider can see this
+     computer contacting the Tor Project or Mullvad: the name it looks up, and the server's name in the connection,
+     though not what it fetches. If you use bridges to hide that you use Tor, this gives it away. Each dialog says so
+     before it goes on.
    - **Keep the download for next time** (off unless you tick it): once its signature is verified, the
      archive and its signature stay in `~/.cache/daprivacyscanner/browsers`, on the disk. Next time,
      **Set up from the kept copy…** uses it without downloading: it still asks the project's server whether
@@ -577,7 +582,9 @@ devices'). Messages from inside the sandbox, such as Tor's, are shown as quotes,
 
 **It is for one session, or a few over a day.** It doesn't update itself. If you start it more than 24
 hours after setting it up, it first checks for a newer version and won't start if one is out: save what
-you need, close `~/TempBrowser`, and set it up again.
+you need, close `~/TempBrowser`, and set it up again. That check asks the project's server directly, not through
+Tor, as the download did: your local network and your internet provider see this computer contacting it (with
+bridges, that reveals Tor use). The dialog before **Check and start** says so.
 
 **Finishing:** quit the browser, then **Close and overwrite…** (or just quit the app, which closes
 `~/TempBrowser` too). Closing is refused while the browser runs. Quitting while another program still has a file in it

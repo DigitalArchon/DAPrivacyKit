@@ -1203,6 +1203,8 @@ await window.openBrowserTool(); await tick(); await tick();
   const said = $$(".modal").at(-1).textContent;
   check(said.includes("first asks aus1.torproject.org which version is the latest") && said.includes("the kept copy isn't used")
         && said.includes("signature was made in the last 30 days"), "its dialog names the host it asks, and what it refuses");
+  check(said.includes("This goes directly, not through Tor.") && said.includes("this gives it away"),
+        "and that the check goes directly, seen by the local network and the provider");
   $$(".modal").at(-1).querySelectorAll(".buttons button")[1].click(); await tick(); await tick();
   check(toolBodies.browser?.kept === "tor", "and sets up from the kept copy: " + JSON.stringify(toolBodies.browser)); }
 while ($$(".modal").length) { $$(".modal .buttons button").at(-1).click(); await tick(); }
@@ -1215,6 +1217,9 @@ await window.openBrowserTool(); await tick(); await tick();
         "a kept copy older than the latest offers the download of the new one, and to delete the old one beside it");
   btn.click(); await tick();
   const dl = $$(".modal").at(-1);
+  check(dl.querySelector(".direct-contact")?.textContent.includes("This goes directly, not through Tor.")
+        && dl.textContent.includes("If you use bridges to hide that you use Tor, this gives it away."),
+        "the download says it goes directly, and what the local network and the provider see");
   check(dl.querySelector(".keep-download input").checked && dl.textContent.includes("in place of the kept 15.0.24")
         && dl.querySelector(".kept-old")?.textContent.includes("Ticked, since the kept 15.0.24 is out of date: the new download takes its place"),
         "the download that follows has Keep ticked, and says the new one takes the old one's place (else it is offered, and refused, again)");
@@ -1508,6 +1513,17 @@ await window.openBrowserTool(); await tick(); await tick();
 check(text(".modal .browser-tool").includes("Set up more than a day ago: starting it first asks aus1.torproject.org"),
       "a copy set up more than a day ago says its next start checks for a newer version");
 check(!text(".modal .browser-tool").includes("couldn't be checked"), "a copy checked against the index says nothing of it");
+{ $$(".modal .browser-tool button").find(b => b.textContent === "Start Tor Browser").click(); await tick();
+  const ask = $$(".modal").at(-1), said = ask.textContent;
+  check(said.includes("Check for a newer Tor Browser first?") && said.includes("directly (not through Tor)")
+        && ask.querySelector(".direct-contact")?.textContent.includes("This goes directly, not through Tor. Your local network "
+          + "and your internet provider can see this computer contacting the Tor Project (the name it looks up, and the "
+          + "server's name in the connection)")
+        && said.includes("If you use bridges to hide that you use Tor, this gives it away."),
+        "the start's version check says it goes directly, that the local network and the provider see the Tor Project "
+        + "contacted, and that with bridges this reveals Tor use");
+  [...ask.querySelectorAll(".buttons button")].find(b => b.textContent === "Cancel").click(); await tick();
+  check(!toolBodies.start, "Cancel starts nothing"); }
 while ($$(".modal").length) { $$(".modal .buttons button").at(-1).click(); await tick(); }
 browserUnchecked = true;
 await window.openBrowserTool(); await tick(); await tick();
