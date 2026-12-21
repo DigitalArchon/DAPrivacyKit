@@ -43,6 +43,31 @@ def test_every_run_starts_in_the_entry_module_before_any_third_party_import():
     assert ran.returncode == 0 and ran.stdout.startswith("DA Privacy Kit "), ran.stderr
 
 
+CANONICAL = ROOT.parent / "SealedLore" / "src" / "sealedlore" / "no_telemetry.py"
+
+
+@pytest.mark.skipif(not CANONICAL.is_file(), reason="SealedLore's repository isn't beside this one")
+def test_no_telemetry_is_sealedlores_copy_byte_for_byte():
+    """no_telemetry.py is the DA apps' shared module, SealedLore's copy the canonical one: byte for byte here (it names
+    no app). A change is made there first, then copied."""
+    import hashlib
+    ours, theirs = (PACKAGE / "no_telemetry.py").read_bytes(), CANONICAL.read_bytes()
+    assert ours == theirs, (f"no_telemetry.py differs from SealedLore's (sha256 {hashlib.sha256(ours).hexdigest()[:12]} "
+                            f"here, {hashlib.sha256(theirs).hexdigest()[:12]} there): copy SealedLore's here")
+
+
+def test_the_seal_is_the_first_thing_every_run_does():
+    """__main__.main, where every run starts, calls no_telemetry.seal() before anything else, the import of app (and
+    with it FastAPI, OpenTelemetry's API and pydantic) included."""
+    tree = ast.parse((PACKAGE / "__main__.py").read_text(encoding="utf-8"))
+    main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main")
+    first = main.body[0]
+    assert isinstance(first, ast.Expr) and isinstance(first.value, ast.Call)
+    assert isinstance(first.value.func, ast.Name) and first.value.func.id == "seal" and not first.value.args
+    assert any(isinstance(n, ast.ImportFrom) and n.module == "no_telemetry" and n.level == 1
+               and [a.name for a in n.names] == ["seal"] for n in tree.body)
+
+
 def _imports(path: Path) -> tuple[set[str], bool]:
     """The top-level names a module imports anywhere in it, and whether it imports from its own package."""
     names, relative = set(), False
@@ -337,8 +362,6 @@ SWITCHES = {
 # and two that choose code OpenTelemetry's API loads as it is imported (an unknown propagator stops the import, and
 # with it FastAPI's: the app doesn't start at all)
 LOADERS = {"OTEL_PYTHON_CONTEXT": "fake", "OTEL_PROPAGATORS": "fake"}
-NOT_SEALED = ("no_telemetry.seal() isn't in __main__.main yet: the shared module is copied in once it is reviewed, "
-              "and these then pass")
 
 
 def _appdir() -> Path | None:
@@ -380,6 +403,13 @@ class Hostile:
                        f"with open({str(self.opened) + '.part'!r}, 'w') as f:\n    json.dump(dict(os.environ), f)\n"
                        f"os.rename({str(self.opened) + '.part'!r}, {str(self.opened)!r})\n")
         xdg.chmod(0o755)
+        # a program the app runs for its own work (as every host command is): writes down its environment
+        recorder = self.bin / "record-env"
+        recorder.write_text(f"#!{sys.executable} -I\nimport json, os, sys\n"
+                            f"with open(sys.argv[1] + '.part', 'w') as f:\n    json.dump(dict(os.environ), f)\n"
+                            f"os.rename(sys.argv[1] + '.part', sys.argv[1])\n")
+        recorder.chmod(0o755)
+        self.worked = tmp_path / "host-command-env.json"
 
     def written(self) -> list[str]:
         return self.record.read_text().splitlines() if self.record.exists() else []
@@ -432,6 +462,11 @@ class AppProcess:
                         from opentelemetry import logs
                     except ImportError:
                         from opentelemetry import _logs as logs
+                    import json
+                    from daprivacyscanner import no_telemetry
+                    from daprivacyscanner.host import Host
+                    print("problems", json.dumps(no_telemetry.problems()), flush=True)
+                    Host.local().run("record-env", {str(tmp_path / "host-command-env.json")!r})
                     print("providers", *(type(p).__name__ for p in (trace.get_tracer_provider(),
                           metrics.get_meter_provider(), logs.get_logger_provider())), flush=True)
                 threading.Thread(target=probe, daemon=True).start()
@@ -490,9 +525,14 @@ class AppProcess:
         except urllib.error.HTTPError as e:
             return e.code, e.read().decode()
 
-    def probe(self) -> list[str]:
+    def probe(self) -> tuple[list[str], list[str]]:
+        """What the running app says, once asked: OpenTelemetry's providers as anything asking for one now gets them
+        (the API loads one the environment names when none is set), and no_telemetry.problems(); a host command is run
+        on the way, as the app runs one (Host.local), which writes down its environment."""
+        import json
         self.trigger.touch()
-        return self.wait_for_line("providers ", 20).split()[1:]
+        providers = self.wait_for_line("providers ", 20).split()[1:]
+        return providers, json.loads(self.wait_for_line("problems ", 1).split(" ", 1)[1])
 
     def quit(self) -> int:
         """Quit, as the page's Quit does; the exit status, within 20 seconds."""
@@ -546,35 +586,36 @@ def test_an_environment_that_asks_for_telemetry_gets_none(tmp_path, sdk):
         hostile.close()
 
 
-@pytest.mark.xfail(strict=True, reason=NOT_SEALED)
 @pytest.mark.parametrize("sdk", [True, False], ids=["the SDK beside it, as from source", "no SDK, as in the AppImage"])
 def test_every_switch_is_gone_before_any_library_reads_it(tmp_path, sdk):
     """The same, with OTEL_PYTHON_CONTEXT and OTEL_PROPAGATORS too (OpenTelemetry's API loads what they name as it is
-    imported; a name it doesn't know stopped FastAPI's import, and the app's start): no code the environment chose is
-    loaded (that context or propagator, a pydantic plugin, sentry_sdk, an instrumentation), OpenTelemetry's providers
-    are its no-op ones for good (asked after the start, when the API would load the ones named), and the program
-    the app starts gets none of the switches."""
+    imported; a name it doesn't know stopped FastAPI's import, and the app's start). no_telemetry.seal(), first in
+    __main__.main: no code the environment chose is loaded (that context or propagator, a pydantic plugin given the
+    app's models, sentry_sdk, an instrumentation); OpenTelemetry's providers are its no-op ones for good (asked after
+    the start, when the API would load the ones named); the running app has no problems() to report; and a program it
+    runs for its own work gets none of the switches, and the off switches."""
     import json
+    from daprivacyscanner import no_telemetry
     hostile = Hostile(tmp_path, sdk, loaders=True)
     app = AppProcess(tmp_path, hostile.switches, path=[hostile.fake], probe=True)
     try:
         _use(app, hostile)
-        providers = app.probe()
+        providers, problems = app.probe()
         assert app.quit() == 0, "\n".join(app.lines)
     finally:
         app.close()
     try:
-        assert hostile.written() == [] and not hostile.reached()
-        assert len(providers) == 3 and all(p.startswith("NoOp") for p in providers), providers
-        given = json.loads(hostile.opened.read_text())
-        left = sorted(k for k in given if k.startswith(("OTEL_", "FASTAPI_OTEL_", "SENTRY_", "LOGFIRE_", "DD_TRACE_",
-                                                        "NEW_RELIC_")) and given[k] == hostile.switches.get(k))
-        assert left == [], left
+        assert hostile.written() == [] and not hostile.reached(), hostile.written()
+        assert providers == ["NoOpTracerProvider", "NoOpMeterProvider", "NoOpLoggerProvider"], providers
+        assert problems == [], problems
+        worked = json.loads(hostile.worked.read_text())
+        assert not [k for k in worked if k in hostile.switches and worked[k] == hostile.switches[k]], worked
+        assert all(worked.get(k) == v for k, (v, _why) in no_telemetry.OFF.items()), worked
+        assert worked["PYDANTIC_DISABLE_PLUGINS"] == "__all__" and "OTEL_PROPAGATORS" not in worked
     finally:
         hostile.close()
 
 
-@pytest.mark.xfail(strict=True, reason=NOT_SEALED)
 def test_instrumentation_loaded_before_the_app_makes_it_refuse_plainly(tmp_path):
     """From source, a sitecustomize on PYTHONPATH (as OpenTelemetry's auto-instrumentation puts there) runs before
     any of the app's code: the app refuses to start, says why in a sentence, and leaves no traceback. (The AppImage's

@@ -108,8 +108,11 @@ def _isolated(request, tmp_path_factory, monkeypatch):
     """Every test: a working directory of its own (litter lands there, not in the checkout), HOME, the XDG folders and
     GNUPGHOME in a temporary folder, none of the session's buses, displays, agents or proxies, and no network beyond
     loopback. `@pytest.mark.real_environment` leaves the environment alone (the network guard stays)."""
-    from daprivacyscanner import privileged
+    from daprivacyscanner import no_telemetry, privileged
 
+    # no_telemetry.user_environment() reads the environment as it was before seal() first ran: in tests (where nothing
+    # seals this process) the test's own environment stands in for it
+    monkeypatch.setattr(no_telemetry, "_BEFORE", None)
     guard = _NetworkGuard()
     guard.install(monkeypatch)
     base = tmp_path_factory.mktemp("isolated")

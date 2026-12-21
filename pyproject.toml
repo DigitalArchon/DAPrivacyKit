@@ -11,8 +11,8 @@ license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = [
-    # 0.142 brought FastAPI's own telemetry, and the setting the app turns it off with (server.TELEMETRY_OFF): an older
-    # one hasn't the setting, and the app refuses to start on it
+    # 0.142 brought FastAPI's own telemetry, and the setting the app turns it off with
+    # (no_telemetry.FASTAPI_TELEMETRY_OFF): an older one hasn't the setting, and the app refuses to start on it
     "fastapi>=0.142",
     # Starlette, under FastAPI, Dec 2026: 1.11.0 ignores a multipart request's charset, whose codec could block the
     # server (GHSA-g2cf-gvmv-xqv6, high); 1.11.1 no longer routes a path with a trailing newline as the path without it
@@ -70,6 +70,12 @@ show_error_codes = true
 [[tool.mypy.overrides]]
 module = ["gi", "gi.*", "webview", "webview.*", "daprivacyscanner._built"]
 ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# the DA apps' shared module, copied byte for byte (tests/test_no_telemetry.py): it imports OpenTelemetry's logs API
+# under one name from where 1.46 keeps it, else from where earlier releases did
+module = ["daprivacyscanner.no_telemetry"]
+disable_error_code = ["no-redef"]
 
 [[tool.mypy.overrides]]
 # root's own code, and what decides whether a file is called verified or a packet is read right

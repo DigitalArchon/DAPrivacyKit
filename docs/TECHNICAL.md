@@ -852,7 +852,7 @@ user. Two things could have sent some all the same, and are closed:
   in the environment, OTLP exporters to `OTEL_EXPORTER_OTLP_ENDPOINT`, plain http allowed (where the exporters are
   installed, as a source install's Python can have them; in the AppImage, which has none, the server failed to start
   instead). The app gives FastAPI its `telemetry` setting with every part off and auto-configuration off
-  (`server.TELEMETRY_OFF`), which overrides the environment; pyproject's floor is the first FastAPI that has it, and
+  (`no_telemetry.FASTAPI_TELEMETRY_OFF`), which overrides the environment; pyproject's floor is the first FastAPI that has it, and
   one that stopped taking it would fail to make the app rather than leave its telemetry on.
 - **Telemetry packages.** The AppImage holds no OpenTelemetry SDK, exporter or instrumentation, crash or error
   reporter, APM agent, metrics sender or product analytics, no plugin that pydantic or OpenTelemetry's API would

@@ -727,13 +727,13 @@ def test_fastapis_own_telemetry_is_off_whatever_the_environment_says(cat, tmp_pa
 
     from fastapi.testclient import TestClient
 
-    from daprivacyscanner import server
+    from daprivacyscanner import no_telemetry
     from daprivacyscanner.server import create_app
     monkeypatch.setenv("FASTAPI_OTEL_AUTO_CONFIGURE", "true")
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318")
     app = create_app(T, cat, make_host=lambda: make_host(tmp_path))
     off = ("tracing", "metrics", "logs", "operation_spans", "auto_configure")
-    assert server.TELEMETRY_OFF == dict.fromkeys(off, False)
+    assert no_telemetry.FASTAPI_TELEMETRY_OFF == dict.fromkeys(off, False)
     assert not any(app._telemetry[k] for k in off) and not app._native_telemetry.enabled()
     assert all(app._telemetry[k] is None for k in ("tracer_provider", "meter_provider", "logger_provider", "exclude"))
     with TestClient(app) as c:

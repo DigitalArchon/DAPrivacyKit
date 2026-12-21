@@ -27,7 +27,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Callable
+from typing import Callable, cast
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
@@ -45,6 +45,7 @@ from .history import Busy as HistoryBusy
 from .host import Host, NoAnswer, Stopped
 from .jobs import Busy, Job, Jobs, NotStarted, Quitting, in_thread
 from .jobs import view as job_view
+from .no_telemetry import FASTAPI_TELEMETRY_OFF
 from .paths import PathResolver
 from .privileged import (HelperDeclined, HelperError, HelperNotInstalled, HelperUnavailable, PkexecHelper, Privileged,
                          installed_helper, installed_helper_stale, start_closing)
@@ -319,18 +320,6 @@ def needs_root_to_fix(catalogue: Catalogue, result: dict) -> bool:
                           or (impl is not None and impl.fix_needs_root)))
 
 
-# FastAPI's own OpenTelemetry (0.142 on; pyproject's floor, so the setting is always there): request spans, metrics,
-# and logs of validation failures and errors with their messages and stack traces, on by default, and OTLP exporters
-# added from OTEL_EXPORTER_* variables wherever they point, plain http allowed, when FASTAPI_OTEL_AUTO_CONFIGURE=true
-# is in the environment (in 0.142.0 even without it). Where the exporter is installed, as a source install's Python can
-# have it, what the app's API is asked would be sent; where it isn't, as in the AppImage, the server's start fails.
-# Nothing leaves the app that the user didn't start (docs/TECHNICAL.md, design rule 10): every part off, the
-# environment's setting overridden. Given whatever FastAPI is installed: one that no longer takes these refuses to make
-# the app (a TypeError at start), never quietly leaves its telemetry on.
-TELEMETRY_OFF: TelemetryConfig = {"auto_configure": False, "tracing": False, "metrics": False, "logs": False,
-                                  "operation_spans": False}
-
-
 def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] = Host.local,
                on_quit: Callable[[], None] | None = None,
                start_helper: Callable[[], Privileged] = PkexecHelper.start,
@@ -375,8 +364,17 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(SHORT_WORKERS, thread_name_prefix="api"))
         yield
 
+    # FastAPI's own OpenTelemetry (0.142 on; pyproject's floor, so the setting is always there): request spans, metrics,
+    # and logs of validation failures and errors with their messages and stack traces, on by default, and OTLP exporters
+    # added from OTEL_EXPORTER_* variables wherever they point, plain http allowed, when
+    # FASTAPI_OTEL_AUTO_CONFIGURE=true is in the environment (in 0.142.0 even without it). Where the exporter is
+    # installed, as a source install's Python can have it, what the app's API is asked would be sent; where it isn't, as
+    # in the AppImage, the server's start fails. Nothing leaves the app that the user didn't start (docs/TECHNICAL.md,
+    # design rule 10): every part off, the environment's setting overridden (no_telemetry.FASTAPI_TELEMETRY_OFF, the DA
+    # apps' shared setting). Given whatever FastAPI is installed: one that no longer takes it refuses to make the app (a
+    # TypeError at start), never quietly leaves its telemetry on.
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, default_response_class=JSONResponse,
-                  lifespan=lifespan, telemetry=TELEMETRY_OFF)
+                  lifespan=lifespan, telemetry=cast(TelemetryConfig, FASTAPI_TELEMETRY_OFF))
     app.state.report = None
     app.state.restored = False             # whether the saved last report was looked for
     # the jobs the page follows, one of each kind (jobs.KINDS), as app.state.<kind>_job: the online tests; the TRIM
