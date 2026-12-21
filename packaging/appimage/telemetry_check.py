@@ -1,8 +1,10 @@
 """No telemetry in what DA Privacy Kit is built from, and nothing in the AppImage that could switch it on
-(docs/TECHNICAL.md, design rule 10: nothing leaves the app that the user didn't start).
+(docs/TECHNICAL.md, design rule 10: nothing leaves the app that the user didn't start). The lists are the DA apps'
+shared module's (src/daprivacyscanner/no_telemetry.py: denied() and TELEMETRY_MODULES), as the app's own refusal at
+start uses them: one list; npm's names, which it has none of, are kept here.
 
     telemetry_check.py locks LOCK...    every package a lock names (pip's *.lock, npm's package-lock.json): none is a
-                                        telemetry package (DENIED). The tests run it on every lock in the repository.
+                                        telemetry package. The tests run it on every lock in the repository.
     telemetry_check.py python PREFIX    the AppImage's Python (build.sh, before it is packed): no telemetry package
                                         installed (by its name or by what it installs), no plugin that pydantic or
                                         OpenTelemetry's API would load by themselves, and no code run as Python
@@ -14,54 +16,14 @@ Python, -I)."""
 from __future__ import annotations
 
 import configparser
+import functools
 import json
 import re
 import sys
 from pathlib import Path
 
-# Python packages that send, or exist to send, data about a program, its use, its machine or its errors: OpenTelemetry's
-# SDK, exporters and auto-instrumentation (the API alone, which FastAPI needs, sends nothing and is pinned off), crash
-# and error reporters, APM agents, metrics senders, product analytics
-DENIED: dict[str, str] = {
-    "opentelemetry-sdk": "OpenTelemetry's SDK, which makes the API's spans, metrics and logs real",
-    "opentelemetry-distro": "OpenTelemetry's auto-configuration",
-    "opentelemetry-contrib-instrumentations": "OpenTelemetry's auto-instrumentation",
-    "sentry-sdk": "Sentry's error and crash reports",
-    "raven": "Sentry's old error and crash reports",
-    "ddtrace": "Datadog's tracing and profiling",
-    "datadog": "Datadog's metrics and events",
-    "newrelic": "New Relic's agent",
-    "logfire": "Pydantic Logfire's tracing (a pydantic plugin too)",
-    "posthog": "PostHog's product analytics",
-    "mixpanel": "Mixpanel's product analytics",
-    "amplitude": "Amplitude's product analytics",
-    "amplitude-analytics": "Amplitude's product analytics",
-    "statsig": "Statsig's events",
-    "statsig-python-core": "Statsig's events",
-    "segment-analytics-python": "Segment's analytics",
-    "analytics-python": "Segment's analytics",
-    "rudder-sdk-python": "RudderStack's analytics",
-    "snowplow-tracker": "Snowplow's analytics",
-    "rollbar": "Rollbar's error reports",
-    "bugsnag": "Bugsnag's error reports",
-    "honeybadger": "Honeybadger's error reports",
-    "airbrake": "Airbrake's error reports",
-    "applicationinsights": "Azure Application Insights' telemetry",
-    "elastic-apm": "Elastic's APM agent",
-    "scout-apm": "Scout's APM agent",
-    "aws-xray-sdk": "AWS X-Ray's tracing",
-    "pyroscope-io": "Pyroscope's profiling",
-    "statsd": "metrics sent to a StatsD server",
-    "prometheus-client": "metrics served or pushed to Prometheus",
-}
-DENIED_PREFIXES: dict[str, str] = {
-    "opentelemetry-exporter-": "an OpenTelemetry exporter, which sends spans, metrics or logs",
-    "opentelemetry-instrumentation": "OpenTelemetry's auto-instrumentation",
-    "opentelemetry-sdk-": "a part of OpenTelemetry's SDK",
-    "opencensus": "OpenCensus' tracing and metrics",
-    "azure-monitor-opentelemetry": "Azure Monitor's telemetry",
-}
-# npm: the front-end test's tools (tests/web), never shipped; the same kinds of package, by npm's names
+# npm's names for the same kinds of package, for the front-end test's tools (tests/web, never shipped): the shared
+# module's list is pip's names alone
 DENIED_NPM: dict[str, str] = {
     "@scarf/scarf": "install-time analytics",
     "posthog-js": "PostHog's product analytics", "posthog-node": "PostHog's product analytics",
@@ -78,23 +40,6 @@ DENIED_NPM_PREFIXES: dict[str, str] = {
     "@vercel/analytics": "Vercel's analytics", "@honeybadger-io/": "Honeybadger's error reports",
     "statsig-": "Statsig's events",
 }
-# what such packages install, found by the files themselves (a wheel renamed, or code vendored into another package)
-DENIED_MODULES: dict[str, str] = {
-    "opentelemetry/sdk": DENIED["opentelemetry-sdk"],
-    "opentelemetry/exporter": DENIED_PREFIXES["opentelemetry-exporter-"],
-    "opentelemetry/instrumentation": DENIED_PREFIXES["opentelemetry-instrumentation"],
-    "opentelemetry/distro": DENIED["opentelemetry-distro"],
-    **{m: DENIED[d] for m, d in (
-        ("sentry_sdk", "sentry-sdk"), ("raven", "raven"), ("ddtrace", "ddtrace"), ("datadog", "datadog"),
-        ("newrelic", "newrelic"), ("logfire", "logfire"), ("posthog", "posthog"), ("mixpanel", "mixpanel"),
-        ("amplitude", "amplitude"), ("statsig", "statsig"), ("segment", "segment-analytics-python"),
-        ("analytics", "analytics-python"), ("rudderstack", "rudder-sdk-python"), ("snowplow_tracker", "snowplow-tracker"),
-        ("rollbar", "rollbar"), ("bugsnag", "bugsnag"), ("honeybadger", "honeybadger"), ("airbrake", "airbrake"),
-        ("applicationinsights", "applicationinsights"), ("elasticapm", "elastic-apm"), ("scout_apm", "scout-apm"),
-        ("aws_xray_sdk", "aws-xray-sdk"), ("pyroscope", "pyroscope-io"), ("statsd", "statsd"),
-        ("prometheus_client", "prometheus-client"))},
-    "opencensus": DENIED_PREFIXES["opencensus"],
-}
 # entry point groups whose plugins load by themselves: pydantic loads every "pydantic" plugin installed beside it as
 # models are made (Logfire's is one), and OpenTelemetry's API loads providers, a context and propagators by name. Only
 # the API's own entries are expected.
@@ -102,16 +47,31 @@ PLUGIN_GROUPS = re.compile(r"pydantic$|opentelemetry_\w+$")
 OWN_PLUGINS = {"opentelemetry-api"}
 
 
+SHARED = Path(__file__).resolve().parents[2] / "src" / "daprivacyscanner" / "no_telemetry.py"
+WHY = "it exists to send telemetry (the DA apps' shared list: no_telemetry.DENIED_DISTRIBUTIONS)"
+
+
+@functools.lru_cache(maxsize=1)
+def shared():
+    """The DA apps' shared module, no_telemetry.py, from this source tree (by its path: this runs with -I, in the
+    build too): its DENIED_DISTRIBUTIONS (denied()) and TELEMETRY_MODULES are the lists, the app's refusal at start
+    and these checks alike."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("no_telemetry", SHARED)
+    if spec is None or spec.loader is None:
+        raise SystemExit(f"{SHARED} can't be loaded")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def normalise(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
 def why_denied(name: str) -> str | None:
-    """Why a Python distribution named `name` may not be used, or None."""
-    n = normalise(name)
-    if n in DENIED:
-        return DENIED[n]
-    return next((why for prefix, why in DENIED_PREFIXES.items() if n.startswith(prefix)), None)
+    """Why a Python distribution named `name` may not be used (the shared module's denied()), or None."""
+    return WHY if shared().denied([name]) else None
 
 
 def why_denied_npm(name: str) -> str | None:
@@ -190,9 +150,10 @@ def check_python(prefix: Path) -> list[str]:
             for group in parser.sections():
                 if PLUGIN_GROUPS.match(group) and parser.options(group):
                     problems.append(f"{info.name}: {name}: a plugin in [{group}], which loads by itself")
-        for module, why in DENIED_MODULES.items():
-            if (site / module).is_dir() or (site / f"{module}.py").is_file():
-                problems.append(f"{site / module}: {why}")
+        for module in shared().TELEMETRY_MODULES:
+            path = site / module.replace(".", "/")
+            if path.is_dir() or path.with_suffix(".py").is_file():
+                problems.append(f"{path}: telemetry code (the DA apps' shared list: no_telemetry.TELEMETRY_MODULES)")
     return problems
 
 

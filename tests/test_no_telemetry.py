@@ -201,7 +201,7 @@ def test_the_lock_check_finds_each_kind_by_any_spelling(tmp_path):
     lock = tmp_path / "requirements.lock"
     lock.write_text("fastapi==0.165.1 \\\n    --hash=sha256:00\nopentelemetry-api==1.46.1\nSentry_SDK==2.1.0\n"
                     "opentelemetry.exporter-otlp-proto-http==1.46.1\nOpenTelemetry-Instrumentation-ASGI==0.60b1\n"
-                    "posthog==6.0 ; python_version >= '3.9'\n")
+                    "posthog==6.0 ; python_version >= '3.9'\nopentelemetry-propagator-b3==1.46.1\n")
     npm = tmp_path / "package-lock.json"
     npm.write_text('{"packages": {"": {"name": "t"}, "node_modules/jsdom": {"version": "31.0.1"}, '
                    '"node_modules/@sentry/node": {"version": "9.0.0"}, "node_modules/@scarf/scarf": {"version": "1.4.0"}}}')
@@ -209,7 +209,8 @@ def test_the_lock_check_finds_each_kind_by_any_spelling(tmp_path):
     assert out.returncode == 1
     found = [line.split(": ")[2] for line in out.stderr.splitlines() if line.startswith("telemetry: ")]
     assert found == ["Sentry_SDK", "opentelemetry.exporter-otlp-proto-http", "OpenTelemetry-Instrumentation-ASGI",
-                     "posthog", "@scarf/scarf", "@sentry/node"]
+                     "posthog", "opentelemetry-propagator-b3", "@scarf/scarf", "@sentry/node"]
+    assert out.stderr.count("no_telemetry.DENIED_DISTRIBUTIONS") == 5
 
 
 def _python(tmp_path: Path) -> tuple[Path, Path]:
@@ -260,11 +261,29 @@ def test_the_appimage_build_refuses_a_python_with_telemetry_in_it(tmp_path):
         assert out.returncode == 1, what
         said[what] = [line for line in out.stderr.splitlines() if line.startswith("telemetry: ")]
         assert len(said[what]) == 1, (what, out.stderr)
-    assert "Sentry's error and crash reports" in said["sentry"][0]
-    assert "opentelemetry/sdk: OpenTelemetry's SDK" in said["renamed"][0]
+    assert "sentry-sdk: it exists to send telemetry (the DA apps' shared list" in said["sentry"][0]
+    assert "opentelemetry/sdk: telemetry code (the DA apps' shared list: no_telemetry.TELEMETRY_MODULES)" \
+        in said["renamed"][0]
     assert "helper: a plugin in [pydantic]" in said["pydantic plugin"][0]
     assert "other: a plugin in [opentelemetry_tracer_provider]" in said["provider"][0]
     assert all("runs as Python starts" in said[w][0] for w in ("sitecustomize", "stdlib sitecustomize", "pth"))
+
+
+def test_the_checks_lists_are_the_shared_modules():
+    """One list: the lock and build check take the DA apps' shared module's (no_telemetry.denied(), TELEMETRY_MODULES),
+    loaded from this source tree, which the app's own refusal at start uses too; only npm's names, which it has none
+    of, are kept beside them."""
+    import importlib.util
+
+    from daprivacyscanner import no_telemetry
+    spec = importlib.util.spec_from_file_location("telemetry_check", CHECK)
+    check = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(check)
+    assert check.SHARED == PACKAGE / "no_telemetry.py"
+    assert check.shared().DENIED_DISTRIBUTIONS == no_telemetry.DENIED_DISTRIBUTIONS
+    assert check.shared().TELEMETRY_MODULES == no_telemetry.TELEMETRY_MODULES
+    assert not [n for n in vars(check) if n.startswith("DENIED") and not n.startswith("DENIED_NPM")]
+    assert check.why_denied("opentelemetry-sdk") and not check.why_denied("opentelemetry-api")
 
 
 def test_the_appimage_build_runs_the_check_before_it_packs_the_image():
