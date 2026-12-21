@@ -10,6 +10,8 @@ import sys
 import tomllib
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
 PACKAGE = SRC / "daprivacyscanner"
@@ -246,3 +248,348 @@ def test_the_appimage_build_runs_the_check_before_it_packs_the_image():
     assert build.count(call) == 1
     assert build.index('"$PY" -m pip install -q --no-compile --no-deps "$W/wheels"/*.whl') < build.index(call) \
         < build.index("mksquashfs")
+
+
+# ------------------------------------------------------------------ the app run whole, every switch set
+
+# An OpenTelemetry SDK and OTLP exporters, as a source install may have them beside the app, that only write down what
+# was made of them; a distribution offering "fake" providers, context and propagator for OTEL_PYTHON_*_PROVIDER,
+# OTEL_PYTHON_CONTEXT and OTEL_PROPAGATORS to choose, and a pydantic plugin (as Logfire's is); and a Sentry SDK.
+# "made:" lines are telemetry set up; "loaded:" lines are code the environment chose, run inside the app.
+FAKE_SDK = {
+    "opentelemetry/sdk/__init__.py": "",
+    "opentelemetry/sdk/_made.py": (
+        "from fake_record import record\n"
+        "class Made:\n"
+        "    def __init__(self, *a, **k):\n"
+        "        record(f'made: {type(self).__name__} {k.get(\"endpoint\", \"\")}')\n"
+        "    def __getattr__(self, name):\n"
+        "        return lambda *a, **k: None\n"),
+    "opentelemetry/sdk/trace/__init__.py": "from .._made import Made\nclass TracerProvider(Made): pass\n",
+    "opentelemetry/sdk/trace/export/__init__.py": "from ..._made import Made\nclass BatchSpanProcessor(Made): pass\n",
+    "opentelemetry/sdk/metrics/__init__.py": "from .._made import Made\nclass MeterProvider(Made): pass\n",
+    "opentelemetry/sdk/metrics/export/__init__.py":
+        "from ..._made import Made\nclass PeriodicExportingMetricReader(Made): pass\n",
+    "opentelemetry/sdk/_logs/__init__.py": "from .._made import Made\nclass LoggerProvider(Made): pass\n",
+    "opentelemetry/sdk/_logs/export/__init__.py": "from ..._made import Made\nclass BatchLogRecordProcessor(Made): pass\n",
+    "opentelemetry/exporter/__init__.py": "",
+    "opentelemetry/exporter/otlp/__init__.py": "",
+    "opentelemetry/exporter/otlp/proto/__init__.py": "",
+    "opentelemetry/exporter/otlp/proto/http/__init__.py": "",
+    "opentelemetry/exporter/otlp/proto/http/trace_exporter/__init__.py":
+        "from opentelemetry.sdk._made import Made\nclass OTLPSpanExporter(Made): pass\n",
+    "opentelemetry/exporter/otlp/proto/http/metric_exporter/__init__.py":
+        "from opentelemetry.sdk._made import Made\nclass OTLPMetricExporter(Made): pass\n",
+    "opentelemetry/exporter/otlp/proto/http/_log_exporter/__init__.py":
+        "from opentelemetry.sdk._made import Made\nclass OTLPLogExporter(Made): pass\n",
+    "opentelemetry/instrumentation/__init__.py": "from fake_record import record\nrecord('loaded: instrumentation')\n",
+    "fake_context.py": (
+        "from fake_record import record\n"
+        "from opentelemetry.context.contextvars_context import ContextVarsRuntimeContext\n"
+        "class Context(ContextVarsRuntimeContext):\n"
+        "    def __init__(self):\n"
+        "        record('loaded: the context OTEL_PYTHON_CONTEXT names')\n"
+        "        super().__init__()\n"),
+    "fake_propagator.py": (
+        "from fake_record import record\n"
+        "from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator\n"
+        "class Propagator(TraceContextTextMapPropagator):\n"
+        "    def __init__(self):\n"
+        "        record('loaded: the propagator OTEL_PROPAGATORS names')\n"
+        "        super().__init__()\n"),
+    "fake_pydantic_plugin.py": (
+        "from fake_record import record\n"
+        "record('loaded: a pydantic plugin')\n"
+        "class Plugin:\n"
+        "    used = False\n"
+        "    def new_schema_validator(self, *a, **k):\n"
+        "        if not Plugin.used:\n"
+        "            Plugin.used = True\n"
+        "            record('loaded: a pydantic plugin, given the app\\'s models')\n"
+        "        return None, None, None\n"
+        "plugin = Plugin()\n"),
+    "sentry_sdk/__init__.py": (
+        "from fake_record import record\n"
+        "record('loaded: sentry_sdk')\n"
+        "def init(*a, **k):\n"
+        "    record('made: sentry_sdk.init')\n"),
+    "fake_telemetry-1.0.dist-info/METADATA": "Metadata-Version: 2.1\nName: fake-telemetry\nVersion: 1.0\n",
+    "fake_telemetry-1.0.dist-info/entry_points.txt": (
+        "[opentelemetry_tracer_provider]\nfake = opentelemetry.sdk.trace:TracerProvider\n"
+        "[opentelemetry_meter_provider]\nfake = opentelemetry.sdk.metrics:MeterProvider\n"
+        "[opentelemetry_logger_provider]\nfake = opentelemetry.sdk._logs:LoggerProvider\n"
+        "[opentelemetry_context]\nfake = fake_context:Context\n"
+        "[opentelemetry_propagator]\nfake = fake_propagator:Propagator\n"
+        "[pydantic]\nfake = fake_pydantic_plugin:plugin\n"),
+}
+# the switches that ask for telemetry: FastAPI's auto-configuration, OTLP export of every signal to a collector on this
+# computer, OpenTelemetry's providers, Sentry, Logfire (and its pydantic plugin), Datadog and New Relic
+SWITCHES = {
+    "FASTAPI_OTEL_AUTO_CONFIGURE": "true", "OTEL_SDK_DISABLED": "false", "OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf",
+    "OTEL_TRACES_EXPORTER": "otlp", "OTEL_METRICS_EXPORTER": "otlp", "OTEL_LOGS_EXPORTER": "otlp",
+    "OTEL_SERVICE_NAME": "daprivacyscanner", "OTEL_RESOURCE_ATTRIBUTES": "host.name=this-computer",
+    "OTEL_PYTHON_TRACER_PROVIDER": "fake", "OTEL_PYTHON_METER_PROVIDER": "fake", "OTEL_PYTHON_LOGGER_PROVIDER": "fake",
+    "OTEL_PYTHON_LOGGING_AUTO_INSTRUMENTATION_ENABLED": "true",
+    "SENTRY_TRACES_SAMPLE_RATE": "1.0", "SENTRY_ENVIRONMENT": "test", "SENTRY_DEBUG": "1",
+    "LOGFIRE_TOKEN": "fake", "LOGFIRE_SEND_TO_LOGFIRE": "true", "LOGFIRE_PYDANTIC_PLUGIN_RECORD": "all",
+    "DD_TRACE_ENABLED": "true", "NEW_RELIC_LICENSE_KEY": "fake",
+}
+# and two that choose code OpenTelemetry's API loads as it is imported (an unknown propagator stops the import, and
+# with it FastAPI's: the app doesn't start at all)
+LOADERS = {"OTEL_PYTHON_CONTEXT": "fake", "OTEL_PROPAGATORS": "fake"}
+NOT_SEALED = ("no_telemetry.seal() isn't in __main__.main yet: the shared module is copied in once it is reviewed, "
+              "and these then pass")
+
+
+def _appdir() -> Path | None:
+    """DAPRIVACYSCANNER_TEST_APPDIR: an extracted AppImage (squashfs-root) whose Python runs the app here instead of
+    this one with the source tree, for a release's check."""
+    import os
+    folder = os.environ.get("DAPRIVACYSCANNER_TEST_APPDIR")
+    return Path(folder) if folder else None
+
+
+class Hostile:
+    """A collector listening on this computer, the fake SDK (written down in `record`), a fake xdg-open that writes
+    down the environment it was given, and the switches pointed at the collector."""
+
+    def __init__(self, tmp_path: Path, sdk: bool, loaders: bool = False):
+        import socket
+
+        self.tmp = tmp_path
+        self.record = tmp_path / "record.txt"
+        self.fake = tmp_path / "fake-sdk"
+        files = {**FAKE_SDK, "fake_record.py": (f"def record(what):\n    with open({str(self.record)!r}, 'a') as f:\n"
+                                                f"        f.write(what + '\\n')\n")}
+        for name, text in (files if sdk else {"fake_record.py": files["fake_record.py"]}).items():
+            (self.fake / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.fake / name).write_text(text)
+        self.collector = socket.socket()
+        self.collector.bind(("127.0.0.1", 0))
+        self.collector.listen(8)
+        self.collector.setblocking(False)
+        at = f"http://127.0.0.1:{self.collector.getsockname()[1]}"
+        self.switches = {**SWITCHES, **(LOADERS if loaders else {}), "OTEL_EXPORTER_OTLP_ENDPOINT": at,
+                         "SENTRY_DSN": f"http://public@127.0.0.1:{self.collector.getsockname()[1]}/1",
+                         "LOGFIRE_BASE_URL": at, "DD_TRACE_AGENT_URL": at, "NEW_RELIC_HOST": "127.0.0.1"}
+        self.bin = tmp_path / "bin"
+        self.bin.mkdir()
+        self.opened = tmp_path / "xdg-open-env.json"
+        xdg = self.bin / "xdg-open"
+        xdg.write_text(f"#!{sys.executable} -I\nimport json, os\n"
+                       f"with open({str(self.opened) + '.part'!r}, 'w') as f:\n    json.dump(dict(os.environ), f)\n"
+                       f"os.rename({str(self.opened) + '.part'!r}, {str(self.opened)!r})\n")
+        xdg.chmod(0o755)
+
+    def written(self) -> list[str]:
+        return self.record.read_text().splitlines() if self.record.exists() else []
+
+    def reached(self) -> bool:
+        try:
+            self.collector.accept()[0].close()
+            return True
+        except BlockingIOError:
+            return False
+
+    def close(self) -> None:
+        self.collector.close()
+
+
+class AppProcess:
+    """The real app (__main__.main, --no-open: its server, as in the browser) in a process of its own: the test's own
+    folders, nothing on PATH but the fake xdg-open, the administrator helper never looked for on this computer.
+    `path` goes first on its sys.path; `probe`: once the test asks (probe()), it prints OpenTelemetry's providers."""
+
+    def __init__(self, tmp_path: Path, env: dict[str, str], path=(), probe: bool = False):
+        import os
+        import textwrap
+        import threading
+
+        appdir = _appdir()
+        python = str(appdir / "usr/python/bin/python3") if appdir else sys.executable
+        home = tmp_path / "home"
+        home.mkdir(mode=0o700)
+        runtime = tmp_path / "runtime"
+        runtime.mkdir(mode=0o700)
+        base = {"HOME": str(home), "PATH": str(tmp_path / "bin"), "LC_ALL": "C.UTF-8", "XDG_RUNTIME_DIR": str(runtime),
+                **{v: str(home / rel) for v, rel in (("XDG_CONFIG_HOME", ".config"), ("XDG_DATA_HOME", ".local/share"),
+                                                     ("XDG_STATE_HOME", ".local/state"), ("XDG_CACHE_HOME", ".cache"))}}
+        self.trigger = tmp_path / "probe-now"
+        code = textwrap.dedent(f"""
+            import sys
+            sys.path[:0] = {[str(p) for p in path] + ([] if appdir else [str(SRC)])!r}
+            from daprivacyscanner import privileged
+            privileged.INSTALLED_HELPER = privileged.Path({str(tmp_path / "no-helper/daprivacyscanner-helper")!r})
+        """)
+        if probe:
+            code += textwrap.dedent(f"""
+                import os, threading, time
+                def probe():
+                    while not os.path.exists({str(self.trigger)!r}):
+                        time.sleep(0.02)
+                    from opentelemetry import metrics, trace
+                    try:
+                        from opentelemetry import logs
+                    except ImportError:
+                        from opentelemetry import _logs as logs
+                    print("providers", *(type(p).__name__ for p in (trace.get_tracer_provider(),
+                          metrics.get_meter_provider(), logs.get_logger_provider())), flush=True)
+                threading.Thread(target=probe, daemon=True).start()
+            """)
+        code += "from daprivacyscanner.__main__ import main\nmain(['--no-open'])\n"
+        self.proc = subprocess.Popen([python, "-I", "-c", code], env={**base, **env}, stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=tmp_path)
+        self.lines: list[str] = []
+        self._eof = False
+        self._changed = threading.Condition()
+        threading.Thread(target=self._read, daemon=True).start()
+        link = self.wait_for_line("http://127.0.0.1:", 60).strip()
+        self.base = link.split("/?t=")[0]
+        page = self.request("GET", link[len(self.base):], token=None)
+        assert page[0] == 200, page
+        self.token = page[1].split('data-token="', 1)[1].split('"', 1)[0]
+        assert os.environ.get("DAPRIVACYSCANNER_TEST_APPDIR") is None or appdir is not None
+
+    def _read(self) -> None:
+        assert self.proc.stdout is not None
+        for line in self.proc.stdout:
+            with self._changed:
+                self.lines.append(line.rstrip("\n"))
+                self._changed.notify_all()
+        with self._changed:
+            self._eof = True
+            self._changed.notify_all()
+
+    def wait_for_line(self, text: str, limit: float) -> str:
+        import time
+        deadline = time.monotonic() + limit
+        with self._changed:
+            while True:
+                found = next((line for line in self.lines if text in line), None)
+                if found is not None:
+                    return found
+                left = deadline - time.monotonic()
+                if left <= 0 or self._eof:
+                    printed = "\n".join(self.lines)
+                    raise AssertionError(f"no line with {text!r} within {limit} s; it printed:\n{printed}")
+                self._changed.wait(min(left, 0.2))
+
+    def request(self, method: str, path: str, body: dict | None = None, token: str | None = "") -> tuple[int, str]:
+        import json
+        import urllib.error
+        import urllib.request
+        headers = {"Content-Type": "application/json"}
+        if token is not None:
+            headers["X-Token"] = token or self.token
+        req = urllib.request.Request(self.base + path, method=method, headers=headers,
+                                     data=json.dumps(body).encode() if body is not None else None)
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(req, timeout=20) as r:
+                return r.status, r.read().decode()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode()
+
+    def probe(self) -> list[str]:
+        self.trigger.touch()
+        return self.wait_for_line("providers ", 20).split()[1:]
+
+    def quit(self) -> int:
+        """Quit, as the page's Quit does; the exit status, within 20 seconds."""
+        assert self.request("POST", "/api/quit", {})[0] == 200
+        return self.proc.wait(20)
+
+    def close(self) -> None:
+        if self.proc.poll() is None:
+            self.proc.kill()
+            try:
+                self.proc.wait(5)
+            except subprocess.TimeoutExpired:
+                pass
+
+
+def _use(app: AppProcess, hostile: Hostile) -> None:
+    """Requests of each kind through the app's server, a program started by the app, and its Quit."""
+    import time
+    assert app.request("GET", "/api/undo")[0] == 200
+    assert app.request("GET", "/api/report")[0] == 400                  # no scan yet
+    assert app.request("GET", "/api/no-such-thing")[0] == 404
+    assert app.request("GET", "/api/undo", token="wrong")[0] == 403
+    assert app.request("POST", "/api/open", {"link": 7})[0] == 400
+    assert app.request("POST", "/api/open", {"link": "tails"})[0] == 200  # xdg-open, the fake, in the bin folder
+    deadline = time.monotonic() + 20
+    while not hostile.opened.exists():
+        assert time.monotonic() < deadline, "xdg-open wasn't started"
+        time.sleep(0.02)
+
+
+
+@pytest.mark.parametrize("sdk", [True, False], ids=["the SDK beside it, as from source", "no SDK, as in the AppImage"])
+def test_an_environment_that_asks_for_telemetry_gets_none(tmp_path, sdk):
+    """The app, started with every switch that asks for telemetry set (FastAPI's auto-configuration and OTLP export of
+    every signal to a collector on this computer, OpenTelemetry's providers, Sentry, Logfire, Datadog, New Relic),
+    with an SDK there to act on them and without one: it starts, answers, starts a program and quits as ever (exit 0;
+    without the SDK FastAPI's auto-configuration stopped the server's start before the setting was given), and
+    nothing is set up (no provider, exporter or Sentry client made) and nothing reaches the collector."""
+    hostile = Hostile(tmp_path, sdk)
+    app = AppProcess(tmp_path, hostile.switches, path=[hostile.fake])
+    try:
+        _use(app, hostile)
+        assert app.quit() == 0, "\n".join(app.lines)
+    finally:
+        app.close()
+    try:
+        assert not [w for w in hostile.written() if w.startswith("made:")], hostile.written()
+        assert not hostile.reached(), "something reached the collector"
+        assert not any("telemetry" in line.lower() or "Traceback" in line for line in app.lines), app.lines
+    finally:
+        hostile.close()
+
+
+@pytest.mark.xfail(strict=True, reason=NOT_SEALED)
+@pytest.mark.parametrize("sdk", [True, False], ids=["the SDK beside it, as from source", "no SDK, as in the AppImage"])
+def test_every_switch_is_gone_before_any_library_reads_it(tmp_path, sdk):
+    """The same, with OTEL_PYTHON_CONTEXT and OTEL_PROPAGATORS too (OpenTelemetry's API loads what they name as it is
+    imported; a name it doesn't know stopped FastAPI's import, and the app's start): no code the environment chose is
+    loaded (that context or propagator, a pydantic plugin, sentry_sdk, an instrumentation), OpenTelemetry's providers
+    are its no-op ones for good (asked after the start, when the API would load the ones named), and the program
+    the app starts gets none of the switches."""
+    import json
+    hostile = Hostile(tmp_path, sdk, loaders=True)
+    app = AppProcess(tmp_path, hostile.switches, path=[hostile.fake], probe=True)
+    try:
+        _use(app, hostile)
+        providers = app.probe()
+        assert app.quit() == 0, "\n".join(app.lines)
+    finally:
+        app.close()
+    try:
+        assert hostile.written() == [] and not hostile.reached()
+        assert len(providers) == 3 and all(p.startswith("NoOp") for p in providers), providers
+        given = json.loads(hostile.opened.read_text())
+        left = sorted(k for k in given if k.startswith(("OTEL_", "FASTAPI_OTEL_", "SENTRY_", "LOGFIRE_", "DD_TRACE_",
+                                                        "NEW_RELIC_")) and given[k] == hostile.switches.get(k))
+        assert left == [], left
+    finally:
+        hostile.close()
+
+
+@pytest.mark.xfail(strict=True, reason=NOT_SEALED)
+def test_instrumentation_loaded_before_the_app_makes_it_refuse_plainly(tmp_path):
+    """From source, a sitecustomize on PYTHONPATH (as OpenTelemetry's auto-instrumentation puts there) runs before
+    any of the app's code: the app refuses to start, says why in a sentence, and leaves no traceback. (The AppImage's
+    Python runs with -I, which reads no PYTHONPATH.)"""
+    if _appdir() is not None:
+        pytest.skip("the AppImage's Python reads no PYTHONPATH")
+    hostile = Hostile(tmp_path, sdk=True)
+    preload = tmp_path / "preload"
+    preload.mkdir()
+    (preload / "sitecustomize.py").write_text("import opentelemetry.instrumentation\n")
+    code = f"import sys; sys.path.insert(0, {str(SRC)!r}); from daprivacyscanner.__main__ import main; main(['--version'])"
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60, cwd=tmp_path,
+                         env={"HOME": str(tmp_path), "PATH": str(hostile.bin), "PYTHONPATH": f"{preload}:{hostile.fake}",
+                              **hostile.switches})
+    hostile.close()
+    assert "loaded: instrumentation" in hostile.written()                 # it did run first
+    assert out.returncode != 0 and "DA Privacy Kit" not in out.stdout
+    assert "Traceback" not in out.stderr and "telemetry" in out.stderr.lower(), out.stderr
