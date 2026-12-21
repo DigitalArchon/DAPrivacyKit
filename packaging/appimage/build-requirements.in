@@ -2,5 +2,6 @@
 meson-python
 meson
 ninja
-setuptools>=77
+# 84.1.0: GHSA-xmj3-9gf7-h52w (Windows only), kept by a floor so a relock can't go back below it
+setuptools>=84.1.0
 packaging

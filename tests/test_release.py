@@ -40,11 +40,16 @@ def test_the_lock_meets_every_floor_pyproject_sets():
     deps = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["dependencies"]
     floors = dict(re.match(r"([A-Za-z0-9_.-]+)>=([0-9.]+)$", d).groups() for d in deps if re.match(r"[\w.-]+>=[\d.]+$", d))
     assert floors["fastapi"] == "0.142" and floors["starlette"] == "1.11.2"
-    pins = {re.sub(r"[-_.]+", "-", n).lower(): v for n, v in re.findall(
-        r"^([A-Za-z0-9_.-]+)==([^\s\\]+)", (ROOT / "packaging/appimage/requirements.lock").read_text(), re.M)}
-    for name, floor in floors.items():
-        pinned = pins[re.sub(r"[-_.]+", "-", name).lower()]
-        assert tuple(map(int, pinned.split("."))) >= tuple(map(int, floor.split("."))), (name, pinned, floor)
+    assert floors["opentelemetry-api"] == "1.45.2" and floors["pydantic"] == "2.14.4" and floors["bottle"] == "0.13.5"
+    build = dict(re.findall(r"^([A-Za-z0-9_.-]+)>=([0-9.]+)$",
+                            (ROOT / "packaging/appimage/build-requirements.in").read_text(), re.M))
+    assert build == {"setuptools": "84.1.0"}
+    for lock, wanted in (("requirements.lock", floors), ("build-requirements.lock", build)):
+        pins = {re.sub(r"[-_.]+", "-", n).lower(): v for n, v in re.findall(
+            r"^([A-Za-z0-9_.-]+)==([^\s\\]+)", (ROOT / "packaging/appimage" / lock).read_text(), re.M)}
+        for name, floor in wanted.items():
+            pinned = pins[re.sub(r"[-_.]+", "-", name).lower()]
+            assert tuple(map(int, pinned.split("."))) >= tuple(map(int, floor.split("."))), (lock, name, pinned, floor)
 
 def test_the_counts_the_docs_give_are_the_catalogues():
     """The README said 125 checks when there were 127, and TECHNICAL.md 133 entries when there were 143."""

@@ -23,6 +23,14 @@ dependencies = [
     "uvicorn>=0.29",
     "pywebview>=5",
     "pyyaml>=6",
+    # advisories' fixes the lock already holds, kept by a floor so a relock can't go back below them: OpenTelemetry's
+    # API (FastAPI's) parsed trace headers in quadratic time before 1.45.2 (GHSA-xcq7-p3pf-p88h, GHSA-mf5v-w3w3-f6cg);
+    # pydantic's seven advisories of Oct 2026 (validation bypasses, quadratic validation) are fixed by 2.14.2, and
+    # 2.14.4, which the lock holds, by the low ones after them; bottle 0.13.5 (pywebview's, which the app's window
+    # doesn't use: it loads the app's own server) is a security release
+    "opentelemetry-api>=1.45.2",
+    "pydantic>=2.14.4",
+    "bottle>=0.13.5",
 ]
 
 [project.optional-dependencies]
