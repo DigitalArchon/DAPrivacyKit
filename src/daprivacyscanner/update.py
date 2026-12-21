@@ -676,7 +676,7 @@ def restart(host: Host, spawn: Callable = subprocess.Popen, browser: bool = Fals
     """Starts the copy the update put in place (the same path), as the user started this one; the page then quits this
     one. Refused when the file there isn't the one the update put there; one that stops within RESTART_WATCH seconds
     is said, and this copy goes on."""
-    from .hostenv import host_env
+    from .hostenv import user_env
     rec = load_pending(host)
     appimage = host.environ.get("APPIMAGE")
     if rec is None or not appimage or os.path.realpath(appimage) != rec["path"]:
@@ -687,7 +687,9 @@ def restart(host: Host, spawn: Callable = subprocess.Popen, browser: bool = Fals
         raise UpdateError(f"{rec['path']} can't be found ({e.strerror or e}).") from None
     if list(_identity(st)) != rec["new_id"]:
         raise UpdateError(f"{rec['path']} isn't the file the update put there any more, so it isn't started.")
-    env = host_env(host.environ)
+    # the user's own environment, as they started this copy (hostenv.user_env): the new copy seals its own, and keeps
+    # the user's for what it opens for them
+    env = user_env()
     if host.environ.get("APPIMAGE_EXTRACT_AND_RUN") == "1":
         env["APPIMAGE_EXTRACT_AND_RUN"] = "1"
     p = spawn([rec["path"]] + (["--browser"] if browser else []), env=env, cwd=str(host.home),

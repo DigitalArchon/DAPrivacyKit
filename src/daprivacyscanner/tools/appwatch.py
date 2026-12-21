@@ -28,7 +28,7 @@ import subprocess
 from typing import Callable
 
 from ..host import Host
-from ..hostenv import host_env
+from ..hostenv import user_env
 from . import activity, menu
 
 SYSTEMD_RUN = "systemd-run"
@@ -220,10 +220,12 @@ def running(host: Host, app: menu.App) -> bool:
 
 
 def start(host: Host, app: menu.App, token: str, spawn: Callable = subprocess.Popen):
-    """Starts the app in its scope (the watch is already on). Returns the process (systemd-run becomes the app)."""
+    """Starts the app in its scope (the watch is already on). Returns the process (systemd-run becomes the app). An app
+    of the user's, started for them: with their own environment (hostenv.user_env), as their menu would start it, never
+    the app's sealed one, so what is watched is what it does for them."""
     if app.terminal:
         raise WatchError(f"{app.name} runs in a terminal, which this can't start for it.")
-    return spawn(command(app, token), cwd=str(host.home), env=host_env(host.environ), stdin=subprocess.DEVNULL,
+    return spawn(command(app, token), cwd=str(host.home), env=user_env(), stdin=subprocess.DEVNULL,
                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
 

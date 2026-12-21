@@ -158,10 +158,13 @@ class CommandRunner:
     """Runs a program without a shell, with C locale output so parsers see one format."""
 
     def run(self, argv: Sequence[str], timeout: float = DEFAULT_TIMEOUT, stdin: Path | None = None,
-            env: Mapping[str, str] | None = None, stop: Callable[[], bool] | None = None) -> CommandResult:
+            env: Mapping[str, str] | None = None, stop: Callable[[], bool] | None = None,
+            for_user: bool = False) -> CommandResult:
         """`stdin`: a file the program reads as its standard input (default: none). `env`: variables added to its
         environment (mat2's TMPDIR). `stop`: asked while the program runs; once it says so, the program is ended and
-        Stopped raised (the user's Stop, quitting)."""
+        Stopped raised (the user's Stop, quitting). `for_user`: a program the app merely opens for the user (their
+        file manager on a folder): the user's own environment (hostenv.user_env), their locale too, never the app's
+        sealed one with its off switches and LC_ALL=C."""
         raise NotImplementedError
 
     def which(self, name: str) -> bool:
@@ -193,7 +196,8 @@ class SystemRunner(CommandRunner):
         self._env = env
 
     def run(self, argv: Sequence[str], timeout: float = DEFAULT_TIMEOUT, stdin: Path | None = None,
-            env: Mapping[str, str] | None = None, stop: Callable[[], bool] | None = None) -> CommandResult:
+            env: Mapping[str, str] | None = None, stop: Callable[[], bool] | None = None,
+            for_user: bool = False) -> CommandResult:
         argv = tuple(argv)
         if not self.which(argv[0]):
             return CommandResult(argv, NOT_FOUND, "", f"{argv[0]}: not found")
@@ -205,11 +209,16 @@ class SystemRunner(CommandRunner):
             source = open(stdin, "rb") if stdin is not None else open(os.devnull, "rb")
         except OSError as e:
             return CommandResult(argv, CANT_RUN, "", f"{argv[0]}: its input couldn't be opened ({e.strerror or e})")
+        if for_user:
+            from .hostenv import user_env
+            base = user_env()
+        else:
+            base = self._env
         # never `with Popen(...)`: its exit waits for the program with no limit, after a kill too (END_WAIT)
         try:
             with source:
                 p = subprocess.Popen(argv, stdin=source, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                     errors="replace", env={**self._env, **env} if env else self._env)
+                                     errors="replace", env={**base, **env} if env else base)
         except FileNotFoundError as e:          # gone since `which` looked, or a script whose interpreter isn't there
             return CommandResult(argv, NOT_FOUND, "", f"{argv[0]}: not found ({e.strerror or e})")
         except OSError as e:
@@ -251,14 +260,17 @@ class FakeRunner(CommandRunner):
         self.installed = set(installed) | {k[0] for k in self.outputs} | set(self.handlers)
         self.calls: list[tuple[str, ...]] = []
         self.envs: list[dict[str, str]] = []           # what each call added to the environment, in step with calls
+        self.for_user: list[bool] = []                  # and whether it was opened for the user (the user's own)
 
     def run(self, argv: Sequence[str], timeout: float = DEFAULT_TIMEOUT, stdin: Path | None = None,
-            env: Mapping[str, str] | None = None, stop: Callable[[], bool] | None = None) -> CommandResult:
+            env: Mapping[str, str] | None = None, stop: Callable[[], bool] | None = None,
+            for_user: bool = False) -> CommandResult:
         argv = tuple(argv)
         if stop is not None and stop():         # as SystemRunner: a stopped command answers nothing
             raise Stopped()
         self.calls.append(argv)
         self.envs.append(dict(env or {}))
+        self.for_user.append(for_user)
         if argv[0] in self.handlers:
             result = self.handlers[argv[0]](argv)
             if result is not None:
@@ -373,12 +385,13 @@ class Host:
         return str(path)
 
     def run(self, *argv: str, timeout: float = DEFAULT_TIMEOUT, stdin: Path | None = None,
-            env: Mapping[str, str] | None = None, stop: Callable[[], bool] | None = None) -> CommandResult:
-        """`stop`: this command's Stop, else the host's (Host.stop)."""
+            env: Mapping[str, str] | None = None, stop: Callable[[], bool] | None = None,
+            for_user: bool = False) -> CommandResult:
+        """`stop`: this command's Stop, else the host's (Host.stop). `for_user`: CommandRunner.run's."""
         stop = stop if stop is not None else self.stop
         # only what is given: a runner tests put in place may take none of them
         extra: dict[str, Any] = {**({"stdin": stdin} if stdin is not None else {}), **({"env": env} if env else {}),
-                                 **({"stop": stop} if stop is not None else {})}
+                                 **({"stop": stop} if stop is not None else {}), **({"for_user": True} if for_user else {})}
         return self.runner.run(argv, timeout=timeout, **extra)
 
     def stopped(self) -> bool:

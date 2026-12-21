@@ -2,7 +2,12 @@
 When it runs from an AppImage, the AppImage runtime adds variables describing its own mount;
 they mean nothing to those programs, and another AppImage started by one of them would misread
 them, so they are left out. Variables the app changed for itself only (GI_TYPELIB_PATH, for its
-bundled typelibs) are given to them as they were."""
+bundled typelibs) are given to them as they were.
+
+host_env() is this process's environment, sealed (no_telemetry.seal, first in every run): for the programs that are
+part of the app's work. user_env() is the user's own, as it was before the seal: for a program the app merely opens
+for the user (their browser on a link, their file manager on a folder, an app of theirs), whose settings, an OTEL_ one
+they made for their own tools among them, are theirs."""
 
 from __future__ import annotations
 
@@ -30,6 +35,12 @@ def host_env(environ=None, **extra: str) -> dict[str, str]:
             env[name] = value
     env.update(extra)
     return env
+
+
+def user_env(**extra: str) -> dict[str, str]:
+    """host_env() on the user's own environment (no_telemetry.user_environment): for a program opened for the user."""
+    from .no_telemetry import user_environment
+    return host_env(user_environment(), **extra)
 
 
 @contextmanager

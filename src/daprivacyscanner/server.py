@@ -108,9 +108,10 @@ WEB_DIR = Path(__file__).resolve().parent / "web"
 
 
 def default_open_url(url: str) -> None:
-    """xdg-open, detached, with the host's environment (not the AppImage's)."""
-    from .hostenv import host_env
-    subprocess.Popen(["xdg-open", url], env=host_env(None), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+    """xdg-open, detached, for the user's own browser: with the user's own environment (hostenv.user_env: not the
+    app's sealed one, nor the AppImage's variables)."""
+    from .hostenv import user_env
+    subprocess.Popen(["xdg-open", url], env=user_env(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, start_new_session=True)
 
 
@@ -1708,7 +1709,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         except ValueError as e:
             return bad_path(e)
         host = make_host()
-        r = await asyncio.to_thread(host.run, "xdg-open", folder)
+        r = await asyncio.to_thread(host.run, "xdg-open", folder, for_user=True)
         return {"ok": r.ok}
 
     def ramdisk_view(host: Host, name: str | None = None) -> dict:
@@ -3081,7 +3082,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         target = box.folder(host, b.slug) / "Exchange"
         if not target.is_dir() or target.is_symlink():
             return JSONResponse({"error": "Its Exchange folder isn't there."}, status_code=400)
-        r = await asyncio.to_thread(host.run, "xdg-open", str(target))
+        r = await asyncio.to_thread(host.run, "xdg-open", str(target), for_user=True)
         return {"ok": r.ok}
 
     # Before you hand over a drive: the plan lists every file; deleting needs its id and a confirmation.
@@ -3233,7 +3234,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         """Opens ~/RAMDisk in the file manager."""
         from .tools import ramdisk
         host = make_host()
-        r = await asyncio.to_thread(host.run, "xdg-open", str(ramdisk.folder(host)))
+        r = await asyncio.to_thread(host.run, "xdg-open", str(ramdisk.folder(host)), for_user=True)
         return {"ok": r.ok}
 
     @app.post("/api/tools/browser/show", dependencies=[Depends(auth)])
@@ -3263,7 +3264,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
                 return JSONResponse({"error": "~/Outbox isn't there."}, status_code=409)
         elif which in ("uploads", "downloads"):
             folder = (transfer.uploads_dir if which == "uploads" else transfer.downloads_dir)(host, b.folder)
-        r = await asyncio.to_thread(host.run, "xdg-open", str(folder))
+        r = await asyncio.to_thread(host.run, "xdg-open", str(folder), for_user=True)
         return {"ok": r.ok}
 
     def close_browser_disk() -> str:

@@ -10,6 +10,7 @@ import secrets
 import shlex
 import signal
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -998,16 +999,11 @@ def main(argv: list[str] | None = None) -> None:
             print(f"DA Privacy Kit running in your web browser. {BROWSER_EXPOSES}", flush=True)
             opened = False
             if not args.no_open:
-                import webbrowser
-
-                from .hostenv import as_host
-
                 # the link goes to the browser in a file only this account can read, never on a command line
                 # (xdg-open's and the browser's), which every account can read while it runs
                 try:
                     launchers.append(launcher_file(url))
-                    with as_host():             # the browser gets the host's environment, not the AppImage's
-                        opened = webbrowser.open(launchers[-1].as_uri())
+                    opened = open_in_browser(launchers[-1].as_uri())
                 except OSError as e:
                     print(f"The page couldn't be handed to the browser ({e.strerror or e}).", file=sys.stderr)
             print((f"It is opening in your browser. If it doesn't (a browser from a Snap can't read the file the app "
@@ -1052,6 +1048,26 @@ def main(argv: list[str] | None = None) -> None:
     finally:
         recentguard.put_back()                  # GTK writes the list from its model as the loop ends
         finish(app, server, thread, launched)
+
+
+OPEN_PAGE = "import sys, webbrowser; sys.exit(0 if webbrowser.open(sys.argv[1]) else 1)"
+BROWSER_WAIT = 10.0             # seconds the browser's start is waited for (webbrowser returns once it is started)
+
+
+def open_in_browser(uri: str) -> bool:
+    """The user's web browser on `uri`, found as webbrowser.open finds it (BROWSER, then xdg-open and the rest), from a
+    process of its own given the user's own environment (hostenv.user_env: as it was before the telemetry seal, without
+    the AppImage's variables): their browser is theirs. Setting this process's environment back for the call instead
+    would have handed it, for that moment, to whatever else the app started meanwhile. Whether it was opened; not, when
+    that takes more than BROWSER_WAIT seconds."""
+    from .host import run_process
+    from .hostenv import user_env
+    try:
+        r = run_process([sys.executable, "-I", "-c", OPEN_PAGE, uri], timeout=BROWSER_WAIT, env=user_env(),
+                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return r.returncode == 0
 
 
 def signalled(app, ended: dict) -> None:

@@ -177,6 +177,7 @@ def test_metadata_show_read_and_clean_files_and_folders(cat, host):
         assert c.post("/api/tools/metadata/open", headers=H, json={"folder": str(host.home)}).json() == {"ok": True}
         assert c.post("/api/tools/metadata/open", headers=H, json={"folder": "/etc"}).status_code == 400
         assert opened == [str(host.home)]
+        assert host.runner.for_user[host.runner.calls.index(("xdg-open", str(host.home)))]   # the user's file manager
 
 
 def test_a_file_name_that_isnt_utf8_goes_to_the_page_and_back(cat, host):

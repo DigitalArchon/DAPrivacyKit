@@ -592,8 +592,10 @@ def test_every_switch_is_gone_before_any_library_reads_it(tmp_path, sdk):
     imported; a name it doesn't know stopped FastAPI's import, and the app's start). no_telemetry.seal(), first in
     __main__.main: no code the environment chose is loaded (that context or propagator, a pydantic plugin given the
     app's models, sentry_sdk, an instrumentation); OpenTelemetry's providers are its no-op ones for good (asked after
-    the start, when the API would load the ones named); the running app has no problems() to report; and a program it
-    runs for its own work gets none of the switches, and the off switches."""
+    the start, when the API would load the ones named); the running app has no problems() to report; a program it
+    runs for its own work gets none of the switches, and the off switches; and the user's browser, which it opens for
+    them on a link, gets their environment as they set it, every one of those switches theirs, none of the app's off
+    switches added."""
     import json
     from daprivacyscanner import no_telemetry
     hostile = Hostile(tmp_path, sdk, loaders=True)
@@ -612,6 +614,9 @@ def test_every_switch_is_gone_before_any_library_reads_it(tmp_path, sdk):
         assert not [k for k in worked if k in hostile.switches and worked[k] == hostile.switches[k]], worked
         assert all(worked.get(k) == v for k, (v, _why) in no_telemetry.OFF.items()), worked
         assert worked["PYDANTIC_DISABLE_PLUGINS"] == "__all__" and "OTEL_PROPAGATORS" not in worked
+        opened = json.loads(hostile.opened.read_text())                  # xdg-open on a link: the user's browser
+        assert {k: opened.get(k) for k in hostile.switches} == hostile.switches
+        assert opened["OTEL_SDK_DISABLED"] == "false" and "PYDANTIC_DISABLE_PLUGINS" not in opened
     finally:
         hostile.close()
 
@@ -634,3 +639,81 @@ def test_instrumentation_loaded_before_the_app_makes_it_refuse_plainly(tmp_path)
     assert "loaded: instrumentation" in hostile.written()                 # it did run first
     assert out.returncode != 0 and "DA Privacy Kit" not in out.stdout
     assert "Traceback" not in out.stderr and "telemetry" in out.stderr.lower(), out.stderr
+
+
+# ------------------------------------------------------------------ what the app opens for the user
+
+USERS_OWN = {"OTEL_EXPORTER_OTLP_ENDPOINT": "https://collector.example", "OTEL_SERVICE_NAME": "my-own-tools",
+             "LANG": "de_DE.UTF-8"}
+
+
+def _user_and_sealed(tmp_path, monkeypatch) -> tuple[dict[str, str], dict[str, str], Path]:
+    """The user's environment as it was before the seal (an OTEL_ setting of their own for their tools, their locale,
+    the AppImage's variables), this process's sealed one, and a program that writes down the environment it gets."""
+    from daprivacyscanner import no_telemetry
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    recorder = bin_ / "record-env"
+    recorder.write_text(f"#!{sys.executable} -I\nimport json, os, sys\n"
+                        "with open(sys.argv[1], 'w') as f:\n    json.dump(dict(os.environ), f)\n")
+    recorder.chmod(0o755)
+    users = {"HOME": str(tmp_path), "PATH": str(bin_), "APPIMAGE": "/opt/DAPrivacyKit.AppImage", **USERS_OWN}
+    monkeypatch.setattr(no_telemetry, "_BEFORE", dict(users))
+    return users, no_telemetry.child_environment(users), recorder
+
+
+def test_a_folder_opened_for_the_user_gets_their_environment_and_the_apps_own_work_the_sealed_one(tmp_path,
+                                                                                                    monkeypatch):
+    """host.run, as the app runs every program: one that is part of its work gets the sealed environment (no switch,
+    every off switch, LC_ALL=C for output it reads); one it opens for the user (their file manager on a folder,
+    for_user) gets the user's own, as they set it: their OTEL_ settings for their own tools, their locale, none of the
+    app's off switches. Neither gets the AppImage's variables."""
+    import json
+
+    from daprivacyscanner import no_telemetry
+    from daprivacyscanner.host import Host, SystemRunner
+    users, sealed, _ = _user_and_sealed(tmp_path, monkeypatch)
+    host = Host(home=tmp_path, environ=sealed, runner=SystemRunner(sealed))
+    assert host.run("record-env", str(tmp_path / "work.json")).ok
+    assert host.run("record-env", str(tmp_path / "user.json"), for_user=True).ok
+    work, user = json.loads((tmp_path / "work.json").read_text()), json.loads((tmp_path / "user.json").read_text())
+    assert not [k for k in USERS_OWN if k.startswith("OTEL_") and k in work] and work["LC_ALL"] == "C"
+    assert all(work[k] == v for k, (v, _why) in no_telemetry.OFF.items())
+    assert {k: user.get(k) for k in USERS_OWN} == USERS_OWN and "LC_ALL" not in user
+    assert not set(no_telemetry.OFF) & set(user)
+    assert "APPIMAGE" not in work and "APPIMAGE" not in user
+
+
+def test_the_link_the_browser_page_and_the_users_app_are_opened_with_their_environment(tmp_path, monkeypatch):
+    """The other programs the app opens for the user, each given the user's own environment: their browser on an
+    About link (xdg-open), their browser on the app's page in --browser mode (webbrowser, from a process of its own:
+    setting this process's environment back for the call would hand it to whatever else started meanwhile), and an
+    app of theirs that "What does this app keep?" starts and watches."""
+    import subprocess as sp
+
+    from daprivacyscanner import app as app_mod, host as host_mod, server
+    from daprivacyscanner.host import Host, SystemRunner
+    from daprivacyscanner.tools import appwatch, menu
+    users, sealed, _ = _user_and_sealed(tmp_path, monkeypatch)
+    expected = {k: v for k, v in users.items() if k != "APPIMAGE"}
+    given: dict[str, dict] = {}
+
+    class Started:
+        def __init__(self, argv, **kw):
+            given[argv[0]] = kw["env"]
+    monkeypatch.setattr(server.subprocess, "Popen", Started)
+    server.default_open_url("https://tails.net/")
+    assert given["xdg-open"] == expected
+
+    def run_process(argv, timeout, **popen):
+        given["browser"] = {"argv": argv, **popen["env"]}
+        return sp.CompletedProcess(argv, 0)
+    monkeypatch.setattr(host_mod, "run_process", run_process)
+    assert app_mod.open_in_browser("file:///run/user/1000/daprivacyscanner/open.html") is True
+    argv = given["browser"].pop("argv")
+    assert argv[1:4] == ["-I", "-c", app_mod.OPEN_PAGE] and argv[4].startswith("file:///") and given["browser"] == expected
+
+    host = Host(home=tmp_path, environ=sealed, runner=SystemRunner(sealed))
+    appwatch.start(host, menu.App("xed", "Text Editor", ["/usr/bin/xed"], "native"), "t0k",
+                   spawn=lambda argv, **kw: given.setdefault("app", kw["env"]))
+    assert given["app"] == expected

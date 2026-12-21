@@ -590,7 +590,10 @@ class FakeProc:
 
 
 def test_restart_starts_the_new_copy_by_its_path_with_the_hosts_environment(tmp_path, monkeypatch):
+    """...the user's own (as they started this copy, before its telemetry seal), without the AppImage's variables."""
     monkeypatch.setattr(U, "RESTART_WATCH", 0.05)
+    monkeypatch.setenv("OTEL_SERVICE_NAME", "the-users-own")
+    monkeypatch.setenv("APPIMAGE", "/somewhere/DAPrivacyKit.AppImage")
     host, f, staged = verified_copy(tmp_path, mode=0o755)
     with pytest.raises(U.UpdateError, match="No update is waiting"):
         U.restart(host, lambda *a, **kw: FakeProc())
@@ -603,6 +606,7 @@ def test_restart_starts_the_new_copy_by_its_path_with_the_hosts_environment(tmp_
     U.restart(host, spawn, browser=True)
     argv, kw = spawned[0]
     assert argv == [str(f), "--browser"] and "APPIMAGE" not in kw["env"] and kw["start_new_session"]
+    assert kw["env"]["OTEL_SERVICE_NAME"] == "the-users-own" and "OTEL_SDK_DISABLED" not in kw["env"]
     with pytest.raises(U.UpdateError, match="stopped at once \\(exit status 2\\)"):
         U.restart(host, lambda *a, **kw: FakeProc(2))
     f.unlink()

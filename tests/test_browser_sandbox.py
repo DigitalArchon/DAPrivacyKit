@@ -997,6 +997,7 @@ def test_the_tempoutbox_through_the_api(cat, host):
     host.runner.handlers["xdg-open"] = lambda argv: opened.append(argv[1]) or CommandResult(tuple(argv), 0)
     assert c.post("/api/tools/browser/show", headers=H, json={"browser": "tor", "which": "outbox"}).json()["ok"]
     assert opened == [str(host.home / "TempBrowser/Outbox for Tor Browser")]
+    assert host.runner.for_user[host.runner.calls.index(("xdg-open", opened[0]))]       # their own environment
     assert c.post("/api/tools/browser/show", headers=H, json={"browser": "tor", "which": "permanent"}).status_code == 409
     (host.home / "TempBrowser/Outbox for Tor Browser/a.jpg").write_bytes(b"x")
     assert c.post("/api/tools/browser/outbox", headers=H, json={"browser": "tor", "on": False}).status_code == 400
