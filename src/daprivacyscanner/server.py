@@ -301,6 +301,14 @@ def same_token(given: str | None, wanted: str) -> bool:
     return hmac.compare_digest(given.encode("utf-8", "surrogatepass"), wanted.encode("utf-8", "surrogatepass"))
 
 
+def shell_path(method: str, path: str) -> bool:
+    """The page's shell, served without the token: the page itself (where the launch token is exchanged) and its
+    script, style and icon. Everything else needs it, whatever the route says (a forgotten Depends(auth) left one open
+    otherwise). `path` is the request's as Starlette's router routes it (its ASGI scope's), never one rebuilt or
+    cleaned, so what this lets through is what the router then sends to the page, a static file, or nothing."""
+    return method in ("GET", "HEAD") and (path == "/" or path.startswith("/static/"))
+
+
 def needs_root_to_fix(catalogue: Catalogue, result: dict) -> bool:
     """A fixable result whose fix (or any step of its guide) goes through the helper."""
     if not result.get("fixable"):
@@ -452,13 +460,6 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
                                       "another copy of the app, or a scheduled scan, is writing them. Nothing was "
                                       "changed; try again in a moment."}, status_code=409)
 
-    def shell_route(request: Request) -> bool:
-        """The page's shell, served without the token: the page itself (where the launch token is exchanged) and its
-        script, style and icon. Everything else needs it, whatever the route says (a forgotten Depends(auth) left one
-        open otherwise)."""
-        path = request.url.path
-        return request.method in ("GET", "HEAD") and (path == "/" or path.startswith("/static/"))
-
     def secured(response):
         for k, v in SECURITY_HEADERS.items():
             response.headers.setdefault(k, v)
@@ -466,12 +467,15 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
-        path = request.url.path
+        # the path Starlette's router routes on (the app sets no root_path): request.url.path is rebuilt through
+        # urllib, which drops every tab, CR and LF in it, so the guard and the router read /%0A, /stat%09ic/x or
+        # %0D/static/x as two different paths (the guard as the page's shell, the router as no route at all)
+        path = request.scope["path"]
         if same_user is not None and not same_user(request.scope.get("client"), request.scope.get("server")):
             return secured(PlainTextResponse(OTHER_ACCOUNT, status_code=403))
         if allowed_hosts is not None and request.headers.get("host", "").lower() not in allowed_hosts:
             return secured(PlainTextResponse("This server only answers its own address.", status_code=421))
-        if not shell_route(request) and not token_ok(request):
+        if not shell_path(request.method, path) and not token_ok(request):
             return secured(JSONResponse({"detail": "bad token"}, status_code=403))
         if jobs.quitting and request.method == "POST" and path != "/api/quit":
             return secured(quitting())
@@ -481,6 +485,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
             # an error nothing caught: the page gets its kind; stderr (the journal, or ~/.xsession-errors, for an app
             # started from the menu) only its kind and the route, never a traceback, whose values and messages can
             # hold a file's path or name
+            # (the path as urllib reads it: a tab or newline in it never splits the line)
             print(f"{request.method} {request.url.path}: {type(e).__name__}", file=sys.stderr)
             response = JSONResponse({"error": f"The app hit an error it didn't expect ({type(e).__name__})."},
                                     status_code=500)

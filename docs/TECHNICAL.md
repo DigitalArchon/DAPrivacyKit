@@ -196,7 +196,9 @@ another program in between.
   programs can use it, and the page drops it at Quit, worthless anyway once the server has ended (a new
   token each run). The `--browser` warning says so.
 - **Every route** but the page's shell (`GET /` and `/static/`) needs the `X-Token` header, checked for all
-  of them at once in the server's guard (a route that forgot its own check isn't left open). A cross-site
+  of them at once in the server's guard (a route that forgot its own check isn't left open), on the very path
+  the router routes (the ASGI scope's, `server.shell_path`), never one rebuilt by urllib, which drops tabs, CRs and
+  LFs: `/%0A` is then neither the page to the guard nor to the router. A cross-site
   form can't set it, and a cross-site `fetch` that sets it needs a CORS preflight the server never answers.
   Tokens are compared as bytes with `hmac.compare_digest` (`server.same_token`); a header beyond ASCII is simply
   wrong (403), never an error.

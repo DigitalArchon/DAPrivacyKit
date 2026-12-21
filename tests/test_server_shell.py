@@ -756,9 +756,150 @@ def test_a_path_with_a_trailing_newline_reaches_no_route(cat, tmp_path):
         assert c.get("/api/state", headers=HT).status_code == 200
         assert c.get("/api/state%0A", headers=HT).status_code == 404
         assert c.get("/api/state%0A").status_code == 403                  # the guard's, as before
-        # the page's own address with a newline: the guard reads the path as urllib does (Python drops \n, \r and \t
-        # from a URL), "/", the shell, which needs no token; Starlette routed it to the page, and now to nothing
-        assert c.get("/%0A").status_code == 404
+        assert c.get("/%0A").status_code == 403                           # not the page's own address
+
+
+CONTROLS = ("\t", "\r", "\n")
+SHELL_AND_API = ("/", "/static/app.js", "/static/../api/state", "/api/state", "/api/quit", "/api/undo")
+
+
+def _with_controls() -> list[str]:
+    """The page's shell and the API with a tab, a CR or a LF before, after, and at every place inside them."""
+    out: set[str] = set()
+    for base in SHELL_AND_API:
+        for c in CONTROLS:
+            out |= {c + base, base + c} | {base[:i] + c + base[i:] for i in range(1, len(base))}
+    return sorted(out)
+
+
+async def _asgi(app, method: str, path: str, token: str | None) -> int:
+    """One request handed to the app as an ASGI server hands it over: `path` as it is, raw tabs, CRs and LFs included
+    (uvicorn decodes %09, %0D and %0A into them)."""
+    import urllib.parse
+    headers = [(b"host", b"127.0.0.1:8000")] + ([(b"x-token", token.encode())] if token else [])
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method, "scheme": "http",
+             "path": path, "raw_path": urllib.parse.quote(path).encode(), "root_path": "", "query_string": b"",
+             "headers": headers, "client": ("127.0.0.1", 40000), "server": ("127.0.0.1", 8000)}
+    import asyncio
+    sent: list[dict] = []
+    body = [{"type": "http.request", "body": b"{}", "more_body": False}]
+    done = asyncio.Event()
+
+    async def receive():                    # the body once, then the client goes once the answer is complete
+        if body:
+            return body.pop()
+        await done.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        sent.append(message)
+        if message["type"] == "http.response.body" and not message.get("more_body"):
+            done.set()
+    await app(scope, receive, send)
+    return next(m["status"] for m in sent if m["type"] == "http.response.start")
+
+
+def _routed_to(app, method: str, path: str) -> str | None:
+    """The route Starlette's router sends `path` to (a mount's prefix for a mount), or None."""
+    from starlette.routing import Match
+    scope = {"type": "http", "method": method, "path": path, "root_path": ""}
+    for route in app.router.routes:
+        if route.matches(scope)[0] is Match.FULL:
+            return route.path
+    return None
+
+
+def test_the_guard_decides_on_the_path_the_router_routes(cat, tmp_path):
+    """The guard decided on request.url.path, which urllib rebuilds without any tab, CR or LF, while Starlette's router
+    routes on the ASGI scope's path, which keeps them: /%0A, /stat%09ic/app.js or %0D/static/app.js were the page's
+    shell to the guard (no token needed) and other paths to the router. The guard now reads the scope's path too.
+    Over every place a tab, CR or LF can go in the shell's and the API's paths, by GET and POST, with the token and
+    without: a path is let through without the token exactly when, as the router reads it, it is "/" or under
+    /static/, and then it reaches the page, a static file or nothing, never the API (the token changes nothing
+    there); every other one is refused before any route; and no path with such a character reaches an API route."""
+    import asyncio
+
+    from daprivacyscanner import server
+    from daprivacyscanner.server import create_app
+    app = create_app(T, cat, make_host=lambda: make_host(tmp_path))
+    plain = [(m, p) for m in ("GET", "POST") for p in SHELL_AND_API]
+    asked = [(m, p) for m in ("GET", "POST") for p in _with_controls()]
+    answers: dict[tuple[str, str], tuple[int, int]] = {}
+
+    async def run():
+        async with app.router.lifespan_context(app):
+            for method, path in plain + asked:
+                answers[method, path] = (await _asgi(app, method, path, None), await _asgi(app, method, path, T))
+    asyncio.run(run())
+    # the same helpers on the paths as they are: the router finds the API, the guard wants the token for it
+    assert _routed_to(app, "GET", "/api/state") == "/api/state" and answers["GET", "/api/state"] == (403, 200)
+    assert _routed_to(app, "GET", "/") == "/" and answers["GET", "/"] == (200, 200)
+    assert _routed_to(app, "GET", "/static/app.js") == "/static" and answers["GET", "/static/app.js"] == (200, 200)
+    assert answers["POST", "/api/undo"][0] == 403
+    assert len(asked) > 400                                               # 207 paths, by GET and POST
+    for method, path in asked:
+        without, with_token = answers[method, path]
+        routed = _routed_to(app, method, path)
+        shell = method in ("GET", "HEAD") and (path == "/" or path.startswith("/static/"))
+        assert server.shell_path(method, path) is shell
+        assert routed in (None, "/static"), (method, path, routed)           # never the page's "/" nor the API
+        if shell:
+            assert without == with_token in (404,), (method, path, without, with_token)
+        else:
+            assert without == 403 and with_token in (404, 405), (method, path, without, with_token)
+
+
+def test_a_real_server_refuses_raw_control_characters_and_hands_on_encoded_ones_as_the_guard_reads_them(cat, tmp_path):
+    """Through uvicorn, as the app runs: a tab, CR or LF typed raw into the request line is refused by the HTTP layer
+    (400) before the app sees anything; percent-encoded, uvicorn decodes it into the path, and the answer is the one
+    the guard and the router give that path (above): refused without the token, nothing found with it."""
+    import http.client
+    import socket
+    import threading
+    import time
+
+    import uvicorn
+
+    from daprivacyscanner import app as app_mod
+    from daprivacyscanner.server import create_app
+    sock = app_mod._listen(0)
+    port = sock.getsockname()[1]
+    application = create_app(T, cat, make_host=lambda: make_host(tmp_path))
+    server = uvicorn.Server(uvicorn.Config(application, log_level="critical", ws="none", lifespan="on"))
+    t = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+    t.start()
+    try:
+        deadline = time.monotonic() + 10
+        while not server.started:
+            assert time.monotonic() < deadline and t.is_alive(), "the server didn't start"
+            time.sleep(0.02)
+        for c in (b"\t", b"\r", b"\n"):
+            for target in (b"/" + c, b"/api/st" + c + b"ate", b"/stat" + c + b"ic/app.js", b"/api/state" + c):
+                with socket.create_connection(("127.0.0.1", port), timeout=10) as s:
+                    s.sendall(b"GET " + target + b" HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nX-Token: %s\r\n"
+                              b"Connection: close\r\n\r\n" % (port, T.encode()))
+                    head = b""
+                    while b"\r\n" not in head:
+                        chunk = s.recv(4096)
+                        if not chunk:
+                            break
+                        head += chunk
+                status = head.split(b" ", 2)[1] if head.startswith(b"HTTP/") else b"(closed)"
+                assert status in (b"400", b"(closed)"), (target, head[:80])
+        for target, without, with_token in (("/%0A", 403, 404), ("/%09", 403, 404), ("/stat%09ic/app.js", 403, 404),
+                                            ("/static/app.js%0A", 404, 404), ("/static/app.js%0D", 404, 404),
+                                            ("/api/state%0A", 403, 404), ("/api%0D/state", 403, 404),
+                                            ("/%0Aapi/state", 403, 404)):
+            for headers, wanted in (({}, without), (HT, with_token)):
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                conn.request("GET", target, headers=headers)
+                r = conn.getresponse()
+                r.read()
+                conn.close()
+                assert r.status == wanted, (target, headers, r.status)
+    finally:
+        server.should_exit = True
+        t.join(10)
 
 def test_a_fastapi_that_doesnt_take_the_setting_refuses_to_make_the_app(cat, tmp_path, monkeypatch):
     """The setting is never dropped to suit a FastAPI that hasn't it (or renamed it): that FastAPI might have its
