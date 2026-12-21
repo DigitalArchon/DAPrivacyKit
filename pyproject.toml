@@ -11,7 +11,9 @@ license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = [
-    "fastapi>=0.110",
+    # 0.142 brought FastAPI's own telemetry, and the setting the app turns it off with (server.TELEMETRY_OFF): an older
+    # one hasn't the setting, and the app refuses to start on it
+    "fastapi>=0.142",
     "uvicorn>=0.29",
     "pywebview>=5",
     "pyyaml>=6",

@@ -21,19 +21,19 @@ import contextlib
 import copy
 import hmac
 import html
-import inspect
 import subprocess
 import sys
 import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Callable
+from typing import Callable
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 from fastapi.responses import JSONResponse as _JSONResponse
 from fastapi.staticfiles import StaticFiles
+from fastapi.telemetry import TelemetryConfig
 
 from . import __version__, about, online, report as report_mod
 from .catalogue import CATEGORY_TITLE, CONTEXT_KEYS, CONTEXT_LABEL, Catalogue, Scope
@@ -311,15 +311,16 @@ def needs_root_to_fix(catalogue: Catalogue, result: dict) -> bool:
                           or (impl is not None and impl.fix_needs_root)))
 
 
-# FastAPI's own OpenTelemetry (its `telemetry` setting, in the releases that have it): request spans, metrics and logs
-# on by default, and with FASTAPI_OTEL_AUTO_CONFIGURE=true in the environment OTLP exporters added from OTEL_EXPORTER_*
-# variables, which would send what the app's API is asked to wherever they point (where the exporter is installed, as
-# a source install's system Python can have it; without it, FastAPI logs an error at each start). Nothing leaves the
-# app that the user didn't start (docs/TECHNICAL.md, design rule 10): every part off, the environment's setting
-# overridden.
-NO_TELEMETRY: dict[str, Any] = (
-    {"telemetry": {"tracing": False, "metrics": False, "logs": False, "operation_spans": False, "auto_configure": False}}
-    if "telemetry" in inspect.signature(FastAPI).parameters else {})
+# FastAPI's own OpenTelemetry (0.142 on; pyproject's floor, so the setting is always there): request spans, metrics,
+# and logs of validation failures and errors with their messages and stack traces, on by default, and OTLP exporters
+# added from OTEL_EXPORTER_* variables wherever they point, plain http allowed, when FASTAPI_OTEL_AUTO_CONFIGURE=true
+# is in the environment (in 0.142.0 even without it). Where the exporter is installed, as a source install's Python can
+# have it, what the app's API is asked would be sent; where it isn't, as in the AppImage, the server's start fails.
+# Nothing leaves the app that the user didn't start (docs/TECHNICAL.md, design rule 10): every part off, the
+# environment's setting overridden. Given whatever FastAPI is installed: one that no longer takes these refuses to make
+# the app (a TypeError at start), never quietly leaves its telemetry on.
+TELEMETRY_OFF: TelemetryConfig = {"auto_configure": False, "tracing": False, "metrics": False, "logs": False,
+                                  "operation_spans": False}
 
 
 def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] = Host.local,
@@ -367,7 +368,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         yield
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, default_response_class=JSONResponse,
-                  lifespan=lifespan, **NO_TELEMETRY)
+                  lifespan=lifespan, telemetry=TELEMETRY_OFF)
     app.state.report = None
     app.state.restored = False             # whether the saved last report was looked for
     # the jobs the page follows, one of each kind (jobs.KINDS), as app.state.<kind>_job: the online tests; the TRIM

@@ -720,22 +720,46 @@ def test_quitting_stops_the_online_tests_and_closes_what_it_must(cat, tmp_path, 
 
 def test_fastapis_own_telemetry_is_off_whatever_the_environment_says(cat, tmp_path, monkeypatch, caplog):
     """FastAPI's OpenTelemetry (request spans, metrics, logs) is off, and FASTAPI_OTEL_AUTO_CONFIGURE=true with an
-    OTLP endpoint adds no exporter (nor logs its failure to)."""
-    import inspect
+    OTLP endpoint adds no exporter (nor logs its failure to). Every FastAPI the app can run on has the setting
+    (pyproject's floor, 0.142), so it is given unconditionally: one that stopped taking it would fail to make the app,
+    not leave its telemetry on (the setting was given only where FastAPI's signature named it)."""
+    import tomllib
 
-    from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
+    from daprivacyscanner import server
     from daprivacyscanner.server import create_app
-    if "telemetry" not in inspect.signature(FastAPI).parameters:
-        pytest.skip("this FastAPI has no telemetry of its own")
     monkeypatch.setenv("FASTAPI_OTEL_AUTO_CONFIGURE", "true")
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318")
     app = create_app(T, cat, make_host=lambda: make_host(tmp_path))
-    assert not any(app._telemetry[k] for k in ("tracing", "metrics", "logs", "operation_spans", "auto_configure"))
-    with TestClient(app):
-        pass
+    off = ("tracing", "metrics", "logs", "operation_spans", "auto_configure")
+    assert server.TELEMETRY_OFF == dict.fromkeys(off, False)
+    assert not any(app._telemetry[k] for k in off) and not app._native_telemetry.enabled()
+    assert all(app._telemetry[k] is None for k in ("tracer_provider", "meter_provider", "logger_provider", "exclude"))
+    with TestClient(app) as c:
+        assert c.get("/api/state", headers=HT).status_code == 200
+        assert c.get("/api/no-such-thing", headers=HT).status_code == 404
     assert "telemetry" not in caplog.text.lower()
+    deps = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text())["project"]["dependencies"]
+    assert "fastapi>=0.142" in deps
+
+
+def test_a_fastapi_that_doesnt_take_the_setting_refuses_to_make_the_app(cat, tmp_path, monkeypatch):
+    """The setting is never dropped to suit a FastAPI that hasn't it (or renamed it): that FastAPI might have its
+    telemetry on, so the app isn't made at all."""
+    from fastapi import FastAPI
+
+    from daprivacyscanner import server
+    from daprivacyscanner.server import create_app
+
+    class Older(FastAPI):
+        def __init__(self, *a, telemetry=None, **kw):
+            if telemetry is not None:
+                raise TypeError("FastAPI.__init__() got an unexpected keyword argument 'telemetry'")
+            super().__init__(*a, **kw)
+    monkeypatch.setattr(server, "FastAPI", Older)
+    with pytest.raises(TypeError, match="telemetry"):
+        create_app(T, cat, make_host=lambda: make_host(tmp_path))
 
 
 def test_quitting_waits_for_a_fix_under_way(cat, tmp_path, monkeypatch):
