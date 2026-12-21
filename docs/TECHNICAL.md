@@ -845,7 +845,25 @@ contacted. AppImage updaters can use the release's `.zsync` (packaging/README.md
 
 The app sends nothing about itself, its use, the computer or its errors: no usage counts, no crash or error reports,
 no traces or metrics, no version pings. What it does contact is above, each time named first and started by the
-user. Two things could have sent some all the same, and are closed:
+user. What could have sent some all the same, or been made to, is closed:
+
+- **The seal, first in every run.** `__main__.main`, where every run starts, calls `no_telemetry.seal()` (the DA
+  apps' shared module, the same in each, standard library alone) before anything else is imported. Every variable
+  that can switch telemetry on leaves the environment (`OTEL_*`, among them the two whose code OpenTelemetry's API
+  loads as it is imported, `OTEL_PYTHON_CONTEXT` and `OTEL_PROPAGATORS`; `FASTAPI_OTEL_*`, `SENTRY_*`, `LOGFIRE_*`,
+  `DD_*`, `NEW_RELIC_*` and the rest), the off switches are set (`OTEL_SDK_DISABLED=true`, `DO_NOT_TRACK=1`,
+  `PYDANTIC_DISABLE_PLUGINS=__all__`, which keeps pydantic from loading the plugins installed beside it and handing
+  them the app's models, and others), OpenTelemetry's three global providers are pinned to its no-ops, and a
+  distribution's crash reporter set as Python's exception hook (apport's, ABRT's) is replaced by Python's own. Where
+  telemetry code was loaded before the app's (a `sitecustomize`, a `.pth` file, `PYTHONPATH`), it refuses to start,
+  and says why in a sentence.
+- **The programs it starts.** Those that are part of its work (every host command a scan or a fix runs, systemctl,
+  the administrator helper, the port probe, Remove metadata's tools, viewers, trials and Boxes in their sandboxes, and
+  Tor or Mullvad Browser run from `~/TempBrowser`, the app's own tool) get the sealed environment, or in a sandbox an
+  allowlist with none of the user's at all. Those it merely opens for the user (their browser on a link or on the
+  app's page in `--browser` mode, their file manager on a folder, an app of theirs that "What does this app keep?"
+  starts, the new copy Check for updates… restarts into) get the user's own environment as it was before the seal
+  (`hostenv.user_env`): an `OTEL_` setting they made for their own tools is theirs.
 
 - **FastAPI's own OpenTelemetry** (0.142 on): spans, metrics, and logs of validation failures and errors with their
   messages and stack traces, of every request to the local server, on by default; with `FASTAPI_OTEL_AUTO_CONFIGURE=true`
@@ -857,14 +875,17 @@ user. Two things could have sent some all the same, and are closed:
 - **Telemetry packages.** The AppImage holds no OpenTelemetry SDK, exporter or instrumentation, crash or error
   reporter, APM agent, metrics sender or product analytics, no plugin that pydantic or OpenTelemetry's API would
   load by itself, and nothing that runs as Python starts (`sitecustomize`, a `.pth` file's import line): the build
-  fails otherwise (`packaging/appimage/telemetry_check.py`), and the tests hold every lock to the same list. Its
-  Python runs with `-I`, so `PYTHONPATH` and the user's own site-packages can't add any.
+  fails otherwise (`packaging/appimage/telemetry_check.py`, on the shared module's lists: one list, which the tests
+  hold every lock to as well). Its Python runs with `-I`, so `PYTHONPATH` and the user's own site-packages can't add
+  any.
 
 Every request the app makes goes through `online.Net`, with a generic `User-Agent: Mozilla/5.0` and only the usual
 headers: nothing of the app's name or version, Python, or the system. The tests check all of it end to end: the app
 run whole with every OpenTelemetry, FastAPI, Sentry, Logfire, Datadog and New Relic switch set and a fake SDK
-beside it, answering and quitting as ever with nothing set up and nothing reaching a collector on this computer
-(`tests/test_no_telemetry.py`), and the headers a server on this computer receives.
+beside it, answering and quitting as ever with nothing set up or loaded, nothing reaching a collector on this
+computer, its providers no-ops, its own host commands given none of the switches and the user's browser given all of
+theirs; instrumentation preloaded through `PYTHONPATH` refused (`tests/test_no_telemetry.py`); and the headers a
+server on this computer receives.
 
 To see for yourself: the AppImage's components are listed in `usr/share/licenses/daprivacyscanner/sbom.cdx.json`
 (`--appimage-extract`, or the AppImage mounted), its packages in `usr/python/lib/python3.12/site-packages`; and a
