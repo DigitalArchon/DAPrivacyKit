@@ -100,6 +100,11 @@ the runtime folder, and root runs that copy with the system's python3, which mus
   where their source is (`fallbacks/SOURCES`: the pinned snapshot, and the `apt-get source` lines); and
   `sbom.cdx.json`, a CycloneDX SBOM of every component, made from the pins and locks with the hash of each file
   the build used (`appimage/sbom.py`). The build fails if a Python package ships without a licence.
+- No telemetry: the build fails if the AppImage's Python holds an OpenTelemetry SDK, exporter or instrumentation, a
+  crash or error reporter, an APM agent, a metrics sender or product analytics (by its name or by the files it
+  installs), a plugin that pydantic or OpenTelemetry's API would load by itself, or code run as Python starts
+  (`sitecustomize`, a `.pth` file's import line): `appimage/telemetry_check.py`, whose list the tests also hold every
+  lock to.
 - Update information in the runtime's `.upd_info` section:
   `gh-releases-zsync|DigitalArchon|DAPrivacyKit|latest|DAPrivacyKit-*-x86_64.AppImage.zsync`. AppImageUpdate, Gear
   Lever and AppImageLauncher read it when the user asks them to update, fetch the latest release's `.zsync` (made

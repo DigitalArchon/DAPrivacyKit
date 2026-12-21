@@ -136,6 +136,9 @@ PY="$W/AppDir/usr/python/bin/python3"
 "$PY" -m pip install -q --no-compile --no-deps --no-index "$W/dl"/*.whl
 "$PY" -m pip install -q --no-compile --no-deps "$W/wheels"/*.whl
 "$PY" -m pip uninstall -q -y pip                  # nothing is installed at run time
+# nothing in it that sends telemetry or can be switched on to: no such package, no plugin that pydantic or
+# OpenTelemetry's API loads by itself, no code run as Python starts (the tests hold every lock to the same list)
+"$W/buildpy/bin/python3" -I "$P/telemetry_check.py" python "$W/AppDir/usr/python"
 # girepository-2.0 for hosts that don't have it (Debian/Ubuntu split it out of GLib); loaded only
 # when missing (app._bundled_girepository), so Fedora and Arch use their own
 install -D -m 644 "$(readlink -f /usr/lib/x86_64-linux-gnu/libgirepository-2.0.so.0)" \
