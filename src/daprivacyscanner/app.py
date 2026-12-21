@@ -1154,6 +1154,3 @@ def remove_launcher(f: Path) -> None:
         except OSError:
             pass
 
-
-if __name__ == "__main__":
-    main()
