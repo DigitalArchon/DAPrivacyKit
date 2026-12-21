@@ -70,3 +70,71 @@ def test_the_modules_that_run_as_programs_of_their_own_use_the_standard_library_
     names, relative = _imports(PACKAGE / "__main__.py")
     assert names <= {"__future__"} and relative          # app, imported inside main
     assert _imports(PACKAGE / "__init__.py")[0] <= {"__future__"}
+
+
+# ------------------------------------------------------------------ what the app's requests say of it
+
+def test_every_request_the_app_makes_says_nothing_of_the_app_python_or_this_computer(tmp_path):
+    """online.RealNet is the one way the app reaches other machines (the online tests, Tor or Mullvad Browser's
+    download and version check, Check for updates…): a GET, a POST (a router's UPnP), a download, and a redirect
+    followed on the way, seen by a server on this computer. Each carries the same generic User-Agent and nothing
+    else of its sender: not urllib's own ("Python-urllib/3.12", Python's version), no name or version of the app,
+    nothing of the system (its kernel, its processor, its distribution)."""
+    import http.server
+    import os
+    import platform
+    import threading
+
+    from daprivacyscanner import __version__, online
+
+    seen: list[tuple[str, str, dict[str, str]]] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def _answer(self, body: bytes) -> None:
+            seen.append((self.command, self.path, {k.lower(): v for k, v in self.headers.items()}))
+            if self.path == "/moved":
+                self.send_response(302)
+                self.send_header("Location", "/file")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            self._answer(b"answer")
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self._answer(b"<ok/>")
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_port}"
+    try:
+        net = online.RealNet()
+        assert net.http_get(f"{base}/index.json", timeout=5).ok
+        assert net.http_post(f"{base}/ctl", b"<s:Envelope/>", {"Content-Type": "text/xml", "SOAPAction": "x"},
+                             timeout=5).ok
+        assert net.download(f"{base}/moved", tmp_path / "file", timeout=5).ok
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    assert [(m, p) for m, p, _ in seen] == [("GET", "/index.json"), ("POST", "/ctl"), ("GET", "/moved"),
+                                            ("GET", "/file")]
+    uname = os.uname()
+    telling = ["python", "urllib", "privacy", "daprivacyscanner", __version__, uname.release, uname.version,
+               platform.machine(), "linux", "x11", "ubuntu", "mint", "fedora"]
+    for _method, path, headers in seen:
+        assert headers["user-agent"] == online.USER_AGENT == "Mozilla/5.0", (path, headers)
+        assert set(headers) <= {"host", "user-agent", "accept-encoding", "connection", "content-type",
+                                "content-length", "soapaction"}, (path, headers)
+        said = " ".join(v for k, v in headers.items() if k != "host").lower()
+        assert not [t for t in telling if t and t.lower() in said], (path, headers)
