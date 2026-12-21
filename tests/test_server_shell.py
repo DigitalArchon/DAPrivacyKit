@@ -744,6 +744,22 @@ def test_fastapis_own_telemetry_is_off_whatever_the_environment_says(cat, tmp_pa
     assert "fastapi>=0.142" in deps
 
 
+
+def test_a_path_with_a_trailing_newline_reaches_no_route(cat, tmp_path):
+    """Starlette before 1.11.1 routed /api/state%0A as /api/state (GHSA-r9ph-x68w-rx5r). The app's guard decides on
+    the exact path (the page's shell alone goes without the token), so it never let a request past it here; such a
+    path reaches no route now at all."""
+    from fastapi.testclient import TestClient
+
+    from daprivacyscanner.server import create_app
+    with TestClient(create_app(T, cat, make_host=lambda: make_host(tmp_path))) as c:
+        assert c.get("/api/state", headers=HT).status_code == 200
+        assert c.get("/api/state%0A", headers=HT).status_code == 404
+        assert c.get("/api/state%0A").status_code == 403                  # the guard's, as before
+        # the page's own address with a newline: the guard reads the path as urllib does (Python drops \n, \r and \t
+        # from a URL), "/", the shell, which needs no token; Starlette routed it to the page, and now to nothing
+        assert c.get("/%0A").status_code == 404
+
 def test_a_fastapi_that_doesnt_take_the_setting_refuses_to_make_the_app(cat, tmp_path, monkeypatch):
     """The setting is never dropped to suit a FastAPI that hasn't it (or renamed it): that FastAPI might have its
     telemetry on, so the app isn't made at all."""

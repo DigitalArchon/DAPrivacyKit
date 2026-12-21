@@ -14,6 +14,12 @@ dependencies = [
     # 0.142 brought FastAPI's own telemetry, and the setting the app turns it off with (server.TELEMETRY_OFF): an older
     # one hasn't the setting, and the app refuses to start on it
     "fastapi>=0.142",
+    # Starlette, under FastAPI, Dec 2026: 1.11.0 ignores a multipart request's charset, whose codec could block the
+    # server (GHSA-g2cf-gvmv-xqv6, high); 1.11.1 no longer routes a path with a trailing newline as the path without it
+    # (GHSA-r9ph-x68w-rx5r); 1.11.2 bounds the matching of several parameters in one path segment (GHSA-c375-xmjr-3hg8)
+    # and refuses a colon in StaticFiles' paths on Windows (GHSA-x93w-7jmp-whwp). The app reads no forms, has no such
+    # routes and runs on Linux; the floor keeps a relock from going back
+    "starlette>=1.11.2",
     "uvicorn>=0.29",
     "pywebview>=5",
     "pyyaml>=6",

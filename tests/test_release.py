@@ -33,6 +33,19 @@ def test_the_version_is_the_same_in_pyproject_and_the_package():
     assert daprivacyscanner.__version__ == version
 
 
+
+def test_the_lock_meets_every_floor_pyproject_sets():
+    """A floor in pyproject (FastAPI's for its telemetry setting, an advisory's fix) is held by the AppImage's lock,
+    which pip-compile otherwise keeps at what it had."""
+    deps = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["dependencies"]
+    floors = dict(re.match(r"([A-Za-z0-9_.-]+)>=([0-9.]+)$", d).groups() for d in deps if re.match(r"[\w.-]+>=[\d.]+$", d))
+    assert floors["fastapi"] == "0.142" and floors["starlette"] == "1.11.2"
+    pins = {re.sub(r"[-_.]+", "-", n).lower(): v for n, v in re.findall(
+        r"^([A-Za-z0-9_.-]+)==([^\s\\]+)", (ROOT / "packaging/appimage/requirements.lock").read_text(), re.M)}
+    for name, floor in floors.items():
+        pinned = pins[re.sub(r"[-_.]+", "-", name).lower()]
+        assert tuple(map(int, pinned.split("."))) >= tuple(map(int, floor.split("."))), (name, pinned, floor)
+
 def test_the_counts_the_docs_give_are_the_catalogues():
     """The README said 125 checks when there were 127, and TECHNICAL.md 133 entries when there were 143."""
     cat = catalogue.load(ROOT / catalogue.CATALOGUE_NAME)
