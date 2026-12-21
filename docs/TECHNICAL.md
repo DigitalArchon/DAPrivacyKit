@@ -91,7 +91,8 @@ carried out.
 10. **No network in a scan.** The app never phones home and a scan works offline. Online tests run only when the
     user starts them, after naming every host each one contacts; the same for the one tool that downloads, and for
     Check for updates…, the app's only look at a newer version of itself, never made by itself
-    ([section 6](#6-network-access)).
+    ([section 6](#6-network-access)). No telemetry of any kind, nor anything that could switch it on
+    ([No telemetry](#no-telemetry)).
 
 ### Tools
 
@@ -837,6 +838,37 @@ when the dialog opens while no copy holds the lock (`tidy`: only the names the a
 Not an AppImage (a source tree: `git -C <tree> pull --ff-only`; a package someone made: its package manager) and a
 development build (`about.dev_build`, or a `+dev` name or version) get how to update instead, and nothing is
 contacted. AppImage updaters can use the release's `.zsync` (packaging/README.md); the app itself doesn't.
+
+### No telemetry
+
+The app sends nothing about itself, its use, the computer or its errors: no usage counts, no crash or error reports,
+no traces or metrics, no version pings. What it does contact is above, each time named first and started by the
+user. Two things could have sent some all the same, and are closed:
+
+- **FastAPI's own OpenTelemetry** (0.142 on): spans, metrics, and logs of validation failures and errors with their
+  messages and stack traces, of every request to the local server, on by default; with `FASTAPI_OTEL_AUTO_CONFIGURE=true`
+  in the environment, OTLP exporters to `OTEL_EXPORTER_OTLP_ENDPOINT`, plain http allowed (where the exporters are
+  installed, as a source install's Python can have them; in the AppImage, which has none, the server failed to start
+  instead). The app gives FastAPI its `telemetry` setting with every part off and auto-configuration off
+  (`server.TELEMETRY_OFF`), which overrides the environment; pyproject's floor is the first FastAPI that has it, and
+  one that stopped taking it would fail to make the app rather than leave its telemetry on.
+- **Telemetry packages.** The AppImage holds no OpenTelemetry SDK, exporter or instrumentation, crash or error
+  reporter, APM agent, metrics sender or product analytics, no plugin that pydantic or OpenTelemetry's API would
+  load by itself, and nothing that runs as Python starts (`sitecustomize`, a `.pth` file's import line): the build
+  fails otherwise (`packaging/appimage/telemetry_check.py`), and the tests hold every lock to the same list. Its
+  Python runs with `-I`, so `PYTHONPATH` and the user's own site-packages can't add any.
+
+Every request the app makes goes through `online.Net`, with a generic `User-Agent: Mozilla/5.0` and only the usual
+headers: nothing of the app's name or version, Python, or the system. The tests check all of it end to end: the app
+run whole with every OpenTelemetry, FastAPI, Sentry, Logfire, Datadog and New Relic switch set and a fake SDK
+beside it, answering and quitting as ever with nothing set up and nothing reaching a collector on this computer
+(`tests/test_no_telemetry.py`), and the headers a server on this computer receives.
+
+To see for yourself: the AppImage's components are listed in `usr/share/licenses/daprivacyscanner/sbom.cdx.json`
+(`--appimage-extract`, or the AppImage mounted), its packages in `usr/python/lib/python3.12/site-packages`; and a
+firewall that asks per connection (OpenSnitch, set up by the app's guide if you like) shows the app's Python
+connecting to nothing but 127.0.0.1 until you start one of the online tests, a browser download, its version check
+or Check for updates….
 
 ---
 

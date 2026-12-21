@@ -85,6 +85,14 @@ then. Run from the source, or from a package someone made, the dialog says how t
 package manager) and contacts nothing; a development build can't be updated this way. An AppImage updater
 (AppImageUpdate, Gear Lever, AppImageLauncher) can also update it when you ask it to.
 
+**No telemetry.** The app sends nothing about itself, how you use it, your computer or its errors: no usage
+counts, no crash reports, no traces, no version pings. It goes online only when you start something that says so
+first (the online tests, a browser download and its version check, Check for updates…), and those requests carry a
+generic browser name (`Mozilla/5.0`), nothing of the app or your system. Its web framework's own telemetry is
+turned off whatever your environment says, and the AppImage holds no telemetry package: its build fails if one
+gets in. [TECHNICAL.md](TECHNICAL.md) (section 6, "No telemetry") says how, and how to check it yourself, for
+example with a firewall that asks per connection, such as OpenSnitch.
+
 **Keep it in a folder of your own** (such as `~/Applications`). Scheduled scans, the Outbox, the right-click
 entries and Boxes start the AppImage from where it was when you set them up. The app refuses to set them up while
 it runs from a folder other accounts can write to (`/tmp`, a shared folder) or that belongs to another account:
