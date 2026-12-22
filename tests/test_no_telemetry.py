@@ -444,12 +444,89 @@ class Hostile:
         self.collector.close()
 
 
+END_WAIT = 5.0          # seconds a process the test started is waited for once killed
+
+
+def _alive(pid: int) -> bool:
+    """Whether `pid` is a process still running (a zombie, ended and waiting to be reaped, isn't)."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return False
+    return stat.rsplit(")", 1)[1].split()[0] != "Z"
+
+
+def _descendants(pid: int) -> list[int]:
+    """The processes under `pid`, children first, as /proc says now."""
+    children: dict[int, list[int]] = {}
+    for d in Path("/proc").iterdir():
+        if d.name.isdigit():
+            try:
+                ppid = int((d / "stat").read_text().rsplit(")", 1)[1].split()[1])
+            except (OSError, ValueError, IndexError):
+                continue
+            children.setdefault(ppid, []).append(int(d.name))
+    out, todo = [], list(children.get(pid, []))
+    while todo:
+        child = todo.pop(0)
+        out.append(child)
+        todo += children.get(child, [])
+    return out
+
+
+def _naming(text: str) -> list[int]:
+    """The processes, other than this one, whose command line names `text` (a test's own folder)."""
+    import os
+    out = []
+    for d in Path("/proc").iterdir():
+        if d.name.isdigit() and int(d.name) != os.getpid():
+            try:
+                if text.encode() in (d / "cmdline").read_bytes() and _alive(int(d.name)):
+                    out.append(int(d.name))
+            except OSError:
+                pass
+    return out
+
+
+def _end(pids: list[int], limit: float = END_WAIT) -> list[int]:
+    """Each of `pids` killed, then waited for `limit` seconds at most; those still running."""
+    import os
+    import signal
+    import time
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    deadline = time.monotonic() + limit
+    while (left := [pid for pid in pids if _alive(pid)]) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    return left
+
+
+@pytest.fixture
+def apps(tmp_path):
+    """The app processes a test starts (AppProcess adds each here as soon as it is started), ended whatever the test's
+    outcome, each with what it started, and waited for, a few seconds at most. Then no process may be left naming the
+    test's folder (the app's, its fakes', anything they started): one found is ended too, and the test fails. A test
+    whose assertion fired inside AppProcess() left its app running for hours before."""
+    started: list[AppProcess] = []
+    yield started
+    for app in started:
+        app.close()
+    left = _naming(str(tmp_path))
+    stuck = _end(left)
+    assert not left, f"the test left processes behind: {left}" + (f", {stuck} still running" if stuck else "")
+
+
 class AppProcess:
     """The real app (__main__.main, --no-open: its server, as in the browser) in a process of its own: the test's own
     folders, nothing on PATH but the fake xdg-open, the administrator helper never looked for on this computer.
-    `path` goes first on its sys.path; `probe`: once the test asks (probe()), it prints OpenTelemetry's providers."""
+    `path` goes first on its sys.path; `probe`: once the test asks (probe()), it prints OpenTelemetry's providers.
+    `started` (the `apps` fixture's list) gets it as soon as its process exists; one that fails to come up is ended
+    before the error goes on."""
 
-    def __init__(self, tmp_path: Path, env: dict[str, str], path=(), probe: bool = False):
+    def __init__(self, tmp_path: Path, env: dict[str, str], started: list, path=(), probe: bool = False):
         import os
         import textwrap
         import threading
@@ -491,18 +568,23 @@ class AppProcess:
                 threading.Thread(target=probe, daemon=True).start()
             """)
         code += "from daprivacyscanner.__main__ import main\nmain(['--no-open'])\n"
-        self.proc = subprocess.Popen([python, "-I", "-c", code], env={**base, **env}, stdin=subprocess.DEVNULL,
-                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=tmp_path)
         self.lines: list[str] = []
         self._eof = False
         self._changed = threading.Condition()
-        threading.Thread(target=self._read, daemon=True).start()
-        link = self.wait_for_line("http://127.0.0.1:", 60).strip()
-        self.base = link.split("/?t=")[0]
-        page = self.request("GET", link[len(self.base):], token=None)
-        assert page[0] == 200, page
-        self.token = page[1].split('data-token="', 1)[1].split('"', 1)[0]
-        assert os.environ.get("DAPRIVACYSCANNER_TEST_APPDIR") is None or appdir is not None
+        self.proc = subprocess.Popen([python, "-I", "-c", code], env={**base, **env}, stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=tmp_path)
+        started.append(self)
+        try:
+            threading.Thread(target=self._read, daemon=True).start()
+            link = self.wait_for_line("http://127.0.0.1:", 60).strip()
+            self.base = link.split("/?t=")[0]
+            page = self.request("GET", link[len(self.base):], token=None)
+            assert page[0] == 200, page
+            self.token = page[1].split('data-token="', 1)[1].split('"', 1)[0]
+            assert os.environ.get("DAPRIVACYSCANNER_TEST_APPDIR") is None or appdir is not None
+        except BaseException:
+            self.close()
+            raise
 
     def _read(self) -> None:
         assert self.proc.stdout is not None
@@ -559,12 +641,13 @@ class AppProcess:
         return self.proc.wait(20)
 
     def close(self) -> None:
-        if self.proc.poll() is None:
-            self.proc.kill()
-            try:
-                self.proc.wait(5)
-            except subprocess.TimeoutExpired:
-                pass
+        """The app and everything it started, killed, and waited for END_WAIT seconds at most (the app reaped)."""
+        stuck = _end(_descendants(self.proc.pid) + [self.proc.pid])
+        try:
+            self.proc.wait(END_WAIT)
+        except subprocess.TimeoutExpired:
+            pass
+        assert not stuck, f"still running after {END_WAIT:g} s: {stuck}"
 
 
 def _use(app: AppProcess, hostile: Hostile) -> None:
@@ -584,14 +667,14 @@ def _use(app: AppProcess, hostile: Hostile) -> None:
 
 
 @pytest.mark.parametrize("sdk", [True, False], ids=["the SDK beside it, as from source", "no SDK, as in the AppImage"])
-def test_an_environment_that_asks_for_telemetry_gets_none(tmp_path, sdk):
+def test_an_environment_that_asks_for_telemetry_gets_none(tmp_path, sdk, apps):
     """The app, started with every switch that asks for telemetry set (FastAPI's auto-configuration and OTLP export of
     every signal to a collector on this computer, OpenTelemetry's providers, Sentry, Logfire, Datadog, New Relic),
     with an SDK there to act on them and without one: it starts, answers, starts a program and quits as ever (exit 0;
     without the SDK FastAPI's auto-configuration stopped the server's start before the setting was given), and
     nothing is set up (no provider, exporter or Sentry client made) and nothing reaches the collector."""
     hostile = Hostile(tmp_path, sdk)
-    app = AppProcess(tmp_path, hostile.switches, path=[hostile.fake])
+    app = AppProcess(tmp_path, hostile.switches, apps, path=[hostile.fake])
     try:
         _use(app, hostile)
         assert app.quit() == 0, "\n".join(app.lines)
@@ -606,7 +689,7 @@ def test_an_environment_that_asks_for_telemetry_gets_none(tmp_path, sdk):
 
 
 @pytest.mark.parametrize("sdk", [True, False], ids=["the SDK beside it, as from source", "no SDK, as in the AppImage"])
-def test_every_switch_is_gone_before_any_library_reads_it(tmp_path, sdk):
+def test_every_switch_is_gone_before_any_library_reads_it(tmp_path, sdk, apps):
     """The same, with OTEL_PYTHON_CONTEXT and OTEL_PROPAGATORS too (OpenTelemetry's API loads what they name as it is
     imported; a name it doesn't know stopped FastAPI's import, and the app's start). no_telemetry.seal(), first in
     __main__.main: no code the environment chose is loaded (that context or propagator, a pydantic plugin given the
@@ -618,7 +701,7 @@ def test_every_switch_is_gone_before_any_library_reads_it(tmp_path, sdk):
     import json
     from daprivacyscanner import no_telemetry
     hostile = Hostile(tmp_path, sdk, loaders=True)
-    app = AppProcess(tmp_path, hostile.switches, path=[hostile.fake], probe=True)
+    app = AppProcess(tmp_path, hostile.switches, apps, path=[hostile.fake], probe=True)
     try:
         _use(app, hostile)
         providers, problems = app.probe()
@@ -640,7 +723,7 @@ def test_every_switch_is_gone_before_any_library_reads_it(tmp_path, sdk):
         hostile.close()
 
 
-def test_instrumentation_loaded_before_the_app_makes_it_refuse_plainly(tmp_path):
+def test_instrumentation_loaded_before_the_app_makes_it_refuse_plainly(tmp_path, apps):
     """From source, a sitecustomize on PYTHONPATH (as OpenTelemetry's auto-instrumentation puts there) runs before
     any of the app's code: the app refuses to start, says why in a sentence, and leaves no traceback. (The AppImage's
     Python runs with -I, which reads no PYTHONPATH.)"""
@@ -736,3 +819,38 @@ def test_the_link_the_browser_page_and_the_users_app_are_opened_with_their_envir
     appwatch.start(host, menu.App("xed", "Text Editor", ["/usr/bin/xed"], "native"), "t0k",
                    spawn=lambda argv, **kw: given.setdefault("app", kw["env"]))
     assert given["app"] == expected
+
+
+# ------------------------------------------------------------------ the tests' own processes
+
+def test_an_app_whose_start_fails_inside_the_test_is_ended_at_once(tmp_path, apps, monkeypatch):
+    """What left two copies of the app running for hours: an assertion that fired inside AppProcess(), after its process
+    had started, so the test never held it and nothing ended it. It is ended, with what it started, before the error
+    goes on; and the `apps` fixture then finds nothing left."""
+    hostile = Hostile(tmp_path, sdk=False)
+    monkeypatch.setattr(AppProcess, "request", lambda self, *a, **kw: (500, "not the page"))
+    try:
+        with pytest.raises(AssertionError, match="not the page"):
+            AppProcess(tmp_path, hostile.switches, apps, path=[hostile.fake])
+    finally:
+        hostile.close()
+    assert len(apps) == 1 and apps[0].proc.poll() is not None
+    assert _naming(str(tmp_path)) == []
+
+
+def test_a_process_left_naming_the_tests_folder_is_found_and_ended(tmp_path):
+    """The check the `apps` fixture makes after every test: a process whose command line names the test's folder is
+    found, and ended within END_WAIT seconds."""
+    import time
+    proc = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(120)", str(tmp_path)])
+    try:
+        deadline = time.monotonic() + END_WAIT
+        while proc.pid not in _naming(str(tmp_path)):
+            assert time.monotonic() < deadline, "the process wasn't found"
+            time.sleep(0.02)
+        assert _end([proc.pid]) == []
+        assert proc.wait(END_WAIT) != 0 and _naming(str(tmp_path)) == []
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(END_WAIT)
