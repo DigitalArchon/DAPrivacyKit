@@ -854,3 +854,31 @@ def test_a_process_left_naming_the_tests_folder_is_found_and_ended(tmp_path):
         if proc.poll() is None:
             proc.kill()
             proc.wait(END_WAIT)
+
+
+# ------------------------------------------------------------------ what the app and its docs promise
+
+USER_TEXTS = ("README.md", "SECURITY.md", "docs/MANUAL.md", "docs/TECHNICAL.md", "packaging/README.md",
+              "src/daprivacyscanner/web/app.js", "src/daprivacyscanner/web/index.html", "src/daprivacyscanner/about.py")
+ABSOLUTE = ("nothing leaves this", "nothing leaves the computer", "sends nothing by itself", "sends nothing about",
+            "nothing can turn", "nothing that can turn", "nothing that could switch", "can't be manipulated",
+            "cannot be manipulated", "telemetry of any kind", "phones home", "phone home",
+            "the app never reaches the network")
+
+
+def test_the_no_telemetry_promise_says_what_is_done_and_how_far_it_sees():
+    """The owner's decision of 2026-12-22 (W): what users read, in the docs and on the page, says what the app does
+    about telemetry and that it guards against what is known, never an absolute verdict ("nothing leaves this
+    computer", "nothing can turn it on", "never phones home"). A scan is said not to use the network, which is what
+    it guarantees (design rule 4)."""
+    for rel in USER_TEXTS:
+        text = " ".join((ROOT / rel).read_text(encoding="utf-8").split()).lower()
+        found = [phrase for phrase in ABSOLUTE if phrase in text]
+        assert not found, (rel, found)
+    for rel in ("README.md", "docs/MANUAL.md", "docs/TECHNICAL.md"):
+        text = " ".join((ROOT / rel).read_text(encoding="utf-8").split())
+        assert "no telemetry, analytics or crash reporting of its own" in text, rel
+        assert "can't prove that nothing else on" in text, rel
+    page = (PACKAGE / "web/app.js").read_text(encoding="utf-8") + (PACKAGE / "web/index.html").read_text(encoding="utf-8")
+    assert page.count("never uses the network") == 2 and "it doesn't use the network" in page
+    assert "The app has no crash or error reporting" in page

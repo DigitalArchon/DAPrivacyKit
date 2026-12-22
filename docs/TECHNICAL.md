@@ -88,11 +88,11 @@ carried out.
    Save… does (the app writes it itself: a download the window's WebKitGTK writes has the umask's mode, 0664 on
    Mint and Ubuntu, tested), never over a file there (the next free name, "NAME (2).txt", instead) nor through
    a link.
-10. **No network in a scan.** The app never phones home and a scan works offline. Online tests run only when the
-    user starts them, after naming every host each one contacts; the same for the one tool that downloads, and for
-    Check for updates…, the app's only look at a newer version of itself, never made by itself
-    ([section 6](#6-network-access)). No telemetry of any kind, nor anything that could switch it on
-    ([No telemetry](#no-telemetry)).
+10. **No network in a scan.** The app makes no contact of its own accord, and a scan works offline. Online tests
+    run only when the user starts them, after naming every host each one contacts; the same for the one tool that
+    downloads, and for Check for updates…, the app's only look at a newer version of itself, never made by itself
+    ([section 6](#6-network-access)). No telemetry, analytics or crash reporting of its own; the libraries' own
+    switched off, and the known ways of switching them on guarded against ([No telemetry](#no-telemetry)).
 
 ### Tools
 
@@ -843,13 +843,15 @@ contacted. AppImage updaters can use the release's `.zsync` (packaging/README.md
 
 ### No telemetry
 
-The app sends nothing about itself, its use, the computer or its errors: no usage counts, no crash or error reports,
-no traces or metrics, no version pings. What it does contact is above, each time named first and started by the
-user. What could have sent some all the same, or been made to, is closed:
+The app contains no telemetry, analytics or crash reporting of its own: no usage counts, crash or error reports,
+traces, metrics or version pings. What it does contact is above, each time named first and started by the user. It
+also switches off the telemetry mechanisms of the libraries it uses, takes the identifying headers off its requests,
+refuses to start when known telemetry code was loaded into it first, and its build checks that no known reporting
+package ships. In detail:
 
 - **The seal, first in every run.** `__main__.main`, where every run starts, calls `no_telemetry.seal()` (the DA
   apps' shared module, the same in each, standard library alone) before anything else is imported. Every variable
-  that can switch telemetry on leaves the environment (`OTEL_*`, among them the two whose code OpenTelemetry's API
+  known to switch telemetry on leaves the environment (`OTEL_*`, among them the two whose code OpenTelemetry's API
   loads as it is imported, `OTEL_PYTHON_CONTEXT` and `OTEL_PROPAGATORS`; `FASTAPI_OTEL_*`, `SENTRY_*`, `LOGFIRE_*`,
   `DD_*`, `NEW_RELIC_*` and the rest), the off switches are set (`OTEL_SDK_DISABLED=true`, `DO_NOT_TRACK=1`,
   `PYDANTIC_DISABLE_PLUGINS=__all__`, which keeps pydantic from loading the plugins installed beside it and handing
@@ -872,12 +874,12 @@ user. What could have sent some all the same, or been made to, is closed:
   instead). The app gives FastAPI its `telemetry` setting with every part off and auto-configuration off
   (`no_telemetry.FASTAPI_TELEMETRY_OFF`), which overrides the environment; pyproject's floor is the first FastAPI that has it, and
   one that stopped taking it would fail to make the app rather than leave its telemetry on.
-- **Telemetry packages.** The AppImage holds no OpenTelemetry SDK, exporter or instrumentation, crash or error
-  reporter, APM agent, metrics sender or product analytics, no plugin that pydantic or OpenTelemetry's API would
-  load by itself, and nothing that runs as Python starts (`sitecustomize`, a `.pth` file's import line): the build
-  fails otherwise (`packaging/appimage/telemetry_check.py`, on the shared module's lists: one list, which the tests
-  hold every lock to as well). Its Python runs with `-I`, so `PYTHONPATH` and the user's own site-packages can't add
-  any.
+- **Telemetry packages.** The AppImage's build checks that it holds no known OpenTelemetry SDK, exporter or
+  instrumentation, crash or error reporter, APM agent, metrics sender or product analytics, no plugin that pydantic
+  or OpenTelemetry's API would load by itself, and nothing that runs as Python starts (`sitecustomize`, a `.pth`
+  file's import line): the build fails otherwise (`packaging/appimage/telemetry_check.py`, on the shared module's
+  lists: one list, which the tests hold every lock to as well). Its Python runs with `-I`, so `PYTHONPATH` and the
+  user's own site-packages can't add any.
 
 Every request the app makes goes through `online.Net`, with a generic `User-Agent: Mozilla/5.0` and only the usual
 headers: nothing of the app's name or version, Python, or the system. The tests check all of it end to end: the app
@@ -886,6 +888,9 @@ beside it, answering and quitting as ever with nothing set up or loaded, nothing
 computer, its providers no-ops, its own host commands given none of the switches and the user's browser given all of
 theirs; instrumentation preloaded through `PYTHONPATH` refused (`tests/test_no_telemetry.py`); and the headers a
 server on this computer receives.
+
+All of this guards against known mechanisms and known packages: it can't prove that nothing else on the computer
+reports (a program of the user's own, or code put into the app's process by a way it doesn't know of).
 
 To see for yourself: the AppImage's components are listed in `usr/share/licenses/daprivacyscanner/sbom.cdx.json`
 (`--appimage-extract`, or the AppImage mounted), its packages in `usr/python/lib/python3.12/site-packages`; and a

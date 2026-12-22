@@ -894,7 +894,7 @@ function firstRun() {
   return h("section", { class: "first-run", key: "first-run", "aria-labelledby": "first-run-head" },
     h("h2", { id: "first-run-head" }, "Scan this computer"),
     h("p", {}, "A scan reads how this computer is set up, and lists what puts your privacy at risk here, each with why it "
-      + "matters and what to do. It only reads: nothing is changed, and nothing leaves this computer."),
+      + "matters and what to do. It only reads: it changes nothing, and it doesn't use the network."),
     h("div", { class: "orow" },
       h("button", { class: "primary big", onclick: () => scan() }, "Scan now"),
       h("label", { class: "check small" }, h("input", { type: "checkbox", checked: $("#admin")?.checked,
@@ -1868,8 +1868,8 @@ function openWelcome() {
         + "histories), which can't be undone, each ask you separately first. ", h("b", {}, "But it isn't risk-free: "),
         "several of its fixes and tools run commands with administrator rights (it asks for your password first), and a "
         + "bug in one of those can affect the whole system. Keep backups, as you always should."),
-      h("p", {}, "If you find a bug, please report it. The app sends nothing by itself, so the project only hears of "
-        + "it from you: ", welcomeLink("issues"))),
+      h("p", {}, "If you find a bug, please report it. The app has no crash or error reporting, so the project only "
+        + "hears of it from you: ", welcomeLink("issues"))),
     h("section", { class: "wnot" },
       h("h3", {}, "What this tool is NOT"),
       h("p", {}, h("b", {}, "It is in no way a replacement for, or an alternative to, Tails or Qubes OS.")),
@@ -6363,7 +6363,7 @@ async function init() {
     setStatus(`Showing the saved results of the last scan, ${new Date(S.report.started * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}. `
       + "Scan again for the current state; nothing is read until you do." + left);
   } else if (!S.report) {
-    setStatus("Read-only: a scan never changes anything, and nothing leaves this machine. “What a scan reads” lists exactly what it looks at.");
+    setStatus("Read-only: a scan never changes anything and never uses the network. “What a scan reads” lists exactly what it looks at.");
   }
   $("#brand").addEventListener("click", () => openWelcome());
   $("#brand").addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openWelcome(); } });

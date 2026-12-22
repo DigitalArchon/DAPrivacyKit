@@ -100,9 +100,9 @@ the runtime folder, and root runs that copy with the system's python3, which mus
   where their source is (`fallbacks/SOURCES`: the pinned snapshot, and the `apt-get source` lines); and
   `sbom.cdx.json`, a CycloneDX SBOM of every component, made from the pins and locks with the hash of each file
   the build used (`appimage/sbom.py`). The build fails if a Python package ships without a licence.
-- No telemetry: the build fails if the AppImage's Python holds an OpenTelemetry SDK, exporter or instrumentation, a
-  crash or error reporter, an APM agent, a metrics sender or product analytics (by its name or by the files it
-  installs), a plugin that pydantic or OpenTelemetry's API would load by itself, or code run as Python starts
+- No known telemetry package: the build fails if the AppImage's Python holds a known OpenTelemetry SDK, exporter
+  or instrumentation, crash or error reporter, APM agent, metrics sender or product analytics (by its name or by the
+  files it installs), a plugin that pydantic or OpenTelemetry's API would load by itself, or code run as Python starts
   (`sitecustomize`, a `.pth` file's import line): `appimage/telemetry_check.py`, whose lists are the DA apps' shared
   module's (`src/daprivacyscanner/no_telemetry.py`: `denied()`, `TELEMETRY_MODULES`), the ones the app's own refusal
   at start uses; the tests hold every lock to them too.

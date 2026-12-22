@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
-<!-- Everything is served from this origin; the app never reaches the network (docs/TECHNICAL.md, design rule 10). -->
+<!-- Everything is served from this origin; a scan never reaches the network (docs/TECHNICAL.md, design rule 10). -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <title>DA Privacy Kit</title>
 <link rel="icon" href="/static/icon.svg">
@@ -61,7 +61,7 @@
 </main>
 
 <footer id="statusbar">
-  <div id="status" class="idle" role="status"><span class="spinner"></span><span id="status-text">Read-only: a scan never changes anything, and nothing leaves this machine (only the online tests contact other machines, when you start them).</span></div>
+  <div id="status" class="idle" role="status"><span class="spinner"></span><span id="status-text">Read-only: a scan never changes anything and never uses the network (only the online tests contact other machines, when you start them).</span></div>
   <button id="messages-btn" class="small ghost" hidden title="What the app said in this window">Messages</button>
 </footer>
 <div id="toasts"></div>

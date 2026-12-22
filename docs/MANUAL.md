@@ -85,16 +85,17 @@ then. Run from the source, or from a package someone made, the dialog says how t
 package manager) and contacts nothing; a development build can't be updated this way. An AppImage updater
 (AppImageUpdate, Gear Lever, AppImageLauncher) can also update it when you ask it to.
 
-**No telemetry.** The app sends nothing about itself, how you use it, your computer or its errors: no usage
-counts, no crash reports, no traces, no version pings. It goes online only when you start something that says so
-first (the online tests, a browser download and its version check, Check for updates…), and those requests carry a
-generic browser name (`Mozilla/5.0`), nothing of the app or your system. Before anything else, it takes every
-setting that could switch telemetry on out of its own environment (and so out of what it runs for its work) and turns
-off the libraries' own; its web framework's telemetry is off whatever your environment says; and the AppImage holds
-no telemetry package: its build fails if one gets in. If something on your computer loads telemetry code into every
-Python program, the app refuses to start and says so. What it opens for you, your browser on a link or your file
-manager on a folder, keeps your own settings. [TECHNICAL.md](TECHNICAL.md) (section 6, "No telemetry") says how, and
-how to check it yourself, for example with a firewall that asks per connection, such as OpenSnitch.
+**No telemetry.** The app contains no telemetry, analytics or crash reporting of its own: no usage counts, crash
+reports, traces or version pings. It goes online only when you start something that says so first (the online
+tests, a browser download and its version check, Check for updates…), and those requests carry a generic browser
+name (`Mozilla/5.0`), nothing of the app or your system. Before anything else, it takes the settings known to switch
+telemetry on out of its own environment (and so out of what it runs for its work) and turns off the libraries' own;
+its web framework's telemetry is off whatever your environment says; and its build checks that no known reporting
+package ships in the AppImage. If something on your computer loads known telemetry code into every Python program,
+the app refuses to start and says so. What it opens for you, your browser on a link or your file manager on a folder,
+keeps your own settings. These guard against what is known: they can't prove that nothing else on your computer
+reports. [TECHNICAL.md](TECHNICAL.md) (section 6, "No telemetry") says how, and how to check it yourself, for
+example with a firewall that asks per connection, such as OpenSnitch.
 
 **Keep it in a folder of your own** (such as `~/Applications`). Scheduled scans, the Outbox, the right-click
 entries and Boxes start the AppImage from where it was when you set them up. The app refuses to set them up while

@@ -20,7 +20,7 @@ work fully offline.
 
 - **Scans the machine, changing nothing.** 127 checks of disk encryption and swap, logins and the screen
   lock, the network, browsers, telemetry, what the desktop and your apps record, sandboxing and updates.
-  Nothing leaves the computer. A scan can be stopped at any time, and nothing waits for good: a network share
+  A scan never uses the network. A scan can be stopped at any time, and nothing waits for good: a network share
   that hasn't answered in 10 seconds is taken as gone and said, never waited for.
 - **Rates each finding for this machine.** No disk encryption matters more on a laptop than on a virtual
   machine; a saved password matters less on an encrypted disk. A *problem* is something wrong now, a *risk*
@@ -175,8 +175,14 @@ says how to set up, what matters most, and how releases are made and checked.
 
 If a check is wrong about your computer or a fix doesn't do what it says, open an
 [issue](https://github.com/DigitalArchon/DAPrivacyKit/issues), with a redacted report if it helps
-(**Export…** with **Redact** ticked; read it first, since an issue is public). The app sends nothing by
-itself, so the project only hears of a bug from you.
+(**Export…** with **Redact** ticked; read it first, since an issue is public). The app has no crash or error
+reporting, so the project only hears of a bug from you.
+
+**No telemetry.** The app contains no telemetry, analytics or crash reporting of its own. It switches off the
+telemetry mechanisms of the libraries it uses, takes identifying headers off its requests, refuses to start when
+known telemetry code was loaded into it first, and its build checks that no known reporting package ships. These
+guard against what is known: they can't prove that nothing else on your computer reports.
+[docs/TECHNICAL.md](docs/TECHNICAL.md#no-telemetry) says how, and how to check it yourself.
 
 Please report vulnerabilities privately as described in [SECURITY.md](SECURITY.md), not in a public issue.
 
