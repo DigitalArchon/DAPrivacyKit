@@ -178,8 +178,9 @@ If a check is wrong about your computer or a fix doesn't do what it says, open a
 (**Export…** with **Redact** ticked; read it first, since an issue is public). The app has no crash or error
 reporting, so the project only hears of a bug from you.
 
-**No telemetry.** The app contains no telemetry, analytics or crash reporting of its own. It switches off the
-telemetry mechanisms of the libraries it uses, takes identifying headers off its requests, refuses to start when
+**No telemetry.** The app contains no telemetry, analytics or crash reporting of its own, and has never sent any.
+Some of the libraries it uses have reporting built in, which stays off unless something outside the app switches it
+on, and the app never does. It closes the known ways to, takes identifying headers off its requests, refuses to start when
 known telemetry code was loaded into it first, and its build checks that no known reporting package ships. These
 guard against what is known: they can't prove that nothing else on your computer reports.
 [docs/TECHNICAL.md](docs/TECHNICAL.md#no-telemetry) says how, and how to check it yourself.

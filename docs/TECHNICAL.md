@@ -844,8 +844,10 @@ contacted. AppImage updaters can use the release's `.zsync` (packaging/README.md
 ### No telemetry
 
 The app contains no telemetry, analytics or crash reporting of its own: no usage counts, crash or error reports,
-traces, metrics or version pings. What it does contact is above, each time named first and started by the user. It
-also switches off the telemetry mechanisms of the libraries it uses, takes the identifying headers off its requests,
+traces, metrics or version pings, and it has never sent any. What it does contact is above, each time named first
+and started by the user. Some of the libraries it uses have reporting built in, which stays off unless something
+outside the app switches it on, and the app never does. It closes the known ways to, takes the identifying headers
+off its requests,
 refuses to start when known telemetry code was loaded into it first, and its build checks that no known reporting
 package ships. In detail:
 
