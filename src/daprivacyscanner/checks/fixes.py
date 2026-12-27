@@ -1156,7 +1156,8 @@ def pdf_readers(check, scan, outcome):
             a.append(step.unless(InUse("Zathura", names=("zathura",))))
         marks = sum(z.marks for z in listed)
         effects.append("Zathura forgets the documents you opened and the page each was left at." + (
-            f" The bookmarks and quickmarks you made ({marks}) stay, and each names its document." if marks else "") + " `set database \"null\"` in zathurarc stops it keeping any of it, bookmarks included.")
+            f" The bookmarks and quickmarks you made ({marks}) stay, and each names its document." if marks else "") +
+            ' `set database "null"` in zathurarc stops it keeping any of it, bookmarks included.')
     effects += [f"{scan.host.display(z.path)} is left alone: {z.problem}." for z in stores if z.docs is None]
     return FixPlan(check.id, "Clear PDF readers' document history", a,
                    blockers=blockers if not a else [], side_effects=effects + [f"Skipped: {b}" for b in blockers if a])

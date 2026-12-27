@@ -656,7 +656,8 @@ class MacPermanent(Check):
         else:
             ev.append(Evidence.val("Random address while scanning for networks", NM_UNREAD if cfg is None else
                                    "no" if scan_rand in ("no", "false", "0") else "yes (default)"))
-        permanent, modes = [], Counter()
+        permanent: list[str] = []
+        modes: Counter[str] = Counter()
         for uuid, v in wifi.read:
             value = v["802-11-wireless.cloned-mac-address"] or "default"
             modes["an address of its own" if ":" in value else value] += 1
@@ -1684,11 +1685,11 @@ class Ipv6Privacy(Check):
                 ev.append(Evidence.count("Saved networks that couldn't be read", unread.unread))
             ev.append(Evidence.val("Networks joined from now on", _defaults_text(defaults)))
         later = [d for d in (defaults or {}).values() if d[0] not in ("2", "", None)]
-        partly = {"notes": [nm_unread_note(unread.unread)], "partial": True} if unread.unread else {}
+        notes = [nm_unread_note(unread.unread)] if unread.unread else []
         if off:
             return failed(f"IPv6 privacy addresses aren't used on {', '.join(off)}: on a network that offers IPv6, "
                           "every site you visit sees the same address for as long as you stay on it (and on every "
-                          "network, where the address is made from the hardware address).", *ev, **partly)
+                          "network, where the address is made from the hardware address).", *ev, notes=notes, partial=bool(notes))
         n = len(saved_off)
         saved = (f"{n} saved network{'s turn' if n != 1 else ' turns'} them off for {'themselves' if n != 1 else 'itself'}"
                  if n else "")
@@ -1696,14 +1697,14 @@ class Ipv6Privacy(Check):
             text = ("IPv6 privacy addresses are used now, but networks joined from now on won't use them"
                     if any(e.label.endswith(" use_tempaddr") for e in ev) else
                     "No network in use now has IPv6, but networks joined from now on won't use IPv6 privacy addresses")
-            return failed(f"{text}: {later[0][1]} is {later[0][0]}" + (f"; and {saved}." if saved else "."), *ev, **partly)
+            return failed(f"{text}: {later[0][1]} is {later[0][0]}" + (f"; and {saved}." if saved else "."), *ev, notes=notes, partial=bool(notes))
         if saved:
             return failed(f"{saved[0].upper()}{saved[1:].replace('them off', 'IPv6 privacy addresses off')}: on "
                           f"{'those networks' if n != 1 else 'that network'}, every site you visit sees the same address "
-                          "for as long as you stay.", *ev, **partly)
+                          "for as long as you stay.", *ev, notes=notes, partial=bool(notes))
         if any(d[0] is None for d in (defaults or {}).values()):
             return unknown("What networks joined from now on use isn't known: NetworkManager's settings couldn't be "
-                           "read (NetworkManager --print-config failed).", *ev, notes=partly.get("notes", ()))
+                           "read (NetworkManager --print-config failed).", *ev, notes=notes)
         if unread.unread:
             return nm_unread(unread, "whether they turn IPv6 privacy addresses off", *ev)
         return passed("IPv6 privacy addresses are preferred, on networks joined from now on too.", *ev)

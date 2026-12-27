@@ -520,7 +520,7 @@ def named_clipboard_stores(scan: Scan) -> list[tuple[str, Path, re.Pattern[str] 
     """NAMED_CLIPBOARD_STORES as (label, folder, file names) here, a folder two of them come to once."""
     bases = {"config": scan.paths.config_home, "cache": scan.paths.cache_home, "state": scan.paths.state_home,
              "home state": scan.host.home / ".local/state"}
-    found = {}
+    found: dict[tuple, tuple[str, Path, re.Pattern[str] | None]] = {}
     for label, kind, rel, pattern in NAMED_CLIPBOARD_STORES:
         folder = bases[kind] / rel
         found.setdefault((label, os.path.realpath(folder), pattern), (label, folder, pattern))

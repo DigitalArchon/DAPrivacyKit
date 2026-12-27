@@ -193,8 +193,8 @@ that hasn't answered in 10 seconds is taken as gone, left out, and the check say
 is well. So does a check whose system service didn't answer.
 
 The app opens on your last report next time, marked as saved until you scan again. The saved report
-leaves out names and addresses that are only worth showing while the app runs (what starts at login, the
-addresses the online tests saw): scan again to see them. Each new scan says
+leaves out names and addresses that are only worth showing while the app runs (what starts at login, saved Wi-Fi
+networks, the addresses the online tests saw): scan again to see them. Each new scan says
 what is **new**, **resolved** or **changed** since the last one.
 
 ---
@@ -252,6 +252,10 @@ own (Hyprland, Sway, COSMIC), or a public DNS service answering while your looku
 result says what wasn't read, and a pass only ever says what was: "none of the clipboard managers the app knows",
 "the media players the app reads".
 
+A file or a browser profile in your home that your account isn't allowed to read (a command run with `sudo`, or a
+backup restored as another account, can leave one) makes the checks that look in it say so too, with the file's name
+and how to make it yours again.
+
 ### Accepting a risk
 
 If a finding is a risk you have decided to live with, open it and click **Accept the risk…**. You can add
@@ -283,6 +287,9 @@ connection).
 **If a program has to be closed first,** the fix says so ("Close Firefox first"). The app never closes
 your programs for you. It asks again when you click Apply: a program you started after opening the fix
 stops it, with nothing changed, and Apply works once you have closed it.
+
+**If something changed since you opened the fix** (a saved network given a password, a history that grew), Apply says
+so and changes nothing: open the fix again to see what it would do now.
 
 **After a fix is applied**, a dialog shows exactly what it did: each step, the commands it ran, the lines
 it wrote, and the command that undoes it by hand. The same is kept in History (section 6). A fix that

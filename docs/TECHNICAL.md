@@ -372,6 +372,28 @@ read as harmless: `systemctl_state` (its 45 callers compared "" with "active" or
 whoopsie and abrtd read as off) and `resolved_links` (an empty answer read as nothing announced); the runner makes it
 couldn't check ("something it asks didn't answer"), never a pass. The online VPN IPv6 test is couldn't tell, not a
 pass, when the IPv6 address service times out or answers with an error.
+
+**Files that can't be read.** `_util.read_text` still answers None for one, as for one that isn't there, and most
+checks take that as "nothing here". So the runner collects every file of the user's that is there and couldn't be read
+while a check ran (`_util.collecting_unread`), and `_some_unread` makes a pass, or "not applicable", of such a check
+couldn't tell, naming the files; what it did find stays, marked partial. A browser profile whose settings, permissions
+or policies can't be read is left out of the profile checks altogether (`ProfileCheck._without`) and said: judged by
+what was left, it had every setting at its default, which was a false pass in one check and a false finding in others.
+
+**Saved networks** are read through `nm.py` alone, by label (`nmcli -t -f FIELDS connection show UUID`), never by
+position: nmcli prints no line for a setting a profile doesn't have, so with `-g A,B` an open network's B was read as
+its A (NetworkManager 1.46, 1.54 and 1.58, tested). The UUID and the name are asked for last: an answer without them
+isn't whole, and nothing of it is used, and a name, which any hotspot chooses, can hold lines of its own that are never
+taken for a setting. A network that couldn't be read is counted and said, never one with nothing to find.
+
+**The user's environment.** A check of what the user's own shell or tools have set reads `Host.user_environ()`, the
+environment as it was before the app's seal ([No telemetry](#no-telemetry)); `Host.env`, which the app's own programs
+get, holds the off switches the app set itself.
+
+**Nothing asked over a connection the user set up.** A program that can be pointed at another machine is not asked in
+a scan (rule 10): of Podman only `podman --version` is run, never `info` or `ps`, which go to the service
+`CONTAINER_HOST`, `CONTAINER_CONNECTION` or `containers.conf` names (podman-docker's `docker` too). Whether containers
+run as root is read from /proc; where /proc hides other accounts' processes (`hidepid`), it is couldn't tell.
 Process names come from `procnames.comm`, which reads /proc/PID/comm as bytes (the kernel cuts a name mid-character at
 15 bytes, and any process can set its own).
 
@@ -391,6 +413,8 @@ managed policies for native installs only.
 ports (forwarded before its input rules), the system's DNS is judged on the links lookups go to, a package mirror
 list is "over HTTPS" only when it asks for HTTPS mirrors, a clipboard or crash-reporting pass names the programs it
 knows, and an online test's public resolver or hosting network passes only where this computer's own routes agree.
+Websites a policy lets use the camera, the microphone or the location count with those the profile remembers (Firefox's
+`Permissions`, Chromium's `…AllowedForUrls` and `…CaptureAllowedUrls`), each once, by number and never by name.
 
 SQLite queries open the source database as immutable when it has no WAL records. With a nonempty write-ahead
 log, the reader copies both files into a private directory on tmpfs, checks that their identities, sizes and
@@ -444,7 +468,7 @@ checks read them. The dry run lists a folder's `mkdir` once, at the first step t
 (`FixPlan.step_commands`). Root changes are
 `RootChange` actions: the helper makes them and keeps the previous state in its own journal
 (`/var/lib/daprivacyscanner/changes`); the undo log holds only the change id. The irreversible actions are
-`DeleteFiles`, `ClearInFile`, `Command` and `RootClear` (deleting as root: old crash dumps, journal files):
+`DeleteFiles`, `ClearInFile`, `ClearRows`, `Command` and `RootClear` (deleting as root: old crash dumps, journal files):
 a plan holding one needs a separate confirmation (`apply_plan` refuses without it), and deleted paths are
 never written to the log.
 
@@ -456,6 +480,14 @@ Flatpak id; `Action.unless`, `guarded`); CopyQ's settings steps carry it themsel
 its profile is open. `apply_plan` runs every step's `precheck` before the first one (`Precheck` reads the processes,
 what they hold open and the Flatpak apps running once for the plan), and refuses with the same plain reason the plan
 would give, changing nothing; the server keeps the plan, so it can be applied once the program is closed.
+
+What a plan was made on is read again too (`Action.outdated`, for every step, after the prechecks and before the
+first change): a program's database that changed since the dry run, a saved network given other settings, or one of
+them that can't be read any more. The plan is refused with the reason and dropped, for waiting doesn't help: the fix
+opened again shows what it would do now. `NmSet(seen=…)` carries the settings the network was judged by. `ClearRows`
+empties the history tables of a database that also holds what the user made (Zathura's `bookmarks.sqlite`, with their
+bookmarks), in one transaction, never deleting the file, and carries the identity, size and times of the database and
+of its write-ahead log.
 
 `DeleteFiles` deletes from descriptors: the root folder is opened one name at a time without following a link (from
 the home's real path, or from /), each folder below it opened the same way and checked to be on the root's
@@ -2832,7 +2864,7 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
 
 | Where | What | Notes |
 |---|---|---|
-| `$XDG_STATE_HOME/daprivacyscanner/` (0700) | `last-report.json`, `last-scan.json` (baseline), `accepted.json`, `undo.json` and file backups (an `undo.json` or `accepted.json` that couldn't be read, kept aside under its name, `.unreadable-` and the time), and `.lock`, the folder's lock file; each written to a temporary file, synced, renamed into place, its folder synced | Never holds deleted paths or Wi-Fi network names; the last report is saved without the entries of what starts at login (the baseline keeps hashes of them) and without the addresses and lookup names the online tests saw or the Wi-Fi networks a check names |
+| `$XDG_STATE_HOME/daprivacyscanner/` (0700) | `last-report.json`, `last-scan.json` (baseline), `accepted.json`, `undo.json` and file backups (an `undo.json` or `accepted.json` that couldn't be read, kept aside under its name, `.unreadable-` and the time), and `.lock`, the folder's lock file; each written to a temporary file, synced, renamed into place, its folder synced | Never holds deleted paths or Wi-Fi network names, in a step under way, failed or in nmcli's own error either (`Action.describe_kept`); the last report is saved without the entries of what starts at login (the baseline keeps hashes of them), without the addresses and lookup names the online tests saw, wherever in the result they stand, and without the Wi-Fi networks a check, or a fix changed back, names. What versions before 0.1.0b14 left in either file is taken out at the next start (`history.py`, `UndoLog.forget_names`) |
 | `$XDG_CONFIG_HOME/daprivacyscanner/` (0700) | `ui.json` (welcome dismissed; written as the state files are), `online.json` (endpoints, the user's) | |
 | `/var/lib/daprivacyscanner/changes` | The helper's journal of root changes | Root-owned |
 | `/run/daprivacyscanner/` | RAM disk state, swap state | Gone at reboot |
