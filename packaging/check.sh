@@ -93,7 +93,8 @@ dev_python() {
 }
 
 web_deps() {
-    command -v node >/dev/null || { echo "node isn't installed (node 20 or later)"; return 1; }
+    command -v node >/dev/null || { echo "node isn't installed (CONTRIBUTING.md says which versions)"; return 1; }
+    node packaging/ci/check-node.cjs tests/web/package-lock.json || return 1
     local stamp
     stamp="$(sha256sum tests/web/package-lock.json | cut -c1-16)"
     if [ "$(cat "$CI/web.stamp" 2>/dev/null)" != "$stamp" ] || [ ! -d tests/web/node_modules/jsdom ]; then

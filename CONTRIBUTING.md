@@ -6,8 +6,9 @@ privately, as [SECURITY.md](SECURITY.md) says, never in an issue.
 
 ## Setting up
 
-You need Python 3.11 or later, the system's PyGObject and WebKitGTK 4.1 (for the window), node 20 or later (for the
-front-end test), [uv](https://docs.astral.sh/uv/) (for the CI's venvs), and rootless Podman to build the AppImage.
+You need Python 3.11 or later, the system's PyGObject and WebKitGTK 4.1 (for the window), Node.js
+`^22.22.2 || ^24.15.0 || >=26.0.0` (for the front-end test: 22.22.2 or later of 22, 24.15 or later of 24, or 26 and
+later), [uv](https://docs.astral.sh/uv/) (for the CI's venvs), and rootless Podman to build the AppImage.
 
 ```sh
 python3 -m venv --system-site-packages .venv     # the system's PyGObject for the WebKitGTK window

@@ -3,8 +3,8 @@ after a real scan of a fixture machine (`fixture_state`, made afresh for every r
 the result model as they are now, never a copy that ages).
 
 jsdom is pinned in tests/web/package.json and package-lock.json: `npm ci --prefix tests/web` installs it (or point
-DAPRIVACYSCANNER_NODE_PATH at a node_modules that has it). Without node or jsdom the test is skipped, and the end of
-the run says so in capitals; with DAPRIVACYSCANNER_REQUIRE_NODE=1 (packaging/check.sh sets it) it fails instead.
+DAPRIVACYSCANNER_NODE_PATH at a node_modules that has it). Without jsdom, or a node its packages run on
+(packaging/ci/check-node.cjs), the test is skipped, and the end of the run says so in capitals; with DAPRIVACYSCANNER_REQUIRE_NODE=1 (packaging/check.sh sets it) it fails instead.
 
 `python tests/test_web.py` writes the same state to tests/web/fixture-state.json (ignored by git), for running
 `node tests/web/test_app.mjs` by hand."""
@@ -33,6 +33,13 @@ def _node_path() -> str | None:
 
 def _pinned_jsdom() -> str:
     return json.loads((HERE / "package.json").read_text(encoding="utf-8"))["devDependencies"]["jsdom"]
+
+
+def _node_problem(node: str, *version: str) -> str:
+    """Why this node (or, for a test, the version given) can't run the pinned packages; empty when it can."""
+    r = subprocess.run([node, str(HERE.parents[1] / "packaging" / "ci" / "check-node.cjs"),
+                        str(HERE / "package-lock.json"), *version], capture_output=True, text=True, timeout=60)
+    return "" if r.returncode == 0 else (r.stdout + r.stderr).strip()
 
 
 def fixture_state(tmp_path: Path) -> dict:
@@ -94,11 +101,28 @@ def test_the_fixture_is_what_the_page_test_needs(tmp_path):
     assert any(c["tier"] == "feature" for c in s["catalogue"])
 
 
+@pytest.mark.parametrize("version,ok", [
+    ("20.19.5", False), ("22.22.1", False), ("22.22.2", True), ("23.11.0", False), ("24.14.9", False),
+    ("24.15.0", True), ("25.9.0", False), ("26.0.0", True), ("28.1.0", True)])
+def test_the_node_version_is_checked_against_what_the_pinned_packages_need(version, ok):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node isn't installed")
+    why = _node_problem(node, version)
+    assert why == "" if ok else (f"node {version} isn't a version" in why and "jsdom " in why)
+
+
+def test_contributing_gives_the_node_versions_jsdom_needs():
+    lock = json.loads((HERE / "package-lock.json").read_text(encoding="utf-8"))
+    needs = lock["packages"]["node_modules/jsdom"]["engines"]["node"]
+    assert f"`{needs}`" in (HERE.parents[1] / "CONTRIBUTING.md").read_text(encoding="utf-8")
+
+
 def test_front_end_against_the_api_state(tmp_path):
     node, node_path = shutil.which("node"), _node_path()
-    if not node or not node_path:
-        why = ("node isn't installed" if not node else
-               f"jsdom {_pinned_jsdom()} isn't installed: npm ci --prefix tests/web")
+    why = ("node isn't installed" if not node else _node_problem(node) or
+           ("" if node_path else f"jsdom {_pinned_jsdom()} isn't installed: npm ci --prefix tests/web"))
+    if why:
         if os.environ.get("DAPRIVACYSCANNER_REQUIRE_NODE") == "1":
             pytest.fail(f"the front-end test can't run: {why}", pytrace=False)
         pytest.skip(f"the front-end test didn't run: {why}")
