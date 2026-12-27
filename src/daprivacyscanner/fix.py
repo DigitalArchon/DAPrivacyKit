@@ -281,6 +281,13 @@ class Action:
         return [f"Close {u.app} first: it is running now, and this can't be done while it runs." for u in self.in_use
                 if pc.busy(u)]
 
+    def outdated(self, host: Host) -> str:
+        """Why this step is no longer what the dry run showed ("" while it still is), read just before the plan's first
+        step (apply_plan), after the prechecks: what it was planned on (a program's database, a network's security) has
+        changed since. Unlike a program to close, waiting doesn't help: the plan is dropped, and the fix opened again
+        shows what it would do now."""
+        return ""
+
     def under_way(self) -> dict:
         """The record kept in History while this step runs, written before it starts (apply_plan): if the app stops
         part way (a crash, a power cut), History says this step was under way."""
@@ -343,7 +350,8 @@ class Action:
 
 ACTION_KINDS: dict[str, type[Action]] = {}
 # nothing to revert in the undo log (a step under way when the app stopped: what it did isn't known)
-IRREVERSIBLE_KINDS = frozenset({"delete", "clear", "command", "clear-command", "root-clear", "pending"})
+IRREVERSIBLE_KINDS = frozenset({"delete", "clear", "clear-rows", "command", "clear-command", "root-clear",
+                                "pending"})
 ROOT_KINDS = frozenset({"root"})                                                 # reverting needs the helper
 
 
@@ -2264,13 +2272,26 @@ def prechecks(plan: FixPlan, host: Host) -> list[str]:
     return list(dict.fromkeys(why))
 
 
+def outdated(plan: FixPlan, host: Host) -> list[str]:
+    """What the plan was made on that has changed since it was shown, from each step (Action.outdated), read once, before
+    anything is changed. A step that can't be asked says so: unsure is a reason not to go on."""
+    why = []
+    for a in plan.actions:
+        try:
+            why.append(a.outdated(host))
+        except Exception as e:  # noqa: BLE001
+            why.append(f"Whether “{a.describe()}” is still what was shown couldn't be checked ({type(e).__name__}).")
+    return [w for w in dict.fromkeys(why) if w]
+
+
 def apply_plan(plan: FixPlan, host: Host, log: "UndoLog", confirmed_irreversible: bool = False) -> ApplyResult:
     """Applies the plan's steps in order, recorded as they go (write-ahead, the owner's decision of 2026-11-12): the
     History entry is written, and on the disk, before the first step, with the step under way; each step's record is
     added as it completes; then the entry is marked applied, or failed with what was put back. The app stopped part way
     (killed, out of memory, a power cut) leaves an entry History shows as interrupted, revertible for the steps it
     records. A root step's change id is made here and recorded before the helper is asked, so one whose answer never
-    came is known by it and settled later (UndoLog.reconcile). Before any of it, every step's precheck."""
+    came is known by it and settled later (UndoLog.reconcile). Before any of it, every step's precheck, and whether
+    what it was planned on is still so (outdated)."""
     if plan.blockers:
         return ApplyResult(False, None, [], "Can't apply: " + "; ".join(plan.blockers))
     if plan.irreversible and not confirmed_irreversible:
@@ -2278,6 +2299,10 @@ def apply_plan(plan: FixPlan, host: Host, log: "UndoLog", confirmed_irreversible
     why = prechecks(plan, host)
     if why:
         return ApplyResult(False, None, [], "Can't apply: " + " ".join(why), blocked=True)
+    why = outdated(plan, host)
+    if why:
+        return ApplyResult(False, None, [], "Nothing was changed: " + " ".join(why) + " Open the fix again to see what "
+                           "it would do now.")
     entry_id = uuid.uuid4().hex
     extra = {"via": dict(plan.via) or {"fix": True}, "also": list(plan.also) or None}
     try:
@@ -2492,6 +2517,91 @@ class ClearInFile(Action):
     @staticmethod
     def revert(record: dict, ctx: FixContext, force: bool = False) -> RevertResult:
         return RevertResult(False, "Cleared history can't be restored")
+
+
+def _file_stamp(p: Path) -> tuple[int, ...] | None:
+    """What tells one state of a file from another; None when it isn't there."""
+    try:
+        st = os.stat(p, follow_symlinks=False)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+@action
+class ClearRows(Action):
+    """Deletes every row of the named tables of a program's SQLite database, in one transaction, and nothing else in it:
+    for a database that keeps a history beside what the user made (Zathura's, with their bookmarks). Deleting the file
+    took a bookmark added after the plan was shown with it (the review of 2026-12-27, finding 1); these rows are the
+    only thing this can take, whatever was added since. Not backed up: a backup would keep the history removed.
+
+    `tables` are the app's own constants, never names read from the database."""
+    kind = "clear-rows"
+    reversible = False
+    destructive = True
+    phase = 2
+    BUSY_SECONDS = 2.0              # how long a database the program is writing is waited for
+
+    def __init__(self, path: Path, tables: tuple[str, ...], what: str, kept: str, display: str):
+        self.path, self.tables, self.what, self.kept, self.display = path, tables, what, kept, display
+        self.shown = self._stamps()
+
+    def _stamps(self) -> tuple:
+        return _file_stamp(self.path), _file_stamp(self.path.with_name(self.path.name + "-wal"))
+
+    def describe(self) -> str:
+        return f"Delete {self.what} from {self.display}: {self.kept}"
+
+    def _sql(self) -> list[str]:
+        return [f"DELETE FROM {t};" for t in self.tables]
+
+    def preview(self) -> list[str]:
+        return self._sql()
+
+    def outdated(self, host: Host) -> str:
+        return "" if self._stamps() == self.shown else f"{self.display} has changed since this was shown."
+
+    def apply(self, ctx: FixContext) -> dict:
+        import sqlite3
+        from urllib.parse import quote_from_bytes
+
+        from .checks._util import through_link
+        if through_link(self.path, ctx.host.home):
+            raise FixError(f"{self.display} is reached through a link, and nothing is deleted through one")
+        gone = 0
+        try:
+            # mode=rw: never makes the file, one deleted since is an error
+            con = sqlite3.connect("file:" + quote_from_bytes(os.fsencode(self.path)) + "?mode=rw", uri=True,
+                                  timeout=self.BUSY_SECONDS, isolation_level=None)
+            try:
+                # rows leave their text in the file's free pages otherwise, readable in the file itself
+                con.execute("PRAGMA secure_delete = ON")
+                con.execute("PRAGMA temp_store = MEMORY")
+                con.execute("BEGIN IMMEDIATE")
+                try:
+                    for sql in self._sql():
+                        gone += con.execute(sql).rowcount
+                    con.execute("COMMIT")
+                except BaseException:
+                    if con.in_transaction:
+                        con.execute("ROLLBACK")
+                    raise
+                try:
+                    con.execute("VACUUM")           # what earlier deletions of the program's own left behind
+                except sqlite3.Error:
+                    pass                            # the rows are gone all the same
+            finally:
+                con.close()
+        except sqlite3.Error as e:
+            raise FixError(f"{self.display} couldn't be changed, and is as it was: {e}. Close the program that uses it, "
+                           "then open the fix again.") from e
+        did(shell(["sqlite3", self.display, " ".join(self._sql())]))
+        return {"kind": self.kind, "text": f"Deleted {self.what} ({gone} record{'s' if gone != 1 else ''}) from "
+                                           f"{self.display}; {self.kept}"}
+
+    @staticmethod
+    def revert(record: dict, ctx: FixContext, force: bool = False) -> RevertResult:
+        return RevertResult(False, "Deleted records can't be restored")
 
 
 @action

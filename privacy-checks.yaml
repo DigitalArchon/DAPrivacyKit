@@ -3169,13 +3169,15 @@ checks:
     detect:
       - 'Okular: $XDG_DATA_HOME/okular/docdata/ (where each document was left); native and Flatpak. Its Open Recent
         list is app.kde_recent_files''s'
-      - 'Zathura: $XDG_DATA_HOME/zathura/bookmarks.sqlite, table fileinfo (every file opened, with its page; zathura 0.5,
-        tested), or the older plain history file; native and Flatpak'
+      - 'Zathura: $XDG_DATA_HOME/zathura/bookmarks.sqlite, tables fileinfo (every file opened, with its page) and jumplist
+        (places in each), or the older plain history file; native and Flatpak. One that can''t be read, or has no
+        fileinfo, is couldn''t check, whatever the others say'
       - 'Evince/Atril: stored in GVFS metadata (desk.gvfs_metadata)'
     fix: >
-      Okular: delete docdata, while it is closed. Zathura: delete its database
-      while it is closed, unless it holds the user's bookmarks or quickmarks (then left, and said, with set
-      database "null" for zathurarc).
+      Okular: delete docdata, while it is closed. Zathura: delete every row of its database's fileinfo, jumplist and
+      history (commands typed) tables in one transaction, while it is closed (ClearRows): the user's bookmarks and
+      quickmarks, in the same file, stay. Refused when the database has changed since the plan was shown. The plain
+      history file, which holds nothing else, is deleted. A file that couldn't be read is left alone, and said.
     remedy: >
       Clean… clears where you stopped reading in each document, and Zathura's list of the documents you opened.
 

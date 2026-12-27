@@ -651,21 +651,37 @@ OKULARRC = "[General]\nShowSidebar=true\n\n[Recent Files]\nFile1[$e]=$HOME/Docum
 
 
 def zathura_db(path, marks=0):
+    """As zathura 0.5 makes it (database-sqlite.c), the columns the app doesn't read left out."""
     import sqlite3
     path.parent.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(path)
-    db.executescript("CREATE TABLE fileinfo (file TEXT, page INTEGER); CREATE TABLE bookmarks (file TEXT, id TEXT);"
+    db.executescript("CREATE TABLE fileinfo (file TEXT PRIMARY KEY, page INTEGER);"
+                     "CREATE TABLE bookmarks (file TEXT, id TEXT);"
                      "CREATE TABLE quickmarks (file TEXT, id TEXT);"
-                     "INSERT INTO fileinfo VALUES ('/home/alice/Documents/secret.pdf', 3);")
+                     "CREATE TABLE jumplist (id INTEGER PRIMARY KEY AUTOINCREMENT, file TEXT, page INTEGER);"
+                     "CREATE TABLE history (time TIMESTAMP, line TEXT);"
+                     "INSERT INTO fileinfo VALUES ('/home/alice/Documents/secret.pdf', 3);"
+                     "INSERT INTO jumplist (file, page) VALUES ('/home/alice/Documents/secret.pdf', 2);"
+                     "INSERT INTO history VALUES (1, ':open /home/alice/Documents/secret.pdf');")
     for i in range(marks):
         db.execute("INSERT INTO bookmarks VALUES ('/home/alice/Documents/secret.pdf', ?)", (str(i),))
     db.commit()
     db.close()
 
 
+def zathura_rows(path):
+    import sqlite3
+    db = sqlite3.connect(path)
+    try:
+        return {t: db.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
+                for t in ("fileinfo", "jumplist", "history", "bookmarks", "quickmarks")}
+    finally:
+        db.close()
+
+
 def test_pdf_readers_okular_docdata_and_zathura(cat, tmp_path):
-    """Okular's docdata goes (its Open Recent list is app.kde_recent_files's, and stays); Zathura's database goes
-    when it holds no bookmarks of the user's, and is left (and said) when it does."""
+    """Okular's docdata goes (its Open Recent list is app.kde_recent_files's, and stays); Zathura's history goes from its
+    database, and the bookmarks the user made in the same file stay."""
     host = make_host(tmp_path, home_files={".config/okularrc": OKULARRC,
                                            ".local/share/okular/docdata/1.secret.pdf.xml": "x"})
     zathura_db(host.home / ".local/share/zathura/bookmarks.sqlite")
@@ -676,12 +692,17 @@ def test_pdf_readers_okular_docdata_and_zathura(cat, tmp_path):
     plan, res, log = run_fix(cat, host, "app.pdf_readers", desktop=("kde",))
     assert (host.home / ".config/okularrc").read_text() == OKULARRC
     assert not (host.home / ".local/share/okular/docdata/1.secret.pdf.xml").exists()
-    assert not (host.home / ".local/share/zathura/bookmarks.sqlite").exists()
+    db = host.home / ".local/share/zathura/bookmarks.sqlite"
+    assert set(zathura_rows(db).values()) == {0} and b"secret.pdf" not in db.read_bytes()
     assert redetect(cat, host, "app.pdf_readers", desktop=("kde",)).status is Status.PASS
-    zathura_db(host.home / ".local/share/zathura/bookmarks.sqlite", marks=2)
+    db.unlink()
+    zathura_db(db, marks=2)
     plan, res, log = run_fix(cat, host, "app.pdf_readers", desktop=("kde",))
-    assert (host.home / ".local/share/zathura/bookmarks.sqlite").exists()
-    assert any("2 bookmarks of yours" in e for e in plan.side_effects)
+    assert res.ok and zathura_rows(db) == {"fileinfo": 0, "jumplist": 0, "history": 0, "bookmarks": 2, "quickmarks": 0}
+    assert any("you made (2) stay" in e for e in plan.side_effects)
+    assert "DELETE FROM fileinfo;" in plan.actions[0].preview() and "bookmarks" not in " ".join(plan.actions[0].preview())
+    assert "secret" not in log.file.read_text()                    # History never holds what was opened
+    assert redetect(cat, host, "app.pdf_readers", desktop=("kde",)).status is Status.PASS
 
 
 def test_electron_caches_skip_running_apps(cat, tmp_path):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -13,7 +14,8 @@ from ..model import Evidence, Note, Outcome
 from ..paths import Base
 from . import Check, Scan, register
 from ._util import (Tally, absent, children, cups_not_asked, failed, human_size, installed, isdir, isfile, mode_of,
-                    mozilla_profiles, needs_root, passed, read_json, read_text, sqlite_count, tally, unknown, warned)
+                    mozilla_profiles, needs_root, passed, read_json, read_text, sqlite_count, sqlite_rows, tally,
+                    unknown, warned)
 from .auth import SKIP_DIRS
 
 
@@ -437,28 +439,73 @@ class CupsSpool(Check):
 
 # Okular keeps where each document was left in docdata (its recently opened documents, [Recent Files] of okularrc,
 # are app.kde_recent_files's, with every KDE app's list). Zathura keeps every file it
-# opened, with the page, in bookmarks.sqlite's fileinfo table (the sqlite database, its default; tested with
-# zathura 0.5), beside the user's own bookmarks and quickmarks; the older plain database is a history file.
+# opened in bookmarks.sqlite (the sqlite database, its default; tested with zathura 0.5, its tables read in the source
+# of 0.5.11, 2026.10.4 and 2026.12.22): fileinfo has each document and the page it was left at, jumplist the places
+# jumped between in each, history the commands typed (":open …"); beside them, in the same file, the user's own
+# bookmarks and quickmarks. The older plain database keeps the first two in a history file of its own.
 OKULAR_FLATPAK = "org.kde.okular"
-ZATHURA_FILES = ("bookmarks.sqlite", "history")
+ZATHURA_HISTORY = ("fileinfo", "jumplist", "history")
+ZATHURA_MARKS = ("bookmarks", "quickmarks")
 
 
-def zathura_history(scan: Scan) -> tuple[list[Path], int, int]:
-    """(Zathura's database files, documents it remembers, bookmarks and quickmarks the user made in them)."""
-    files, docs, marks = [], 0, 0
+@dataclass
+class ZathuraStore:
+    """One of Zathura's history files. `docs`: how many documents it remembers, None when that couldn't be read, which
+    is never none: `problem` says why, and the fix leaves the file alone."""
+    path: Path
+    docs: int | None
+    marks: int = 0                  # bookmarks and quickmarks of the user's in the same file (they stay)
+    tables: tuple[str, ...] = ()    # the history tables it has; () for the plain file, which is history alone
+    problem: str = ""
+
+
+def _zathura_database(db: Path) -> ZathuraStore:
+    names = sqlite_rows(db, "SELECT name FROM sqlite_master WHERE type = 'table'", optional=True)
+    if names is None:
+        return ZathuraStore(db, None, problem="it couldn't be read")
+    tables = {n for (n,) in names}
+    if not tables:                  # one Zathura has only just made
+        return ZathuraStore(db, 0)
+    if "fileinfo" not in tables:
+        return ZathuraStore(db, None, problem="it isn't in the form this check expects (it has no fileinfo table)")
+    files = " UNION ".join(f"SELECT file FROM {t}" for t in ("fileinfo", "jumplist") if t in tables)
+    marks = " + ".join(f"(SELECT count(*) FROM {t})" for t in ZATHURA_MARKS if t in tables) or "0"
+    # one query, so both numbers are of the same moment
+    counted = sqlite_rows(db, f"SELECT (SELECT count(*) FROM ({files})), {marks}", optional=True)
+    if not counted:
+        return ZathuraStore(db, None, problem="it couldn't be read")
+    return ZathuraStore(db, counted[0][0], counted[0][1], tuple(t for t in ZATHURA_HISTORY if t in tables))
+
+
+def zathura_stores(scan: Scan) -> list[ZathuraStore]:
+    """Zathura's history files, native and Flatpak, each judged on its own: one that can't be read says nothing of
+    another, and nothing of itself."""
+    out = []
     for loc in scan.paths.data("zathura", flatpak=["org.pwmt.zathura"]):
-        db = loc.path / "bookmarks.sqlite"
-        if isfile(db):
-            files.append(db)
-            docs += sqlite_count(db, "SELECT count(*) FROM fileinfo") or 0
-            marks += sum(sqlite_count(db, f"SELECT count(*) FROM {t}", optional=True) or 0 for t in ("bookmarks", "quickmarks"))
-        plain = loc.path / "history"
-        if isfile(plain):
-            files.append(plain)
-            docs += len(re.findall(r"^\[", read_text(scan.host, plain) or "", re.M))
-        if isfile(loc.path / "bookmarks"):
-            marks += len(re.findall(r"^\[", read_text(scan.host, loc.path / "bookmarks") or "", re.M))
-    return files, docs, marks
+        for name in ("bookmarks.sqlite", "history"):
+            path = loc.path / name
+            try:
+                if not stat.S_ISREG(path.stat().st_mode):
+                    continue
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            except OSError:
+                out.append(ZathuraStore(path, None, problem="it couldn't be read"))
+                continue
+            if name == "bookmarks.sqlite":
+                out.append(_zathura_database(path))
+                continue
+            try:
+                text = scan.host.read_file(path) or ""
+            except Unreadable:
+                out.append(ZathuraStore(path, None, problem="it couldn't be read"))
+                continue
+            docs = len(re.findall(r"^\[", text, re.M))
+            if not docs and re.search(r"^\s*[^#\s]", text, re.M):
+                out.append(ZathuraStore(path, None, problem="it isn't in the form this check expects"))
+                continue
+            out.append(ZathuraStore(path, docs))
+    return out
 
 
 @register
@@ -467,26 +514,34 @@ class PdfReaders(Check):
 
     def detect(self, scan: Scan) -> Outcome:
         locs = scan.paths.data("okular/docdata", flatpak=[OKULAR_FLATPAK])
-        zfiles, zdocs, _ = zathura_history(scan)
+        stores = zathura_stores(scan)
+        zdocs, unread = sum(z.docs or 0 for z in stores), [z for z in stores if z.docs is None]
         evince = installed(scan.host, "evince", "atril", "papers")
-        if not locs and not zfiles and not evince:
+        if not locs and not stores and not evince:
             return absent("Okular, Zathura, Evince, Atril and Papers aren't in use.")
         total = sum(tally(loc.path).files for loc in locs)
         ev = []
         if locs:
             ev.append(Evidence.count("Okular per-document records", total))
-        if zfiles:
+        if len(stores) > len(unread):
             ev.append(Evidence.count("Documents Zathura remembers", zdocs))
+        ev += [Evidence.path("Zathura's history that couldn't be checked", scan.host.display(z.path)) for z in unread]
         notes = [Note("info", "Evince, Atril and Papers use GVFS metadata",
                       "Their reading positions are stored in GVFS metadata, which has its own check.",
                       ("desk.gvfs_metadata",))] if evince else []
         if locs:
             notes.append(Note("info", "Okular's Open Recent list", "It is checked with the other KDE apps' lists of what "
                               "you opened (app.kde_recent_files).", ("app.kde_recent_files",)))
+        if unread:
+            notes.append(Note("limitation", "Zathura's history couldn't all be checked", " ".join(
+                f"{scan.host.display(z.path)}: {z.problem}, so what it remembers isn't known, and the fix leaves it "
+                "alone." for z in unread)))
         found = (["Okular"] if total else []) + (["Zathura"] if zdocs else [])
         if found:
             return failed(f"{' and '.join(found)} remember{'s' if len(found) == 1 else ''} the documents you've opened "
-                          "and where you stopped.", *ev, notes=notes)
+                          "and where you stopped.", *ev, notes=notes, partial=bool(unread))
+        if unread:
+            return unknown("Couldn't check which documents Zathura remembers.", *ev, notes=notes)
         return passed("The PDF readers the app reads keep no per-document history.", *ev, notes=notes)
 
 

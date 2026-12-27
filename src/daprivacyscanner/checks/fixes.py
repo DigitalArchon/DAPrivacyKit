@@ -16,9 +16,9 @@ from typing import Callable
 
 from .. import ini
 from ..desktop import parse_gvariant
-from ..fix import (COPYQ_IN_USE, ClearCommand, ClearInFile, Command, CopyQCommand, CopyQTabSet, DeleteFiles, FixPlan,
-                   GSettingsSet, HashKnownHosts, InUse, KConfigSet, NmSet, PlasmaTraySet, RootChange, WriteFile, XfconfSet,
-                   guarded)
+from ..fix import (COPYQ_IN_USE, ClearCommand, ClearInFile, ClearRows, Command, CopyQCommand, CopyQTabSet, DeleteFiles,
+                   FixPlan, GSettingsSet, HashKnownHosts, InUse, KConfigSet, NmSet, PlasmaTraySet, RootChange, WriteFile,
+                   XfconfSet, guarded)
 from ..model import Outcome
 from . import Check, No, Scan
 from ._util import (children, chromium_in_use, files_under, holders, isdir, isfile, own_dir, processes,
@@ -1117,7 +1117,7 @@ def clear_kconfig_group(group: str):
 
 @fix("app.pdf_readers")
 def pdf_readers(check, scan, outcome):
-    from .apps import OKULAR_FLATPAK, zathura_history
+    from .apps import OKULAR_FLATPAK, zathura_stores
     a, effects, blockers = [], [], []
     locs = scan.paths.data("okular/docdata", flatpak=[OKULAR_FLATPAK])
     if locs:
@@ -1129,20 +1129,24 @@ def pdf_readers(check, scan, outcome):
                              InUse("Okular", names=("okular",), held=tuple(x.path for x in locs)))
             effects.append("Okular forgets where you stopped reading each document. Its Open Recent list is cleared "
                            "with the other KDE apps' lists (app.kde_recent_files).")
-    zfiles, zdocs, marks = zathura_history(scan)
-    if zdocs:
-        if running(scan, "zathura"):
-            blockers.append("Close Zathura first.")
-        elif marks:
-            effects.append(f"Zathura's database also holds {marks} bookmark{'s' if marks > 1 else ''} of yours, so it is "
-                           "left: delete it yourself if you don't need them (" + ", ".join(
-                               scan.host.display(f) for f in zfiles) + "). `set database \"null\"` in zathurarc stops "
-                           "it keeping anything, bookmarks included.")
-        else:
-            a += [DeleteFiles(f.parent, [f], "Zathura's document history", scan.host.display(f.parent))
-                  .unless(InUse("Zathura", names=("zathura",))) for f in zfiles]
-            effects.append("Zathura forgets the documents you opened and the page each was left at. "
-                           "`set database \"null\"` in zathurarc stops it keeping them.")
+    stores = zathura_stores(scan)
+    listed = [z for z in stores if z.docs]
+    if listed and running(scan, "zathura"):
+        blockers.append("Close Zathura first.")
+    elif listed:
+        for z in listed:
+            if through_link(z.path, scan.host.home):
+                skipped_link(scan.host, z.path)
+                continue
+            shown = scan.host.display(z.path)
+            step = ClearRows(z.path, z.tables, "Zathura's list of the documents you opened, where you were in each and "
+                             "the commands typed in it", "your bookmarks and quickmarks stay", shown) if z.tables else \
+                DeleteFiles(z.path.parent, [z.path], "Zathura's document history", scan.host.display(z.path.parent))
+            a.append(step.unless(InUse("Zathura", names=("zathura",))))
+        marks = sum(z.marks for z in listed)
+        effects.append("Zathura forgets the documents you opened and the page each was left at." + (
+            f" The bookmarks and quickmarks you made ({marks}) stay, and each names its document." if marks else "") + " `set database \"null\"` in zathurarc stops it keeping any of it, bookmarks included.")
+    effects += [f"{scan.host.display(z.path)} is left alone: {z.problem}." for z in stores if z.docs is None]
     return FixPlan(check.id, "Clear PDF readers' document history", a,
                    blockers=blockers if not a else [], side_effects=effects + [f"Skipped: {b}" for b in blockers if a])
 
