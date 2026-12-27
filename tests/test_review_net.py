@@ -590,10 +590,8 @@ def test_forgetting_a_hidden_network_names_it_by_uuid(cat, tmp_path):
 # ------------------------------------------------------------------ 16. Docker and Podman
 
 def test_podman_docker_shim_rootless_passes(cat, tmp_path):
-    host = make_host(tmp_path, commands={
-        ("docker", "--version"): "podman version 5.4.0\n",
-        ("docker", "info", "--format", "{{.Host.Security.Rootless}}"): "true\n",
-        DOCKER_PS: "web\t0.0.0.0:8080->80/tcp\n"})
+    host = make_host(tmp_path, files={"/proc/42/status": "Name:\tconmon\nUid:\t1000\t1000\t1000\t1000\n"}, commands={
+        ("docker", "--version"): "podman version 5.4.0\n", DOCKER_PS: "web\t0.0.0.0:8080->80/tcp\n"})
     o = detect(cat, "net.docker_bypass", make_scan(host))
     assert o.status is Status.PASS and "Podman" in o.summary
     assert DOCKER_PS not in host.runner.calls

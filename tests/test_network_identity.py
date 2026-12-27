@@ -6,16 +6,15 @@ import pytest
 from daprivacyscanner.model import Status
 
 from conftest import detect, ev, make_host, make_scan
-from test_checks_network import NM_LIST, SEND, nm
+from test_checks_network import NM_LIST, mac, nm, send
 
 STABLE = "[connection]\nwifi.cloned-mac-address=stable\n"
 
 
 def wifi_host(tmp_path, config=STABLE, files=None, **fields):
-    cmds = {NM_LIST: "u1:802-11-wireless\n", nm("u1", "connection.id", "802-11-wireless.cloned-mac-address"): "Home\n\n",
-            "NetworkManager --print-config": config,
-            nm("u1", "connection.id", "ipv6.dhcp-duid", "ipv6.method", "ipv4.dhcp-client-id"):
-                "Home\n{duid}\n{method}\n{cid}\n".format(**{"duid": "", "method": "auto", "cid": "", **fields})}
+    names = {"duid": "ipv6.dhcp-duid", "method": "ipv6.method", "cid": "ipv4.dhcp-client-id"}
+    cmds = {NM_LIST: "u1:802-11-wireless\n", "NetworkManager --print-config": config,
+            **nm("u1", "Home", {**mac(""), **{names[k]: v for k, v in fields.items()}})}
     return make_host(tmp_path, commands=cmds, files=files)
 
 
@@ -67,14 +66,14 @@ def test_iwd_backend_keeps_the_permanent_address_unless_it_randomises_per_networ
 ])
 def test_a_unique_hostname_sent_everywhere_is_a_risk(cat, tmp_path, hostname, status):
     host = make_host(tmp_path, env={"USER": "alice"}, files={"/proc/sys/kernel/hostname": hostname + "\n"},
-                     commands={NM_LIST: "u1:802-3-ethernet\n", nm("u1", *SEND): "yes\nyes\n"})
+                     commands={NM_LIST: "u1:802-3-ethernet\n", **nm("u1", "Wired", send("yes", "yes"))})
     o = detect(cat, "net.hostname_broadcast", make_scan(host))
     assert o.status is status, o.summary
 
 
 def test_a_unique_hostname_sent_nowhere_passes(cat, tmp_path):
     host = make_host(tmp_path, env={"USER": "alice"}, files={"/proc/sys/kernel/hostname": "t14-7q2\n"},
-                     commands={NM_LIST: "u1:802-3-ethernet\n", nm("u1", *SEND): "no\nno\n",
+                     commands={NM_LIST: "u1:802-3-ethernet\n", **nm("u1", "Wired", send("no", "no")),
                                "NetworkManager --version": "1.58.1\n",
                                "NetworkManager --print-config": "[connection]\nipv4.dhcp-send-hostname=0\n"
                                                                 "ipv6.dhcp-send-hostname=0\n"})

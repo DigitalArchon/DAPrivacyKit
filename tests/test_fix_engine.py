@@ -55,7 +55,7 @@ def test_a_saved_connection_change_whose_read_back_fails_is_kept_and_put_back(tm
     nm = FakeNmcli({"u1": {"type": "802-11-wireless", "connection.id": "Home", "connection.autoconnect": "yes"}})
 
     def read_back_fails(argv):
-        if argv[1] == "-g" and nm.connections["u1"]["connection.autoconnect"] == "no":
+        if argv[1] == "-t" and nm.connections["u1"]["connection.autoconnect"] == "no":
             return fail("nmcli: timed out")
         return nm(argv)
     host.runner.handlers["nmcli"] = read_back_fails

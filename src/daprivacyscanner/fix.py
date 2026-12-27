@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Callable, ClassVar
 
 from .host import Host, unescape_mount
+from .nm import NmUnread, nm_get, nm_show
 
 if TYPE_CHECKING:
     from .undo import UndoLog
@@ -1231,8 +1232,10 @@ class NmSet(Action):
     def undo_hint(record: dict) -> str:
         return shell(["nmcli", "connection", "modify", record['uuid'], record['prop'], record['before'] or ""])
 
-    def __init__(self, uuid_: str, name: str, prop: str, value: str):
-        self.uuid, self.name, self.prop, self.value = uuid_, name, prop, value
+    def __init__(self, uuid_: str, name: str, prop: str, value: str, seen: dict[str, str] | None = None):
+        """`seen`: the settings this change was planned on (nm.nm_show's), as they were read: they are read again just
+        before the plan is applied (outdated)."""
+        self.uuid, self.name, self.prop, self.value, self.seen = uuid_, name, prop, value, seen
 
     @staticmethod
     def resources(record: dict) -> list[str]:
@@ -1250,8 +1253,20 @@ class NmSet(Action):
         return FixError(re.sub(r"(connection )'.*'", r"\1[its name]", str(e).replace(f"'{self.name}'", "[its name]"),
                                flags=re.S))
 
+    def outdated(self, host: Host) -> str:
+        if self.seen is None:
+            return ""
+        now = nm_get(host, self.uuid, *self.seen)
+        if now is None:
+            return "A saved network this would change couldn't be read again: it is gone, or NetworkManager didn't answer."
+        return "" if all(now[f] == v for f, v in self.seen.items()) else \
+            "A saved network this would change has been set differently since this was shown."
+
     def _get(self, host: Host, uuid_: str, prop: str) -> str:
-        return _run(host, "nmcli", "-g", prop, "connection", "show", uuid_).strip()
+        try:
+            return nm_show(host, uuid_, prop)[prop]
+        except NmUnread as e:
+            raise FixError(str(e)) from None
 
     def apply(self, ctx: FixContext) -> dict:
         try:
@@ -1280,11 +1295,8 @@ class NmSet(Action):
 
     @staticmethod
     def name_of(host: Host | None, uuid_: str) -> str:
-        if host is not None:
-            r = host.run("nmcli", "-g", "connection.id", "connection", "show", uuid_)
-            if r.ok and r.stdout.strip():
-                return r.stdout.strip()
-        return NmSet.UNNAMED
+        saved = nm_get(host, uuid_) if host is not None else None
+        return (saved or {}).get("connection.id") or NmSet.UNNAMED
 
     @staticmethod
     def describe_record(record: dict, host: Host | None = None) -> str:
@@ -1292,10 +1304,10 @@ class NmSet(Action):
 
     @staticmethod
     def changed_back(record: dict, host: Host) -> str | None:
-        r = host.run("nmcli", "-g", record["prop"], "connection", "show", record["uuid"])
-        if not r.ok or r.stdout.strip() == record["after"]:
+        now = nm_get(host, record["uuid"], record["prop"])
+        if now is None or now[record["prop"]] == record["after"]:
             return None
-        return f"{NmSet.UNNAMED}: {record['prop']} is {r.stdout.strip() or 'the default'} again " \
+        return f"{NmSet.UNNAMED}: {record['prop']} is {now[record['prop']] or 'the default'} again " \
                f"(the fix set {record['after']})"
 
     @staticmethod
@@ -1304,17 +1316,18 @@ class NmSet(Action):
 
     @staticmethod
     def revert(record: dict, ctx: FixContext, force: bool = False) -> RevertResult:
-        r = ctx.host.run("nmcli", "-g", record["prop"], "connection", "show", record["uuid"])
-        if not r.ok and not force:
+        saved = nm_get(ctx.host, record["uuid"], record["prop"])
+        if saved is None and not force:
             return RevertResult(False, "That saved connection couldn't be read: it no longer exists, or NetworkManager "
                                 "didn't answer")
         # forced (a failed fix put back, or the user's force): set it even when the read failed; a connection that is
         # gone makes the modify fail, and that is said
-        name = NmSet.name_of(ctx.host, record["uuid"])
-        if r.ok and r.stdout.strip() not in (record["after"], record["before"]) and not force:
+        name = (saved or {}).get("connection.id") or NmSet.UNNAMED
+        now = saved[record["prop"]] if saved else ""
+        if saved is not None and now not in (record["after"], record["before"]) and not force:
             return RevertResult(False, f"{name} {record['prop']} has changed since", True,
                                 force_does=_over(f"{name}: {record['prop']}", record["before"] or "the default",
-                                                 r.stdout.strip() or "the default"))
+                                                 now or "the default"))
         _change(ctx.host, "nmcli", "connection", "modify", record["uuid"], record["prop"], record["before"])
         return RevertResult(True, f"{name}: {record['prop']} back to {record['before'] or 'the default'}")
 

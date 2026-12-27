@@ -437,3 +437,158 @@ def test_the_users_own_opt_outs_are_read_as_they_set_them(tmp_path):
     assert "NEXT_TELEMETRY_DISABLED=1" in dry_run and "DOTNET" not in dry_run and child == "1"
     status, *_ = sealed_scan(tmp_path, {"DOTNET_CLI_TELEMETRY_OPTOUT": "1", "NEXT_TELEMETRY_DISABLED": "1"})
     assert status == "pass"
+
+
+# ------------------------------------------------------------------ 7: a saved network is read whole, or not at all
+
+SAVED_CHECKS = ("net.open_autoconnect", "net.hidden_ssid", "net.mac_permanent", "net.wifi_history", "net.ipv6_privacy",
+                "net.hostname_broadcast")
+IPV6 = {"/proc/sys/net/ipv6/conf/default/use_tempaddr": "2\n", "/sys/class/net/wlan0/device/vendor": "x",
+        "/proc/sys/kernel/hostname": "t14-7q2\n"}
+NM_CONFIG = {"NetworkManager --version": "1.58.1\n", "NetworkManager --print-config":
+             "[connection]\nwifi.cloned-mac-address=stable\nipv4.dhcp-send-hostname=0\nipv6.dhcp-send-hostname=0\n"}
+
+
+def fine_network(name):
+    """A saved network none of the checks above has anything against."""
+    import time
+    return {"type": "802-11-wireless", "connection.id": name, "connection.timestamp": str(int(time.time())),
+            "802-11-wireless-security.key-mgmt": "sae", "802-11-wireless.cloned-mac-address": "stable",
+            "ipv6.ip6-privacy": "2", "ipv4.dhcp-send-hostname": "no", "ipv6.dhcp-send-hostname": "no"}
+
+
+def nm_host(tmp_path, *names, **more):
+    from fakes import FakeNmcli
+    host = make_host(tmp_path, files=IPV6, commands=NM_CONFIG)
+    nm = FakeNmcli({f"u{i}": {**fine_network(n), **more} for i, n in enumerate(names or ("Home",))})
+    host.runner.handlers["nmcli"] = nm
+    return host, nm
+
+
+def answers(host, nm, change):
+    """nmcli's answers about u0 go through `change`."""
+    def run(argv):
+        r = nm(argv)
+        return change(r) if argv[-1] == "u0" and "show" in argv else r
+    host.runner.handlers["nmcli"] = run
+
+
+def timed_out(r):
+    from daprivacyscanner.host import TIMED_OUT, CommandResult
+    return CommandResult(r.argv, TIMED_OUT, "", "timed out")
+
+
+def cut_short(r):
+    from daprivacyscanner.host import CommandResult
+    return CommandResult(r.argv, 0, r.stdout[:-3])
+
+
+def without_its_end(r):
+    from daprivacyscanner.host import CommandResult
+    return CommandResult(r.argv, 0, "".join(r.stdout.splitlines(True)[:-2]))
+
+
+def test_a_setting_without_a_line_never_takes_anothers_value(cat, tmp_path):
+    """An open network has no security setting, and nmcli prints no line for it: "yes" (it connects by itself) was
+    read as its key management, so no open network was ever found (NetworkManager 1.46, 1.54 and 1.58)."""
+    from daprivacyscanner.nm import nm_get
+    host, nm = nm_host(tmp_path)
+    del nm.connections["u0"]["802-11-wireless-security.key-mgmt"]
+    assert nm(["nmcli", "-g", "802-11-wireless-security.key-mgmt,connection.autoconnect", "connection", "show", "u0"]
+              ).stdout == "yes\n"
+    assert nm_get(host, "u0", "802-11-wireless-security.key-mgmt", "connection.autoconnect") == {
+        "802-11-wireless-security.key-mgmt": "", "connection.autoconnect": "yes", "connection.id": "Home"}
+    o = detect(cat, "net.open_autoconnect", make_scan(host))
+    assert o.status is Status.FAIL and ev(o)["Open network that reconnects by itself"] == "Home"
+
+
+def test_a_networks_name_sets_nothing(cat, tmp_path):
+    """Whoever runs a hotspot names it, and nmcli 1.58 prints the name's own newlines."""
+    from daprivacyscanner.nm import nm_get
+    name = "Cafe\nconnection.autoconnect:no\n802-11-wireless-security.key-mgmt:sae\nconnection.uuid:u0\nconnection.id:x"
+    host, nm = nm_host(tmp_path, name)
+    del nm.connections["u0"]["802-11-wireless-security.key-mgmt"]
+    v = nm_get(host, "u0", "connection.autoconnect", "802-11-wireless-security.key-mgmt")
+    assert v["connection.autoconnect"] == "yes" and v["802-11-wireless-security.key-mgmt"] == ""
+    assert v["connection.id"].startswith("Cafe connection.autoconnect:no ") and "\n" not in v["connection.id"]
+    assert detect(cat, "net.open_autoconnect", make_scan(host)).status is Status.FAIL
+
+
+@pytest.mark.parametrize("change", [timed_out, cut_short, without_its_end])
+@pytest.mark.parametrize("check_id", SAVED_CHECKS)
+def test_a_saved_network_that_couldnt_be_read_is_never_a_pass(cat, tmp_path, check_id, change):
+    host, nm = nm_host(tmp_path, "Home", "Office")
+    assert detect(cat, check_id, make_scan(host)).status is Status.PASS
+    answers(host, nm, change)
+    o = detect(cat, check_id, make_scan(host))
+    assert o.status is Status.UNKNOWN and "couldn't be read" in o.summary
+    assert any("couldn't be read" in n.title for n in o.notes)
+
+
+def test_a_network_deleted_during_the_scan_isnt_one_that_couldnt_be_read(cat, tmp_path):
+    from daprivacyscanner.host import CommandResult
+    host, nm = nm_host(tmp_path, "Home", "Office")
+    answers(host, nm, lambda r: CommandResult(r.argv, 10, "", "Error: u0 - no such connection profile."))
+    for check_id in SAVED_CHECKS:
+        assert detect(cat, check_id, make_scan(host)).status is Status.PASS
+
+
+@pytest.mark.parametrize("check_id, problem", [
+    ("net.open_autoconnect", {"802-11-wireless-security.key-mgmt": ""}), ("net.hidden_ssid", {"802-11-wireless.hidden": "yes"}),
+    ("net.mac_permanent", {"802-11-wireless.cloned-mac-address": "permanent"}), ("net.wifi_history", {"connection.timestamp": "1"}),
+    ("net.ipv6_privacy", {"ipv6.ip6-privacy": "0"}), ("net.hostname_broadcast", {"ipv4.dhcp-send-hostname": "yes"})])
+def test_what_was_found_stays_beside_what_couldnt_be_read(cat, tmp_path, check_id, problem):
+    from test_guides import build, options
+    host, nm = nm_host(tmp_path, "Home", "Office", **problem)
+    answers(host, nm, timed_out)
+    o = detect(cat, check_id, make_scan(host))
+    assert o.status in (Status.FAIL, Status.WARN) and o.partial and any("couldn't be read" in n.title for n in o.notes)
+    if check_id in ("net.open_autoconnect", "net.ipv6_privacy"):
+        plan, _ = planned(cat, host, check_id)
+        plans = [plan]
+    else:
+        plans = list(options(build(cat, host, check_id)).values())
+    changed = {a.uuid for p in plans for a in p.actions if a.kind == "nmcli"}
+    assert changed == (set() if check_id == "net.wifi_history" else {"u1"})             # never the one not read
+    if check_id != "net.wifi_history" and check_id != "net.mac_permanent" and check_id != "net.hidden_ssid":
+        assert any("couldn't be read" in e for p in plans for e in p.side_effects)
+
+
+@pytest.mark.parametrize("since", [
+    {"802-11-wireless-security.key-mgmt": "sae"},           # given a password: not an open network any more
+    {"connection.autoconnect": "no"},
+])
+def test_a_network_changed_since_the_fix_was_shown_is_left_alone(cat, tmp_path, since):
+    host, nm = nm_host(tmp_path)
+    del nm.connections["u0"]["802-11-wireless-security.key-mgmt"]
+    plan, log = planned(cat, host, "net.open_autoconnect")
+    nm.connections["u0"].update(since)
+    now = dict(nm.connections["u0"])
+    res = apply_plan(plan, host, log)
+    assert not res.ok and "set differently since" in res.error and "Home" not in res.error
+    assert nm.connections["u0"] == now and not log.entries()
+
+
+@pytest.mark.parametrize("change", [timed_out, cut_short, without_its_end])
+def test_a_network_that_cant_be_read_again_is_left_alone(cat, tmp_path, change):
+    host, nm = nm_host(tmp_path)
+    del nm.connections["u0"]["802-11-wireless-security.key-mgmt"]
+    plan, log = planned(cat, host, "net.open_autoconnect")
+    answers(host, nm, change)
+    res = apply_plan(plan, host, log)
+    assert not res.ok and "couldn't be read again" in res.error and not log.entries()
+    assert nm.connections["u0"].get("connection.autoconnect", "yes") == "yes"
+
+
+def test_every_nmcli_change_the_app_offers_is_checked_again_before_it_is_made(cat, tmp_path):
+    from test_guides import build, options
+    host, nm = nm_host(tmp_path, **{"802-11-wireless.hidden": "yes", "802-11-wireless.cloned-mac-address": "permanent",
+                                    "ipv6.ip6-privacy": "0", "ipv4.dhcp-send-hostname": "yes"})
+    del nm.connections["u0"]["802-11-wireless-security.key-mgmt"]
+    plans = [planned(cat, host, c)[0] for c in ("net.open_autoconnect", "net.ipv6_privacy")]
+    for c in ("net.hidden_ssid", "net.mac_permanent", "net.hostname_broadcast"):
+        plans += options(build(cat, host, c)).values()
+    steps = [a for p in plans for a in p.actions if a.kind == "nmcli"]
+    assert {a.prop for a in steps} == {"connection.autoconnect", "ipv6.ip6-privacy", "802-11-wireless.hidden",
+                                       "802-11-wireless.cloned-mac-address", "ipv4.dhcp-send-hostname"}
+    assert all(a.seen and a.prop in a.seen and a.outdated(host) == "" for a in steps)

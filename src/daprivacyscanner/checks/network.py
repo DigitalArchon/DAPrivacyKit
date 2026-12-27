@@ -7,6 +7,7 @@ import re
 import time
 from collections import Counter
 from pathlib import Path
+from typing import NamedTuple
 
 from ..procnames import comm
 from .. import ini
@@ -14,6 +15,7 @@ from .. import network as net
 from ..host import CANT_RUN, TIMED_OUT, Host, NoAnswer, Unreadable
 from ..model import Evidence, Note, Outcome
 from ..network import carrying_vpn_links, vpn_links
+from ..nm import NmSaved, nm_connections, nm_saved
 from ..privileged import HelperError
 from . import Check, Scan, register
 from ._util import (absent, children, cups_not_asked, failed, installed, isdir, mentions_name, passed,
@@ -23,24 +25,18 @@ from ._util import (absent, children, cups_not_asked, failed, installed, isdir, 
 
 # ------------------------------------------------------------------ NetworkManager
 
-def nm_connections(host: Host, kind: str | None = None) -> list[str] | None:
-    """UUIDs of saved NetworkManager connections (of one type, e.g. "802-11-wireless"), or None
-    without nmcli."""
-    r = host.run("nmcli", "-t", "-f", "UUID,TYPE", "connection", "show")
-    if r.missing or not r.ok:
-        return None
-    out = []
-    for line in r.stdout.splitlines():
-        uuid, _, typ = line.partition(":")
-        if uuid and (kind is None or typ == kind):
-            out.append(uuid)
-    return out
+def nm_unread_note(n: int) -> Note:
+    """`n` saved connections couldn't be read (nm.NmSaved.unread), said beside what was found in the others."""
+    return Note("limitation", f"{n} saved network{'s' if n != 1 else ''} couldn't be read",
+                f"NetworkManager (nmcli) didn't answer in full for {'them' if n != 1 else 'it'}, so what "
+                f"{'they are' if n != 1 else 'it is'} set to isn't known and isn't counted here. Scan again; "
+                "nmcli connection show UUID says what goes wrong.")
 
 
-def nm_get(host: Host, uuid: str, *fields: str) -> dict[str, str]:
-    r = host.run("nmcli", "-g", ",".join(fields), "connection", "show", uuid)
-    lines = r.stdout.splitlines() if r.ok else []
-    return {f: (lines[i].replace("\\:", ":") if i < len(lines) else "") for i, f in enumerate(fields)}
+def nm_unread(saved: NmSaved, what: str, *ev: Evidence, notes=()) -> Outcome:
+    """Nothing found in the saved networks that could be read, and some couldn't be: not a pass. `what` isn't known."""
+    return unknown(f"{saved.unread} of {saved.total} saved networks couldn't be read, so {what} isn't known.", *ev,
+                   notes=[*notes, nm_unread_note(saved.unread)])
 
 
 def nm_config_read(host: Host) -> dict | None:
@@ -604,15 +600,18 @@ def iwd_randomisation(host: Host) -> tuple[str, bool]:
     return mode, ini.truthy(ini.get(conf, "Scan", "DisableMacAddressRandomization")) is not True
 
 
-def dhcp_identifiers(host: Host, cfg: dict | None, uuids: list[str], kind: str) -> tuple[list[str], list[str], str, str]:
+DHCP_IDENTIFIERS = ("ipv6.dhcp-duid", "ipv6.method", "ipv4.dhcp-client-id")
+
+
+def dhcp_identifiers(saved: NmSaved, cfg: dict | None, kind: str) -> tuple[list[str], list[str], str, str]:
     """(connections whose DHCPv6 DUID is the same on every network, those whose DHCPv4 client ID is, the defaults in
-    words) of saved connections of a kind ("wifi"). DHCPv6 counts on connections whose IPv6 can use it."""
+    words) of saved connections of a kind ("wifi"), read with DHCP_IDENTIFIERS. DHCPv6 counts on connections whose
+    IPv6 can use it."""
     duid_default = ((nm_default(cfg or {}, "ipv6.dhcp-duid", kind)[0]) or "lease").lower()
     cid_default = ((nm_default(cfg or {}, "ipv4.dhcp-client-id", kind)[0]) or "").lower()
     backend = (ini.get(cfg or {}, "main", "dhcp") or "internal").strip().lower()
     same_duid, same_cid = [], []
-    for uuid in uuids:
-        v = nm_get(host, uuid, "connection.id", "ipv6.dhcp-duid", "ipv6.method", "ipv4.dhcp-client-id")
+    for uuid, v in saved.read:
         name = v["connection.id"] or uuid
         duid = (v["ipv6.dhcp-duid"].strip().lower() or duid_default)
         global_duid = duid not in DUID_PER_NETWORK
@@ -634,11 +633,11 @@ class MacPermanent(Check):
 
     def detect(self, scan: Scan) -> Outcome:
         host = scan.host
-        wifi = nm_connections(host, "802-11-wireless")
+        wifi = nm_saved(host, "802-11-wireless", "802-11-wireless.cloned-mac-address", *DHCP_IDENTIFIERS)
         if wifi is None:
             return unknown("NetworkManager (nmcli) isn't available; other network managers aren't supported yet.") \
                 if wifi_hardware(host) else absent("No Wi-Fi hardware.")
-        if not wifi:
+        if not wifi.total:
             return absent("No saved Wi-Fi networks.")
         cfg = nm_config_read(host)
         default, where = nm_default(cfg or {}, "wifi.cloned-mac-address", "wifi")
@@ -658,8 +657,7 @@ class MacPermanent(Check):
             ev.append(Evidence.val("Random address while scanning for networks", NM_UNREAD if cfg is None else
                                    "no" if scan_rand in ("no", "false", "0") else "yes (default)"))
         permanent, modes = [], Counter()
-        for uuid in wifi:
-            v = nm_get(host, uuid, "connection.id", "802-11-wireless.cloned-mac-address")
+        for uuid, v in wifi.read:
             value = v["802-11-wireless.cloned-mac-address"] or "default"
             modes["an address of its own" if ":" in value else value] += 1
             effective = default if value == "default" and default else value
@@ -671,8 +669,10 @@ class MacPermanent(Check):
             # under a label of its own, never as the label: the saved report leaves the names out (NOT_KEPT_LABELS)
             ev.append(Evidence.val("Saved Wi-Fi network", f"{v['connection.id'] or uuid} ({value})"))
         # what the networks are set to, without their names: stays in the saved report and in a redacted export
+        if wifi.unread:
+            modes["couldn't be read"] = wifi.unread
         ev.insert(1, Evidence.val("Saved networks are set to", ", ".join(f"{m}: {n}" for m, n in sorted(modes.items()))))
-        same_duid, same_cid, duid_text, cid_text = dhcp_identifiers(host, cfg, wifi, "wifi")
+        same_duid, same_cid, duid_text, cid_text = dhcp_identifiers(wifi, cfg, "wifi")
         ev += [Evidence.val("DHCPv6 identifier (DUID) by default", NM_UNREAD if cfg is None else duid_text),
                Evidence.val("DHCPv4 client identifier by default", NM_UNREAD if cfg is None else cid_text)]
         problems = []
@@ -681,7 +681,7 @@ class MacPermanent(Check):
                             + ("the same random address until iwd restarts" if iwd_mode == "once" else
                                "the device's permanent MAC address") + ", whatever NetworkManager is set to")
         elif permanent:
-            problems.append(f"{len(permanent)} of {len(wifi)} saved Wi-Fi network{'s use' if len(wifi) > 1 else ' uses'} "
+            problems.append(f"{len(permanent)} of {wifi.total} saved Wi-Fi network{'s use' if wifi.total > 1 else ' uses'} "
                             "the device's permanent MAC address")
         if cfg is not None and default not in RANDOM_MACS and not (iwd and iwd_mode != "network"):
             problems.append("networks joined from now on will too (no default is set for new connections)" if permanent
@@ -721,9 +721,12 @@ class MacPermanent(Check):
         if problems:
             text = "; ".join(problems)
             return failed(text[0].upper() + text[1:] + ".", *ev[:24], notes=notes + ([
-                Note("limitation", "NetworkManager's settings couldn't be read", unread)] if cfg is None else []))
+                Note("limitation", "NetworkManager's settings couldn't be read", unread)] if cfg is None else []) + (
+                [nm_unread_note(wifi.unread)] if wifi.unread else []), partial=bool(wifi.unread))
         if cfg is None:
-            return unknown(unread, *ev[:24], notes=notes)
+            return unknown(unread, *ev[:24], notes=notes + ([nm_unread_note(wifi.unread)] if wifi.unread else []))
+        if wifi.unread:
+            return nm_unread(wifi, "which address they use", *ev[:24], notes=notes)
         return passed("Wi-Fi networks, saved and new, use a random or per-network MAC address.", *ev[:24], notes=notes)
 
 
@@ -732,19 +735,18 @@ class HiddenSsid(Check):
     id = "net.hidden_ssid"
 
     def detect(self, scan: Scan) -> Outcome:
-        wifi = nm_connections(scan.host, "802-11-wireless")
+        wifi = nm_saved(scan.host, "802-11-wireless", "802-11-wireless.hidden")
         if wifi is None:
             return unknown("NetworkManager (nmcli) isn't available.") if wifi_hardware(scan.host) else absent("No Wi-Fi hardware.")
-        hidden = []
-        for uuid in wifi:
-            v = nm_get(scan.host, uuid, "connection.id", "802-11-wireless.hidden")
-            if v["802-11-wireless.hidden"] == "yes":
-                hidden.append(v["connection.id"])
+        hidden = [v["connection.id"] or uuid for uuid, v in wifi.read if v["802-11-wireless.hidden"] == "yes"]
         if hidden:
             # named in the evidence only, which the saved report leaves out (NOT_KEPT_LABELS): never in the summary
             return failed(f"{len(hidden)} saved hidden network{'s are' if len(hidden) > 1 else ' is'} probed for "
-                          "everywhere.", *(Evidence.val("Hidden network", h) for h in hidden[:20]))
-        return passed("No saved hidden networks.") if wifi else absent("No saved Wi-Fi networks.")
+                          "everywhere.", *(Evidence.val("Hidden network", h) for h in hidden[:20]),
+                          notes=[nm_unread_note(wifi.unread)] if wifi.unread else [], partial=bool(wifi.unread))
+        if wifi.unread:
+            return nm_unread(wifi, "whether they are probed for everywhere as hidden networks")
+        return passed("No saved hidden networks.") if wifi.total else absent("No saved Wi-Fi networks.")
 
 
 # ------------------------------------------------------------------ names on the network
@@ -766,20 +768,26 @@ def nm_reads_hostname_default(host: Host, values=()) -> bool:
     return any(v.strip().lower() in ("-1", "default") for v in values)
 
 
-def dhcp_hostname(host: Host) -> tuple[int, bool | None, bool] | None:
-    """NetworkManager and the hostname in DHCP requests: (saved Wi-Fi and Ethernet connections that send it,
-    whether a network joined from now on would, whether NetworkManager takes a default for it from its
-    configuration: 1.52 and later, where a connection that doesn't set it shows -1). None without nmcli.
+class DhcpHostname(NamedTuple):
+    sending: int                    # saved Wi-Fi and Ethernet connections that send it, of those that could be read
+    future: bool | None             # whether a network joined from now on would
+    supported: bool                 # whether NetworkManager takes a default for it from its configuration
+    unread: int                     # saved connections that couldn't be read
+
+
+def dhcp_hostname(host: Host) -> DhcpHostname | None:
+    """NetworkManager and the hostname in DHCP requests. None without nmcli. It takes a default for it from its
+    configuration from 1.52 on, where a connection that doesn't set it shows -1.
     Where the default counts and NetworkManager's settings couldn't be read, a network joined from now on is None
     (unknown), and the saved ones that take the default aren't counted.
     Tested on NetworkManager 1.58: with [connection] ipv4.dhcp-send-hostname=0, the request carried no hostname."""
-    conns = [(NM_KINDS[kind], u, nm_get(host, u, *DHCP_HOSTNAME)) for kind in NM_KINDS
-             for u in nm_connections(host, kind) or []]
-    if nm_connections(host) is None:
+    saved = {kind: nm_saved(host, kind, *DHCP_HOSTNAME) for kind in NM_KINDS}
+    if None in saved.values():
         return None
+    conns = [(NM_KINDS[kind], {p: v[p] for p in DHCP_HOSTNAME}) for kind, s in saved.items() if s for _, v in s.read]
     cfg = nm_config_read(host)
     default = {(kind, p): (nm_default(cfg or {}, p, kind)[0] or "").lower() for kind in NM_TYPES for p in DHCP_HOSTNAME}
-    supported = nm_reads_hostname_default(host, [v for _, _, values in conns for v in values.values()])
+    supported = nm_reads_hostname_default(host, [v for _, values in conns for v in values.values()])
 
     def sends(kind: str, prop: str, value: str) -> bool | None:
         value = value.strip().lower()
@@ -788,10 +796,10 @@ def dhcp_hostname(host: Host) -> tuple[int, bool | None, bool] | None:
                 return None
             return not supported or default[(kind, prop)] not in ("0", "false", "no")
         return value not in ("no", "false", "0")
-    sending = sum(1 for kind, _, values in conns if any(sends(kind, p, v) for p, v in values.items()))
+    sending = sum(1 for kind, values in conns if any(sends(kind, p, v) for p, v in values.items()))
     future = (True if not supported else None if cfg is None
               else any(v not in ("0", "false", "no") for v in default.values()))
-    return sending, future, supported
+    return DhcpHostname(sending, future, supported, sum(s.unread for s in saved.values() if s))
 
 
 # lowest priority first: a file of the same name in a later folder replaces an earlier one (systemd.network(5))
@@ -932,7 +940,9 @@ class HostnameBroadcast(Check):
         # interfaces or loopback, whatever their (default) setting says
         dhcp = dhcp_hostname(host)
         if dhcp is not None:
-            sending, future, supported = dhcp
+            sending, future, supported, unread = dhcp
+            if unread:
+                ev.append(Evidence.count("Saved connections that couldn't be read", unread))
             if sending:
                 channels.append("DHCP")
                 ev.append(Evidence.count("Connections that send the hostname over DHCP", sending))
@@ -961,19 +971,23 @@ class HostnameBroadcast(Check):
             channels.append("LLMNR")
         ev.append(Evidence.val("Announced via", ", ".join(channels) or "nothing found"))
         common = common_hostname(hostname)
+        partly = [nm_unread_note(dhcp.unread)] if dhcp is not None and dhcp.unread else []
         if named and channels:
-            return failed(f"The hostname contains your name and is announced via {', '.join(channels)}.", *ev)
-        if named and dhcp is not None and dhcp[1] is None:
-            return unknown("The hostname contains your name; whether networks send it over DHCP isn't known: "
-                           "NetworkManager's settings couldn't be read (NetworkManager --print-config failed).", *ev)
+            return failed(f"The hostname contains your name and is announced via {', '.join(channels)}.", *ev,
+                          notes=partly, partial=bool(partly))
+        if not channels and not common and dhcp is not None and (dhcp.future is None or dhcp.unread):
+            why = ("NetworkManager's settings couldn't be read (NetworkManager --print-config failed)"
+                   if dhcp.future is None else "some saved connections couldn't be read")
+            return unknown(("The hostname contains your name; whether" if named else "Whether") + " networks send it over "
+                           f"DHCP isn't known: {why}.", *ev, notes=partly)
         if named:
             return passed("The hostname contains your name, but it doesn't seem to be announced.", *ev)
         if channels and not common:
             # a name few others have is a label networks can know this computer by, whatever its hardware address
             return warned(f"The hostname {hostname!r} is announced via {', '.join(channels)}: a name few computers "
                           "share, it lets the networks you join recognise this computer from visit to visit, even with "
-                          "a random hardware address.", *ev,
-                          notes=[Note("info", "Recognised across networks", "Networks can tell a computer apart by its "
+                          "a random hardware address.", *ev, partial=bool(partly),
+                          notes=[*partly, Note("info", "Recognised across networks", "Networks can tell a computer apart by its "
                                       "hardware address, its DHCP identifiers and the name it sends; a random address "
                                       "hides the first only.", ("net.mac_permanent",))])
         if common:
@@ -1656,20 +1670,25 @@ class Ipv6Privacy(Check):
                 off.append(p.name)
         if not ev:
             return absent("No physical network interfaces.")
-        saved_off = []
+        saved_off, unread = [], NmSaved()
         if defaults is not None:
             for kind in NM_KINDS:
-                for uuid in nm_connections(host, kind) or []:
-                    v = nm_get(host, uuid, "ipv6.ip6-privacy")["ipv6.ip6-privacy"].strip().lower()
+                nets = nm_saved(host, kind, "ipv6.ip6-privacy") or NmSaved(unread=1)     # listed a moment ago
+                unread = NmSaved(unread.read + nets.read, unread.unread + nets.unread)
+                for uuid, values in nets.read:
+                    v = values["ipv6.ip6-privacy"].lower()
                     if v not in NM_DEFAULT and v not in PRIVACY_ON:
                         saved_off.append(uuid)
             ev.append(Evidence.count("Saved networks that turn them off", len(saved_off)))
+            if unread.unread:
+                ev.append(Evidence.count("Saved networks that couldn't be read", unread.unread))
             ev.append(Evidence.val("Networks joined from now on", _defaults_text(defaults)))
         later = [d for d in (defaults or {}).values() if d[0] not in ("2", "", None)]
+        partly = {"notes": [nm_unread_note(unread.unread)], "partial": True} if unread.unread else {}
         if off:
             return failed(f"IPv6 privacy addresses aren't used on {', '.join(off)}: on a network that offers IPv6, "
                           "every site you visit sees the same address for as long as you stay on it (and on every "
-                          "network, where the address is made from the hardware address).", *ev)
+                          "network, where the address is made from the hardware address).", *ev, **partly)
         n = len(saved_off)
         saved = (f"{n} saved network{'s turn' if n != 1 else ' turns'} them off for {'themselves' if n != 1 else 'itself'}"
                  if n else "")
@@ -1677,14 +1696,16 @@ class Ipv6Privacy(Check):
             text = ("IPv6 privacy addresses are used now, but networks joined from now on won't use them"
                     if any(e.label.endswith(" use_tempaddr") for e in ev) else
                     "No network in use now has IPv6, but networks joined from now on won't use IPv6 privacy addresses")
-            return failed(f"{text}: {later[0][1]} is {later[0][0]}" + (f"; and {saved}." if saved else "."), *ev)
+            return failed(f"{text}: {later[0][1]} is {later[0][0]}" + (f"; and {saved}." if saved else "."), *ev, **partly)
         if saved:
             return failed(f"{saved[0].upper()}{saved[1:].replace('them off', 'IPv6 privacy addresses off')}: on "
                           f"{'those networks' if n != 1 else 'that network'}, every site you visit sees the same address "
-                          "for as long as you stay.", *ev)
+                          "for as long as you stay.", *ev, **partly)
         if any(d[0] is None for d in (defaults or {}).values()):
             return unknown("What networks joined from now on use isn't known: NetworkManager's settings couldn't be "
-                           "read (NetworkManager --print-config failed).", *ev)
+                           "read (NetworkManager --print-config failed).", *ev, notes=partly.get("notes", ()))
+        if unread.unread:
+            return nm_unread(unread, "whether they turn IPv6 privacy addresses off", *ev)
         return passed("IPv6 privacy addresses are preferred, on networks joined from now on too.", *ev)
 
 
@@ -1747,17 +1768,17 @@ class ConnectivityCheck(Check):
 STALE_DAYS = 90
 
 
-def wifi_last_used(host: Host) -> list[tuple[str, str, float | None]] | None:
-    """(uuid, name, days since last used or None) per saved Wi-Fi network, or None without nmcli."""
-    wifi = nm_connections(host, "802-11-wireless")
+def wifi_last_used(host: Host) -> tuple[list[tuple[str, str, float | None]], NmSaved] | None:
+    """(uuid, name, days since last used or None) per saved Wi-Fi network that could be read, and what nmcli answered;
+    None without nmcli."""
+    wifi = nm_saved(host, "802-11-wireless", "connection.timestamp")
     if wifi is None:
         return None
     out, now = [], time.time()
-    for uuid in wifi:
-        v = nm_get(host, uuid, "connection.id", "connection.timestamp")
+    for uuid, v in wifi.read:
         ts = v["connection.timestamp"]
         out.append((uuid, v["connection.id"] or uuid, (now - int(ts)) / 86400 if ts.isdigit() and int(ts) > 0 else None))
-    return out
+    return out, wifi
 
 
 @register
@@ -1765,14 +1786,15 @@ class WifiHistory(Check):
     id = "net.wifi_history"
 
     def detect(self, scan: Scan) -> Outcome:
-        nets = wifi_last_used(scan.host)
-        if nets is None:
+        found = wifi_last_used(scan.host)
+        if found is None:
             return unknown("NetworkManager (nmcli) isn't available.") if wifi_hardware(scan.host) else absent("No Wi-Fi hardware.")
-        if not nets:
+        nets, wifi = found
+        if not wifi.total:
             return absent("No saved Wi-Fi networks.")
         ages = [a for _, _, a in nets if a is not None]
         stale = [n for _, n, a in nets if a is not None and a >= STALE_DAYS]
-        ev = [Evidence.count("Saved Wi-Fi networks", len(nets)), Evidence.count("With a last-used time", len(ages))]
+        ev = [Evidence.count("Saved Wi-Fi networks", wifi.total), Evidence.count("With a last-used time", len(ages))]
         if ages:
             ev.append(Evidence.val("Longest ago used", f"{max(ages):.0f} days"))
         ev.append(Evidence.count(f"Not used for {STALE_DAYS} days or more", len(stale)))
@@ -1781,7 +1803,10 @@ class WifiHistory(Check):
                     "anyone who boots the disk elsewhere unless it is encrypted.", ("enc.fde_missing",))
         if stale:
             return failed(f"{len(stale)} saved network{'s' if len(stale) > 1 else ''} haven't been used for "
-                          f"{STALE_DAYS} days or more; together, saved networks are a history of places.", *ev, notes=[note])
+                          f"{STALE_DAYS} days or more; together, saved networks are a history of places.", *ev,
+                          notes=[note] + ([nm_unread_note(wifi.unread)] if wifi.unread else []), partial=bool(wifi.unread))
+        if wifi.unread:
+            return nm_unread(wifi, "when they were last used", *ev, notes=[note])
         if len(ages) < len(nets):
             return passed(f"Every saved network with a last-used time was used in the last {STALE_DAYS} days "
                           f"({len(nets) - len(ages)} {'have' if len(nets) - len(ages) > 1 else 'has'} none).", *ev,
@@ -1789,20 +1814,31 @@ class WifiHistory(Check):
         return passed(f"Every saved network was used in the last {STALE_DAYS} days.", *ev, notes=[note])
 
 
-def open_autoconnect(host: Host) -> list[tuple[str, str, bool]] | None:
-    """(uuid, name, Enhanced Open) of saved networks without a password that connect on their own. Enhanced Open
-    (key-mgmt owe) encrypts the traffic, but with no password nothing proves which hotspot it is: an evil twin of the
-    same name is joined as an open network's is."""
-    wifi = nm_connections(host, "802-11-wireless")
+class OpenNetwork(NamedTuple):
+    uuid: str
+    name: str
+    enhanced: bool                  # Enhanced Open (key-mgmt owe)
+    seen: dict[str, str]            # the settings that make it one, as read: asked again before the fix changes it
+
+
+KEY_MGMT = "802-11-wireless-security.key-mgmt"
+
+
+def open_autoconnect(host: Host) -> tuple[list[OpenNetwork], NmSaved] | None:
+    """The saved networks without a password that connect on their own, and what nmcli answered. An open network has no
+    security setting at all: nmcli prints no key-mgmt line for it. Enhanced Open (key-mgmt owe) encrypts the traffic,
+    but with no password nothing proves which hotspot it is: an evil twin of the same name is joined as an open
+    network's is."""
+    wifi = nm_saved(host, "802-11-wireless", KEY_MGMT, "connection.autoconnect")
     if wifi is None:
         return None
     out = []
-    for uuid in wifi:
-        v = nm_get(host, uuid, "connection.id", "802-11-wireless-security.key-mgmt", "connection.autoconnect")
-        km = v["802-11-wireless-security.key-mgmt"].strip().lower()
+    for uuid, v in wifi.read:
+        km = v[KEY_MGMT].lower()
         if km in ("", "owe") and v["connection.autoconnect"] not in ("no", "false"):
-            out.append((uuid, v["connection.id"] or uuid, km == "owe"))
-    return out
+            out.append(OpenNetwork(uuid, v["connection.id"] or uuid, km == "owe",
+                                   {f: v[f] for f in (KEY_MGMT, "connection.autoconnect")}))
+    return out, wifi
 
 
 @register
@@ -1810,21 +1846,24 @@ class OpenAutoconnect(Check):
     id = "net.open_autoconnect"
 
     def detect(self, scan: Scan) -> Outcome:
-        found = open_autoconnect(scan.host)
-        if found is None:
+        answer = open_autoconnect(scan.host)
+        if answer is None:
             return unknown("NetworkManager (nmcli) isn't available.") if wifi_hardware(scan.host) else absent("No Wi-Fi hardware.")
-        if not nm_connections(scan.host, "802-11-wireless"):
+        found, wifi = answer
+        if not wifi.total:
             return absent("No saved Wi-Fi networks.")
-        ev = [Evidence.val("Open network that reconnects by itself", n + (" (Enhanced Open)" if owe else ""))
-              for _, n, owe in found[:20]]
+        ev = [Evidence.val("Open network that reconnects by itself", w.name + (" (Enhanced Open)" if w.enhanced else ""))
+              for w in found[:20]]
         if found:
-            n, owe = len(found), sum(1 for *_, enhanced in found if enhanced)
+            n, owe = len(found), sum(1 for w in found if w.enhanced)
             text = (f"{n} saved open network{'s' if n > 1 else ''} reconnect{'' if n > 1 else 's'} automatically: any "
                     "hotspot with the same name is joined without asking.")
             if owe:
                 text += (f" {'It uses' if n == 1 else f'{owe} of them use'} Enhanced Open (OWE), which encrypts the "
                          "traffic but doesn't prove which hotspot it is.")
-            return failed(text, *ev)
+            return failed(text, *ev, notes=[nm_unread_note(wifi.unread)] if wifi.unread else [], partial=bool(wifi.unread))
+        if wifi.unread:
+            return nm_unread(wifi, "whether they are open networks that connect on their own")
         return passed("No saved open network connects on its own.")
 
 # ------------------------------------------------------------------ the outgoing firewall (a feature)

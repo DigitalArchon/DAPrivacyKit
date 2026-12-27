@@ -73,18 +73,36 @@ class FakeKwriteconfig:
 
 
 class FakeNmcli:
+    """nmcli's saved connections, printed as the real one does (NetworkManager 1.46 to 1.58): one line per setting asked
+    for, in the order asked, and none at all for a setting the profile doesn't have (an open network has no
+    802-11-wireless-security); `-t -f` labels each, `-g` doesn't. A name's own newlines come out as they are (1.58)."""
+    # what the real one prints for a setting every profile of the kind has, when nothing set it
+    DEFAULTS = {"connection.autoconnect": "yes", "802-11-wireless.hidden": "no", "connection.timestamp": "0"}
+
     def __init__(self, connections: dict[str, dict[str, str]]):
         self.connections = connections          # uuid -> {"type": ..., "connection.id": ..., prop: value}
+
+    def value(self, uuid: str, field: str) -> str | None:
+        c = self.connections[uuid]
+        if field == "connection.uuid":
+            return uuid
+        if field.startswith("802-11-wireless-security.") and not any(k.startswith("802-11-wireless-security.") for k in c):
+            return None
+        return c.get(field, self.DEFAULTS.get(field, ""))
 
     def __call__(self, argv):
         a = list(argv[1:])
         if a[:4] == ["-t", "-f", "UUID,TYPE", "connection"]:
             return CommandResult(argv, 0, "".join(f"{u}:{c['type']}\n" for u, c in self.connections.items()))
-        if a[0] == "-g" and a[2:4] == ["connection", "show"]:
-            c = self.connections.get(a[4])
-            if c is None:
-                return fail("no such connection profile")
-            return CommandResult(argv, 0, "".join(c.get(f, "") + "\n" for f in a[1].split(",")))
+        labelled = a[:2] == ["-t", "-f"]
+        if labelled or a[0] == "-g":
+            fields, rest = (a[2], a[3:]) if labelled else (a[1], a[2:])
+            if rest[:2] != ["connection", "show"] or len(rest) != 3:
+                return fail("bad nmcli call")
+            if rest[2] not in self.connections:
+                return CommandResult(argv, 10, "", f"Error: {rest[2]} - no such connection profile.\n")
+            shown = [(f, self.value(rest[2], f)) for f in fields.split(",")]
+            return CommandResult(argv, 0, "".join((f"{f}:" if labelled else "") + v + "\n" for f, v in shown if v is not None))
         if a[:2] == ["connection", "modify"]:
             self.connections[a[2]][a[3]] = a[4]
             return OK

@@ -1420,7 +1420,7 @@ checks:
     tier: guided
     why: Lets public networks and their operators recognise the device across visits.
     detect:
-      - 'nmcli -g 802-11-wireless.cloned-mac-address connection show <id>'
+      - 'nmcli -t -f 802-11-wireless.cloned-mac-address connection show <uuid>'
       - 'NetworkManager --print-config wifi.cloned-mac-address: the default for networks joined from now on (unset =
         the hardware address), from the [connection*] sections in the order NetworkManager searches them
         (NetworkManager.conf(5)): named ones as --print-config lists them (later files first), [connection] last; the
@@ -1467,7 +1467,7 @@ checks:
       - 'hostnamectl hostname; compare with the user''s name from getent passwd (GECOS)'
       - 'A hostname made of anything but common words (the distributions'' names, localhost, pc, laptop...) is one
         few computers share: announced, a risk (networks recognise the computer by it, whatever its MAC address)'
-      - 'nmcli -g ipv4.dhcp-send-hostname,ipv6.dhcp-send-hostname connection show <id>: -1 (NetworkManager 1.52 and
+      - 'nmcli -t -f ipv4.dhcp-send-hostname,ipv6.dhcp-send-hostname connection show <uuid>: -1 (NetworkManager 1.52 and
         later, by NetworkManager --version, else by a connection showing -1) takes the default from NetworkManager''s
         [connection*] sections (as for wifi.cloned-mac-address, per kind: Wi-Fi, wired); yes/no only (older) has
         none, so a network joined later sends the hostname whatever was done to the saved ones'
@@ -1642,7 +1642,7 @@ checks:
     detect:
       - 'use_tempaddr of each physical interface that is up with a global IPv6 address (with NetworkManager: others
         take the connection''s setting when they connect, so an unplugged port''s kernel value says nothing; without
-        it, every physical interface''s own value); nmcli -g ipv6.ip6-privacy connection show <id>: a saved
+        it, every physical interface''s own value); nmcli -t -f ipv6.ip6-privacy connection show <uuid>: a saved
         connection that sets anything but 2 is a finding'
       - 'Networks joined from now on: NetworkManager''s ipv6.ip6-privacy default from its [connection*] sections, per
         kind (Wi-Fi, wired; NetworkManager --print-config), else /proc/sys/net/ipv6/conf/default/use_tempaddr
@@ -1665,7 +1665,7 @@ checks:
     tier: guided
     why: The device broadcasts the network names in probe requests wherever it goes.
     detect:
-      - 'nmcli -g 802-11-wireless.hidden connection show <id>'
+      - 'nmcli -t -f 802-11-wireless.hidden connection show <uuid>'
     fix: Suggest making the network visible on the router, or removing the saved profile.
     remedy: >
       To find hidden networks, this computer calls out their names wherever it is. Guide… lists them:
@@ -1719,7 +1719,7 @@ checks:
       places; their passwords sit in /etc/NetworkManager/system-connections, readable from a
       live USB when the disk isn't encrypted.
     detect:
-      - 'nmcli -g connection.timestamp connection show <uuid> for each 802-11-wireless connection (counts and ages, never names)'
+      - 'nmcli -t -f connection.timestamp connection show <uuid> for each 802-11-wireless connection (counts and ages, never names)'
     fix: Only networks unused for 90 days or more are a finding. Forget networks not used for months (nmcli connection delete); the app lists which ones in the guide.
     remedy: >
       Saved Wi-Fi networks are a record of places you've been. Guide… lists the ones not used for
@@ -1736,7 +1736,10 @@ checks:
       A saved network without a password is matched by its name alone, so any hotspot with the
       same name (an attacker's) gets this machine to join it without asking.
     detect:
-      - 'nmcli: 802-11-wireless connections with no 802-11-wireless-security.key-mgmt and connection.autoconnect yes'
+      - 'nmcli: 802-11-wireless connections with no 802-11-wireless-security.key-mgmt and connection.autoconnect yes. Read
+        by label (nmcli -t -f, nm.py): an open network has no security setting, for which nmcli prints no line at all'
+      - 'A saved network that can''t be read whole (nmcli fails, times out or stops part way) is counted as unread: never
+        a pass, here and in every check of saved networks'
       - 'key-mgmt owe (Enhanced Open) too: it encrypts the traffic, but with no password nothing proves which hotspot
         it is, and the summary says so'
     fix: connection.autoconnect no for each; they still connect when chosen by hand.

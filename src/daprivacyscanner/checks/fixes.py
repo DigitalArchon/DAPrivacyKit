@@ -322,19 +322,27 @@ def startup_files_writable(check, scan, outcome):
 
 # ------------------------------------------------------------------ network
 
+def _nm_left_out(unread: int) -> list[str]:
+    """What a fix says of the saved connections it couldn't read (nm.NmSaved.unread): it leaves them alone."""
+    return [f"{unread} saved network{'s' if unread != 1 else ''} couldn't be read, so {'they aren' if unread != 1 else 'it isn'}'t "
+            "changed: scan again."] if unread else []
+
+
 @fix("net.open_autoconnect", can=_need_nmcli)
 def open_autoconnect_fix(check, scan, outcome):
     from .network import open_autoconnect
-    a = [NmSet(uuid, name, "connection.autoconnect", "no") for uuid, name, _ in open_autoconnect(scan.host) or []]
+    found, wifi = open_autoconnect(scan.host) or ([], None)
+    a = [NmSet(w.uuid, w.name, "connection.autoconnect", "no", seen=w.seen) for w in found]
     return FixPlan(check.id, "Stop open networks from reconnecting by themselves", a,
                    side_effects=["You pick these networks from the Wi-Fi menu when you want them; they no longer join "
-                                 "on their own."])
+                                 "on their own."] + _nm_left_out(wifi.unread if wifi else 0))
 
 
 @fix("net.ipv6_privacy", can=_need_nmcli)
 def ipv6_privacy(check, scan, outcome):
     from .guides import dropin
-    from .network import NM_DEFAULT, NM_KINDS, PRIVACY_ON, ip6_privacy_defaults, nm_connections, nm_get
+    from ..nm import NmSaved, nm_saved
+    from .network import NM_DEFAULT, NM_KINDS, PRIVACY_ON, ip6_privacy_defaults
     a, effects = [], ["Takes effect the next time each connection connects."]
     defaults = ip6_privacy_defaults(scan.host) or {}
     # the app's default is NetworkManager's [connection] section, searched last: a section of the distribution's that
@@ -349,10 +357,12 @@ def ipv6_privacy(check, scan, outcome):
                     "networks, and comes before the app's default: those joined later keep that value until the "
                     "section is changed by hand (in /etc/NetworkManager/conf.d)." for k, d in defaults.items()
                     if not reaches[k]]
+    unread = 0
     for nm_kind, kind in NM_KINDS.items():
-        for uuid in nm_connections(scan.host, nm_kind) or []:
-            v = nm_get(scan.host, uuid, "connection.id", "ipv6.ip6-privacy")
-            value = v["ipv6.ip6-privacy"].strip().lower()
+        saved = nm_saved(scan.host, nm_kind, "ipv6.ip6-privacy") or NmSaved()
+        unread += saved.unread
+        for uuid, v in saved.read:
+            value = v["ipv6.ip6-privacy"].lower()
             if value in PRIVACY_ON or (value in NM_DEFAULT and reaches.get(kind)):
                 continue                                              # takes the default, which is (or becomes) 2
             name = v["connection.id"] or uuid
@@ -366,10 +376,10 @@ def ipv6_privacy(check, scan, outcome):
                                f"it there, with sudo netplan set {section}.{iface}.ipv6-privacy=true && sudo netplan "
                                "apply (the connection drops for a moment).")
                 continue
-            a.append(NmSet(uuid, name, "ipv6.ip6-privacy", "2"))
-    effects = list(dict.fromkeys(effects))
+            a.append(NmSet(uuid, name, "ipv6.ip6-privacy", "2", seen={"ipv6.ip6-privacy": v["ipv6.ip6-privacy"]}))
+    effects = list(dict.fromkeys(effects + _nm_left_out(unread)))
     if not a:
-        effects = [e for e in effects if "netplan" in e] or [
+        effects = [e for e in effects if "netplan" in e] + _nm_left_out(unread) or [
             "The settings are in place already: a network connected before they were uses privacy addresses from the "
             "next time it connects (turn Wi-Fi off and on, or unplug the cable and plug it in)."]
     return FixPlan(check.id, "Prefer temporary IPv6 addresses", a, side_effects=effects)

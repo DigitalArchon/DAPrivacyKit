@@ -53,7 +53,8 @@ MAC_MODES = (("stable", "A random address for each network, kept for it (stable)
 @guide("net.mac_permanent", can=lambda scan: bool(scan.host.runner.which("nmcli")) or No(
     "The guide changes NetworkManager's settings with nmcli, which isn't installed."), keys=("stable",))
 def mac_permanent(check, scan, outcome):
-    from ..network import RANDOM_MACS, nm_config, nm_connections, nm_default, nm_get
+    from ...nm import NmSaved, nm_saved
+    from ..network import RANDOM_MACS, nm_config, nm_default
     host = scan.host
     cfg = nm_config(host)
     # what NetworkManager gives Wi-Fi now: Fedora's own [connection.22-wifi-mac-addr] says stable-ssid, already a
@@ -63,10 +64,9 @@ def mac_permanent(check, scan, outcome):
     scan_rand = (nm_default(cfg, "wifi.scan-rand-mac-address", "wifi", "device")[0] or "").lower()
     eth_default, eth_where = nm_default(cfg, "ethernet.cloned-mac-address", "ethernet")
     eth_default = eth_default or ""
-    saved = []
-    for uuid in nm_connections(host, "802-11-wireless") or []:
-        v = nm_get(host, uuid, "connection.id", "802-11-wireless.cloned-mac-address")
-        saved.append((uuid, v["connection.id"] or uuid, v["802-11-wireless.cloned-mac-address"] or "default"))
+    mac = "802-11-wireless.cloned-mac-address"
+    wifi = nm_saved(host, "802-11-wireless", mac) or NmSaved()
+    saved = [(uuid, v["connection.id"] or uuid, v[mac] or "default") for uuid, v in wifi.read]
     effects = ["NetworkManager reloads its settings; connections stay up. Each network sees the new address the next "
                "time it connects: you may need to sign in to a captive portal again, and networks that only let in "
                "known devices (MAC filtering) need the new address.",
@@ -89,15 +89,15 @@ def mac_permanent(check, scan, outcome):
     # a saved network that sets the hardware address itself doesn't follow the default. Someone set it so, perhaps on
     # purpose (a network that lets in only known devices, an address the router reserves): an option of its own,
     # never part of the Easy fix, which changes nothing a person chose
-    kept = [(uuid, name) for uuid, name, value in saved if value in ("preserve", "permanent")]
+    kept = [(uuid, name, value) for uuid, name, value in saved if value in ("preserve", "permanent")]
     if kept:
         follow = default if default in RANDOM_MACS else "stable"
         n = len(kept)
         opts.append(option(
             check, f"Also give the {n} saved network{'s' if n != 1 else ''} set to the hardware address a made-up one "
-                   f"({follow})", [NmSet(uuid, name, "802-11-wireless.cloned-mac-address", follow) for uuid, name in kept],
+                   f"({follow})", [NmSet(uuid, name, mac, follow, seen={mac: value}) for uuid, name, value in kept],
             detail=f"{n} saved Wi-Fi network{'s are' if n != 1 else ' is'} set to keep the hardware address "
-                   f"({', '.join(name for _, name in kept[:5])}{' and more' if n > 5 else ''}), which the default "
+                   f"({', '.join(name for _, name, _ in kept[:5])}{' and more' if n > 5 else ''}), which the default "
                    "doesn't change. That may have been done on purpose: a network that lets in only known devices "
                    "(MAC filtering), or one where the router reserves an address for this machine, then needs the new "
                    "address added. Leave this if so.",
@@ -107,6 +107,9 @@ def mac_permanent(check, scan, outcome):
     text = ("The default for new connections is set for the whole machine, and scanning for networks uses random "
             "addresses too. Saved networks that use the default follow it; those set to the hardware address keep it "
             "unless you change them too, with their own option.")
+    if wifi.unread:
+        text += (f" {wifi.unread} saved network{'s' if wifi.unread != 1 else ''} couldn't be read: what "
+                 f"{'they use' if wifi.unread != 1 else 'it uses'} isn't known.")
     if shadowed:
         text += (f" Networks joined from now on take NetworkManager's [{where}] section: {default}"
                  + (", already a made-up address for each network." if default in RANDOM_MACS else
@@ -116,7 +119,7 @@ def mac_permanent(check, scan, outcome):
     steps = [Step("Wi-Fi: every network, including the ones you join later", text, options=opts,
                   commands=["grep -rl cloned-mac-address /etc/NetworkManager /usr/lib/NetworkManager"]
                   if shadowed and default not in RANDOM_MACS else [],
-                  done=default in RANDOM_MACS and not scan_off
+                  done=default in RANDOM_MACS and not scan_off and not wifi.unread
                   and not any(v in ("preserve", "permanent") for _, _, v in saved))]
     eth = [option(check, f"Wired networks too: {label[0].lower() + label[1:]}",
                   [dropin("nm-mac-ethernet", {"connection:ethernet.cloned-mac-address": mode}, MAC_DROPIN_ETHERNET)],
@@ -636,32 +639,33 @@ def firewall_off(check, scan, outcome):
 
 @guide("net.hostname_broadcast")
 def hostname_broadcast(check, scan, outcome):
-    from ..network import (DHCP_HOSTNAME, NM_DEFAULT, NM_KINDS, NM_TYPES, dhcp_hostname, nm_config, nm_connections,
-                           nm_default, nm_get, resolved_announces, resolved_links)
+    from ...nm import NmSaved, nm_saved
+    from ..fixes import _nm_left_out
+    from ..network import (DHCP_HOSTNAME, NM_DEFAULT, NM_KINDS, NM_TYPES, dhcp_hostname, nm_config, nm_default,
+                           resolved_announces, resolved_links)
     host = scan.host
     steps = []
     acts = []
     dhcp = dhcp_hostname(host)
-    supported = bool(dhcp and dhcp[2])
+    supported = bool(dhcp and dhcp.supported)
     # the app's default is NetworkManager's [connection] section, searched last: a section of the distribution's that
     # sets it for a kind of network comes first, and its connections are changed one by one instead
     cfg = nm_config(host) if dhcp else {}
     shadow = {kind: [(s, v) for p in DHCP_HOSTNAME for v, s in [nm_default(cfg, p, kind)]
                      if s not in (None, "connection") and (v or "").lower() not in ("0", "false", "no")]
               for kind in NM_TYPES}
-    if dhcp and dhcp[1] is not False and supported:          # None: NetworkManager's settings couldn't be read
+    if dhcp and dhcp.future is not False and supported:          # None: NetworkManager's settings couldn't be read
         acts.append(dropin("nm-hostname", {f"connection:{p}": "0" for p in DHCP_HOSTNAME},
                            "/etc/NetworkManager/conf.d/99-daprivacyscanner-hostname.conf"))
     for nm_kind, kind in NM_KINDS.items():
-        for uuid in nm_connections(host, nm_kind) or []:
-            v = nm_get(host, uuid, "connection.id", *DHCP_HOSTNAME)
+        for uuid, v in (nm_saved(host, nm_kind, *DHCP_HOSTNAME) or NmSaved()).read:
             for prop in DHCP_HOSTNAME:
-                value = v[prop].strip().lower()
+                value = v[prop].lower()
                 if value not in ("no", "false", "0") and not (supported and value in NM_DEFAULT and not shadow[kind]):
-                    acts.append(NmSet(uuid, v["connection.id"] or uuid, prop, "no"))
+                    acts.append(NmSet(uuid, v["connection.id"] or uuid, prop, "no", seen={prop: v[prop]}))
     if acts:
         effects = ["Routers list this machine without a name; local names served by the router's DNS for it stop "
-                   "working.", "Takes effect when each network reconnects."]
+                   "working.", "Takes effect when each network reconnects.", *_nm_left_out(dhcp.unread if dhcp else 0)]
         effects.append("Networks joined later don't send it either: NetworkManager's default, for every account on "
                        "this computer." if supported else
                        "This NetworkManager (before 1.52) has no default for it, so a network joined later sends the "
@@ -806,14 +810,13 @@ HIDDEN_KEPT = "Stop probing for a hidden network"
 
 @guide("net.hidden_ssid")
 def hidden_ssid(check, scan, outcome):
-    from ..network import nm_connections, nm_get
-    opts, names = [], []
-    for uuid in nm_connections(scan.host, "802-11-wireless") or []:
-        v = nm_get(scan.host, uuid, "connection.id", "802-11-wireless.hidden")
-        if v["802-11-wireless.hidden"] == "yes":
-            names.append((uuid, v["connection.id"].replace("\n", " ")))
+    from ...nm import NmSaved, nm_saved
+    opts, names, hidden = [], [], "802-11-wireless.hidden"
+    for uuid, v in (nm_saved(scan.host, "802-11-wireless", hidden) or NmSaved()).read:
+        if v[hidden] == "yes":
+            names.append((uuid, v["connection.id"]))
             opts.append(option(check, f"{v['connection.id']}: stop probing for it",
-                               [NmSet(uuid, v["connection.id"], "802-11-wireless.hidden", "no")], kept=HIDDEN_KEPT,
+                               [NmSet(uuid, v["connection.id"], hidden, "no", seen={hidden: "yes"})], kept=HIDDEN_KEPT,
                                side_effects=["Only once the network is made visible on its router: otherwise this "
                                              "machine no longer finds it."]))
     return Guide(check.id, "Stop probing for hidden networks",
@@ -831,7 +834,7 @@ def hidden_ssid(check, scan, outcome):
 @guide("net.wifi_history")
 def wifi_history(check, scan, outcome):
     from ..network import STALE_DAYS, wifi_last_used
-    nets = wifi_last_used(scan.host) or []
+    nets, _ = wifi_last_used(scan.host) or ([], None)
     stale = sorted(((a, u, n) for u, n, a in nets if a is not None and a >= STALE_DAYS), reverse=True)
     steps = []
     if stale:

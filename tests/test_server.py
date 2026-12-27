@@ -804,7 +804,9 @@ def test_history_names_a_saved_connection_after_forgetting_too(cat, tmp_path):
     """After "Forget reverted and old entries" History is drawn from the forget answer: a Wi-Fi connection's step is
     named there as GET /api/undo names it (looked up by its UUID, never kept in the log), not "Saved connection"."""
     from daprivacyscanner.undo import UndoLog
-    host = make_host(tmp_path, commands={("nmcli", "-g", "connection.id", "connection", "show", "u1"): "Home Wi-Fi\n"})
+    host = make_host(tmp_path, commands={
+        ("nmcli", "-t", "-f", "connection.uuid,connection.id", "connection", "show", "u1"):
+        "connection.uuid:u1\nconnection.id:Home Wi-Fi\n"})
     UndoLog(host.home / ".local/state/daprivacyscanner").add("e1", "net.wifi_mac_random", "Random address", [
         {"kind": "nmcli", "uuid": "u1", "prop": "wifi.cloned-mac-address", "before": "", "after": "random", "value": "random",
          "text": "Saved connection: wifi.cloned-mac-address (default) → random"}])

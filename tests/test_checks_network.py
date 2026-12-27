@@ -202,13 +202,21 @@ def test_nft_input_filters():
 NM_LIST = ("nmcli", "-t", "-f", "UUID,TYPE", "connection", "show")
 
 
-def nm(uuid, *fields):
-    return ("nmcli", "-g", ",".join(fields), "connection", "show", uuid)
+def nm(uuid, name, settings):
+    """{nmcli's call for a saved connection's settings: what it prints}, a line per setting that isn't None."""
+    asked = ",".join([*settings, "connection.uuid", "connection.id"])
+    return {("nmcli", "-t", "-f", asked, "connection", "show", uuid):
+            "".join(f"{f}:{v}\n" for f, v in settings.items() if v is not None)
+            + f"connection.uuid:{uuid}\nconnection.id:{name}\n"}
+
+
+def mac(value):
+    return {"802-11-wireless.cloned-mac-address": value, "ipv6.dhcp-duid": "", "ipv6.method": "auto",
+            "ipv4.dhcp-client-id": ""}
 
 
 WIFI = {NM_LIST: "u1:802-11-wireless\nu2:802-11-wireless\nu3:802-3-ethernet\n",
-        nm("u1", "connection.id", "802-11-wireless.cloned-mac-address"): "Home\n\n",
-        nm("u2", "connection.id", "802-11-wireless.cloned-mac-address"): "Cafe\\: Free\nrandom\n",
+        **nm("u1", "Home", mac("")), **nm("u2", "Cafe: Free", mac("random")),
         "NetworkManager --print-config": "[main]\n"}                     # its settings set nothing
 
 
@@ -227,7 +235,7 @@ def test_mac_global_default(cat, tmp_path):
 
 def test_hidden_ssid(cat, tmp_path):
     host = make_host(tmp_path, commands={NM_LIST: "u1:802-11-wireless\n",
-                                         nm("u1", "connection.id", "802-11-wireless.hidden"): "Office\nyes\n"})
+                                         **nm("u1", "Office", {"802-11-wireless.hidden": "yes"})})
     o = detect(cat, "net.hidden_ssid", make_scan(host))
     assert o.status is Status.FAIL and ev(o)["Hidden network"] == "Office"
 
@@ -241,12 +249,13 @@ def test_no_wifi(cat, tmp_path):
 def test_hostname_with_name(cat, tmp_path):
     host = make_host(tmp_path, env={"USER": "alice"}, files={"/proc/sys/kernel/hostname": "alice-ThinkPad-T480\n"},
                      commands={"getent passwd alice": "alice:x:1000:1000:Alice Smith,,,:/home/alice:/bin/bash\n",
-                               NM_LIST: "u1:802-3-ethernet\n", nm("u1", *SEND): "yes\nyes\n"})
+                               NM_LIST: "u1:802-3-ethernet\n", **nm("u1", "Wired", send("yes", "yes"))})
     o = detect(cat, "net.hostname_broadcast", make_scan(host))
     assert o.status is Status.FAIL and ev(o)["Contains your name"] == "alice" and "DHCP" in o.summary
 
 
-SEND = ("ipv4.dhcp-send-hostname", "ipv6.dhcp-send-hostname")
+def send(v4, v6):
+    return {"ipv4.dhcp-send-hostname": v4, "ipv6.dhcp-send-hostname": v6}
 
 
 def test_hostname_over_dhcp_counts_only_what_runs_dhcp(cat, tmp_path):
@@ -254,8 +263,8 @@ def test_hostname_over_dhcp_counts_only_what_runs_dhcp(cat, tmp_path):
     guide changes only Wi-Fi and Ethernet, so counting the others would leave the check failing after it."""
     host = make_host(tmp_path, env={"USER": "alice"}, files={"/proc/sys/kernel/hostname": "alice-laptop\n"},
                      commands={NM_LIST: "u1:802-3-ethernet\nu2:wireguard\nu3:dummy\nu4:loopback\n",
-                               nm("u1", *SEND): "no\nyes\n", nm("u2", *SEND): "yes\nyes\n",
-                               nm("u3", *SEND): "yes\nyes\n", nm("u4", *SEND): "yes\nyes\n"})
+                               **nm("u1", "Wired", send("no", "yes")), **nm("u2", "vpn", send("yes", "yes")),
+                               **nm("u3", "dummy", send("yes", "yes")), **nm("u4", "lo", send("yes", "yes"))})
     assert ev(detect(cat, "net.hostname_broadcast", make_scan(host)))[
         "Connections that send the hostname over DHCP"] == 1
 
@@ -423,7 +432,7 @@ def test_networkmanager_is_run_by_its_full_path_where_the_path_leaves_out_sbin(c
     o = detect(cat, "net.mac_permanent", make_scan(host))
     assert o.status is Status.UNKNOWN and ev(o)["Default for Wi-Fi"].startswith("unknown")
     assert detect(cat, "net.connectivity_check", make_scan(host)).status is Status.UNKNOWN
-    permanent = {**WIFI, nm("u1", "connection.id", "802-11-wireless.cloned-mac-address"): "Home\npermanent\n"}
+    permanent = {**WIFI, **nm("u1", "Home", mac("permanent"))}
     host = make_host(tmp_path / "c", commands={**permanent, "NetworkManager --print-config": CommandResult((), 1, "")})
     o = detect(cat, "net.mac_permanent", make_scan(host))        # set for itself: a problem whatever the default
     assert o.status is Status.FAIL and o.summary.startswith("1 of 2") and "joined from now on" not in o.summary
