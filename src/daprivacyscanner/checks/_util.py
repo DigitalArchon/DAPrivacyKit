@@ -587,6 +587,20 @@ def mounts(host: Host) -> list[Mount]:
     return out
 
 
+PROC_HIDDEN = {"1", "2", "4", "noaccess", "invisible", "ptraceable"}     # ptraceable: only what one may trace
+
+
+def proc_hidepid(host: Host) -> str | None:
+    """/proc's hidepid option as mounted ("" where it has none, the kernel's 0); None when its mount can't be found."""
+    proc = next((m for m in reversed(mounts(host)) if m.target == "/proc" and m.fstype == "proc"), None)
+    return None if proc is None else dict(o.partition("=")[::2] for o in proc.options.split(",")).get("hidepid", "")
+
+
+def proc_hides_others(host: Host) -> bool:
+    """Whether /proc hides other accounts' processes: one not seen there may still run."""
+    return proc_hidepid(host) in PROC_HIDDEN
+
+
 def storage_mounts(host: Host) -> list[Mount]:
     """Mounted filesystems that hold files (not /proc, tmpfs, snaps...)."""
     return [m for m in mounts(host) if m.fstype not in VIRTUAL_FS]

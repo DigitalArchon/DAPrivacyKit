@@ -332,3 +332,52 @@ def test_names_an_older_version_saved_are_taken_out(cat, tmp_path):
     assert "9.9.9.9" in r["results"]["net.dns_unencrypted"]["summary"]              # a setting a scan read, not a test
     before = last.file.stat().st_mtime_ns
     assert last.load() == r and last.file.stat().st_mtime_ns == before
+
+
+# ------------------------------------------------------------------ 5: Podman is never asked over its connection
+
+PODMAN = "podman version 5.6.2\n"
+ROOT_CONMON = {"/proc/4242/status": "Name:\tconmon\nUid:\t0\t0\t0\t0\n"}
+
+
+def podman_host(tmp_path, shim=True, commands=None, **kw):
+    """`docker` is Podman's shim (or only podman is installed), and a remote connection is configured: every podman
+    command but --version would go there."""
+    return make_host(tmp_path, installed=("podman",), env={"CONTAINER_HOST": "tcp://203.0.113.9:8080"},
+                     commands={**({("docker", "--version"): PODMAN} if shim else {}), **(commands or {})}, **kw)
+
+
+def asked_containers(host):
+    return [c for c in host.runner.calls if c[0] in ("docker", "podman")]
+
+
+@pytest.mark.parametrize("shim", [True, False])
+@pytest.mark.parametrize("files, status, containers", [
+    ({"/proc/1/status": "Name:\tsystemd\nUid:\t0\t0\t0\t0\n"}, Status.PASS, "none"),
+    (ROOT_CONMON, Status.UNKNOWN, "yes"),
+    ({"/proc/mounts": "proc /proc proc rw,nosuid,hidepid=invisible 0 0\n", "/proc/77/status": "Name:\tbash\nUid:\t1000\n"},
+     Status.UNKNOWN, "unknown"),
+])
+def test_podman_is_judged_from_this_computers_processes(cat, tmp_path, shim, files, status, containers):
+    host = podman_host(tmp_path, shim, files=files)
+    o = detect(cat, "net.docker_bypass", make_scan(host))
+    assert o.status is status and ev(o)["Containers running as root"] == containers
+    assert asked_containers(host) in ([], [("docker", "--version")])
+
+
+@pytest.mark.parametrize("shim", [True, False])
+def test_the_open_ports_check_asks_podman_nothing_and_never_says_its_ports_are_blocked(cat, tmp_path, shim):
+    """The other caller (docker_published). With containers running as root, a port the firewall seems to block may
+    be one Podman forwards past it: it was "Blocked by ufw"."""
+    from daprivacyscanner.network import Listener
+    from test_network_reachable import FakePrivileged, exposed
+    for root in (False, True):
+        host = podman_host(tmp_path / str(root), shim, {("systemctl", "is-active", "ufw"): "active\n"}, files={
+            "/etc/ufw/ufw.conf": "ENABLED=yes\n", "/proc/1/status": "Name:\tsystemd\nUid:\t0\n", **(ROOT_CONMON if root else {})})
+        host.privileged = FakePrivileged(ufw="Status: active\nDefault: deny (incoming), allow (outgoing)\n\n"
+                                             "To  Action  From\n--  ------  ----\n")
+        ls = [Listener("tcp", "0.0.0.0", 8080), Listener("tcp", "0.0.0.0", 4000, "node")]
+        o = detect(cat, "net.exposed_services", make_scan(host, listeners=ls, exposed_services=exposed()))
+        assert o.findings == {"firewall_blocks_exposed": None if root else True}
+        assert "4000" in ev(o)["Blocked by ufw"] and ("8080" in ev(o)["Blocked by ufw"]) is not root
+        assert asked_containers(host) in ([], [("docker", "--version")])

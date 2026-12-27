@@ -17,7 +17,8 @@ from .. import ini
 from ..host import Unreadable
 from ..model import Evidence, Note, Outcome, Status
 from . import Check, Scan, register
-from ._util import absent, failed, installed, isfile, mounts, passed, read_text, sys_children, unknown, warned
+from ._util import (PROC_HIDDEN, absent, failed, installed, isfile, mounts, passed, proc_hidepid, read_text, sys_children,
+                    unknown, warned)
 
 
 # The packages the running system's core is made of: the kernel (on Debian and Ubuntu a meta package
@@ -914,21 +915,16 @@ def _groups_of(scan: Scan) -> set[str]:
     return out
 
 
-HIDDEN = {"1", "2", "4", "noaccess", "invisible", "ptraceable"}     # ptraceable: only what one may trace
-
-
 @register
 class ProcHidepid(Check):
     id = "kern.proc_hidepid"
 
     def detect(self, scan: Scan) -> Outcome:
-        proc = next((m for m in reversed(mounts(scan.host)) if m.target == "/proc" and m.fstype == "proc"), None)
-        if proc is None:
+        hidepid = proc_hidepid(scan.host)
+        if hidepid is None:
             return unknown("Couldn't find the /proc mount.")
-        opts = dict(o.partition("=")[::2] for o in proc.options.split(","))
-        hidepid = opts.get("hidepid", "0")
-        ev = [Evidence.val("/proc hidepid", hidepid + ("" if "hidepid" in opts else " (default)"))]
-        if hidepid in HIDDEN:
+        ev = [Evidence.val("/proc hidepid", hidepid or "0 (default)")]
+        if hidepid in PROC_HIDDEN:
             return passed("Other users can't see your processes or their command lines.", *ev)
         return failed("Every account can list the programs you run, with their full command lines.", *ev,
                       notes=[Note("info", "Why the app doesn't change this",

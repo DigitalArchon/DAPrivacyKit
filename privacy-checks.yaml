@@ -1335,7 +1335,8 @@ checks:
         41641 (or tailscaled, wireguard-go), which answer only their peers: listed, never counted'
       - 'Docker''s published ports (docker ps, as net.docker_bypass asks it) are forwarded before the firewall''s input
         rules: never "blocked by" ufw or firewalld, whatever they say; when Docker runs and its ports can''t be listed,
-        what the firewall does for a socket whose program isn''t named (docker-proxy is root''s) can''t be told'
+        or Podman runs containers as root, what the firewall does for a socket whose program isn''t named
+        (docker-proxy and conmon are root''s) can''t be told'
       - 'sshd: sshd -T | grep -Ei "passwordauthentication|permitrootlogin"'
       - 'CUPS: cupsctl | grep _share_printers=1, only while cups.service runs (through cups.socket it would start it)
         and CUPS is this computer''s (no CUPS_SERVER, nor a ServerName in ~/.cups/client.conf or
@@ -1366,17 +1367,18 @@ checks:
       - 'docker -H unix:///run/docker.sock (rootless Docker''s $XDG_RUNTIME_DIR/docker.sock while docker.service is
         stopped: through docker.socket the system''s would start it), with DOCKER_HOST and DOCKER_CONTEXT empty: the
         CLI''s context can be another machine over SSH or TCP'
-      - 'docker --version naming Podman: podman-docker''s shim. Rootless Podman (docker info
-        {{.Host.Security.Rootless}}), and rootless Docker (its SecurityOptions name rootless), publish ports as
-        ordinary sockets the host firewall filters: a pass'
+      - 'docker --version naming Podman: podman-docker''s shim, judged as Podman is below. No other podman command is
+        run (info, ps): CONTAINER_HOST, CONTAINER_CONNECTION or containers.conf can send it to another machine'
+      - 'Rootless Docker (its SecurityOptions name rootless) publishes ports as ordinary sockets the host firewall
+        filters: a pass'
       - 'docker.service not running (systemctl is-active) and no dockerd or containerd shim left running: no
         container runs, a pass, and docker ps isn''t run (through docker.socket it would start the service: Omarchy
         enables only the socket)'
       - 'Rules in DOCKER-USER aren''t read (root, and what they block depends on what they match): the finding says
         to accept it once they cover the ports'
-      - 'Podman without Docker or its shim: a conmon of root''s in /proc means containers run as root, whose published
+      - 'Podman, with its shim or without: a conmon of root''s in /proc means containers run as root, whose published
         ports its own network rules forward (couldn''t check: they need root to read); none, a pass (rootless
-        containers publish ordinary sockets)'
+        containers publish ordinary sockets), unless /proc hides other accounts'' processes (hidepid): couldn''t check'
     fix: Publish as 127.0.0.1:<port>:<port>, or add rules to the DOCKER-USER chain.
     remedy: >
       Docker's published ports get past the firewall. Guide… shows how to publish them on this

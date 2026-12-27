@@ -16,8 +16,9 @@ from ..model import Evidence, Note, Outcome
 from ..network import carrying_vpn_links, vpn_links
 from ..privileged import HelperError
 from . import Check, Scan, register
-from ._util import (absent, children, cups_not_asked, failed, installed, isdir, mentions_name, passed, processes,
-                    read_text, removed_while_running, system_program, systemctl_state, unknown, user_names, warned)
+from ._util import (absent, children, cups_not_asked, failed, installed, isdir, mentions_name, passed,
+                    proc_hides_others, processes, read_text, removed_while_running, system_program, systemctl_state,
+                    unknown, user_names, warned)
 
 
 # ------------------------------------------------------------------ NetworkManager
@@ -282,9 +283,10 @@ class ExposedServices(Check):
                 if past:
                     ev.append(Evidence.val("Published by Docker, past the firewall", ", ".join(s.label() for s in past)))
                 elif docker is None:
-                    notes.append(Note("limitation", "Docker's ports couldn't be listed",
-                                      "Docker is running, but which ports its containers publish couldn't be read: those "
-                                      "get past the firewall's rules, so the app can't tell what it blocks.",
+                    notes.append(Note("limitation", "The ports containers publish couldn't be listed",
+                                      "Docker is running, or Podman may be running containers as root, but which ports "
+                                      "the containers publish couldn't be read: those can get past the firewall's rules, "
+                                      "so the app can't tell whether it blocks a service whose program isn't named here.",
                                       ("net.docker_bypass",)))
                 blocked = [s for s, v in verdict.items() if v is False]
                 unsure = [s for s, v in verdict.items() if v is None]
@@ -364,11 +366,10 @@ class DockerBypass(Check):
         host = scan.host
         if not installed(host, "docker"):
             if installed(host, "podman"):
-                return self._podman_alone(host)
+                return self._podman_outcome(host, shim=False)
             return absent("Docker isn't installed.")
-        podman = self._podman(host)                     # `docker --version` asks the program, not the daemon
-        if podman is not None:
-            return self._podman_outcome(host, podman)
+        if self._podman(host):                          # `docker --version` asks the program, not the daemon
+            return self._podman_outcome(host, shim=True)
         if not self._docker_running(host):
             # never `docker ps` then: through docker.socket it would start the service (and the containers set to
             # restart with it), and a scan changes nothing
@@ -419,41 +420,30 @@ class DockerBypass(Check):
         return any(p.startswith(("dockerd", "containerd-shim", "com.docker")) for p in processes(host))
 
     @staticmethod
-    def _podman(host: Host) -> str | None:
-        """When `docker` is Podman (podman-docker's shim, which prints Podman's version): "rootless", "root" or ""
-        (it couldn't say); None when it is Docker or isn't installed."""
+    def _podman(host: Host) -> bool:
+        """Whether `docker` is Podman (podman-docker's shim, which prints Podman's version). Nothing more is asked of
+        it: any other podman command (info, ps) goes where CONTAINER_HOST, CONTAINER_CONNECTION or containers.conf
+        say, which can be another machine over SSH or TCP (--version contacts nothing, tested with 4.9.3)."""
         r = host.run("docker", "--version")
-        if not r.ok or not r.stdout.lower().startswith("podman"):
-            return None
-        info = host.run("docker", "info", "--format", "{{.Host.Security.Rootless}}")
-        if not info.ok:
-            return ""
-        return {"true": "rootless", "false": "root"}.get(info.stdout.strip().lower(), "")
+        return r.ok and r.stdout.lower().startswith("podman")
 
-    def _podman_outcome(self, host: Host, mode: str) -> Outcome:
-        ev = [Evidence.val("docker", "Podman (podman-docker)"),
-              Evidence.val("Runs containers", {"rootless": "without root (rootless)", "root": "as root"}.get(mode, "unknown"))]
-        if mode == "rootless":
-            return passed("docker here is Podman, running your containers without root: their published ports are "
-                          "ordinary listening sockets, which the host firewall filters.", *ev, notes=[self.ROOTLESS])
-        if mode == "root":
-            return unknown("docker here is Podman running as root, whose containers' firewall rules the app doesn't "
-                           "read yet: check where they publish ports with sudo podman ps.", *ev)
-        return unknown("docker here is Podman, which couldn't say how it runs containers (podman info failed).", *ev)
-
-    def _podman_alone(self, host: Host) -> Outcome:
-        """Podman without Docker or its shim: rootless containers publish ordinary sockets; rootful ones (sudo podman)
-        are forwarded by its network rules, which the app can't read without root."""
+    def _podman_outcome(self, host: Host, shim: bool) -> Outcome:
+        """Podman, as `docker` (`shim`) or without Docker: rootless containers publish ordinary sockets; rootful ones
+        (sudo podman) are forwarded by its network rules, which the app can't read without root. Read from this
+        computer's processes, never asked of podman (see _podman)."""
         root = rootful_podman(host)
-        ev = [Evidence.val("Podman", "installed, without Docker"),
+        ev = [Evidence.val("docker", "Podman (podman-docker)") if shim else
+              Evidence.val("Podman", "installed, without Docker"),
               Evidence.val("Containers running as root", {True: "yes", False: "none", None: "unknown"}[root])]
+        which = "docker here is Podman, which runs" if shim else "Podman runs"
         if root:
-            return unknown("Podman runs containers as root here: the ports they publish are forwarded by Podman's own "
+            return unknown(f"{which} containers as root here: the ports they publish are forwarded by Podman's own "
                            "network rules, and whether those get past the host firewall depends on rules the app can't "
                            "read without administrator access. sudo podman ps shows which ports they publish.", *ev)
         if root is None:
-            return unknown("Podman is installed, and whether it runs containers as root couldn't be told.", *ev)
-        return passed("Podman runs no container as root now: the ports your own containers publish are ordinary "
+            return unknown(f"{'docker here is Podman' if shim else 'Podman is installed'}, and whether it runs containers "
+                           "as root couldn't be told: this account can't see root's processes.", *ev)
+        return passed(f"{which} no container as root now: the ports your own containers publish are ordinary "
                       "listening sockets, which the host firewall filters.", *ev, notes=[self.ROOTLESS])
 
     # what the docker CLI would otherwise follow to another daemon, set empty (-H overrides them too)
@@ -485,9 +475,12 @@ _PUBLISHED = re.compile(r"(?:^|,\s*)(?:\d+\.\d+\.\d+\.\d+|\[?[0-9a-fA-F:]*\]?):(
 def docker_published(host: Host) -> set[int] | None:
     """The host ports rootful Docker's containers publish (`docker ps`, as net.docker_bypass asks it: never when its
     service isn't running, which through docker.socket would start it), forwarded before the firewall's input rules;
-    empty without Docker running (or with Podman's shim, or rootless Docker, whose ports are ordinary sockets); None
-    when they couldn't be listed."""
-    if not installed(host, "docker") or DockerBypass._podman(host) is not None or not DockerBypass._docker_running(host):
+    empty without Docker running, with rootless Docker, or with Podman running no container as root (their ports are
+    ordinary sockets); None when they couldn't be listed (Podman's containers as root: only root can list them)."""
+    docker = installed(host, "docker")
+    if DockerBypass._podman(host) if docker else installed(host, "podman"):
+        return set() if rootful_podman(host) is False else None
+    if not docker or not DockerBypass._docker_running(host):
         return set()
     r = host.run(*DockerBypass._daemon(host), "ps", "--format", "{{.Ports}}", env=DockerBypass.LOCAL)
     if r.missing:
@@ -506,7 +499,7 @@ def docker_published(host: Host) -> set[int] | None:
 
 def rootful_podman(host: Host) -> bool | None:
     """Whether Podman runs containers as root here: a conmon (Podman's per-container monitor) of root's, read from
-    /proc (no root needed); None when /proc can't be read."""
+    /proc (no root needed); None when /proc can't be read, or hides other accounts' processes (hidepid)."""
     proc = host.sys_path("/proc")
     try:
         pids = [p for p in os.listdir(proc) if p.isdigit()]
@@ -519,7 +512,7 @@ def rootful_podman(host: Host) -> bool | None:
             continue
         if re.search(r"^Name:\s*conmon\s*$", status, re.M) and re.search(r"^Uid:\s*0\s", status, re.M):
             return True
-    return False
+    return None if proc_hides_others(host) else False
 
 
 def iptables_in_nft(host: Host) -> bool:
