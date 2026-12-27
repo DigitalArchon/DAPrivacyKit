@@ -362,8 +362,9 @@ _ENV_LINE = re.compile(r"^\s*(?:export\s+)?([A-Z_][A-Z0-9_]*)\s*=\s*['\"]?([^'\"
 
 
 def configured_env(scan: Scan) -> dict[str, str]:
-    """Environment variables set for the session or in the usual places a user sets them."""
-    out = dict(scan.host.environ)
+    """Environment variables set for the session or in the usual places a user sets them: the user's own session, never
+    this process's, in which the seal has set opt-outs of its own (Host.user_environ)."""
+    out = dict(scan.host.user_environ())
     files = [p for p in children(scan.paths.config_home / "environment.d") if p.suffix == ".conf"]
     files += [scan.host.home / f for f in (".profile", ".bashrc", ".bash_profile", ".zshrc", ".zshenv")]
     for f in files:

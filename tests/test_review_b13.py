@@ -381,3 +381,59 @@ def test_the_open_ports_check_asks_podman_nothing_and_never_says_its_ports_are_b
         assert o.findings == {"firewall_blocks_exposed": None if root else True}
         assert "4000" in ev(o)["Blocked by ufw"] and ("8080" in ev(o)["Blocked by ufw"]) is not root
         assert asked_containers(host) in ([], [("docker", "--version")])
+
+
+# ------------------------------------------------------------------ 6: the app's own opt-outs aren't the user's
+
+def sealed_scan(tmp_path, env):
+    """tel.devtools in a process of its own that starts as every run does, with the real seal(): its result, what its
+    fix would write, and the environment the programs it runs get. The .NET SDK and Next.js are "installed"."""
+    import json
+    import subprocess
+    import sys
+    from pathlib import Path
+    src, home = Path(__file__).parents[1] / "src", tmp_path / "home"
+    home.mkdir(parents=True, exist_ok=True)
+    code = f"""
+import sys; sys.path[:0] = [{str(src)!r}, {str(Path(__file__).parent)!r}]
+from daprivacyscanner.no_telemetry import seal
+seal()
+import json, os
+from pathlib import Path
+from daprivacyscanner import catalogue
+from daprivacyscanner.checks import load_all
+from daprivacyscanner.host import Host
+from conftest import FakeRunner, make_scan
+host = Host.local()
+child = host.run(sys.executable, "-I", "-c", "import os; print(os.environ.get('DOTNET_CLI_TELEMETRY_OPTOUT'))").stdout.strip()
+host.runner = FakeRunner({{"dotnet --list-sdks": "10.0.100 [/usr/share/dotnet/sdk]\\n"}}, ("next",))
+host.root = Path({str(tmp_path / "root")!r})
+check = load_all()["tel.devtools"](catalogue.load(Path({str(src.parent)!r}) / catalogue.CATALOGUE_NAME)["tel.devtools"])
+scan = make_scan(host)
+o = check.detect(scan)
+plan = check.plan_fix(scan, o)
+print(json.dumps([o.status.value, {{e.label: e.value for e in o.evidence}}, plan.dry_run() if plan else "", child,
+                  os.environ["DO_NOT_TRACK"]]))
+"""
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60, cwd=tmp_path,
+                       env={"HOME": str(home), "PATH": "/usr/bin:/bin", **env})
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+def test_the_apps_own_telemetry_opt_outs_never_count_as_the_users(tmp_path):
+    status, evidence, dry_run, child, sealed = sealed_scan(tmp_path, {})
+    assert status == "fail" and evidence[".NET SDK"].endswith("not set") and evidence["Next.js"].endswith("not set")
+    assert "DO_NOT_TRACK" not in evidence
+    assert "DOTNET_CLI_TELEMETRY_OPTOUT=1" in dry_run and "NEXT_TELEMETRY_DISABLED=1" in dry_run
+    assert child == sealed == "1"                   # the app, and what it runs for its work, stay opted out
+
+
+def test_the_users_own_opt_outs_are_read_as_they_set_them(tmp_path):
+    status, evidence, dry_run, child, _ = sealed_scan(tmp_path, {
+        "DOTNET_CLI_TELEMETRY_OPTOUT": "true", "NEXT_TELEMETRY_DISABLED": "0", "DO_NOT_TRACK": "1"})
+    assert status == "fail" and evidence["DO_NOT_TRACK"] == "1"
+    assert evidence[".NET SDK"].endswith("=1 set") and evidence["Next.js"].endswith("not set")
+    assert "NEXT_TELEMETRY_DISABLED=1" in dry_run and "DOTNET" not in dry_run and child == "1"
+    status, *_ = sealed_scan(tmp_path, {"DOTNET_CLI_TELEMETRY_OPTOUT": "1", "NEXT_TELEMETRY_DISABLED": "1"})
+    assert status == "pass"

@@ -1929,7 +1929,8 @@ checks:
       - 'JetBrains IDEs: ~/.config/JetBrains/<Product>/options/usage.statistics.xml'
       - 'Env vars: DOTNET_CLI_TELEMETRY_OPTOUT, HOMEBREW_NO_ANALYTICS, NEXT_TELEMETRY_DISABLED, CHECKPOINT_DISABLE (HashiCorp),
         AZURE_CORE_COLLECT_TELEMETRY, SAM_CLI_TELEMETRY, GATSBY_TELEMETRY_DISABLED, NUXT_TELEMETRY_DISABLED, ASTRO_TELEMETRY_DISABLED,
-        STRIPE_CLI_TELEMETRY_OPTOUT, DO_NOT_TRACK'
+        STRIPE_CLI_TELEMETRY_OPTOUT, DO_NOT_TRACK; in the user''s session as it was before the app set its own
+        opt-outs (no_telemetry.seal), ~/.config/environment.d/*.conf and the shell profiles'
       - '.NET: only with an SDK (dotnet --list-sdks lists one): the runtime''s dotnet alone (dotnet-host, which Pinta
         pulls in on Omarchy) sends no telemetry'
     fix: Set opt-out env vars in ~/.config/environment.d/*.conf and the VS Code setting.

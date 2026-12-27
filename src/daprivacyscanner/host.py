@@ -15,6 +15,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Collection, Mapping, Sequence
 
+from .hostenv import host_env, user_env
+
 if TYPE_CHECKING:
     from .privileged import Privileged
 
@@ -191,7 +193,6 @@ def end_commands(programs: Collection[str]) -> int:
 
 class SystemRunner(CommandRunner):
     def __init__(self, environ: Mapping[str, str] | None = None):
-        from .hostenv import host_env
         env = host_env(environ, LC_ALL="C", LANG="C")
         self._env = env
 
@@ -210,7 +211,6 @@ class SystemRunner(CommandRunner):
         except OSError as e:
             return CommandResult(argv, CANT_RUN, "", f"{argv[0]}: its input couldn't be opened ({e.strerror or e})")
         if for_user:
-            from .hostenv import user_env
             base = user_env()
         else:
             base = self._env
@@ -323,11 +323,20 @@ class Host:
     # the Stop of the work this host is for (a scan, the online tests' Stop now, Remove metadata): asked while each
     # command runs, which is ended once it says so (host.Stopped is raised). None: commands run to their timeout.
     stop: Callable[[], bool] | None = field(default=None, repr=False, compare=False)
+    # the user's own environment, where it isn't `environ`: that is this process's, sealed (no_telemetry.seal sets
+    # telemetry opt-outs in it that the user never made). user_environ() reads it.
+    session: Mapping[str, str] | None = field(default=None, repr=False)
 
     @classmethod
     def local(cls) -> "Host":
         env = dict(os.environ)
-        return cls(home=Path(env.get("HOME") or os.path.expanduser("~")), environ=env, runner=SystemRunner(env))
+        return cls(home=Path(env.get("HOME") or os.path.expanduser("~")), environ=env, runner=SystemRunner(env),
+                   session=user_env())
+
+    def user_environ(self) -> Mapping[str, str]:
+        """The environment the user's own programs get, as it was before the app sealed its own: what a check of the
+        user's settings reads (tel.devtools). `environ` is what the app and the programs it runs work with."""
+        return self.environ if self.session is None else self.session
 
     def sys_path(self, path: str | os.PathLike) -> Path:
         """A system path (/etc/..., /proc/...) on the host being scanned."""
