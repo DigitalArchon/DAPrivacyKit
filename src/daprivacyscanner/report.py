@@ -17,11 +17,13 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from .catalogue import Catalogue
+from .history import NOT_KEPT_LABELS, NOT_KEPT_VALUE
 from .host import Host
 from .model import STATUS_WORD, severity_text
 
 # evidence labels whose values name networks, accounts or devices: replaced whole when redacting
-NAMED_LABELS = re.compile(r"^(Hidden network|Accounts|Empty password|Open network that reconnects by itself|Name|"
+# (saved networks' labels are history.NOT_KEPT_LABELS's: _names_network)
+NAMED_LABELS = re.compile(r"^(Accounts|Empty password|Name|"
                           r"VPN interfaces|Interfaces with a public IPv6 address|Hostname|Contains your name|"
                           r"Paired devices|Passwordless rule)$")
 MAC = re.compile(r"\b([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\b")
@@ -49,19 +51,31 @@ DEFAULT_NAMES = frozenset({"login.keyring", "default.keyring", "Default_keyring.
                            "id_ed25519_sk"})
 # candidates only: each match is replaced only if it parses as an address (so a time like 14:26:05
 # or a version like 1.2.3 stays as it is)
-_IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
-_IPV6 = re.compile(r"(?<![0-9A-Za-z:])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?![0-9A-Za-z:])")
+# A dot beside a number is a further part of it (a version, 1.2.3.4.5: no address) only with a digit on its other side;
+# otherwise it is the sentence's ("Only used at 203.0.113.9.", which stayed readable). In the same way a colon after an
+# IPv6 address, or one between a letter and it ("DNS:2001:db8::1"), is the sentence's, not the address's.
+_QUAD = r"(?:\d{1,3}\.){3}\d{1,3}(?!\d|\.\d)"
+_BEFORE_V6 = r"(?:(?<![0-9A-Za-z:])|(?<=[A-Za-z]:)(?=[0-9A-Fa-f]))"
+_IPV4 = re.compile(r"(?<!\d)(?<!\d\.)" + _QUAD)
+_IPV6 = re.compile(_BEFORE_V6 + r"(?:[0-9A-Fa-f]{0,4}:){2,8}[0-9A-Fa-f]{0,4}(?![0-9A-Za-z:]|\.\d)")
+_IPV6_QUAD = re.compile(_BEFORE_V6 + r"(?:[0-9A-Fa-f]{0,4}:){2,7}" + _QUAD)       # ::ffff:203.0.113.9
 
 
 def replace_addresses(text: str, v4: str, v6: str) -> str:
     """IP addresses in `text` replaced by `v4` / `v6`, except loopback and unspecified ones
     (127.0.0.1, 0.0.0.0, ::1, ::), which say nothing about the machine."""
     def sub(m: re.Match, cls, repl: str) -> str:
-        try:
-            a = cls(m.group(0))
-        except ValueError:
-            return m.group(0)
-        return m.group(0) if a.is_loopback or a.is_unspecified else repl
+        whole = m.group(0)
+        for candidate in (whole, whole.removesuffix(":")):
+            try:
+                a = cls(candidate)
+            except ValueError:
+                continue
+            a = getattr(a, "ipv4_mapped", None) or a
+            return whole if a.is_loopback or a.is_unspecified else repl + whole[len(candidate):]
+        return whole
+    # the mixed form first, whole: its IPv4 part alone would leave the rest
+    text = _IPV6_QUAD.sub(lambda m: sub(m, ipaddress.IPv6Address, v6), text)
     text = _IPV4.sub(lambda m: sub(m, ipaddress.IPv4Address, v4), text)
     return _IPV6.sub(lambda m: sub(m, ipaddress.IPv6Address, v6), text)
 
@@ -77,7 +91,17 @@ def saved_network_names(host: Host) -> list[str]:
     r = host.run("nmcli", "-g", "NAME", "connection", "show")
     if not r.ok:
         return []
-    return [n.replace("\\:", ":") for n in r.stdout.splitlines() if n.strip() and n != "lo"]
+    return [re.sub(r"\\(.)", r"\1", n) for n in r.stdout.splitlines() if n.strip() and n != "lo"]
+
+
+# what a check adds in brackets after a saved network's name: "Airport (Enhanced Open)", "Airport (permanent)"
+_NETWORK_DETAIL = re.compile(r" \([^()]*\)$")
+
+
+def _names_network(e: dict) -> bool:
+    """Evidence whose value is a saved network's name, by its label: the same labels the saved report leaves out
+    (history.NOT_KEPT_LABELS), so that one can't be kept from the disk and left in an export, or the other way round."""
+    return NOT_KEPT_LABELS.get(str(e.get("label", ""))) == "network names"
 
 
 # Paths under the home folder, redacted (Redactor.path):
@@ -253,9 +277,13 @@ class Redactor:
         self.names = [_word(n) for n in sorted(names, key=len, reverse=True)]
 
     def add_names(self, report: dict | None) -> None:
-        """The names evidence in `report` marks as the user's (`named`), redacted from then on, everywhere."""
-        found = [e["label"] for r in ((report or {}).get("results") or {}).values() for e in r.get("evidence") or []
-                 if e.get("named") and isinstance(e.get("label"), str)]
+        """The names evidence in `report` marks as the user's (`named`), and the saved networks it lists, redacted from
+        then on, everywhere: a network forgotten or renamed since the scan is no longer among nmcli's."""
+        shown = [e for r in ((report or {}).get("results") or {}).values() for e in r.get("evidence") or []]
+        found = [e["label"] for e in shown if e.get("named") and isinstance(e.get("label"), str)]
+        for e in shown:
+            if _names_network(e) and isinstance(e.get("value"), str) and e["value"] != NOT_KEPT_VALUE:
+                found += [e["value"], _NETWORK_DETAIL.sub("", e["value"])]
         if found:
             self._set_names(found)
 
@@ -286,8 +314,8 @@ class Redactor:
 
     def evidence(self, e: dict) -> dict:
         out = dict(e)
-        if NAMED_LABELS.match(str(e.get("label", ""))):
-            out["value"] = "[redacted]" if e.get("value") not in (None, "", True, False) else e.get("value")
+        if NAMED_LABELS.match(str(e.get("label", ""))) or _names_network(e):
+            out["value"] = "[redacted]" if e.get("value") not in (None, "", True, False, NOT_KEPT_VALUE) else e.get("value")
         elif isinstance(out.get("value"), str):
             v = self._profile_names(self._home.sub("~", out["value"]))
             # evidence of the kind path is a path whole, whatever is in its names

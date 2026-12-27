@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import time
+from collections import Counter
 from pathlib import Path
 
 from ..procnames import comm
@@ -663,10 +664,11 @@ class MacPermanent(Check):
         else:
             ev.append(Evidence.val("Random address while scanning for networks", NM_UNREAD if cfg is None else
                                    "no" if scan_rand in ("no", "false", "0") else "yes (default)"))
-        permanent = []
+        permanent, modes = [], Counter()
         for uuid in wifi:
             v = nm_get(host, uuid, "connection.id", "802-11-wireless.cloned-mac-address")
             value = v["802-11-wireless.cloned-mac-address"] or "default"
+            modes["an address of its own" if ":" in value else value] += 1
             effective = default if value == "default" and default else value
             # one that follows a default that couldn't be read uses what isn't known; with iwd, NetworkManager's
             # random and stable addresses apply only where iwd's own AddressRandomization is "network"
@@ -675,6 +677,8 @@ class MacPermanent(Check):
                 permanent.append(v["connection.id"])
             # under a label of its own, never as the label: the saved report leaves the names out (NOT_KEPT_LABELS)
             ev.append(Evidence.val("Saved Wi-Fi network", f"{v['connection.id'] or uuid} ({value})"))
+        # what the networks are set to, without their names: stays in the saved report and in a redacted export
+        ev.insert(1, Evidence.val("Saved networks are set to", ", ".join(f"{m}: {n}" for m, n in sorted(modes.items()))))
         same_duid, same_cid, duid_text, cid_text = dhcp_identifiers(host, cfg, wifi, "wifi")
         ev += [Evidence.val("DHCPv6 identifier (DUID) by default", NM_UNREAD if cfg is None else duid_text),
                Evidence.val("DHCPv4 client identifier by default", NM_UNREAD if cfg is None else cid_text)]

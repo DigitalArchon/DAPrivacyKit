@@ -120,3 +120,70 @@ def test_a_zathura_database_reached_through_a_link_is_left(cat, tmp_path):
     (host.home / ZDB).symlink_to(host.home / "Sync/bookmarks.sqlite")
     plan, _ = planned(cat, host, "app.pdf_readers")
     assert not plan.actions and any("through a link" in e for e in plan.side_effects)
+
+
+# ------------------------------------------------------------------ 2: a saved network's name in a redacted export
+
+def wifi_report(cat, tmp_path, name, listed=""):
+    """net.mac_permanent's result for a network called `name`, and the machine as it is when the report is exported:
+    nmcli then lists `listed` (None: NetworkManager doesn't answer)."""
+    from daprivacyscanner.host import CommandResult
+    from daprivacyscanner.runner import Runner
+    from fakes import FakeNmcli, fail
+    host = make_host(tmp_path)
+    nm = FakeNmcli({"u1": {"type": "802-11-wireless", "connection.id": name,
+                           "802-11-wireless.cloned-mac-address": "permanent"}})
+    host.runner.handlers["nmcli"] = nm
+    report = Runner(cat, host).scan(only=["net.mac_permanent"]).to_dict()
+    names = ["nmcli", "-g", "NAME", "connection", "show"]
+    host.runner.handlers["nmcli"] = lambda argv: nm(argv) if list(argv) != names else \
+        fail("NetworkManager is not running") if listed is None else CommandResult(argv, 0, listed)
+    return host, report
+
+
+@pytest.mark.parametrize("name, listed", [("Orchid Partners", ""), ("Orchid Partners", "Renamed\n"),
+                                          ("Orchid Partners", None), ("Orchid (guest)", ""), ("Qz", "Qz\n"), ("Qz", None)])
+def test_a_saved_networks_name_is_redacted_whatever_nmcli_lists_now(cat, tmp_path, name, listed):
+    from daprivacyscanner.report import export, export_all
+    host, report = wifi_report(cat, tmp_path, name, listed)
+    report["results"]["net.mac_permanent"]["notes"].append(
+        {"kind": "info", "title": "", "text": "Orchid Partners came up again."})
+    for fmt in ("text", "json"):
+        for out in (export(report, cat, fmt, host, True), export_all(report, cat, [], {}, fmt, host, True)):
+            assert "Qz" not in out and (name != "Orchid Partners" or "Orchid" not in out) and "guest" not in out
+            assert "permanent: 1" in out                            # what it is set to stays: that is the finding
+        assert name in export(report, cat, fmt, host, False)
+
+
+# ------------------------------------------------------------------ 3: addresses in a sentence
+
+@pytest.mark.parametrize("text, redacted", [
+    ("Only used at 203.0.113.9.", "Only used at [ipv4]."),
+    ("203.0.113.9...", "[ipv4]..."),
+    ("from...203.0.113.9, or (203.0.113.9)?", "from...[ipv4], or ([ipv4])?"),
+    ("203.0.113.9:8443 and 203.0.113.0/24.", "[ipv4]:8443 and [ipv4]/24."),
+    ("at 2001:db8::1. Then 2001:db8::2: refused", "at [ipv6]. Then [ipv6]: refused"),
+    ("DNS:2001:db8::1, interface:2001:db8::2", "DNS:[ipv6], interface:[ipv6]"),
+    ("2001:db8:1:2:3:4:5:6: refused", "[ipv6]: refused"),
+    ("[2001:db8::1]:22 and fe80::1%wlan0", "[[ipv6]]:22 and [ipv6]%wlan0"),
+    ("mapped ::ffff:203.0.113.9.", "mapped [ipv6]."),
+    ("::ffff:127.0.0.1 is this computer", "::ffff:127.0.0.1 is this computer"),
+    # what isn't an address, or says nothing of the machine, stays
+    ("version 1.2.3.4.5, 1.2.3 and 155.0.7390.54.", "version 1.2.3.4.5, 1.2.3 and 155.0.7390.54."),
+    ("at 14:26:05. On 127.0.0.1. or 0.0.0.0:631, [::]:22, ::1.", "at 14:26:05. On 127.0.0.1. or 0.0.0.0:631, [::]:22, ::1."),
+    ("std::add and foo::bad", "std::add and foo::bad")])
+def test_addresses_in_a_sentence(text, redacted):
+    from daprivacyscanner.report import replace_addresses
+    assert replace_addresses(text, "[ipv4]", "[ipv6]") == redacted
+
+
+def test_an_address_ending_an_accepted_findings_note_is_redacted(cat, tmp_path):
+    from daprivacyscanner.report import export, export_all
+    host = make_host(tmp_path)
+    report = {"started": 1, "context": {"values": {}, "desktop": {"label": "GNOME"}},
+              "results": {"auth.screen_lock": {"status": "fail", "effective_severity": 7, "kind": "finding",
+                                               "is_finding": True, "summary": "", "evidence": [], "notes": []}}}
+    accepted = {"auth.screen_lock": {"note": "Only used at 203.0.113.9.", "when": 1, "severity": 7}}
+    for fmt in ("text", "json"):
+        for out in (export(report, cat, fmt, host, True, accepted), export_all(report, cat, [], accepted, fmt, host, True)):
+            assert "203.0.113.9" not in out and "Only used at [ipv4]." in out
