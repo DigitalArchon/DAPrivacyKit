@@ -72,7 +72,8 @@ def test_every_guided_check_has_a_guide(cat):
     assert all(cat[i].tier.value == "advice" for i in set(GUIDES) - {s.id for s in cat if s.tier.value in ("guided", "feature")})
 
 
-ADVICE_GUIDES = sorted(i for i in GUIDES if load_catalogue()[i].tier.value == "advice")
+CATALOGUE = load_catalogue()          # once: loaded for each guide it took 18 seconds of every run
+ADVICE_GUIDES = sorted(i for i in GUIDES if CATALOGUE[i].tier.value == "advice")
 
 
 @pytest.mark.parametrize("check_id", ADVICE_GUIDES)
