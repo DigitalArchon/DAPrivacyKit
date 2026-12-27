@@ -214,18 +214,21 @@ with open(d + "/cookie", "wb") as f:
 print("Nov 12 00:00:00.000 [notice] Bootstrapped 100% (done): Done", flush=True)
 while True:
     conn, _ = ctl.accept()
-    for line in conn.makefile("rb"):
-        line = line.strip()
-        if line == b"SIGNAL HALT":
-            open(d + "/halted", "w").close()
-            sys.exit(0)
-        if line == b"GETINFO version":
-            conn.sendall(b"250-version=0.4.8.99\\r\\n250 OK\\r\\n")
-        elif line == b"QUIT":
-            conn.sendall(b"250 closing connection\\r\\n")
-            break
-        else:
-            conn.sendall(b"250 OK\\r\\n")
+    try:
+        for line in conn.makefile("rb"):
+            line = line.strip()
+            if line == b"SIGNAL HALT":
+                open(d + "/halted", "w").close()
+                sys.exit(0)
+            if line == b"GETINFO version":
+                conn.sendall(b"250-version=0.4.8.99\\r\\n250 OK\\r\\n")
+            elif line == b"QUIT":
+                conn.sendall(b"250 closing connection\\r\\n")
+                break
+            else:
+                conn.sendall(b"250 OK\\r\\n")
+    except OSError:
+        pass            # the other side hung up first, as the gate does once it knows the version: tor goes on
     conn.close()
 """
 # the browser's: what it gets of the tor folder, through the gate's filter
