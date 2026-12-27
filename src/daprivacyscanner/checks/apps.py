@@ -205,7 +205,7 @@ class EditorResidue(Check):
         stack = [(host.home, 0)]
         while stack:
             d, depth = stack.pop()
-            for p in children(d):
+            for p in children(d, walk=depth > 0):
                 if p.is_symlink():
                     continue
                 if isdir(p):

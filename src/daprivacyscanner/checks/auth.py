@@ -839,7 +839,7 @@ def find_env_files(home: Path, max_depth: int = 4, limit: int = 20_000) -> list[
     seen, stack = 0, [(home, 0)]
     while stack:
         d, depth = stack.pop()
-        for p in children(d):
+        for p in children(d, walk=depth > 0):
             seen += 1
             if seen > limit:
                 return out

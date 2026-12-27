@@ -753,6 +753,65 @@ def test_an_unread_file_in_the_home_is_never_a_pass_in_any_check(cat, tmp_path):
     assert r.status is Status.FAIL and r.partial and any("couldn't be read" in n.title for n in r.notes)
 
 
+@skip_if_root
+@pytest.mark.parametrize("check_id,folder,files,status", [
+    ("desk.thumbnails", ".cache/thumbnails", ("normal/a.png",), Status.WARN),       # for a cache on the disk at all
+    ("enc.trash", ".local/share/Trash", ("files/letter.odt",), Status.UNKNOWN),
+    ("app.pdf_readers", ".local/share/okular", ("docdata/1.xml",), Status.UNKNOWN),
+    ("app.cups_spool", "", (), None),
+])
+def test_a_folder_in_the_home_that_cant_be_opened_is_never_an_empty_one(cat, tmp_path, check_id, folder, files, status):
+    """A program run with sudo leaves ~/.cache/thumbnails root's alone: opened by nobody else, it isn't empty."""
+    host = make_host(tmp_path, env={"XDG_CURRENT_DESKTOP": "GNOME"}, home_files={f"{folder}/{f}": "x" for f in files})
+    if not folder:                                                  # a check that never asked for it is as it was
+        host.home.joinpath("private").mkdir(mode=0)
+        assert not scanned(cat, host, check_id)[check_id].partial
+        return
+    shut = host.home / folder
+    shut.chmod(0)
+    try:
+        r = scanned(cat, host, check_id)[check_id]
+    finally:
+        shut.chmod(0o700)
+    assert r.status is status and r.partial and any(n.title.startswith("1 folder in your home") for n in r.notes)
+    assert status is Status.WARN or "1 folder this looks in couldn't be read" in r.summary
+    assert ("Couldn't be read", f"~/{folder}") in [(e.label, e.value) for e in r.evidence]
+
+
+@skip_if_root
+def test_a_folder_shut_deep_inside_one_a_check_walks_is_left_out_without_a_word(tmp_path):
+    """Rootless Podman's containers hold folders of other user ids: their owner's business, and no news."""
+    from daprivacyscanner.checks._util import collecting_unread, files_under, tally
+    (tmp_path / "store/overlay/x").mkdir(parents=True)
+    (tmp_path / "store/a").write_text("a")
+    (tmp_path / "store/overlay/x").chmod(0)
+    with collecting_unread(tmp_path) as unread:
+        assert tally(tmp_path / "store").files == 1 and files_under(tmp_path / "store")[0] == [tmp_path / "store/a"]
+        assert unread.asked == unread.passed == []
+        tally(tmp_path / "store/overlay/x"), files_under(tmp_path / "store/overlay/x")
+        assert unread.asked == [tmp_path / "store/overlay/x"] and not unread.passed        # asked for by name, and once
+    with collecting_unread(tmp_path / "home") as unread:
+        tally(tmp_path / "store/overlay/x")
+    assert unread.asked == unread.passed == []                          # not in the home
+    (tmp_path / "store/overlay/x").chmod(0o700)
+
+
+@skip_if_root
+@pytest.mark.parametrize("check_id", ["auth.plaintext_credentials", "app.editor_residue"])
+def test_a_shut_folder_met_on_a_walk_of_the_home_is_said_and_changes_nothing(cat, tmp_path, check_id):
+    """A database container's data, in a project's folder, belongs to another account (seen on a lab machine's home)."""
+    host = make_host(tmp_path, home_files={"Projects/shop/readme.md": "x", "Projects/shop/pgdata/PG_VERSION": "17"})
+    shut = host.home / "Projects/shop/pgdata"
+    shut.chmod(0)
+    try:
+        r = scanned(cat, host, check_id)[check_id]
+    finally:
+        shut.chmod(0o700)
+    assert r.status is Status.PASS and not r.partial
+    note, = [n for n in r.notes if "couldn't be opened" in n.title]
+    assert note.title.startswith("1 folder ") and "~/Projects/shop/pgdata" in note.text
+
+
 # ------------------------------------------------------------------ 10: Ubuntu Insights' consent, read as TOML
 
 INSIGHTS = ".config/ubuntu-insights/linux-consent.toml"

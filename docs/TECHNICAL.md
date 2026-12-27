@@ -374,9 +374,14 @@ couldn't check ("something it asks didn't answer"), never a pass. The online VPN
 pass, when the IPv6 address service times out or answers with an error.
 
 **Files that can't be read.** `_util.read_text` still answers None for one, as for one that isn't there, and most
-checks take that as "nothing here". So the runner collects every file of the user's that is there and couldn't be read
-while a check ran (`_util.collecting_unread`), and `_some_unread` makes a pass, or "not applicable", of such a check
-couldn't tell, naming the files; what it did find stays, marked partial. A browser profile whose settings, permissions
+checks take that as "nothing here"; `children`, `tally`, `files_under`, `isdir` and `isfile` see a folder that can't be
+opened as empty, or not there. So
+the runner collects every file of the user's, and every folder a check asked for, that is there and couldn't be read
+while the check ran (`_util.collecting_unread`), and `_some_unread` makes a pass, or "not applicable", of such a check
+couldn't tell, naming them; what it did find stays, marked partial. A shut folder met on a walk of the whole home (for
+`.env` files, for editors' backups) is said in a note and changes nothing (`children(walk=True)`): it is another
+account's, mostly, such as a container's database in a project. One deep inside a folder that is tallied isn't collected
+at all: rootless Podman's storage is full of them. A browser profile whose settings, permissions
 or policies can't be read is left out of the profile checks altogether (`ProfileCheck._without`) and said: judged by
 what was left, it had every setting at its default, which was a false pass in one check and a false finding in others.
 

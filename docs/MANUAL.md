@@ -252,9 +252,9 @@ own (Hyprland, Sway, COSMIC), or a public DNS service answering while your looku
 result says what wasn't read, and a pass only ever says what was: "none of the clipboard managers the app knows",
 "the media players the app reads".
 
-A file or a browser profile in your home that your account isn't allowed to read (a command run with `sudo`, or a
-backup restored as another account, can leave one) makes the checks that look in it say so too, with the file's name
-and how to make it yours again.
+A file, a folder or a browser profile in your home that your account isn't allowed to read (a command run with `sudo`, or a
+backup restored as another account, can leave one) makes the checks that look in it say so too, with its name and
+how to make it yours again.
 
 ### Accepting a risk
 

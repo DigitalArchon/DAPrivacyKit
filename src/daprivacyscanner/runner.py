@@ -15,7 +15,7 @@ from . import appversions
 from .catalogue import (Catalogue, CatalogueError, CheckSpec, Scope, Severity, Tier, as_warning, describe_when,
                         effective_severity, modifier_states)
 from .checks import Check, No, Scan, load_all
-from .checks._util import ENCRYPTED_DISK_NOTE, ON_ENCRYPTED_DISK, collecting_unread, on_encrypted_disk
+from .checks._util import ENCRYPTED_DISK_NOTE, ON_ENCRYPTED_DISK, collecting_unread, isdir, on_encrypted_disk
 from .context import Context, ContextValue, detect_context
 from .desktop import GNOME, KDE
 from .fix import DeleteFiles, FixPlan
@@ -489,12 +489,14 @@ class Runner:
         t0 = time.monotonic()
         error = ""
         try:
-            with collecting_unread() as unread:
+            with collecting_unread(scan.host.home) as unread:
                 outcome = check.detect(scan) if given is None else given
             if not isinstance(outcome, Outcome):
                 raise TypeError(f"detect() returned {type(outcome).__name__}, not Outcome")
-            if unread:
-                outcome = _some_unread(scan, outcome, unread)
+            if unread.asked:
+                outcome = _some_unread(scan, outcome, unread.asked)
+            if unread.passed:
+                outcome.notes = [*outcome.notes, _passed_over(scan, unread.passed)]
             stray = set(outcome.findings) - spec.finding_names
             if stray:
                 raise ValueError(f"findings not used by the catalogue's modifiers: {', '.join(sorted(stray))}")
@@ -570,22 +572,35 @@ class Runner:
 
 
 def _some_unread(scan: Scan, outcome: Outcome, files: list[Path]) -> Outcome:
-    """A check's outcome when files of the user's it looked in are there and couldn't be read (_util.read_text): what
-    was found stays, marked partial, and nothing found isn't a pass, nor "not here"."""
+    """A check's outcome when files or folders of the user's it looked in are there and couldn't be read
+    (_util.collecting_unread): what was found stays, marked partial, and nothing found isn't a pass, nor "not here"."""
     n = len(files)
-    note = Note("limitation", f"{n} file{'s' if n != 1 else ''} in your home folder couldn't be read",
-                f"This account isn't allowed to read {'them' if n != 1 else 'it'}, so what {'they say' if n != 1 else 'it says'} "
+    folders = sum(isdir(f) for f in files)
+    what = {0: "file", n: "folder"}.get(folders, "file or folder") if n == 1 else \
+        {0: "files", n: "folders"}.get(folders, "files and folders")
+    note = Note("limitation", f"{n} {what} in your home folder couldn't be read",
+                f"This account isn't allowed to read {'them' if n != 1 else 'it'}, so what {'they hold' if n != 1 else 'it holds'} "
                 "isn't part of this result. A command run with sudo, or a copy from a backup, can leave files in your home "
-                'that belong to another account: ls -l shows whose, and sudo chown "$USER": FILE makes one yours again.')
+                'that belong to another account: ls -ld shows whose, and sudo chown -R "$USER": followed by its name makes '
+                "it yours again.")
     ev = [Evidence.path("Couldn't be read", scan.host.display(f)) for f in files[:10]]
     if outcome.status in (Status.PASS, Status.NOT_APPLICABLE):
-        outcome = Outcome(Status.UNKNOWN, f"Couldn't tell: {n} file{'s' if n != 1 else ''} this looks in couldn't be read. "
+        outcome = Outcome(Status.UNKNOWN, f"Couldn't tell: {n} {what} this looks in couldn't be read. "
                           f"In what could be: {outcome.summary}", outcome.evidence, dict.fromkeys(outcome.findings),
                           notes=outcome.notes, items=outcome.items)
     outcome.evidence = [*outcome.evidence, *ev]
     outcome.notes = [*outcome.notes, note]
     outcome.partial = True
     return outcome
+
+
+def _passed_over(scan: Scan, folders: list[Path]) -> Note:
+    """Folders a check met while walking through the home and couldn't open: another account's, mostly (a container's
+    database in a project's folder). Said beside the result, which is about the user's own files."""
+    n = len(folders)
+    return Note("limitation", f"{n} folder{'s' if n != 1 else ''} in your home folder couldn't be opened",
+                f"Nothing in {'them' if n != 1 else 'it'} was looked at: "
+                f"{', '.join(scan.host.display(f) for f in folders[:5])}{' and more' if n > 5 else ''}.")
 
 
 def _duration(seconds: float) -> str:

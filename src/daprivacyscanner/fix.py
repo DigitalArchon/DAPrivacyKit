@@ -2592,11 +2592,15 @@ class ClearRows(Action):
     def describe(self) -> str:
         return f"Delete {self.what} from {self.display}: {self.kept}"
 
+    # before and after the deletions: rows leave their text in the file's free pages otherwise, readable in the file
+    # itself, and so do the program's own earlier deletions
+    BEFORE, AFTER = "PRAGMA secure_delete = ON;", "VACUUM;"
+
     def _sql(self) -> list[str]:
         return [f"DELETE FROM {t};" for t in self.tables]
 
     def preview(self) -> list[str]:
-        return self._sql()
+        return [self.BEFORE, *self._sql(), self.AFTER]
 
     def outdated(self, host: Host) -> str:
         return "" if self._stamps() == self.shown else f"{self.display} has changed since this was shown."
@@ -2614,8 +2618,7 @@ class ClearRows(Action):
             con = sqlite3.connect("file:" + quote_from_bytes(os.fsencode(self.path)) + "?mode=rw", uri=True,
                                   timeout=self.BUSY_SECONDS, isolation_level=None)
             try:
-                # rows leave their text in the file's free pages otherwise, readable in the file itself
-                con.execute("PRAGMA secure_delete = ON")
+                con.execute(self.BEFORE)
                 con.execute("PRAGMA temp_store = MEMORY")
                 con.execute("BEGIN IMMEDIATE")
                 try:
@@ -2627,7 +2630,7 @@ class ClearRows(Action):
                         con.execute("ROLLBACK")
                     raise
                 try:
-                    con.execute("VACUUM")           # what earlier deletions of the program's own left behind
+                    con.execute(self.AFTER)
                 except sqlite3.Error:
                     pass                            # the rows are gone all the same
             finally:
@@ -2635,7 +2638,7 @@ class ClearRows(Action):
         except sqlite3.Error as e:
             raise FixError(f"{self.display} couldn't be changed, and is as it was: {e}. Close the program that uses it, "
                            "then open the fix again.") from e
-        did(shell(["sqlite3", self.display, " ".join(self._sql())]))
+        did(shell(["sqlite3", self.display, " ".join(self.preview())]))
         return {"kind": self.kind, "text": f"Deleted {self.what} ({gone} record{'s' if gone != 1 else ''}) from "
                                            f"{self.display}; {self.kept}"}
 

@@ -700,7 +700,8 @@ def test_pdf_readers_okular_docdata_and_zathura(cat, tmp_path):
     plan, res, log = run_fix(cat, host, "app.pdf_readers", desktop=("kde",))
     assert res.ok and zathura_rows(db) == {"fileinfo": 0, "jumplist": 0, "history": 0, "bookmarks": 2, "quickmarks": 0}
     assert any("you made (2) stay" in e for e in plan.side_effects)
-    assert "DELETE FROM fileinfo;" in plan.actions[0].preview() and "bookmarks" not in " ".join(plan.actions[0].preview())
+    assert plan.actions[0].preview() == ["PRAGMA secure_delete = ON;", "DELETE FROM fileinfo;", "DELETE FROM jumplist;",
+                                         "DELETE FROM history;", "VACUUM;"]     # each statement that is run
     assert "secret" not in log.file.read_text()                    # History never holds what was opened
     assert redetect(cat, host, "app.pdf_readers", desktop=("kde",)).status is Status.PASS
 

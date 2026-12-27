@@ -172,10 +172,22 @@ def _readlink(p: Path) -> str:
         return ""
 
 
+def _there(path: Path) -> bool:
+    """Whether a path exists, or may: in a folder this account can't look into it isn't said to be missing (what reads it
+    then finds it can't, _util.collecting_unread). Path.exists() raises there up to Python 3.13, and says no from 3.14."""
+    try:
+        path.stat()
+    except PermissionError:
+        return True
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def _dedupe(locs: list[Location], existing: bool) -> list[Location]:
     out, seen = [], set()
     for loc in locs:
-        if existing and not loc.path.exists():
+        if existing and not _there(loc.path):
             continue
         try:
             key = loc.path.resolve()

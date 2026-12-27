@@ -1697,7 +1697,8 @@ class Ipv6Privacy(Check):
             text = ("IPv6 privacy addresses are used now, but networks joined from now on won't use them"
                     if any(e.label.endswith(" use_tempaddr") for e in ev) else
                     "No network in use now has IPv6, but networks joined from now on won't use IPv6 privacy addresses")
-            return failed(f"{text}: {later[0][1]} is {later[0][0]}" + (f"; and {saved}." if saved else "."), *ev, notes=notes, partial=bool(notes))
+            return failed(f"{text}: {later[0][1]} is {later[0][0]}" + (f"; and {saved}." if saved else "."), *ev,
+                          notes=notes, partial=bool(notes))
         if saved:
             return failed(f"{saved[0].upper()}{saved[1:].replace('them off', 'IPv6 privacy addresses off')}: on "
                           f"{'those networks' if n != 1 else 'that network'}, every site you visit sees the same address "

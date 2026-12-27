@@ -11,9 +11,9 @@ import re
 import sqlite3
 import stat
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable
+from typing import Callable, Iterable
 
 from ..host import CANT_RUN, TIMED_OUT, FormatChanged, Host, NoAnswer, Unreadable, unescape_mount
 from ..model import Evidence, Note, Outcome, Status
@@ -129,7 +129,11 @@ def tally(path: Path, limit: int = WALK_LIMIT, pattern: re.Pattern | None = None
         d, depth = stack.pop()
         try:
             it = os.scandir(d)
-        except (FileNotFoundError, NotADirectoryError, PermissionError):
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except PermissionError:
+            if d == path:
+                _cant_open(path)
             continue
         with it:
             for e in it:
@@ -157,30 +161,39 @@ def human_size(n: float) -> str:
 
 
 def isdir(path: Path) -> bool:
-    """Path.is_dir() that treats "permission denied" as "no" instead of raising. For the user's own files: a system
-    folder that may need root is looked at with listing() or sys_children(), which say so."""
-    try:
-        return path.is_dir()
-    except OSError:
-        return False
+    """Path.is_dir() that treats "permission denied" as "no" instead of raising (Python 3.14's does too). For the
+    user's own files, where one in a folder of the home that is shut is noted (collecting_unread): a system folder that
+    may need root is looked at with listing() or sys_children(), which say so."""
+    return _is(stat.S_ISDIR, path)
 
 
 def isfile(path: Path) -> bool:
     """Path.is_file(), "permission denied" read as "no" (see isdir)."""
+    return _is(stat.S_ISREG, path)
+
+
+def _is(kind: Callable[[int], bool], path: Path) -> bool:
     try:
-        return path.is_file()
-    except OSError:
+        return kind(os.stat(path).st_mode)
+    except PermissionError:
+        _cant_open(path)
+        return False
+    except (OSError, ValueError):
         return False
 
 
-def children(path: Path) -> list[Path]:
-    """A folder's entries, sorted; [] when it is missing, not a folder, or can't be opened. For the user's own folders,
-    where "can't be opened" is as good as nothing there. Never for a system folder (a test forbids
+def children(path: Path, walk: bool = False) -> list[Path]:
+    """A folder's entries, sorted; [] when it is missing, not a folder, or can't be opened. For the user's own folders:
+    one in the home that can't be opened is noted (collecting_unread), as one passed over on the way when `walk`: a
+    folder met while walking through others, not one the check looks for. Never for a system folder (a test forbids
     children() of a sys_path in the checks): a folder only root can list isn't empty (a root-only folder of snapper
     configs isn't "no snapshots"), so those go through sys_children(), which raises Unreadable."""
     try:
         return sorted(path.iterdir())
-    except (FileNotFoundError, NotADirectoryError, PermissionError):
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    except PermissionError:
+        _cant_open(path, walk)
         return []
 
 
@@ -276,20 +289,46 @@ def collecting_skipped():
         _SKIPPED.reset(token)
 
 
-# the user's own files that were there and couldn't be read, while one check looks (Runner.run_check collects them for
-# it): per thread, as above
-_UNREAD: contextvars.ContextVar[list[Path] | None] = contextvars.ContextVar("unread_files", default=None)
+@dataclass
+class Unread:
+    """What is in the user's home and couldn't be read while a check looked."""
+    home: Path
+    asked: list[Path] = field(default_factory=list)     # files and folders it looks for: nothing found isn't a pass
+    passed: list[Path] = field(default_factory=list)    # folders met on a walk of the home (a container's database in a
+    #                                                     project, another account's): said, and no more
+
+
+# kept while one check looks, by Runner.run_check; per thread, as above
+_UNREAD: contextvars.ContextVar[Unread | None] = contextvars.ContextVar("unread_files", default=None)
 
 
 @contextlib.contextmanager
-def collecting_unread():
-    """The files in the user's home that read_text (and read_json, read_jsonc) found and couldn't read while a check
-    looked: a list, filled as it goes."""
-    token = _UNREAD.set([])
+def collecting_unread(home: Path):
+    """An Unread, filled as a check looks: files (read_text, read_json, read_jsonc), and folders it asked for (children,
+    tally, files_under, isdir, isfile). Those deep inside one that is tallied aren't collected: other programs make them
+    unreadable on purpose, as Podman does its containers'."""
+    unread = Unread(home)
+    token = _UNREAD.set(unread)
     try:
-        yield _UNREAD.get()
+        yield unread
     finally:
         _UNREAD.reset(token)
+
+
+def _cant_open(path: Path, walk: bool = False) -> None:
+    """Notes a file or folder of the user's that can't be read (collecting_unread): by the outermost folder that is
+    shut, when it is in one (whether what was asked for is in there can't be told either)."""
+    got = _UNREAD.get()
+    if got is None or not path.is_relative_to(got.home):
+        return
+    for parent in path.parents:
+        if not parent.is_relative_to(got.home):
+            break
+        if not os.access(parent, os.X_OK):
+            path = parent
+    into = got.passed if walk else got.asked
+    if path not in into:
+        into.append(path)
 
 
 def cant_read(path: Path) -> bool:
@@ -311,9 +350,7 @@ def read_text(host: Host, path: Path) -> str | None:
     try:
         return host.read_file(path)
     except Unreadable:
-        got = _UNREAD.get()
-        if got is not None and path not in got and Path(path).is_relative_to(host.home):
-            got.append(Path(path))
+        _cant_open(Path(path))
         return None
 
 
@@ -1068,7 +1105,11 @@ def files_under(root: Path, limit: int = WALK_LIMIT, pattern: re.Pattern | None 
         d = stack.pop()
         try:
             it = os.scandir(d)
-        except (FileNotFoundError, NotADirectoryError, PermissionError):
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except PermissionError:
+            if d == root:
+                _cant_open(root)
             continue
         with it:
             for e in it:
