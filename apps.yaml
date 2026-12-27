@@ -653,7 +653,7 @@ apps:
       ~/.local/share/ark/ark_recentfiles, a QSettings file ([RecentFiles] files\N\url, files\size), written when it
       quits; a read-only folder in its place stops it
     upstream:
-      repology: ark
+      repology: ark-archiver
       notes: https://kde.org/announcements/
       source: https://invent.kde.org/utilities/ark
 
@@ -1162,7 +1162,7 @@ apps:
     relies_on: >-
       spectaclerc: [ImageSave] imageSaveLocation (Plasma 6), [General] defaultSaveLocation (Plasma 5)
     upstream:
-      repology: spectacle
+      repology: spectacle-kde
       notes: https://kde.org/announcements/
       source: https://invent.kde.org/plasma/spectacle
 
@@ -1510,7 +1510,6 @@ apps:
       ~/.local/state/omarchy/clipboard-history.json, whatever $XDG_STATE_HOME is (a JSON list), and
       $XDG_STATE_HOME/omarchy/clipboard-images/ (read on the lab VM at 4.0.6, and in those two files at 4.6.3)
     upstream:
-      repology: omarchy
       notes: https://github.com/omacom/omarchy/releases
       source: https://github.com/omacom/omarchy
 

@@ -912,9 +912,9 @@ projects:
     key_from: "https://keys.openpgp.org/vks/v1/by-fingerprint/EF6E286DDA85EA2A4BA7DE684E2C6E8793298290"
     checked: 2026-10-04
     note: >
-      Mullvad Browser is built and signed by the same team: https://mullvad.net/help/verifying-mullvad-
-      browser-signature/ names this key. Its signing subkeys are renewed from time to time; refresh the
-      key before each release.
+      Mullvad Browser is built and signed by the same team:
+      https://mullvad.net/help/verifying-mullvad-browser-signature/
+      names this key. Its signing subkeys are renewed from time to time; refresh the key before each release.
     files: ["tor-browser-*", "mullvad-browser-*"]
     how: >
       Download the signature (the .asc file linked as "Signature" next to the download) and put it next
