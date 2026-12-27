@@ -695,9 +695,9 @@ apps:
     name: "Zathura"
     packages: [zathura]
     flatpak: [org.pwmt.zathura]
-    checked: "2026.10.4"
+    checked: "2026.12.22"
     basis: tested
-    checked_on: 2026-10-07
+    checked_on: 2026-12-27
     major_parts: 2
     checks: [app.pdf_readers]
     data: [data:zathura]
