@@ -685,6 +685,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         host = make_host()
         await restore(host)
         await asyncio.to_thread(undo_log(host).expire_backups)     # backups kept only for a while (known_hosts')
+        await asyncio.to_thread(undo_log(host).forget_names)       # saved networks' names an older version left there
         if not app.state.trim_cleaned and not trim_running():
             from .tools import trimtest
             app.state.trim_cleaned = True

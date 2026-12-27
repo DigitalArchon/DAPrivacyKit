@@ -287,6 +287,7 @@ def scan_cli(cat, as_json: bool, notify: bool, admin: bool, quiet: bool, redact:
     started = time.time()
     log = UndoLog.for_user(paths)
     log.expire_backups()                            # backups kept only for a while (known_hosts'): scheduled scans too
+    log.forget_names()                              # saved networks' names an older version left in it
     report["undone"] = log.undone(results, accepted, host)
     LastReport(paths).save(report)                   # the app opens on this scan next time
     findings = [cid for cid, r in results.items() if r["is_finding"] and not hidden(accepted, cid, r)]

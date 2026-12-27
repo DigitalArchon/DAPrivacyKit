@@ -33,6 +33,7 @@ class Option:
     detail: str = ""
     recommended: bool = False
     key: str = ""               # names the option to the catalogue (`easy.option`); declared by its guide
+    kept: str = ""              # what History calls it, for a label with a name the log never holds (a saved network's)
 
     def to_dict(self) -> dict:
         return {"label": self.label, "detail": self.detail, "recommended": self.recommended, "key": self.key,

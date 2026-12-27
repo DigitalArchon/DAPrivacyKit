@@ -361,11 +361,13 @@ def ipv6_privacy(check, scan, outcome):
                 # installer's definition of the same interface, and reverting leaves that file. netplan's way instead
                 iface = name.removeprefix("netplan-").split("-")[0]
                 section = "wifis" if kind == "wifi" else "ethernets"
-                effects.append(f"{name} is set up by netplan, which writes ip6-privacy=0 unless told otherwise: change "
+                # by its interface, not its name (netplan-<interface>-<network>): this is kept with the report (no_fix)
+                effects.append(f"The saved connection of {iface} is set up by netplan, which writes ip6-privacy=0 unless told otherwise: change "
                                f"it there, with sudo netplan set {section}.{iface}.ipv6-privacy=true && sudo netplan "
                                "apply (the connection drops for a moment).")
                 continue
             a.append(NmSet(uuid, name, "ipv6.ip6-privacy", "2"))
+    effects = list(dict.fromkeys(effects))
     if not a:
         effects = [e for e in effects if "netplan" in e] or [
             "The settings are in place already: a network connected before they were uses privacy addresses from the "

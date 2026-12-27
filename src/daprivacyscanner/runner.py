@@ -672,7 +672,7 @@ def _stamp(guide: Guide) -> None:
     History entry can say where the change came from."""
     for n, step in enumerate(guide.steps, 1):
         for o in step.options:
-            o.plan.via = {"guide": guide.title, "step": n, "step_title": step.title, "option": o.label,
+            o.plan.via = {"guide": guide.title, "step": n, "step_title": step.title, "option": o.kept or o.label,
                           "options": len(step.options)}
 
 

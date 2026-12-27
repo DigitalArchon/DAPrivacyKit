@@ -350,7 +350,7 @@ class Redactor:
             c["note"] = self.text(c.get("note", ""))
             c["notes"] = [{**n, "text": self.text(n["text"])} for n in c.get("notes", [])]
         # what a fix changed back can name files under home and saved networks
-        out["undone"] = [{**u, "title": self.text(u.get("title", "")),
+        out["undone"] = [{**{k: v for k, v in u.items() if k != "changed_back_kept"}, "title": self.text(u.get("title", "")),
                           "changed_back": [self.text(t) for t in u.get("changed_back") or []]}
                          for u in report.get("undone") or []]
         if isinstance(out.get("changes"), dict) and out["changes"].get("new_items"):

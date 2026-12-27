@@ -46,9 +46,11 @@ def guide(check_id: str, can: Callable[[Scan], bool | No] | None = None, keys: t
 # ------------------------------------------------------------------ helpers
 
 def option(check: Check, label: str, actions: list, detail: str = "", side_effects=(), blockers=(),
-           recommended: bool = False, key: str = "") -> Option:
-    return Option(label, FixPlan(check.id, label, list(actions), list(blockers), list(side_effects)), detail, recommended,
-                  key)
+           recommended: bool = False, key: str = "", kept: str = "") -> Option:
+    """`kept`: the plan's title, and what History calls the option, for a label that names a saved network: History
+    never holds those (the step shows it, looked up)."""
+    return Option(label, FixPlan(check.id, kept or label, list(actions), list(blockers), list(side_effects)), detail,
+                  recommended, key, kept)
 
 
 def evidence(outcome: Outcome, label: str | None = None, value: str | None = None) -> list:

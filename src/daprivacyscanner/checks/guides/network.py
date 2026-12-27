@@ -801,6 +801,9 @@ def _dns_without_resolved(check, scan) -> list[Step]:
     return steps
 
 
+HIDDEN_KEPT = "Stop probing for a hidden network"
+
+
 @guide("net.hidden_ssid")
 def hidden_ssid(check, scan, outcome):
     from ..network import nm_connections, nm_get
@@ -810,7 +813,7 @@ def hidden_ssid(check, scan, outcome):
         if v["802-11-wireless.hidden"] == "yes":
             names.append((uuid, v["connection.id"].replace("\n", " ")))
             opts.append(option(check, f"{v['connection.id']}: stop probing for it",
-                               [NmSet(uuid, v["connection.id"], "802-11-wireless.hidden", "no")],
+                               [NmSet(uuid, v["connection.id"], "802-11-wireless.hidden", "no")], kept=HIDDEN_KEPT,
                                side_effects=["Only once the network is made visible on its router: otherwise this "
                                              "machine no longer finds it."]))
     return Guide(check.id, "Stop probing for hidden networks",

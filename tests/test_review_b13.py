@@ -187,3 +187,148 @@ def test_an_address_ending_an_accepted_findings_note_is_redacted(cat, tmp_path):
     for fmt in ("text", "json"):
         for out in (export(report, cat, fmt, host, True, accepted), export_all(report, cat, [], accepted, fmt, host, True)):
             assert "203.0.113.9" not in out and "Only used at [ipv4]." in out
+
+
+# ------------------------------------------------------------------ 4: what the state folder holds, whole files
+
+def online_result(cat, host, check_id, fake, settings=None, **ctx):
+    from daprivacyscanner.runner import Runner
+    from test_online import run
+    o = run(cat, check_id, host, fake, settings, **ctx)
+    return Runner(cat, host).run_check(load_all()[check_id](cat[check_id]), make_scan(host, **ctx), given=o).to_dict()
+
+
+def state_folder(host):
+    """Everything the app keeps between runs, as text."""
+    root = host.home / ".local/state/daprivacyscanner"
+    return "\n".join(p.read_text() for p in root.rglob("*") if p.is_file())
+
+
+def saved(host, report):
+    """The report saved, then what the next start shows of it."""
+    from daprivacyscanner.history import LastReport
+    from daprivacyscanner.paths import PathResolver
+    last = LastReport(PathResolver(host.home, host.environ))
+    last.save({"started": 1, "context": {"values": {}}, **report})
+    return last.load()
+
+
+def test_addresses_an_online_test_puts_in_words_arent_saved(cat, tmp_path):
+    from daprivacyscanner.history import ADDRESS_NOT_KEPT
+    from test_online import FakeNet, exit_net, lan_host
+    from daprivacyscanner.network import Listener
+    host = lan_host(tmp_path)
+    disagree = online_result(cat, host, "net.vpn_exit", exit_net("198.51.100.7", v4b="203.0.113.9"))
+    unnamed = online_result(cat, host, "net.vpn_exit", exit_net("198.51.100.8"))
+    assert "198.51.100.7" in disagree["summary"] and "203.0.113.9" in disagree["summary"]     # shown, not saved
+    host6 = make_host(tmp_path / "six", files={
+        "/proc/net/if_inet6": "20010db8000000010000000000000007 02 40 00 00     eth0\n"})
+    reachable = online_result(cat, host6, "net.ipv6_reachable", FakeNet(), ipv6_global=True, listeners=[
+        Listener("tcp", "[::]", 22, "sshd")])
+    assert "2001:db8:0:1::7" in reachable["notes"][0]["text"]
+    for r in (disagree, unnamed, reachable):
+        back = saved(host, {"results": {r["id"]: r}})
+        kept = state_folder(host)
+        assert not any(a in kept for a in ("198.51.100", "203.0.113", "2001:db8"))
+        assert ADDRESS_NOT_KEPT in str(back) or "not kept between runs" in str(back)
+        assert back["not_kept"] == [f"the addresses {r['id']} saw"]
+        assert [n["title"] for n in back["results"][r["id"]]["notes"]].count("Not kept between runs") == 1
+
+
+OPEN_NET = {"type": "802-11-wireless", "connection.id": "Orchid Partners", "connection.autoconnect": "yes"}
+
+
+def wifi_host(tmp_path, **more):
+    from fakes import FakeNmcli
+    host = make_host(tmp_path)
+    nm = FakeNmcli({"u1": {**OPEN_NET, **more}})
+    host.runner.handlers["nmcli"] = nm
+    return host, nm
+
+
+def test_a_network_changed_back_is_named_on_the_page_and_never_saved(cat, tmp_path):
+    host, nm = wifi_host(tmp_path)
+    plan, res, log = run_fix(cat, host, "net.open_autoconnect")
+    assert res.ok and nm.connections["u1"]["connection.autoconnect"] == "no"
+    log.set_outcome(res.entry_id, {"status": "pass", "effective_severity": 0})
+    nm.connections["u1"]["connection.autoconnect"] = "yes"
+    [u] = log.undone({"net.open_autoconnect": {"status": "fail", "effective_severity": 4}}, {}, host)
+    assert u["changed_back"] == ["Orchid Partners: connection.autoconnect is yes again (the fix set no)"]
+    back = saved(host, {"results": {}, "undone": [u]})
+    assert back["undone"][0]["changed_back"] == ["Saved connection: connection.autoconnect is yes again (the fix set no)"]
+    assert "Orchid" not in state_folder(host)
+
+
+def test_a_step_under_way_or_failed_leaves_no_network_name_in_history(cat, tmp_path):
+    from fakes import fail
+    host, nm = wifi_host(tmp_path)
+    seen = []
+
+    def nmcli(argv):
+        if argv[1:3] == ["connection", "modify"] or tuple(argv[1:3]) == ("connection", "modify"):
+            seen.append(state_folder(host))                 # what a power cut now would leave on the disk
+            if len(seen) == 2:
+                return fail("Error: Failed to modify connection 'Orchid Partners': Insufficient privileges")
+        return nm(argv)
+    host.runner.handlers["nmcli"] = nmcli
+    from daprivacyscanner.fix import FixPlan, NmSet
+    log = UndoLog(host.home / ".local/state/daprivacyscanner")
+    plan = FixPlan("net.open_autoconnect", "t", [NmSet("u1", "Orchid Partners", "connection.autoconnect", "no"),
+                                                 NmSet("u1", "Orchid Partners", "ipv6.ip6-privacy", "2")])
+    assert "Orchid Partners" in plan.dry_run()              # the user sees which network
+    res = apply_plan(plan, host, log)
+    assert not res.ok and "Insufficient privileges" in res.error
+    [entry] = log.entries()
+    assert entry["failed_step"] == "nmcli connection modify u1 ipv6.ip6-privacy 2" and entry["records"][0]["reverted"]
+    assert "nmcli connection modify u1" in seen[0] and "Orchid" not in "".join([*seen, state_folder(host)])
+
+
+def test_a_hidden_networks_option_leaves_no_name_in_history(cat, tmp_path):
+    from daprivacyscanner.runner import _stamp
+    from test_guides import apply, build, options
+    host, nm = wifi_host(tmp_path, **{"802-11-wireless.hidden": "yes"})
+    guide = build(cat, host, "net.hidden_ssid")
+    _stamp(guide)                                           # as the runner does before the guide is shown
+    log, res = apply(host, options(guide)["Orchid Partners: stop probing for it"])
+    assert res.ok and nm.connections["u1"]["802-11-wireless.hidden"] == "no"
+    [entry] = log.entries()
+    assert entry["title"] == entry["via"]["option"] == "Stop probing for a hidden network"
+    assert "Orchid" not in log.file.read_text()
+    # History looks the name up as it is shown
+    assert "Orchid Partners" in UndoLog.summary(entry, host)["steps"][0]["text"]
+
+
+def test_names_an_older_version_saved_are_taken_out(cat, tmp_path):
+    import json
+    from daprivacyscanner.history import LastReport
+    from daprivacyscanner.paths import PathResolver
+    host = make_host(tmp_path)
+    folder = host.home / ".local/state/daprivacyscanner"
+    folder.mkdir(parents=True)
+    step = "nmcli connection modify u1 connection.autoconnect no   (Orchid (guest) Partners)"
+    entry = {"id": "e1", "check_id": "net.open_autoconnect", "title": "Stop open networks", "applied": 1, "state": "failed",
+             "records": [{"kind": "pending", "step_kind": "nmcli", "text": step}], "failed_step": step,
+             "error": "nmcli … failed: Error: Failed to modify connection 'Orchid Partners': Insufficient privileges"}
+    hidden = {"id": "e2", "check_id": "net.hidden_ssid", "title": "Orchid: stop probing for it", "applied": 1,
+              "state": "applied", "records": [], "via": {"guide": "g", "step": 1, "option": "Orchid: stop probing for it"}}
+    (folder / "undo.json").write_text(json.dumps({"version": 1, "entries": [entry, hidden]}))
+    log = UndoLog(folder)
+    assert log.forget_names() == 2 and log.forget_names() == 0
+    assert "Orchid" not in state_folder(host) and "Insufficient privileges" in log.get("e1")["error"]
+    assert log.get("e1")["failed_step"] == "nmcli connection modify u1 connection.autoconnect no"
+    (folder / "last-report.json").write_text(json.dumps({
+        "started": 1, "context": {"values": {}}, "not_kept": ["the entries of app.login_items"], "undone": [
+            {"check_id": "net.open_autoconnect", "title": "t", "changed_back": [
+                "Orchid: a Partners: connection.autoconnect is yes again (the fix set no)", "~/conf was edited since"]}],
+        "results": {"net.vpn_exit": {"status": "unknown", "summary": "gave different answers (198.51.100.7 and 203.0.113.9)"},
+                    "net.ipv6_privacy": {"status": "fail", "no_fix": "netplan-wlp2s0-Orchid is set up by netplan, …"},
+                    "net.dns_unencrypted": {"status": "fail", "summary": "Lookups go to 9.9.9.9 in the clear."}}}))
+    last = LastReport(PathResolver(host.home, host.environ))
+    r = last.load()
+    kept = state_folder(host)
+    assert "Orchid" not in kept and "198.51.100.7" not in kept and "203.0.113.9" not in kept
+    assert r["undone"][0]["changed_back"] == ["Saved connection: connection.autoconnect is yes again (the fix set no)",
+                                              "~/conf was edited since"]
+    assert "9.9.9.9" in r["results"]["net.dns_unencrypted"]["summary"]              # a setting a scan read, not a test
+    before = last.file.stat().st_mtime_ns
+    assert last.load() == r and last.file.stat().st_mtime_ns == before

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 import time
 from pathlib import Path
@@ -55,6 +56,29 @@ def owner_alive(owner: dict | None) -> bool:
         return False                                    # the computer was restarted since
     started = _started(owner["pid"])
     return bool(started) and started == owner.get("started")
+
+
+_NM_STEP = re.compile(r"^(nmcli connection modify \S+ \S+ (?:'[^']*'|\S+))   \(.*\)$", re.S)      # NmSet.describe()'s
+_NM_SAID = re.compile(r"(connection )'.*'", re.S)
+_HIDDEN_OPTION = re.compile(r"^.*: stop probing for it$", re.S)
+
+
+def _without_names(entry: dict) -> dict:
+    """An entry as it is kept now, from one an older version wrote (UndoLog.forget_names)."""
+    e = json.loads(json.dumps(entry))
+    for r in e["records"]:
+        if r.get("kind") == "pending" and r.get("step_kind") == "nmcli" and isinstance(r.get("text"), str):
+            r["text"] = _NM_STEP.sub(r"\1", r["text"])
+    if isinstance(e.get("failed_step"), str) and e["failed_step"].startswith("nmcli connection modify "):
+        e["failed_step"] = _NM_STEP.sub(r"\1", e["failed_step"])
+        if isinstance(e.get("error"), str):
+            e["error"] = _NM_SAID.sub(r"\1[its name]", e["error"])
+    if e.get("check_id") == "net.hidden_ssid":
+        from .checks.guides.network import HIDDEN_KEPT
+        for holder, key in ((e, "title"), (e.get("via") or {}, "option")):
+            if isinstance(holder.get(key), str) and _HIDDEN_OPTION.match(holder[key]):
+                holder[key] = HIDDEN_KEPT
+    return e
 
 
 class UndoLog:
@@ -375,7 +399,7 @@ class UndoLog:
                 continue
             if "undone_since" not in e:
                 e["undone_since"] = marks[e["id"]] = time.time()
-            steps = []
+            steps, kept = [], []
             if host is not None:
                 for rec in e["records"]:
                     kind = ACTION_KINDS.get(rec["kind"])
@@ -383,13 +407,17 @@ class UndoLog:
                         continue
                     try:
                         what = kind.changed_back(rec, host)
+                        shown = kind.with_names(rec, what, host) if what else ""
                     except Exception:  # noqa: BLE001 - a step that can't be read says nothing
                         what = None
                     if what:
-                        steps.append(what)
+                        steps.append(shown)
+                        kept.append(what)
             out.append({"entry_id": e["id"], "check_id": e["check_id"], "title": e["title"], "applied": e["applied"],
                         "undone_since": e["undone_since"], "severity": r.get("effective_severity", 0),
-                        "changed_back": steps})
+                        "changed_back": steps,
+                        # the same without saved networks' names, where they differ: what the saved report keeps
+                        **({"changed_back_kept": kept} if kept != steps else {})})
         if marks:
             with locked(self.dir):
                 entries = self._load()
@@ -400,6 +428,18 @@ class UndoLog:
                         e.setdefault("undone_since", marks[e["id"]])
                 self._save(entries)
         return sorted(out, key=lambda u: -u["severity"])
+
+    def forget_names(self) -> int:
+        """Takes the names of saved networks out of entries written before 0.1.0b14, which kept them in an interrupted
+        or failed step, in what nmcli answered, and in the title of the hidden networks' guide. Returns how many
+        entries changed; nothing is locked or written when none does."""
+        if not any(_without_names(e) != e for e in self.entries()):
+            return 0
+        with locked(self.dir):
+            before = self._load()
+            after = [_without_names(e) for e in before]
+            self._save(after)
+        return sum(a != b for a, b in zip(before, after))
 
     def expire_backups(self, now: float | None = None) -> int:
         """Deletes the backups that were kept only for a while (`backup_expires`: known_hosts' plain copy, the very

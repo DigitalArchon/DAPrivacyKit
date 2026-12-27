@@ -291,7 +291,11 @@ class Action:
     def under_way(self) -> dict:
         """The record kept in History while this step runs, written before it starts (apply_plan): if the app stops
         part way (a crash, a power cut), History says this step was under way."""
-        return {"kind": UnderWay.kind, "step_kind": self.kind, "text": self.describe()}
+        return {"kind": UnderWay.kind, "step_kind": self.kind, "text": self.describe_kept()}
+
+    def describe_kept(self) -> str:
+        """describe(), as History may keep it: without what the log never holds (a saved network's name)."""
+        return self.describe()
 
     @staticmethod
     def resources(record: dict) -> list[str]:
@@ -344,8 +348,13 @@ class Action:
     def changed_back(record: dict, host: Host) -> str | None:
         """What this step's setting holds now, in words, when it no longer holds what the fix set
         (someone or something changed it back); None while it still does, or when that can't be
-        read. Reads only."""
+        read. Reads only. Saved with the report, so without names (with_names adds them for showing)."""
         return None
+
+    @staticmethod
+    def with_names(record: dict, text: str, host: Host) -> str:
+        """changed_back's text with the names that are deliberately not saved looked up, to show."""
+        return text
 
 
 ACTION_KINDS: dict[str, type[Action]] = {}
@@ -1216,6 +1225,7 @@ class KConfigLock(Action):
 @action
 class NmSet(Action):
     kind = "nmcli"
+    UNNAMED = "Saved connection"            # what a connection is called wherever something is kept
 
     @staticmethod
     def undo_hint(record: dict) -> str:
@@ -1229,14 +1239,26 @@ class NmSet(Action):
         return [f"nmcli:{record['uuid']}:{record['prop']}"]
 
     def describe(self) -> str:
-        return f"{shell(['nmcli', 'connection', 'modify', self.uuid, self.prop, self.value])}   ({self.name})"
+        return f"{self.describe_kept()}   ({self.name})"
+
+    def describe_kept(self) -> str:
+        return shell(["nmcli", "connection", "modify", self.uuid, self.prop, self.value])
+
+    def _unnamed(self, e: FixError) -> FixError:
+        """What nmcli said, without the connection's name, which it quotes ("Failed to modify connection 'Orchid
+        Partners'"): the error goes into History."""
+        return FixError(re.sub(r"(connection )'.*'", r"\1[its name]", str(e).replace(f"'{self.name}'", "[its name]"),
+                               flags=re.S))
 
     def _get(self, host: Host, uuid_: str, prop: str) -> str:
         return _run(host, "nmcli", "-g", prop, "connection", "show", uuid_).strip()
 
     def apply(self, ctx: FixContext) -> dict:
-        before = self._get(ctx.host, self.uuid, self.prop)
-        _change(ctx.host, "nmcli", "connection", "modify", self.uuid, self.prop, self.value)
+        try:
+            before = self._get(ctx.host, self.uuid, self.prop)
+            _change(ctx.host, "nmcli", "connection", "modify", self.uuid, self.prop, self.value)
+        except FixError as e:
+            raise self._unnamed(e) from None
         # the connection's name (usually the Wi-Fi network's) is not written to the log: it is a
         # record of where this machine has been. History looks it up by UUID when shown.
         record = {"kind": self.kind, "uuid": self.uuid, "prop": self.prop, "before": before, "after": self.value,
@@ -1246,9 +1268,10 @@ class NmSet(Action):
         except FixError as e:
             # changed, but not read back: the record goes with the error, so it is put back and kept in History
             # (as GSettingsSet's: a change made, then lost to History, was the review of 2026-12-19's finding 3)
-            raise FixError(str(e), record={**record, "text": f"Saved connection: {self.prop} {before or '(default)'} "
-                                                     f"→ {self.value} (changed; reading it back failed)"}) from e
-        return {**record, "after": after, "text": f"Saved connection: {self.prop} {before or '(default)'} → {after}"}
+            raise FixError(str(self._unnamed(e)), record={
+                **record, "text": f"{self.UNNAMED}: {self.prop} {before or '(default)'} "
+                                  f"→ {self.value} (changed; reading it back failed)"}) from None
+        return {**record, "after": after, "text": f"{self.UNNAMED}: {self.prop} {before or '(default)'} → {after}"}
 
     @staticmethod
     def ran(record: dict) -> list[str]:
@@ -1261,7 +1284,7 @@ class NmSet(Action):
             r = host.run("nmcli", "-g", "connection.id", "connection", "show", uuid_)
             if r.ok and r.stdout.strip():
                 return r.stdout.strip()
-        return "Saved connection"
+        return NmSet.UNNAMED
 
     @staticmethod
     def describe_record(record: dict, host: Host | None = None) -> str:
@@ -1272,8 +1295,12 @@ class NmSet(Action):
         r = host.run("nmcli", "-g", record["prop"], "connection", "show", record["uuid"])
         if not r.ok or r.stdout.strip() == record["after"]:
             return None
-        return f"{NmSet.name_of(host, record['uuid'])}: {record['prop']} is {r.stdout.strip() or 'the default'} again " \
+        return f"{NmSet.UNNAMED}: {record['prop']} is {r.stdout.strip() or 'the default'} again " \
                f"(the fix set {record['after']})"
+
+    @staticmethod
+    def with_names(record: dict, text: str, host: Host) -> str:
+        return text.replace(NmSet.UNNAMED, NmSet.name_of(host, record["uuid"]), 1)
 
     @staticmethod
     def revert(record: dict, ctx: FixContext, force: bool = False) -> RevertResult:
@@ -2339,7 +2366,7 @@ def apply_plan(plan: FixPlan, host: Host, log: "UndoLog", confirmed_irreversible
                 # the attempt changed something: History keeps it, as failed, with what each step did and what
                 # putting it back did, so the user can see what happened (and revert a step that couldn't be)
                 log.finish(entry_id, "failed", records, {"error": error,
-                                                         "failed_step": failed_at.describe() if failed_at else ""})
+                                                         "failed_step": failed_at.describe_kept() if failed_at else ""})
             else:
                 log.discard(entry_id)                   # an attempt that changed nothing leaves no entry
         except OSError:
