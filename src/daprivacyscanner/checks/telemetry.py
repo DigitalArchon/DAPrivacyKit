@@ -5,6 +5,7 @@ from __future__ import annotations
 import fnmatch
 import posixpath
 import re
+import tomllib
 import urllib.parse
 
 from .. import ini
@@ -14,6 +15,49 @@ from . import Check, Scan, register
 from ._util import (absent, children, chromium_dirs, chromium_policies, dig, failed, firefox_prefs,
                     installed, mozilla_profiles, passed, read_json, read_jsonc, read_text, sqlite_count, systemctl_state,
                     unknown, warned)
+
+
+def toml_flag(text: str | None, key: str) -> bool | None:
+    """A top-level true or false of a TOML file as its program reads it (Go's toml: by the key's name, else whatever its
+    case): False when the file or the key isn't there, None when it isn't TOML or the value isn't a boolean, which the
+    program refuses."""
+    if text is None:
+        return False
+    try:
+        data = tomllib.loads(text)
+    except (tomllib.TOMLDecodeError, RecursionError):
+        return None
+    value = data.get(key, next((v for k, v in data.items() if k.casefold() == key), False))
+    return value if isinstance(value, bool) else None
+
+
+def ubuntu_insights(scan: Scan) -> tuple[bool | None, str]:
+    """(whether Ubuntu Insights sends a report about this computer, None when that couldn't be told; how, in words),
+    from its consent files (one per source; the platform's is linux) and the opt-out for every account, which decides
+    over them (internal/consent and internal/systemconfig, read at 1.0.1)."""
+    host = scan.host
+    try:
+        opted_out = toml_flag(host.read_sys("/etc/ubuntu-insights/system-config.toml"), "system_opt_out")
+    except Unreadable:
+        opted_out = None
+    if opted_out:
+        return False, "off for every account (system opt-out)"
+    consents: dict[str, bool | None] = {}
+    for f in children(scan.paths.config_home / "ubuntu-insights"):
+        if f.name.endswith("-consent.toml"):
+            try:
+                consents[f.name.removesuffix("-consent.toml")] = toml_flag(host.read_file(f), "consent_state")
+            except Unreadable:
+                consents[f.name.removesuffix("-consent.toml")] = None
+    given = sorted(k for k, v in consents.items() if v)
+    unsure = sorted(k for k, v in consents.items() if v is None)
+    if given and opted_out is False:
+        return True, f"consent given ({', '.join(given)})"
+    if given:
+        return None, f"consent given ({', '.join(given)}); whether every account is opted out couldn't be read"
+    if unsure:
+        return None, f"couldn't be told: its consent file isn't readable, or not as the app knows it ({', '.join(unsure)})"
+    return False, "no consent given: it sends nothing about this computer, only that it has none"
 
 
 @register
@@ -56,32 +100,29 @@ class CrashReporters(Check):
             on.append("motd-news (sends details of this computer to Ubuntu)")
             ev.append(Evidence.val("motd-news", "on"))
         # Ubuntu Insights (ubuntu-report's successor; Ubuntu 26.04 ships 0.9.3 with user timers that collect a report
-        # about this computer and upload it): sent only with consent, ~/.config/ubuntu-insights/<source>-consent.toml
-        # (consent_state = true | false; the platform's source is "linux"); without it only that there is none
+        # about this computer and upload it): sent only with consent; without it only that there is none
+        unsure = False
         insights = installed(host, "ubuntu-insights") or \
             host.sys_path("/usr/lib/systemd/user/ubuntu-insights-upload.timer").exists()
         if insights:
-            opted_out = re.search(r"^\s*system_opt_out\s*=\s*true", host.read_sys(
-                "/etc/ubuntu-insights/system-config.toml") or "", re.M)
-            consents = {}
-            for f in children(scan.paths.config_home / "ubuntu-insights"):
-                if f.name.endswith("-consent.toml"):
-                    m = re.search(r"^\s*consent_state\s*=\s*(true|false)", read_text(host, f) or "", re.M)
-                    consents[f.name.removesuffix("-consent.toml")] = m.group(1) == "true" if m else None
-            given = sorted(k for k, v in consents.items() if v)
-            if given and not opted_out:
+            sends, how = ubuntu_insights(scan)
+            unsure = sends is None
+            ev.append(Evidence.val("Ubuntu Insights", how))
+            if sends:
                 on.append("Ubuntu Insights (sends a report about this computer to Ubuntu)")
-                ev.append(Evidence.val("Ubuntu Insights", f"consent given ({', '.join(given)})"))
-            else:
-                ev.append(Evidence.val("Ubuntu Insights", "off for every account (system opt-out)" if opted_out else
-                                       "no consent given: it sends nothing about this computer, only that it "
-                                       "has none"))
         notes = []
         if scan.context.desktop.is_kde:
             notes.append(Note("info", "KDE's own reporting", "DrKonqi asks before sending a crash report; Plasma's "
                               "user feedback has its own check.", ("tel.kde_feedback",)))
+        if unsure:
+            notes.append(Note("limitation", "Whether Ubuntu Insights reports couldn't be told",
+                              "Its settings couldn't be read, or aren't as the app knows them. ubuntu-insights consent says "
+                              "whether it has your consent, and ubuntu-insights consent -s false takes it back."))
         if on:
-            return failed(f"Crash or usage reporting is on: {', '.join(on)}.", *ev, notes=notes)
+            return failed(f"Crash or usage reporting is on: {', '.join(on)}.", *ev, notes=notes, partial=unsure)
+        if unsure:
+            return unknown("Whether Ubuntu Insights may send a report about this computer couldn't be told; none of the "
+                           "others the app knows is reporting.", *ev, notes=notes)
         return passed("None of the crash reporters and usage surveys the app knows is reporting.", *ev, notes=notes)
 
 

@@ -851,11 +851,32 @@ def gimp_exported(text: str) -> list[str]:
     return [k for k in GIMP_EXPORT_KEYS if not re.search(rf"^\({re.escape(k)}\s+no\)", text, re.M)]
 
 
+_GIT_SECTION = re.compile(r"^\s*\[\s*([A-Za-z0-9.-]+)\s*(\"[^\n]*?\")?\s*\]")
+_GIT_EMAIL = re.compile(r"^\s*email\s*=\s*(.*?)\s*$", re.I)
+
+
+def git_config_email(text: str) -> str | None:
+    """user.email as a git configuration file sets it, the last one in it (git-config(1), Syntax: names whatever their
+    case, a value in quotes or not, # and ; start a comment); None when it doesn't."""
+    out, user = None, False
+    for line in text.splitlines():
+        m = _GIT_SECTION.match(line)
+        if m:
+            user = m.group(1).lower() == "user" and not m.group(2)
+            line = line[m.end():]                       # a setting can follow on the section's own line
+        m = _GIT_EMAIL.match(line) if user else None
+        if m:
+            out = re.sub(r'\s*[#;].*$', "", m.group(1)).strip('"')
+    return out
+
+
 def git_email(scan: Scan) -> str | None:
-    """"own", "noreply" or None (not set): the address commits carry, never the address itself."""
-    text = "".join(read_text(scan.host, p) or "" for p in (scan.host.home / ".gitconfig",
-                                                           scan.paths.config_home / "git" / "config"))
-    email = ini.parse(text).get(("user",), {}).get("email")
+    """"own", "noreply" or None (not set): the address the user's global git settings give commits, never the address
+    itself. git reads ~/.config/git/config, then ~/.gitconfig, and the last one set wins (git-config(1), FILES)."""
+    email = None
+    for p in (scan.paths.config_home / "git" / "config", scan.host.home / ".gitconfig"):
+        found = git_config_email(read_text(scan.host, p) or "")
+        email = email if found is None else found
     if not email:
         return None
     return "noreply" if re.search(r"no-?reply", email, re.I) else "own"
@@ -893,12 +914,15 @@ class SharedFileMetadata(Check):
                       "(app.metadata_outbox) does it for every file you put in it.", ("app.metadata_outbox",))]
         mail = git_email(scan)
         if mail:
-            ev.append(Evidence.val("Git commits' email", "a no-reply address" if mail == "noreply" else "your own address"))
+            ev.append(Evidence.val("Email in your global git settings",
+                                   "a no-reply address" if mail == "noreply" else "your own address"))
         if mail == "own":
             notes.append(Note("info", "Git commits carry your email address",
                               "Every commit records the name and email in your git settings, and anyone who can see the "
                               "repository once it is pushed can read them. Code hosts give you a no-reply address for "
-                              "this (GitHub: Settings → Emails); set it with `git config --global user.email ADDRESS`."))
+                              "this (GitHub: Settings → Emails); set it with `git config --global user.email ADDRESS`. "
+                              "The app read ~/.config/git/config and ~/.gitconfig only: a repository's own settings, a "
+                              "file those include, or a variable (GIT_AUTHOR_EMAIL) can set another."))
         if not profiles and not gimps:
             return absent("Neither LibreOffice nor GIMP has settings here; Tools → Remove metadata cleans other files.",
                           *ev, notes=notes)

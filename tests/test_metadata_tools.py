@@ -607,7 +607,7 @@ def test_git_identity_is_a_note_never_the_address(cat, tmp_path):
                                                                      "(export-metadata-iptc no)\n"})
     o = detect(cat, "app.shared_file_metadata", make_scan(host))
     assert o.status is Status.PASS
-    assert ev(o)["Git commits' email"] == "your own address"
+    assert ev(o)["Email in your global git settings"] == "your own address"
     assert any(n.title == "Git commits carry your email address" for n in o.notes)
     assert "alice@example.org" not in json.dumps([e.to_dict() for e in o.evidence] + [n.to_dict() for n in o.notes])
 

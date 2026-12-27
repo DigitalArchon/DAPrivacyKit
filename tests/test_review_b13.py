@@ -751,3 +751,105 @@ def test_an_unread_file_in_the_home_is_never_a_pass_in_any_check(cat, tmp_path):
     settings.write_text("{}")                                       # a finding stays one, said to be partial
     r = scanned(cat, host, "tel.devtools")["tel.devtools"]
     assert r.status is Status.FAIL and r.partial and any("couldn't be read" in n.title for n in r.notes)
+
+
+# ------------------------------------------------------------------ 10: Ubuntu Insights' consent, read as TOML
+
+INSIGHTS = ".config/ubuntu-insights/linux-consent.toml"
+SYSTEM_INSIGHTS = "/etc/ubuntu-insights/system-config.toml"
+
+
+def insights_host(tmp_path, consent, system=None):
+    return make_host(tmp_path, files={"/usr/lib/systemd/user/ubuntu-insights-upload.timer": "[Timer]\n",
+                                      **({SYSTEM_INSIGHTS: system} if system is not None else {})},
+                     home_files={INSIGHTS: consent} if consent is not None else {})
+
+
+@pytest.mark.parametrize("consent, system, status", [
+    ("consent_state = true\n", None, Status.FAIL),
+    ('"consent_state" = true\n', None, Status.FAIL),                    # the same key, quoted
+    ("consent_state=true # yes\n", "system_opt_out = false\n", Status.FAIL),
+    ("Consent_State = true\n", None, Status.FAIL),                      # Go's toml takes it whatever its case
+    ("consent_state = false\n", None, Status.PASS),
+    ("[other]\nconsent_state = true\n", None, Status.PASS),             # another table's key: not this one
+    ("# consent_state = true\n", None, Status.PASS),
+    ('consent_state = "true"\n', None, Status.UNKNOWN),                 # not a boolean: the program refuses it
+    ("consent_state = \n", None, Status.UNKNOWN),
+    ("consent_state = true\n", "system_opt_out = true\n", Status.PASS),
+    ("consent_state = true\n", '"system_opt_out" = true\n', Status.PASS),
+    ("consent_state = true\n", "[x]\nsystem_opt_out = true\n", Status.FAIL),
+    ("consent_state = true\n", "system_opt_out = 1\n", Status.UNKNOWN),
+    ("consent_state = false\n", "system_opt_out = 1\n", Status.PASS),   # no consent, whatever the other says
+    ('consent_state = "?"\n', "system_opt_out = true\n", Status.PASS),
+])
+def test_ubuntu_insights_settings_are_read_as_toml(cat, tmp_path, consent, system, status):
+    o = detect(cat, "tel.crash_reporters", make_scan(insights_host(tmp_path, consent, system)))
+    assert o.status is status, (o.summary, ev(o))
+    assert any("Ubuntu Insights" in n.title for n in o.notes) is (status is Status.UNKNOWN)
+
+
+@skip_if_root
+@pytest.mark.parametrize("unread", [INSIGHTS, SYSTEM_INSIGHTS])
+def test_ubuntu_insights_settings_that_cant_be_read(cat, tmp_path, unread):
+    host = insights_host(tmp_path, "consent_state = true\n", "system_opt_out = false\n")
+    (host.home / unread if unread is INSIGHTS else host.sys_path(unread)).chmod(0)
+    o = detect(cat, "tel.crash_reporters", make_scan(host))
+    assert o.status is Status.UNKNOWN and "couldn't be told" in o.summary
+    host.sys_path("/etc/default").mkdir(parents=True)
+    host.sys_path("/etc/popularity-contest.conf").write_text('PARTICIPATE="yes"\n')
+    o = detect(cat, "tel.crash_reporters", make_scan(host))                 # another one's reporting stays a finding
+    assert o.status is Status.FAIL and o.partial and "popularity-contest" in o.summary
+
+
+# ------------------------------------------------------------------ 11: git's own order
+
+@pytest.mark.parametrize("xdg, home, kind", [
+    ("[user]\n\temail = 1+a@users.noreply.github.com\n", "[user]\n\temail = alice@example.org\n", "own"),
+    ("[user]\n\temail = alice@example.org\n", "[user]\n\temail = 1+a@users.noreply.github.com\n", "noreply"),
+    ("[user]\n\temail = alice@example.org", "[core]\n\teditor = vim\n", "own"),         # no newline at its end
+    ("[core]\n\teditor = vim", "[user]\n\temail = alice@example.org", "own"),
+    ("[user]\n\temail = alice@example.org\n", None, "own"),
+    ("", '[User]\n\tEMail = "1+a@users.noreply.github.com" ; mine\n', "noreply"),
+    ("", "[user] email = alice@example.org\n[user \"work\"]\n\temail = x@noreply.example\n", "own"),
+    ("", "[user]\n\tname = Alice\n", None),
+    ("[user]\n\temail = alice@example.org\n", "[user]\n\temail =\n", None),             # emptied: git asks for one
+])
+def test_the_global_git_email_is_the_one_git_uses(cat, tmp_path, xdg, home, kind):
+    import re
+    import shutil
+    import subprocess
+    from daprivacyscanner.checks.apps import git_email
+    host = make_host(tmp_path, home_files={".config/git/config": xdg, **({".gitconfig": home} if home is not None else {})})
+    assert git_email(make_scan(host)) == kind
+    if shutil.which("git"):                             # and what git says of the same files, outside any repository
+        said = subprocess.run(["git", "config", "--get", "user.email"], capture_output=True, text=True, timeout=20, cwd=host.home,
+                              env={"HOME": str(host.home), "PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1",
+                                   "GIT_CEILING_DIRECTORIES": str(tmp_path)}).stdout.strip()
+        assert (None if not said else "noreply" if re.search("noreply", said) else "own") == kind
+
+
+# ------------------------------------------------------------------ 12: Omarchy's clipboard list and $XDG_STATE_HOME
+
+@pytest.mark.parametrize("files, counted", [
+    ({".local/state/omarchy/clipboard-history.json": '[{"type": "text"}]'}, "1 file"),      # where 4.6.3 keeps it
+    ({"elsewhere/omarchy/clipboard-history.json": '[{"type": "text"}]'}, "1 file"),
+    ({".local/state/omarchy/clipboard-history.json": '[{"type": "text"}]',
+      "elsewhere/omarchy/clipboard-images/a.png": "png"}, "2 files"),
+    ({".local/state/omarchy/clipboard-history.json": "[]"}, None),
+])
+@pytest.mark.parametrize("moved", [True, False])
+def test_omarchys_clipboard_list_is_found_wherever_the_state_folder_is(cat, tmp_path, files, counted, moved):
+    from daprivacyscanner.model import Outcome
+    if not moved:
+        files = {k.replace("elsewhere/", ".local/state/"): v for k, v in files.items()}
+    host = make_host(tmp_path, home_files=files)
+    if moved:
+        host.environ = {**host.environ, "XDG_STATE_HOME": str(host.home / "elsewhere")}
+    o = detect(cat, "desk.clipboard_history", make_scan(host, desktop=("hyprland",)))
+    if counted is None:
+        assert o.status is Status.UNKNOWN
+        return
+    assert o.status is Status.FAIL and ev(o)["Omarchy's clipboard"].startswith(counted)     # each file once
+    check = load_all()["desk.clipboard_history"](cat["desk.clipboard_history"])
+    plan = check.plan_fix(make_scan(host, desktop=("hyprland",)), Outcome(Status.FAIL, "x"))
+    assert sum("Omarchy's clipboard isn't cleared by this fix" in e for e in plan.side_effects) == 1

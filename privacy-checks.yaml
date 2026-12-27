@@ -1855,7 +1855,8 @@ checks:
       - 'Ubuntu Insights (ubuntu-report''s successor; 26.04 ships 0.9.3 with user timers ubuntu-insights-collect and
         -upload, read on the lab): on where ~/.config/ubuntu-insights/<source>-consent.toml has consent_state = true
         (the platform''s source is linux) and /etc/ubuntu-insights/system-config.toml has no system_opt_out = true;
-        without consent it sends only that there is none'
+        without consent it sends only that there is none. Both are read as TOML, a top-level boolean each: a file that
+        can''t be read, isn''t TOML or holds something else there is couldn''t check'
       - 'KDE: DrKonqi asks before sending; User Feedback has its own check (tel.kde_feedback)'
     fix: Disable or set to ask before sending.
     remedy: >
@@ -2802,8 +2803,9 @@ checks:
       - 'xfce4-clipman: $XDG_CACHE_HOME/xfce4/clipman/'
       - 'GNOME extensions (e.g. Clipboard Indicator): check the extension''s cache directory; Pano: $XDG_DATA_HOME/pano@elhan.io/'
       - 'Diodon: $XDG_DATA_HOME/diodon/'
-      - 'Managers people add where the desktop has none: Omarchy 4.0.6''s clipboard menu
-        ($XDG_STATE_HOME/omarchy/clipboard-history.json, up to 300 items, and clipboard-images/: read on the lab), cliphist
+      - 'Managers people add where the desktop has none: Omarchy''s clipboard menu (~/.local/state/omarchy/clipboard-history.json
+        whatever $XDG_STATE_HOME is, looked for there too, up to 500 items at 4.6.3, and
+        $XDG_STATE_HOME/omarchy/clipboard-images/: read on the lab at 4.0.6), cliphist
         ($XDG_CACHE_HOME/cliphist/db), clipse (~/.config/clipse/clipboard_history.json and tmp_files/); an empty list is
         no history. The fix names them and their own clear command (Omarchy''s menu, cliphist wipe, clipse -clear)'
       - 'Nothing found on a desktop whose managers the app doesn''t know (Hyprland, Sway, niri, COSMIC, LXQt...): couldn''t

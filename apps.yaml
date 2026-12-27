@@ -702,10 +702,11 @@ apps:
     checks: [app.pdf_readers]
     data: [data:zathura]
     relies_on: >-
-      bookmarks.sqlite (tables fileinfo, bookmarks, quickmarks), the plain history and bookmarks files
+      bookmarks.sqlite (tables fileinfo, jumplist and history, which are its history, and bookmarks and quickmarks,
+      which the user made), the plain history and bookmarks files
     upstream:
       repology: zathura
-      notes: https://pwmt.org/projects/zathura/changelog/
+      notes: https://pwmt.org/projects/zathura/download/
       source: https://github.com/pwmt/zathura
 
   - id: digikam
@@ -1506,12 +1507,12 @@ apps:
     data: [state:omarchy]
     relies_on: >-
       Its clipboard menu's history (the shell's clipboard plugin, Clipboard.qml and capture.sh):
-      $XDG_STATE_HOME/omarchy/clipboard-history.json (a JSON list, up to 300) and clipboard-images/ (read on the lab
-      VM, 2026-11-12)
+      ~/.local/state/omarchy/clipboard-history.json, whatever $XDG_STATE_HOME is (a JSON list), and
+      $XDG_STATE_HOME/omarchy/clipboard-images/ (read on the lab VM at 4.0.6, and in those two files at 4.6.3)
     upstream:
       repology: omarchy
-      notes: https://github.com/basecamp/omarchy/releases
-      source: https://github.com/basecamp/omarchy
+      notes: https://github.com/omacom/omarchy/releases
+      source: https://github.com/omacom/omarchy
 
   - id: geoclue
     name: "GeoClue"

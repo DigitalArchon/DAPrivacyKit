@@ -502,16 +502,31 @@ CLIPBOARD_STORES = (
     ("Diodon", "data", "diodon"),
 )
 # stores whose files are named exactly: (label, base, folder, file names), the pictures beside them included
-# Omarchy 4.0.6's clipboard menu keeps every copy in $XDG_STATE_HOME/omarchy (clipboard-history.json, up to 300, and
-# clipboard-images/), read on the lab; cliphist (Hyprland, Sway, niri) its database in $XDG_CACHE_HOME/cliphist/db;
-# clipse its history in ~/.config/clipse
+# Omarchy's clipboard menu keeps every copy: the list in ~/.local/state/omarchy/clipboard-history.json, wherever
+# $XDG_STATE_HOME is ("home state"), and the pictures in $XDG_STATE_HOME/omarchy/clipboard-images (Clipboard.qml and
+# capture.sh at 4.6.3, up to 500; 4.0.6 read on the lab): the list is looked for in both. cliphist (Hyprland, Sway,
+# niri) keeps its database in $XDG_CACHE_HOME/cliphist/db; clipse its history in ~/.config/clipse
 NAMED_CLIPBOARD_STORES = (
+    ("Omarchy's clipboard", "home state", "omarchy", re.compile(r"^clipboard-history\.json$")),
     ("Omarchy's clipboard", "state", "omarchy", re.compile(r"^clipboard-history\.json$")),
     ("Omarchy's clipboard", "state", "omarchy/clipboard-images", None),
     ("cliphist", "cache", "cliphist", re.compile(r"^db$")),
     ("clipse", "config", "clipse", re.compile(r"^clipboard_history\.json$")),
     ("clipse", "config", "clipse/tmp_files", None),
 )
+
+
+def named_clipboard_stores(scan: Scan) -> list[tuple[str, Path, re.Pattern[str] | None]]:
+    """NAMED_CLIPBOARD_STORES as (label, folder, file names) here, a folder two of them come to once."""
+    bases = {"config": scan.paths.config_home, "cache": scan.paths.cache_home, "state": scan.paths.state_home,
+             "home state": scan.host.home / ".local/state"}
+    found = {}
+    for label, kind, rel, pattern in NAMED_CLIPBOARD_STORES:
+        folder = bases[kind] / rel
+        found.setdefault((label, os.path.realpath(folder), pattern), (label, folder, pattern))
+    return list(found.values())
+
+
 # desktops whose own clipboard manager, and the ones people add to them, the app reads: elsewhere (Hyprland, Sway,
 # niri, COSMIC, LXQt...) history comes from a program of the user's choosing, and finding none of those the app knows
 # proves nothing
@@ -670,16 +685,14 @@ class ClipboardHistory(Check):
                                               f"({human_size(q.tab_bytes)})"))
             else:
                 ev.append(Evidence.val(label, "keeps its history in memory only" if q.tab else "doesn't keep what you copy"))
-        bases = {"data": scan.paths.data_home, "config": scan.paths.config_home, "cache": scan.paths.cache_home,
-                 "state": scan.paths.state_home}
+        bases = {"data": scan.paths.data_home, "cache": scan.paths.cache_home}
         for label, kind, rel in CLIPBOARD_STORES:
             t = tally(bases[kind] / rel, pattern=CLIPBOARD_FILES)
             if t.files and t.bytes:
                 found.append(label)
                 ev.append(Evidence.val(label, t.describe()))
         named: dict[str, Tally] = {}
-        for label, kind, rel, pattern in NAMED_CLIPBOARD_STORES:
-            folder = bases[kind] / rel
+        for label, folder, pattern in named_clipboard_stores(scan):
             if pattern is not None and not any(pattern.search(f.name) and _holds_items(f) for f in children(folder)
                                                if isfile(f)):
                 continue
