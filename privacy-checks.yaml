@@ -2504,18 +2504,25 @@ checks:
       - 'Firefox family: permissions.sqlite (read-only, through sqlite_count), moz_perms rows of type camera,
         microphone or geo with permission 1, kept for good (expireType 0) or until a date not yet passed
         (expireType 2); session-only ones are left out. Defaults: permissions.default.camera / .microphone /
-        .geo in prefs.js (0 ask, 1 allow, 2 block), and the Permissions policy''s BlockNewRequests'
+        .geo in prefs.js (0 ask, 1 allow, 2 block), and the Permissions policy''s BlockNewRequests (over the
+        profile''s own only when Locked). The sites that policy allows (Allow) are added, one in both counted once:
+        Firefox keeps them out of the profile'
       - 'Chromium family: Preferences, profile.content_settings.exceptions.media_stream_camera / media_stream_mic
         / geolocation entries with setting 1; defaults in profile.default_content_setting_values (1 allow, 2
-        block); the DefaultGeolocationSetting policy'
-      - 'Counts per permission and profile only, never the sites'
+        block); the DefaultGeolocationSetting policy. The managed policies'' own sites are added, one in both counted
+        once: VideoCaptureAllowedUrls, AudioCaptureAllowedUrls, PreciseGeolocationAllowedForUrls (Chromium 144; * is
+        every site); VideoCaptureAllowed and AudioCaptureAllowed false, and DefaultMediaStreamSetting 2, block the rest'
+      - 'Counts per permission and profile only, never the sites; how many a policy sets is said, since the browser''s
+        own list can''t remove those'
+      - 'A profile whose settings are there and can''t be read isn''t judged (every profile check of br.*): unknown, or
+        partial beside what other profiles show'
     fix: >
       Reviewing the sites is the user's (each browser's settings page, named for this machine): the app never
       writes permissions.sqlite or Preferences. Blocking new requests: Firefox-family profiles, FirefoxPref
       permissions.default.camera/microphone/geo = 2 while the browser is closed (the same as the "Block new
       requests" box in Firefox's permission settings); Chromium-family browsers installed natively, the
-      DefaultGeolocationSetting = 2 policy through the helper (location only: Chromium has no policy that
-      blocks camera requests while still allowing chosen sites).
+      DefaultGeolocationSetting = 2 policy through the helper (location only: the policies that stop camera and
+      microphone requests stop the sites allowed in the browser too).
     remedy: >
       Websites you once allowed can use your camera, microphone or location again without asking. Guide…
       shows where each browser lists them so you can remove the ones you don't need, and can stop sites

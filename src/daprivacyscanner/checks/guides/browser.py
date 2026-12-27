@@ -393,19 +393,22 @@ def _content_page(browser: str, what: str) -> str:
 @guide("br.site_permissions")
 def site_permissions(check, scan, outcome):
     from .._util import chromium_dirs, chromium_profiles
-    from ..browser import BLOCK, _permission_summary, chromium_site_permissions, firefox_site_permissions
-    review = []
+    from ..browser import BLOCK, MANAGED_SITES, _permission_summary, chromium_site_permissions, firefox_site_permissions
+    review, managed = [], False
     for p in mozilla_profiles(scan.host, scan.paths, firefox_family()):
-        counts, defaults = firefox_site_permissions(scan, p)
-        review.append(f"{p.label} ({_permission_summary(counts, defaults)}): Settings → Privacy & Security → "
+        perms = firefox_site_permissions(scan, p)
+        managed |= any(perms.managed.values())
+        review.append(f"{p.label} ({_permission_summary(perms)}): Settings → Privacy & Security → "
                       "Permissions; Camera, Microphone and Location each have a Settings… button listing the sites. "
                       "Select one and choose Remove Website.")
     chromium, asking, located = [], set(), set()
     for d in chromium_dirs(scan.paths):
         profiles = chromium_profiles(d)
         for prof in profiles:
-            counts, defaults = chromium_site_permissions(scan, d, prof)
-            review.append(f"{d.label}, {prof.name} ({_permission_summary(counts, defaults)}): "
+            perms = chromium_site_permissions(scan, d, prof)
+            defaults = perms.defaults
+            managed |= any(perms.managed.values())
+            review.append(f"{d.label}, {prof.name} ({_permission_summary(perms)}): "
                           f"{_content_page(d.browser, 'camera')}, {_content_page(d.browser, 'microphone')} and "
                           f"{_content_page(d.browser, 'location')}; remove a site with the bin icon beside it.")
             if any(v != BLOCK for v in defaults.values()):
@@ -422,7 +425,8 @@ def site_permissions(check, scan, outcome):
                   side_effects=blocked, recommended=True)
     ff += ff_prefs(check, scan, "Block new location requests only", {"permissions.default.geo": 2},
                    side_effects=blocked)
-    steps = [Step("Remove the sites you don't need", "Each browser lists the sites it remembers:\n• " + "\n• ".join(review))
+    steps = [Step("Remove the sites you don't need", "Each browser lists the sites it remembers:\n• " + "\n• ".join(review)
+                  + ("\nSome are set by a policy. " + MANAGED_SITES if managed else ""))
              if review else Step("Remove the sites you don't need", "No browser profiles were found.", done=True)]
     if ff:
         steps.append(Step("Firefox: stop sites from asking", "The same as ticking \"Block new requests\" in each of "

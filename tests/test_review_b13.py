@@ -11,7 +11,7 @@ from daprivacyscanner.fix import apply_plan
 from daprivacyscanner.model import Status
 from daprivacyscanner.undo import UndoLog
 
-from conftest import detect, ev, make_host, make_scan
+from conftest import detect, ev, make_host, make_scan, skip_if_root
 from test_fixes import redetect, run_fix, zathura_db, zathura_rows
 
 ZDB = ".local/share/zathura/bookmarks.sqlite"
@@ -592,3 +592,162 @@ def test_every_nmcli_change_the_app_offers_is_checked_again_before_it_is_made(ca
     assert {a.prop for a in steps} == {"connection.autoconnect", "ipv6.ip6-privacy", "802-11-wireless.hidden",
                                        "802-11-wireless.cloned-mac-address", "ipv4.dhcp-send-hostname"}
     assert all(a.seen and a.prop in a.seen and a.outdated(host) == "" for a in steps)
+
+
+# ------------------------------------------------------------------ 8: sites a policy allows
+
+FF_POLICIES = "/etc/firefox/policies/policies.json"
+CHROME_POLICIES = "/etc/opt/chrome/policies/managed/corp.json"
+
+
+def ff_policy(**permissions):
+    import json
+    return {FF_POLICIES: json.dumps({"policies": {"Permissions": permissions}})}
+
+
+def test_sites_a_firefox_policy_allows_are_counted_and_never_named(cat, tmp_path):
+    """Kept out of the profile's database (EXPIRE_POLICY), they were nowhere: with every other request blocked, the
+    check passed. A site both allow is one."""
+    from test_checks_telemetry_browser import firefox
+    from test_site_permissions import CHECK, perms_db
+    camera = {"Allow": ["https://meet.example", "https://MEET.example:443/", "https://meet.example:1234"],
+              "Block": ["https://no.example"], "BlockNewRequests": True, "Locked": True}
+    host = make_host(tmp_path, files=ff_policy(Camera=camera, Location={"Allow": ["https://maps.example/"]}))
+    prof = firefox(host.home)
+    o = detect(cat, CHECK, make_scan(host))
+    assert o.status is Status.FAIL and "3 permissions" in o.summary and "set by a policy" in o.summary
+    assert ev(o)["Firefox profile abcd.default-release"] == ("camera: 2 sites (by a policy), new requests blocked; "
+                                                             "microphone: 0 sites; location: 1 site (by a policy)")
+    perms_db(prof, [("https://meet.example", "camera", 1, 0, 0), ("https://own.example", "camera", 1, 0, 0)])
+    o = detect(cat, CHECK, make_scan(host))
+    assert "4 permissions" in o.summary and "3 of them set by a policy" in o.summary
+    assert ev(o)["Firefox profile abcd.default-release"].startswith("camera: 3 sites (2 by a policy), new requests blocked")
+    assert "example" not in o.summary + str(o.evidence) + str(o.notes) and o.findings == {"site_default_allow": False}
+
+
+def test_an_unlocked_policys_default_gives_way_to_the_profiles(cat, tmp_path):
+    from test_checks_telemetry_browser import firefox, pref
+    from test_site_permissions import CHECK
+    for locked in (False, True):
+        host = make_host(tmp_path / str(locked), files=ff_policy(Camera={"BlockNewRequests": True, "Locked": locked}))
+        firefox(host.home, prefs=pref("permissions.default.camera", 1))
+        assert detect(cat, CHECK, make_scan(host)).status is (Status.PASS if locked else Status.FAIL)
+
+
+@pytest.mark.parametrize("policy, summary, everyone", [
+    ({"VideoCaptureAllowedUrls": ["https://meet.example/"], "AudioCaptureAllowedUrls": ["https://meet.example/", "https://[*.]b.example"],
+      "VideoCaptureAllowed": False, "AudioCaptureAllowed": False, "DefaultGeolocationSetting": 2},
+     "camera: 1 site (by a policy), new requests blocked; microphone: 2 sites (by a policy), new requests blocked; "
+     "location: 0 sites, new requests blocked", False),
+    ({"PreciseGeolocationAllowedForUrls": ["https://maps.example"], "DefaultGeolocationSetting": 2},
+     "camera: 0 sites; microphone: 0 sites; location: 1 site (by a policy), new requests blocked", False),
+    ({"PreciseGeolocationAllowedForUrls": ["*"]}, "camera: 0 sites; microphone: 0 sites; "
+     "location: 1 site (by a policy), and every other site without asking", True),
+    ({"VideoCaptureAllowedUrls": ["*"], "AudioCaptureAllowedUrls": "https://meet.example"}, None, False),   # not valid
+])
+def test_sites_a_chromium_policy_allows(cat, tmp_path, policy, summary, everyone):
+    import json
+    from test_checks_telemetry_browser import chrome
+    from test_site_permissions import CHECK
+    host = make_host(tmp_path, files={CHROME_POLICIES: json.dumps(policy)})
+    chrome(host.home)
+    o = detect(cat, CHECK, make_scan(host))
+    assert o.status is (Status.FAIL if summary else Status.PASS) and o.findings == {"site_default_allow": everyone}
+    if summary:
+        assert ev(o)["Google Chrome, Default"] == summary and any("policy" in n.title for n in o.notes)
+    assert "example" not in o.summary + str(o.evidence) + str(o.notes)
+
+
+def test_a_site_both_chrome_and_its_policy_allow_is_one(cat, tmp_path):
+    import json
+    from test_checks_telemetry_browser import chrome
+    from test_guides import build
+    from test_site_permissions import CHECK
+    host = make_host(tmp_path, files={CHROME_POLICIES: json.dumps({"VideoCaptureAllowedUrls": ["https://a.example"]})})
+    chrome(host.home, prefs={"profile": {"content_settings": {"exceptions": {"media_stream_camera": {
+        "https://a.example:443,*": {"setting": 1}, "https://b.example:443,*": {"setting": 1}}}}}})
+    o = detect(cat, CHECK, make_scan(host))
+    assert "2 permissions" in o.summary and "1 of them set by a policy" in o.summary
+    text = build(cat, host, CHECK).steps[0].text
+    assert "camera: 2 sites (1 by a policy)" in text and "only whoever looks after the file can" in text
+
+
+# ------------------------------------------------------------------ 9: a file that can't be read is never a pass
+
+def scanned(cat, host, *ids):
+    """What the app itself would show: the runner's results."""
+    from daprivacyscanner.runner import Runner
+    return Runner(cat, host).scan(only=list(ids)).results
+
+
+def cameras(home, name="Default", sites=1):
+    import json
+    from test_checks_telemetry_browser import chrome
+    chrome(home, prefs={"profile": {"content_settings": {"exceptions": {"media_stream_camera": {
+        f"https://s{i}.example:443,*": {"setting": 1} for i in range(sites)}}}}})
+    prefs = home / ".config/google-chrome/Default/Preferences"
+    if name != "Default":
+        other = home / ".config/google-chrome" / name / "Preferences"
+        other.parent.mkdir()
+        other.write_text(json.dumps({}))
+        return other
+    return prefs
+
+
+@skip_if_root
+def test_chrome_settings_that_cant_be_read_dont_clear_a_finding(cat, tmp_path):
+    host = make_host(tmp_path)
+    prefs = cameras(host.home)
+    for mode, status in ((0o600, Status.FAIL), (0, Status.UNKNOWN), (0o600, Status.FAIL)):
+        prefs.chmod(mode)
+        r = scanned(cat, host, "br.site_permissions")["br.site_permissions"]
+        assert r.status is status
+        assert ("Couldn't read the settings of Google Chrome, Default" in r.summary) is (mode == 0)
+
+
+@skip_if_root
+def test_what_another_profile_allows_stays_a_finding(cat, tmp_path):
+    host = make_host(tmp_path)
+    cameras(host.home, "Profile 1").chmod(0)
+    o = detect(cat, "br.site_permissions", make_scan(host))
+    assert o.status is Status.FAIL and o.partial and "1 permission " in o.summary
+    assert ev(o)["Google Chrome, Profile 1"] == "couldn't be read" and "camera: 1 site" in ev(o)["Google Chrome, Default"]
+    from test_guides import build
+    assert "Google Chrome, Profile 1 (camera: ? sites" in build(cat, host, "br.site_permissions").steps[0].text
+
+
+@skip_if_root
+@pytest.mark.parametrize("check_id", ["br.history_retention", "br.tracking_protection", "br.webrtc", "br.https_only",
+                                      "br.site_permissions", "br.extensions_broad", "br.vpn_extensions",
+                                      "br.account_sync", "br.ad_features"])
+def test_no_profile_check_takes_unread_settings_for_the_defaults(cat, tmp_path, check_id):
+    """Read as empty they were a profile with every setting at its default: some checks passed it, and others made a
+    finding of it."""
+    from test_checks_telemetry_browser import chrome, firefox
+    host = make_host(tmp_path)
+    prof = firefox(host.home)
+    (prof / "extensions.json").write_text("{}")
+    chrome(host.home)
+    for f in (prof / "prefs.js", prof / "extensions.json", host.home / ".config/google-chrome/Default/Preferences"):
+        f.chmod(0)
+    o = detect(cat, check_id, make_scan(host))
+    assert o.status is Status.UNKNOWN and o.summary.startswith("Couldn't read the settings of")
+
+
+@skip_if_root
+def test_an_unread_file_in_the_home_is_never_a_pass_in_any_check(cat, tmp_path):
+    """read_text says None for a missing file and for one it may not read, and dozens of checks take None for "nothing
+    there": the runner tells them apart. ~/.python_history left by a program run with sudo, here ~/.config/rclone's."""
+    import json
+    host = make_host(tmp_path, home_files={".config/Code/User/settings.json": json.dumps({"telemetry.telemetryLevel": "off"})})
+    settings = host.home / ".config/Code/User/settings.json"
+    r = scanned(cat, host, "tel.devtools")["tel.devtools"]
+    assert r.status is Status.PASS and not r.partial
+    host.home.joinpath(".profile").write_text("export X=1\n")
+    host.home.joinpath(".profile").chmod(0)
+    r = scanned(cat, host, "tel.devtools")["tel.devtools"]
+    assert r.status is Status.UNKNOWN and r.partial and "1 file this looks in couldn't be read" in r.summary
+    assert ("Couldn't be read", "~/.profile") in [(e.label, e.value) for e in r.evidence]
+    settings.write_text("{}")                                       # a finding stays one, said to be partial
+    r = scanned(cat, host, "tel.devtools")["tel.devtools"]
+    assert r.status is Status.FAIL and r.partial and any("couldn't be read" in n.title for n in r.notes)

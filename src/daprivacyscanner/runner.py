@@ -15,7 +15,7 @@ from . import appversions
 from .catalogue import (Catalogue, CatalogueError, CheckSpec, Scope, Severity, Tier, as_warning, describe_when,
                         effective_severity, modifier_states)
 from .checks import Check, No, Scan, load_all
-from .checks._util import ENCRYPTED_DISK_NOTE, ON_ENCRYPTED_DISK, on_encrypted_disk
+from .checks._util import ENCRYPTED_DISK_NOTE, ON_ENCRYPTED_DISK, collecting_unread, on_encrypted_disk
 from .context import Context, ContextValue, detect_context
 from .desktop import GNOME, KDE
 from .fix import DeleteFiles, FixPlan
@@ -489,9 +489,12 @@ class Runner:
         t0 = time.monotonic()
         error = ""
         try:
-            outcome = check.detect(scan) if given is None else given
+            with collecting_unread() as unread:
+                outcome = check.detect(scan) if given is None else given
             if not isinstance(outcome, Outcome):
                 raise TypeError(f"detect() returned {type(outcome).__name__}, not Outcome")
+            if unread:
+                outcome = _some_unread(scan, outcome, unread)
             stray = set(outcome.findings) - spec.finding_names
             if stray:
                 raise ValueError(f"findings not used by the catalogue's modifiers: {', '.join(sorted(stray))}")
@@ -564,6 +567,25 @@ class Runner:
             return Outcome(Status.UNKNOWN, "Couldn't check: this needs administrator access",
                            [Evidence.path("Needs administrator access", where)], partial=True, needs_admin=True)
         return Outcome(Status.ERROR, f"Couldn't read {where}")
+
+
+def _some_unread(scan: Scan, outcome: Outcome, files: list[Path]) -> Outcome:
+    """A check's outcome when files of the user's it looked in are there and couldn't be read (_util.read_text): what
+    was found stays, marked partial, and nothing found isn't a pass, nor "not here"."""
+    n = len(files)
+    note = Note("limitation", f"{n} file{'s' if n != 1 else ''} in your home folder couldn't be read",
+                f"This account isn't allowed to read {'them' if n != 1 else 'it'}, so what {'they say' if n != 1 else 'it says'} "
+                "isn't part of this result. A command run with sudo, or a copy from a backup, can leave files in your home "
+                'that belong to another account: ls -l shows whose, and sudo chown "$USER": FILE makes one yours again.')
+    ev = [Evidence.path("Couldn't be read", scan.host.display(f)) for f in files[:10]]
+    if outcome.status in (Status.PASS, Status.NOT_APPLICABLE):
+        outcome = Outcome(Status.UNKNOWN, f"Couldn't tell: {n} file{'s' if n != 1 else ''} this looks in couldn't be read. "
+                          f"In what could be: {outcome.summary}", outcome.evidence, dict.fromkeys(outcome.findings),
+                          notes=outcome.notes, items=outcome.items)
+    outcome.evidence = [*outcome.evidence, *ev]
+    outcome.notes = [*outcome.notes, note]
+    outcome.partial = True
+    return outcome
 
 
 def _duration(seconds: float) -> str:

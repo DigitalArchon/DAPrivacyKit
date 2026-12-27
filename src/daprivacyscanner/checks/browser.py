@@ -10,11 +10,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Mapping
 
-from ..model import Evidence, Note, Outcome
+from ..model import Evidence, Note, Outcome, Status
 from . import Check, Scan, register
-from ._util import (BrowserDir, MozProfile, Tally, absent, children, chromium_dirs, chromium_policies, chromium_profiles,
-                    dig, failed, firefox_policies, firefox_prefs, isdir, isfile, mozilla_cache, mozilla_profiles, passed, read_json,
-                    read_text, recent_files, recent_hrefs, tally, thumbnail_uris, unknown, uri_path, warned, xdg_user_dir)
+from ._util import (BrowserDir, MozProfile, Tally, absent, cant_read, children, chromium_dirs, chromium_policies,
+                    chromium_profiles, dig, failed, firefox_policies, firefox_prefs, isdir, isfile, mozilla_cache,
+                    mozilla_profiles, passed, read_json, read_text, recent_files, recent_hrefs, tally, thumbnail_uris,
+                    unknown, uri_path, warned, xdg_user_dir)
 
 # Firefox's own add-ons; user-installed ones are in "app-profile". Firefox 1xx keeps its built-in
 # ones in "app-builtin-addons" and updates some into the profile, signed by Mozilla as privileged or
@@ -152,11 +153,22 @@ def coverage(scan: Scan, firefox: list[MozProfile], chromium) -> tuple[list[Note
 class ProfileCheck(Check):
     """A check of every browser profile's settings: `judge` sees the profiles read; what wasn't (an installed browser
     the app doesn't know, one not used yet) is said in a note, never in silence, and a pass then doesn't stand for
-    a browser it didn't read."""
+    a browser it didn't read. A profile whose settings are there and can't be read isn't judged at all: read as empty,
+    it was one with every setting at its default (an allowed site passed over, a finding made up)."""
+    # the files of a profile `judge` reads, in a Firefox-family one and a Chromium-family one
+    firefox_files: tuple[str, ...] = ("prefs.js", "user.js")
+    chromium_files: tuple[str, ...] = ("Preferences",)
 
     def detect(self, scan: Scan) -> Outcome:
         firefox, chromium = _browsers(scan)
         notes, unread, names = coverage(scan, firefox, chromium)
+        shut = [p for p in firefox if any(cant_read(p.path / f) for f in self.firefox_files)]
+        shut_dirs = {prof: d for d, profiles in chromium for prof in profiles
+                     if any(cant_read(prof / f) for f in self.chromium_files)}
+        if shut or shut_dirs:
+            labels = [p.label for p in shut] + [f"{d.label}, {prof.name}" for prof, d in shut_dirs.items()]
+            readable = [(d, [p for p in profiles if p not in shut_dirs]) for d, profiles in chromium]
+            return self._without(scan, [p for p in firefox if p not in shut], [x for x in readable if x[1]], labels, notes)
         if not firefox and not chromium:
             if unread:
                 return unknown(f"Couldn't check {', '.join(dict.fromkeys(names))}: the app doesn't know where "
@@ -166,6 +178,26 @@ class ProfileCheck(Check):
         out = self.judge(scan, firefox, chromium)
         out.notes = [*out.notes, *notes]
         out.partial = out.partial or unread
+        return out
+
+    def _without(self, scan: Scan, firefox, chromium, labels: list[str], notes: list[Note]) -> Outcome:
+        """The verdict on the profiles that could be read, when others (`labels`) couldn't: what was found in them
+        stays, and nothing found there isn't a pass."""
+        which = f"{', '.join(labels[:5])}{' and more' if len(labels) > 5 else ''}"
+        limit = Note("limitation", "A browser profile couldn't be read",
+                     f"{which}: the profile's settings are there, but this account isn't allowed to read them, so "
+                     "nothing here is about them. Their owner or permissions were changed (by a command run with sudo, or "
+                     "a copy from a backup).")
+        ev = [Evidence.val(label, "couldn't be read") for label in labels[:20]]
+        if not firefox and not chromium:
+            return unknown(f"Couldn't read the settings of {which}.", *ev, notes=[limit, *notes])
+        out = self.judge(scan, firefox, chromium)
+        if out.status not in (Status.FAIL, Status.WARN):
+            out = Outcome(Status.UNKNOWN, f"Couldn't read the settings of {which}. In the others: {out.summary}",
+                          out.evidence, dict.fromkeys(out.findings), notes=out.notes)
+        out.evidence = [*ev, *out.evidence]
+        out.notes = [*out.notes, limit, *notes]
+        out.partial = True
         return out
 
     def judge(self, scan: Scan, firefox, chromium) -> Outcome:
@@ -276,6 +308,8 @@ def read_json_quiet(p: Path):
 @register
 class ExtensionsBroad(ProfileCheck):
     id = "br.extensions_broad"
+    firefox_files = ("extensions.json",)
+    chromium_files = ("Preferences", "Secure Preferences")
 
     def judge(self, scan: Scan, firefox, chromium) -> Outcome:
         pending: list[Extension] = []
@@ -446,6 +480,8 @@ def vpn_extensions(scan: Scan, firefox, chromium,
 @register
 class VpnExtensions(ProfileCheck):
     id = "br.vpn_extensions"
+    firefox_files = ("extensions.json",)
+    chromium_files = ("Preferences", "Secure Preferences")
 
     def judge(self, scan: Scan, firefox, chromium) -> Outcome:
         from ..vpn import DataError, rate
@@ -730,6 +766,7 @@ class PrivateDownloadLeak(Check):
 @register
 class DiskCache(ProfileCheck):
     id = "br.disk_cache"
+    chromium_files = ()                 # no setting of theirs is read
 
     def judge(self, scan: Scan, firefox, chromium) -> Outcome:
         from ..browsers import UNKNOWN
@@ -977,14 +1014,39 @@ SITE_PERMISSIONS = (("camera", "camera", "media_stream_camera", "Camera"),
 ALLOW, BLOCK = 1, 2
 
 
-def firefox_site_permissions(scan: Scan, p: MozProfile) -> tuple[dict[str, int | None], dict[str, int]]:
-    """(sites allowed each permission for good, or until a date not yet passed; the default for
-    each: 0 ask, 1 allow, 2 block) of a Firefox-family profile. Counted read-only in permissions.sqlite."""
+@dataclass(frozen=True)
+class SitePerms:
+    """What a browser profile lets websites have, by "camera", "microphone" and "location"."""
+    counts: Mapping[str, int | None]        # sites allowed it, a policy's included; None: couldn't be read
+    defaults: Mapping[str, int]             # for every other site: 0 ask, ALLOW, BLOCK
+    managed: Mapping[str, int]              # of `counts`, those a policy on this computer allows
+
+
+def _site(origin: str) -> str:
+    """A site as a permission or a policy names it ("https://a.example:443,*", "https://a.example/",
+    "https://a.example^userContextId=2"), in one form, so that the same one named twice counts once."""
+    s = origin.split(",")[0].split("^")[0].strip().lower()
+    scheme, sep, rest = s.partition("://")
+    if not sep:
+        scheme, rest = "", s
+    host = rest.split("/")[0].removesuffix(":*").removesuffix({"https": ":443", "http": ":80"}.get(scheme, ":*"))
+    return f"{scheme}://{host}" if scheme not in ("", "*") else host
+
+
+def _policy_sites(value) -> set[str]:
+    return {_site(v) for v in value if isinstance(v, str) and v.strip()} if isinstance(value, list) else set()
+
+
+def firefox_site_permissions(scan: Scan, p: MozProfile) -> SitePerms:
+    """The sites a Firefox-family profile allows each permission: remembered for good, or until a date not yet passed
+    (permissions.sqlite, read-only), and those the Permissions policy allows, which Firefox keeps out of the profile
+    (EXPIRE_POLICY). Its BlockNewRequests sets the default, over the profile's own only when Locked
+    (Policies.sys.mjs)."""
     import time
     from ._util import sqlite_rows
     now_ms = int(time.time() * 1000)
     prefs = firefox_prefs(scan.host, p.path)
-    policy = ff_policies(scan, p).get("Permissions") or {}
+    policy = ff_policies(scan, p).get("Permissions")
     db = p.path / "permissions.sqlite"
     rows: list[tuple] | None
     try:
@@ -994,46 +1056,80 @@ def firefox_site_permissions(scan: Scan, p: MozProfile) -> tuple[dict[str, int |
     except OSError:
         rows = None
     else:
-        rows = sqlite_rows(db, "SELECT type, COUNT(*) FROM moz_perms WHERE type IN ('camera','microphone','geo') "
-                               f"AND permission = 1 AND (expireType = 0 OR (expireType = 2 AND expireTime > {now_ms})) "
-                               "GROUP BY type")
-    grants = dict(rows or [])
-    counts, defaults = {}, {}
+        rows = sqlite_rows(db, "SELECT type, origin FROM moz_perms WHERE type IN ('camera','microphone','geo') "
+                               f"AND permission = 1 AND (expireType = 0 OR (expireType = 2 AND expireTime > {now_ms}))")
+    counts: dict[str, int | None] = {}
+    defaults, managed = {}, {}
     for name, ff, _, label in SITE_PERMISSIONS:
-        counts[name] = grants.get(ff, 0) if rows is not None else None
-        value = prefs.get(f"permissions.default.{ff}", 0)
-        if isinstance(policy.get(label), dict) and policy[label].get("BlockNewRequests") is True:
+        rule = policy.get(label) if isinstance(policy, dict) else None
+        rule = rule if isinstance(rule, dict) else {}
+        allowed = _policy_sites(rule.get("Allow"))
+        own = [_site(str(origin)) for kind, origin in rows or [] if kind == ff]
+        counts[name] = len(own) + len(allowed - set(own)) if rows is not None else None
+        managed[name] = len(allowed)
+        value = prefs.get(f"permissions.default.{ff}")
+        if rule.get("BlockNewRequests") is True and (value is None or rule.get("Locked") is True):
             value = BLOCK
-        defaults[name] = value if value in (0, ALLOW, BLOCK) else 0
-    return counts, defaults
+        defaults[name] = value if value in (ALLOW, BLOCK) else 0
+    return SitePerms(counts, defaults, managed)
 
 
-def chromium_site_permissions(scan: Scan, d: BrowserDir, prof: Path) -> tuple[dict[str, int], dict[str, int]]:
-    prefs = read_json(scan.host, prof / "Preferences") or {}
+# Chromium's policies for each (its policy_definitions): the sites allowed it without a prompt, and the switch that
+# turns the prompt off for every other site. DefaultMediaStreamSetting is the old one for the camera and microphone.
+CHROMIUM_SITE_POLICIES = {"camera": ("VideoCaptureAllowedUrls", "VideoCaptureAllowed"),
+                          "microphone": ("AudioCaptureAllowedUrls", "AudioCaptureAllowed"),
+                          "location": ("PreciseGeolocationAllowedForUrls", "")}
+
+
+def chromium_site_permissions(scan: Scan, d: BrowserDir, prof: Path) -> SitePerms:
+    """The sites a Chromium-family profile allows each permission: its Preferences', and those the policies of this
+    computer allow without asking, whatever the profile says."""
+    unread = cant_read(prof / "Preferences")
+    prefs = (None if unread else read_json(scan.host, prof / "Preferences")) or {}
     exceptions = dig(prefs, "profile", "content_settings", "exceptions", default={}) or {}
     policy = chromium_policy(scan, d)
-    counts, defaults = {}, {}
+    counts: dict[str, int | None] = {}
+    defaults, managed = {}, {}
     for name, _, key, _ in SITE_PERMISSIONS:
         sites = exceptions.get(key) if isinstance(exceptions, dict) else None
-        counts[name] = sum(1 for v in (sites or {}).values() if isinstance(v, dict) and v.get("setting") == ALLOW)
+        own = {_site(k) for k, v in (sites if isinstance(sites, dict) else {}).items()
+               if isinstance(v, dict) and v.get("setting") == ALLOW}
         value = dig(prefs, "profile", "default_content_setting_values", key, default=0)
-        if name == "location" and policy.get("DefaultGeolocationSetting") in (ALLOW, BLOCK):
-            value = policy["DefaultGeolocationSetting"]
+        urls, switch = CHROMIUM_SITE_POLICIES[name]
+        allowed = _policy_sites(policy.get(urls))
+        if name == "location":
+            if policy.get("DefaultGeolocationSetting") in (ALLOW, BLOCK):
+                value = policy["DefaultGeolocationSetting"]
+        else:
+            allowed.discard("*")                        # the capture policies don't take it: it allows nothing
+            if policy.get(switch) is False or policy.get("DefaultMediaStreamSetting") == BLOCK:
+                value = BLOCK
+        if any(s.rpartition("://")[2] == "*" for s in allowed):
+            value = ALLOW                               # every site
+        counts[name] = None if unread else len(own | allowed)
+        managed[name] = len(allowed)
         defaults[name] = value if value in (ALLOW, BLOCK) else 0
-    return counts, defaults
+    return SitePerms(counts, defaults, managed)
 
 
-def _permission_summary(counts: Mapping, defaults: Mapping) -> str:
+def _permission_summary(perms: SitePerms) -> str:
     parts = []
     for name, *_ in SITE_PERMISSIONS:
-        n = counts.get(name)
+        n, by_policy = perms.counts.get(name), perms.managed.get(name)
         part = f"{name}: {'?' if n is None else n} site{'' if n == 1 else 's'}"
-        if defaults.get(name) == ALLOW:
+        if by_policy:
+            part += f" ({'' if by_policy == n else f'{by_policy} '}by a policy)"
+        if perms.defaults.get(name) == ALLOW:
             part += ", and every other site without asking"
-        elif defaults.get(name) == BLOCK:
+        elif perms.defaults.get(name) == BLOCK:
             part += ", new requests blocked"
         parts.append(part)
     return "; ".join(parts)
+
+
+MANAGED_SITES = ("A policy file on this computer allows them (in /etc/firefox/policies, or the managed folder of the "
+                 "browser's own in /etc), for every account, so the browser's own list can't take them away: only "
+                 "whoever looks after the file can. about:policies (Firefox) and chrome://policy show what it sets.")
 
 
 @register
@@ -1041,30 +1137,37 @@ class SitePermissions(ProfileCheck):
     id = "br.site_permissions"
 
     def judge(self, scan: Scan, firefox, chromium) -> Outcome:
-        ev, allowed, everyone, unread = [], 0, [], []
-        rows: list[tuple[str, Mapping[str, int | None], Mapping[str, int]]] = [
-            (p.label, *firefox_site_permissions(scan, p)) for p in firefox]
-        rows += [(f"{d.label}, {prof.name}", *chromium_site_permissions(scan, d, prof))
+        ev, allowed, managed, everyone, unread = [], 0, 0, [], []
+        rows = [(p.label, firefox_site_permissions(scan, p)) for p in firefox]
+        rows += [(f"{d.label}, {prof.name}", chromium_site_permissions(scan, d, prof))
                  for d, profiles in chromium for prof in profiles]
-        for label, counts, defaults in rows:
-            ev.append(Evidence.val(label, _permission_summary(counts, defaults)))
-            allowed += sum(n for n in counts.values() if n)
-            if ALLOW in defaults.values():
+        for label, perms in rows:
+            ev.append(Evidence.val(label, _permission_summary(perms)))
+            by_policy = sum(perms.managed.values())
+            # a database that couldn't be read leaves the policy's, which are known
+            allowed += sum(perms.managed[k] if n is None else n for k, n in perms.counts.items())
+            managed += by_policy
+            if ALLOW in perms.defaults.values():
                 everyone.append(label)
-            if any(n is None for n in counts.values()):
+            if None in perms.counts.values():
                 unread.append(label)
         notes = []
         if unread:
-            notes.append(Note("limitation", "A permissions database couldn't be read",
-                              f"{', '.join(unread)}: permissions.sqlite couldn't be opened, so its sites aren't "
-                              "counted."))
+            notes.append(Note("limitation", "Saved permissions couldn't be read",
+                              f"{', '.join(unread)}: the sites the profile remembers couldn't be read (permissions.sqlite "
+                              "in a Firefox profile), so they aren't counted."))
+        if managed:
+            notes.append(Note("info", f"{managed} set by a policy", MANAGED_SITES))
         findings = {"site_default_allow": bool(everyone)}
         if everyone:
             return failed(f"Every website can use the camera, microphone or location without asking in "
                           f"{', '.join(everyone)}.", *ev, findings=findings, notes=notes, partial=bool(unread))
         if allowed:
+            are = "are" if allowed > 1 else "is"
+            how = f"{are} remembered" if not managed else f"{are} set by a policy on this computer" if managed == allowed \
+                else f"{are} remembered, {managed} of them set by a policy on this computer"
             return failed(f"{allowed} permission{'s' if allowed > 1 else ''} for websites to use your camera, microphone "
-                          "or location are remembered.", *ev, findings=findings, notes=notes, partial=bool(unread))
+                          f"or location {how}.", *ev, findings=findings, notes=notes, partial=bool(unread))
         if unread:
             return unknown("Couldn't check all saved camera, microphone and location permissions.", *ev, notes=notes)
         return passed("No website is allowed to use your camera, microphone or location without asking.", *ev,

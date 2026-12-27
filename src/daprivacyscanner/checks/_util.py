@@ -276,12 +276,44 @@ def collecting_skipped():
         _SKIPPED.reset(token)
 
 
+# the user's own files that were there and couldn't be read, while one check looks (Runner.run_check collects them for
+# it): per thread, as above
+_UNREAD: contextvars.ContextVar[list[Path] | None] = contextvars.ContextVar("unread_files", default=None)
+
+
+@contextlib.contextmanager
+def collecting_unread():
+    """The files in the user's home that read_text (and read_json, read_jsonc) found and couldn't read while a check
+    looked: a list, filled as it goes."""
+    token = _UNREAD.set([])
+    try:
+        yield _UNREAD.get()
+    finally:
+        _UNREAD.reset(token)
+
+
+def cant_read(path: Path) -> bool:
+    """Whether a file is there but this account can't read it."""
+    try:
+        with open(path, "rb") as f:
+            f.read(1)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+    return False
+
+
 def read_text(host: Host, path: Path) -> str | None:
-    """A user file's text, or None if missing or unreadable (as good as missing in the user's own files; a system file
-    that may need root is read with host.read_sys, which raises Unreadable)."""
+    """A user file's text, or None if missing or unreadable. One in the user's home that is there and can't be read is
+    noted (collecting_unread), and the check's result isn't a pass (Runner.run_check): a check needn't tell the two
+    apart itself. A system file that may need root is read with host.read_sys, which raises Unreadable."""
     try:
         return host.read_file(path)
     except Unreadable:
+        got = _UNREAD.get()
+        if got is not None and path not in got and Path(path).is_relative_to(host.home):
+            got.append(Path(path))
         return None
 
 
