@@ -125,7 +125,9 @@ class KDE:
         user = self.kconfig_path(filename)
         texts.append(self.host.read_file(user) if user is not None else None)
         out: dict[ini.Group, dict[str, str]] = {}
-        whole, groups, locked = False, set(), set()
+        whole = False
+        groups: set[ini.Group] = set()
+        locked: set[tuple[ini.Group, str]] = set()
         for text in texts:
             if text is None or whole:
                 continue

@@ -10,7 +10,7 @@ import subprocess
 
 import pytest
 
-from conftest import detect, make_host, make_scan
+from conftest import make_host, make_scan
 from daprivacyscanner.checks import load_all
 from daprivacyscanner.checks._util import read_jsonc, strip_jsonc
 from daprivacyscanner.checks.fixes import set_jsonc_key

@@ -602,10 +602,10 @@ def _owner() -> int:
 
 
 def _read(path: str, trusted: bool = False, limit: int = MAX_FILE) -> bytes | None:
-    """A file's content (None when it isn't there), never through a link, up to `limit` bytes. `trusted`: one of the helper's own state
-    files (its journal, what it turned off), which must be root's, writable by no one else and have one name: an
-    older helper started under a user's umask 000 left its folders writable by every account, and an entry planted
-    there would have been put back as root."""
+    """A file's content (None when it isn't there), never through a link, up to `limit` bytes. `trusted`: one of the
+    helper's own state files (its journal, what it turned off), which must be root's, writable by no one else and have
+    one name: an older helper started under a user's umask 000 left its folders writable by every account, and an entry
+    planted there would have been put back as root."""
     real = _check_path(path)
     try:
         fd = os.open(real, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -688,9 +688,9 @@ KEPT_XATTRS = ("security.selinux", "system.posix_acl_access")
 
 
 def _write(path: str, data: bytes | None, mode: int = 0o644) -> None:
-    """Atomically replace (or with None, remove) a file, keeping an existing file's mode, owner, SELinux label and
-    ACLs (a group an administrator let read the file keeps that). What is written is on the disk when this returns (the file and its folder fsynced): a change journalled first must find its
-    record there after a crash."""
+    """Atomically replace (or with None, remove) a file, keeping an existing file's mode, owner, SELinux label and ACLs
+    (a group an administrator let read the file keeps that). What is written is on the disk when this returns (the file
+    and its folder fsynced): a change journalled first must find its record there after a crash."""
     real = _check_path(path)
     parent = os.path.dirname(real)
     if data is None:

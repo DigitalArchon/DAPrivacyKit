@@ -85,7 +85,9 @@ carried out.
    `._+@-`, or anything in a trash folder's files). Where the app has words without a saved network's name (what a fix
    changed back, a fix's title: `history.undone_kept`, `undo.without_names`), a redacted export gives those, as the
    saved report does: a name isn't looked for in the words shown, where one of two letters, or of a network forgotten
-   since the scan, was missed. What the app keeps between runs
+   since the scan, was missed. The computer's other accounts go too (`report.other_accounts`: their login and full
+   names, wherever a line is about an account), who is logged in by itself, and the host and Bluetooth names a scan or
+   a fix found before they were changed: the names now say nothing of those. What the app keeps between runs
    is the least that does the job ([section 14](#14-what-the-app-stores)), and "Export everything" hands all of
    it over. An export is a file readable by the user alone (0600), whether `--export` writes it or the window's
    Save… does (the app writes it itself: a download the window's WebKitGTK writes has the umask's mode, 0664 on
@@ -523,8 +525,14 @@ stays on the root's filesystem too, so a plan never lists what is in another fil
 
 Writes reach the disk before they count: `_write_atomic` writes a temporary file, fsyncs it, renames it over the old
 one and fsyncs the folder (on XFS or f2fs a file could otherwise be empty after a power cut), keeping an existing
-file's mode, owner and SELinux label (and ACLs); `make_writable` changes a folder's mode through a descriptor opened
-without following a link.
+file's mode, owner and SELinux label (and ACLs). A known_hosts that is a link stays one: the file it points to is
+hashed (`HashKnownHosts._real`).
+
+**Whole trees** (`trees.py`): what a program left (a trial's folder, `~/TempBrowser`, a folder `DeleteFiles` deletes
+whole) can be thousands of folders deep, where a walk that keeps a descriptor for each level (`os.fwalk`,
+`shutil.rmtree`) runs out of them part of the way. `trees.descend` keeps 32 open and goes back up through `..`, checked
+to be the folder it came from; it follows no link and stays on the root's filesystem. A folder closed to its owner is
+opened first through a descriptor (`trees.chmod_entry`). `trees.delete` and `trees.empty` delete the same way.
 
 ### The undo log
 
@@ -534,7 +542,10 @@ read-modify-write under the folder's lock (`history.locked`, an flock on `.lock`
 other copies of the app write it too, and one saving what it had read before another's change lost that change. The
 lock is waited for `LOCK_WAIT` (10 s) at most, then `history.Busy`, before anything is read or written: each holder
 keeps it for milliseconds, and the flock had no limit, so a process holding it that had stopped (a frozen copy, a state
-folder on a share that had gone) held every fix and revert with it. A log
+folder on a share that had gone) held every fix and revert with it. `Busy` at the start of a fix or a revert changes
+nothing and drops nothing (the fix's plan stays, `blocked`; a revert waits for the lock first, `UndoLog.wait_free`).
+Once the change is made, a `Busy` can't unmake it: the answer says it was made, or put back, and that History couldn't
+note it just then (`server.noted`). A log
 that can't be read (not JSON, not an undo log, not text, or an error reading it) is kept aside
 (`undo.json.unreadable-<time>`), never written over, and History says so until "Forget everything" deletes it.
 
@@ -757,6 +768,14 @@ listening have changed also when the list of them has, though some still listen.
   when the request comes: the helper that isn't installed yet runs from a copy in the user's runtime folder,
   which anything running as the user can change after it was authorised. The same source is what the watch's
   child runs (passed in a memory file only root holds), never the file as it is when the watch begins.
+- **What was there stays** (protocol 34). `set_service` leaves out a unit that is another name of one in the same
+  request (Debian's and Ubuntu's `sshd.service`, an alias of `ssh.service` that goes with it) and refuses the alias of
+  one that isn't. `ufw_enable` adds no rule for a port that has one of the user's letting it in (`limit`, a comment and
+  logging stay), and is refused where one keeps it closed, with the command that removes it. Firefox reads one policy
+  file: a new `/etc/firefox/policies/policies.json` begins with the distribution's own (`_distribution_policies`, only
+  from a file no other account can write). `sshd -t` and `-T` want `/run/sshd`, which isn't there while `ssh.socket`
+  listens and nobody has connected: they are asked again in a mount namespace with a `/run` of its own (`_sshd`), the
+  system's untouched. A file written keeps its ACLs and SELinux label beside its mode and owner.
 - **Validation.** It never writes content the app sends: files are generated from validated settings or
   edited by fixed rules, and only units, sysctls and policies on its own lists can be touched. The calling
   user and their home come from `PKEXEC_UID`, never from the request. Folders under the home are opened
@@ -864,6 +883,7 @@ warning the online tests give (it goes out directly, as they do).
    GitHub serves release assets by redirecting `github.com` to its file servers, `release-assets.githubusercontent.com`
    (seen on 2026-11-12) or `objects.githubusercontent.com` (before 2025): those are the only redirects followed.
    Refused before anything is contacted where the AppImage couldn't be replaced, and where there isn't room.
+   Stop ends the check that follows as well as the download.
 3. **Verify** (`verify`): Verify a download on it with the `digitalarchon` project of `signing-keys.yaml` alone (its
    pinned primary and the subkeys it binds; never the user's keyring, never another project's
    key): anything but *verified* by it, over the file itself, is refused and deleted; so is a signature dated in the
@@ -889,7 +909,8 @@ warning the online tests give (it goes out directly, as they do).
    **Later** leaves it. The new copy's first page (`/api/state`, `finish_pending`) removes the kept file: the recorded
    name, beside the AppImage, a plain file of the user's with the recorded device, inode, size and time, nothing
    else; a file put there since is left alone. The old copy running again (Later, or put back by hand) removes
-   nothing.
+   nothing. A copy that is neither, put there another way since, takes the record and the kept file away too: the record
+   stood for good, and every check said the app had been replaced since its window started.
 
 One copy at a time (`owner.hold("update")`, from the download until it is put in place or discarded); a download not
 put in place is deleted when its dialog closes and when the app quits, and hidden folders a copy that ended left go
@@ -1349,7 +1370,10 @@ real one is the same for every session until a restart, which would let sessions
 device); `/proc/bus` (the input devices' list, with a Bluetooth keyboard's or mouse's hardware address and
 devices' serial numbers; PCI's), `/proc/scsi` (the disks' models) and, unless the graphics card is given,
 `/proc/driver` (`nvidia/gpus/*/information` holds the card's serial number, readable whether or not the card
-was given: matched `nvidia-smi` on the lab) with an empty tmpfs made read-only; each only where this kernel
+was given: matched `nvidia-smi` on the lab) with an empty tmpfs made read-only, and so `/proc/fs` (a mounted share's
+server and the account it was opened with, in `cifs/DebugData` and `nfsfs/servers`; the disks' names) and
+`/proc/asound` (the sound cards' models); `/proc/diskstats`, `/proc/mdstat` and `/proc/bootconfig` (the command line
+again) as on a computer with nothing to say there; each only where this kernel
 has it (`proc_masks`, a mount point must already be there). Only a sandbox nothing inside of which mounts a
 procfs gets these: once a file of a procfs is covered, the kernel refuses to let anything inside mount a procfs
 of its own (tested), which a bubblewrap inside it would need to do. Firefox's own sandbox doesn't, nor does tor:
@@ -1994,7 +2018,9 @@ manager); using the buttons adds the checks above.
 ### 7.17 Closing
 
 **Close and overwrite…** (or quitting the app) runs `ramdisk.wipe` then the helper's `ramdisk_close`
-(section 8). It is refused while anything uses the RAM disk. Users are found by path and by device
+(section 8). An overwrite that fails part of the way doesn't keep it open: it is unmounted all the same, its files gone
+with it, and the answer says they couldn't all be overwritten; without administrator access it stays, said. It is
+refused while anything uses the RAM disk. Users are found by path and by device
 (`ramdisk.on_device`: cwd, open files and memory maps on the tmpfs's device, since `/proc` shows sandboxed
 paths as the sandbox sees them). A running browser is named as the browser ("Close Tor Browser first"),
 together with the processes around it: its parents up through `bwrap`, `python3`, `sh`, `bash`, `env`,
@@ -2099,14 +2125,14 @@ network isn't passed on.
 1. Refused while a process of the user's holds anything in it ("Close X first"), and while another filesystem
    is mounted inside it, a vault, a share or a drive ("Unmount X first": its files aren't the RAM disk's, and
    the RAM disk can't be unmounted around it).
-2. `ramdisk.wipe` walks the tree with `os.fwalk(follow_symlinks=False)`, only on the tmpfs's own device
-   (links and other filesystems mounted inside are skipped). Each regular file is opened `O_WRONLY |
+2. `ramdisk.wipe` walks the tree with `trees.descend` (section 4: however deep it is, never through a link), only on
+   the tmpfs's own device (links and other filesystems mounted inside are skipped). Each regular file is opened `O_WRONLY |
    O_NOFOLLOW`, re-checked with `fstat`, and every data region (`SEEK_DATA` / `SEEK_HOLE`) is overwritten
    with zeros in place, then `fsync`ed. Then everything on that device is deleted, deepest first, never
    anything in another filesystem mounted inside. A folder or file the user closed (no write or search permission)
    is opened first, without following links, and changed by its own descriptor (`fchmod`; one it can't read is
    opened `O_PATH` and changed through `/proc/self/fd`, its own inode, no name looked up again), only while it is
-   still a folder or regular file on that device (`ramdisk._chmod_entry`): `chmod` by name, with the folder's
+   still a folder or regular file on that device (`trees.chmod_entry`): `chmod` by name, with the folder's
    descriptor, followed a link put there since it was checked (the review of 2026-11-12).
 3. The helper unmounts it (never lazily: a lazy unmount would leave files reachable through whatever holds
    them; `EBUSY` is refused) and puts the folder back: removed if the helper made it, its old permissions
@@ -2137,7 +2163,8 @@ it, or a checksum list holding its hash, signed by a key the app lists).
   Cryptomator, Mozilla, and Digital Archon (this app's own releases, `docs/release-key.asc`). `keys.py` parses the OpenPGP packets itself, recomputes every bundled key's
   fingerprint (v4 SHA-1, v5/v6 SHA-256) and refuses a key block whose primary keys aren't exactly the
   pinned fingerprints. Keys may also come from the user's GnuPG keyring (read only, never imported into)
-  and from key files the user chooses. The app never fetches a key.
+  and from key files the user chooses. The app never fetches a key. A keyring GnuPG keeps in its key daemon's database
+  (`use-keyboxd`: `public-keys.d/pubring.db`) is read from there, and one that can't be read is said.
 - **Checking OpenPGP signatures:** the host's `gpgv`, with a temporary home and keyrings of the app's own, run
   twice and apart (`KeySet.runs`): against the app's listed keys alone, then against the user's own copies (a
   chosen key file, their keyring) alone. gpgv uses the first copy of a key it finds, so in one run a stale copy
@@ -2368,7 +2395,8 @@ deletion needs confirmation and is refused while a program holds one.
 
 **Retire a drive** (`tools/retire.py`; helper `erase_facts`): every whole drive with its kind, transport,
 serial, SMR status, LUKS and plain partitions, and what is mounted or open. Drives holding the running
-system are refused. Commands only, run by the user, each naming the exact device, shown only after the user
+system are refused, and so is every drive when `lsblk` gives no answer: nothing would tell which one that is. Commands
+only, run by the user, each naming the exact device, shown only after the user
 types the drive's name. The device is named by its lasting name in `/dev/disk/by-id` (`retire.by_id_names`, the
 one with the bus, model and serial first, its partitions' `-partN` for `cryptsetup`), since the user pastes the
 commands later and `/dev/sdX` changes when a drive is plugged in or out, after a suspend (the Unfreeze step's) or a
@@ -2398,7 +2426,13 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
 ## 13. The other tools
 
 - **Remove metadata** (`tools/metadata.py`): shows what each file carries (`exiftool -json -G1 -a -s`,
-  else `mat2 --show`), grouped by what it gives away, and writes cleaned copies with mat2 (cleaning is mat2
+  else `mat2 --show`), grouped by what it gives away. What a camera or a drone records second by second in a track of
+  its own (its position, above all) exiftool reads only when asked again with `-ee`, a second run on the files it says
+  hold more (`_exiftool`; `-ee` reads a video from end to end, so never where there is nothing of the kind), and mat2
+  copies such tracks as they are: a track that is no picture, sound or words is listed as *Recorded along with the
+  video*, and one that couldn't be read as that. What is inside a document or an archive exiftool doesn't open: mat2
+  lists it (`_inside`), and Python's zip reader an OpenDocument file's comments' authors, which mat2 leaves in its copy.
+  A file locked with a password says it wasn't read. Cleaned copies are written with mat2 (cleaning is mat2
   only, since exiftool can't clean every format). The user chooses files, folders or both (`collect`): a
   folder is walked sorted, without following links or entering another mount (`/proc/self/mounts`), hidden
   names and unfinished downloads left out (hidden ones on request), the same file once, at most 5,000
@@ -2428,8 +2462,8 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
   crashes leaves a copy that looks cleaned (a read-only MP3's with every tag, a binary PPM's empty) and
   names no file, so the files of a failed run it didn't complain of are cleaned again, together while it
   names the one to blame, else one at a time (`_mat2_each`). Each copy is read again
-  afterwards: the page flags copies that still say where, who or which device, or carry a title, comment or
-  description with something in it (`FileMeta.telling`; not what every file of its kind has: an MP3
+  afterwards: the page flags copies that still say where, who or which device, hold what was recorded along with a
+  video, or carry a title, comment or description with something in it (`FileMeta.telling`; not what every file of its kind has: an MP3
   frame's copyright bit, a video track's handler, a codec's name). Stopping keeps what was
   cleaned before, and is immediate: every exiftool and mat2 run is given the job's Stop (`host.run`'s `stop`), and so
   are the runs one file at a time after a failed batch, the folder listing (`collect`, every name) and each working
@@ -2561,8 +2595,8 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
     with a web view) and GNOME's thumbnailer (tested on Fedora 44 with GNOME 50 on 2026-10-17, in a sandbox like the
     trial's: a WebKit page loaded without the masks and failed with them, "Can't mount proc"; glycin 2.1's image
     loaders mount no `/proc` and worked either way). The program can read the kernel command line (often the
-    disks' UUIDs), the boot id and the rest of what `/proc` tells any program, and the page and the Box's guide
-    say so. (WebKitGTK's sandbox also binds `/sys/block` and more of `/sys`, which a trial isn't given, since it
+    disks' UUIDs), the boot id, the servers whose shares are mounted and the rest of what `/proc` tells any program,
+    and the page and the Box's guide say so. (WebKitGTK's sandbox also binds `/sys/block` and more of `/sys`, which a trial isn't given, since it
     would show the drives' serial numbers: its web pages don't load in a trial as it is, tested the same day.)
     The graphics card when ticked, off by default (the owner's decision of 2026-11-12, reversing the earlier
     "on, so that a trial feels as the app would": the card's drivers, in the kernel and in the program, then handle
@@ -2597,7 +2631,8 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
     nothing of theirs can start either (the review of 2026-11-12). So the whole command runs in a transient scope of
     the app's own: `systemd-run --user --scope --collect --quiet --description=…` (a description of its own, so the
     journal doesn't name the program, as What does this app keep? learned) with `MemoryMax` at `MEMORY_SHARE` (70%)
-    of the computer's memory, at least 1 GB, and `TasksMax=1024`. `systemd-run --scope` becomes the command's own
+    of the computer's memory, at least 1 GB, `MemorySwapMax=0` (a trial in memory went on into swap, on the disk) and
+    `TasksMax=1024`. `systemd-run --scope` becomes the command's own
     process, so `TETHER` still answers to the app, Stop still reaches the group and a Box started from the menu is
     unchanged; its environment gains only `XDG_RUNTIME_DIR` (`cap_env`: all it needs to reach the user's bus, tested,
     and it says only the user's number, which the sandbox has as its own; with python3 on the computer `STAY` is the
@@ -2920,7 +2955,9 @@ AppImage Check for updates… puts in place is synced before it is renamed in.
   ones).
 - Every auto fix is applied and reverted from the undo log in a test. Every `can()` is called on a bare
   machine.
-- The suite never goes online (`FakeNet`) and never applies fixes to a real machine.
+- The suite never goes online (`FakeNet`) and never applies fixes to a real machine. Nor does it ask for administrator
+  access: a test that starts the system's own pkexec, sudo or the like is refused and fails (`_RootGuard` in
+  tests/conftest.py), since polkit's prompt comes up on the developer's screen whatever the test's environment.
 - The page is tested three ways. `tests/web/test_app.mjs` runs it in jsdom against the state the server gives after
   a scan of a fixture machine (`tests/test_web.py`). ESLint (`tests/web/eslint.config.mjs`, pinned in
   `tests/web/package-lock.json`) refuses undefined and unused names, HTML parsed from text, eval, and a promise

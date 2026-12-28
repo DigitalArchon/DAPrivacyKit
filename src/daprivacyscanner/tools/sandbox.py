@@ -252,11 +252,12 @@ UTC = ("/usr/share/zoneinfo/Etc/UTC", "/usr/share/zoneinfo/UTC")
 # card's serial number, readable whether or not the card was given; matched nvidia-smi's on the lab) by an empty
 # folder, /proc/driver only while the card isn't given (NVIDIA's driver reads its files there). Found in the review of
 # 2026-10-17. So too the disks' reads and writes (/proc/diskstats), RAID arrays (/proc/mdstat), what the boot loader
-# passed on (/proc/bootconfig, where the kernel has it: the command line again), the filesystems' own folders (/proc/fs:
-# a mounted share's server, by name and address, and the account it was opened with, in cifs/DebugData and nfsfs/servers;
-# the disks' names in ext4's) and the sound cards' (/proc/asound: their models), since the review of 0.1.0b14. Not hidden, and said on the page: when the computer was started (/proc/stat's btime, /proc/uptime, and
-# the clocks every program reads, which a time namespace would shift; bubblewrap has none, 0.9 to 0.13), the names of
-# the devices the sandbox's folders come from (/proc/self/mountinfo: vgmint-root, Fedora's luks-<UUID>, Debian's
+# passed on (/proc/bootconfig, where the kernel has it: the command line again), the filesystems' own folders
+# (/proc/fs: a mounted share's server, by name and address, and the account it was opened with, in cifs/DebugData and
+# nfsfs/servers; the disks' names in ext4's) and the sound cards' (/proc/asound: their models), since the review of
+# 0.1.0b14. Not hidden, and said on the page: when the computer was started (/proc/stat's btime, /proc/uptime, and the
+# clocks every program reads, which a time namespace would shift; bubblewrap has none, 0.9 to 0.13), the names of the
+# devices the sandbox's folders come from (/proc/self/mountinfo: vgmint-root, Fedora's luks-<UUID>, Debian's
 # <hostname>-vg), and the login session's number (/proc/self/sessionid), all three the same for every session until a
 # restart or a new login.
 PROC_OWN = {"cmdline": "/proc/cmdline", "boot_id": "/proc/sys/kernel/random/boot_id", "partitions": "/proc/partitions",

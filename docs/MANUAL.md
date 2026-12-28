@@ -446,7 +446,7 @@ Tick the files to clean (all of them are ticked at first, except those mat2 can'
   file that can't be cleaned gets no copy there and is listed, so nothing in that folder passes for clean.
 
 The result says what is still in the copies, those that still say where, who, which device or a title or
-comment first, and **Open the folder** shows them. Hidden files and folders
+comment, or still hold what a camera recorded along with a video (often its position), first, and **Open the folder** shows them. Hidden files and folders
 (names starting with a dot) are left out unless you tick **Include hidden files**; links aren't followed,
 and folders on another disk aren't entered. A folder of up to 5,000 files is read in one go; **Stop** ends
 reading or cleaning at once (what was cleaned before stays; nothing of the files it was on is kept). The copies it
@@ -661,8 +661,8 @@ You see:
 **Discard the trial** removes everything of it. A trial shows what a program does while you watch, not what
 it would do next week. The program can still read what the system tells any program about the computer: the
 kernel's command line (which often names your disks' ids), an id that stays the same until a restart, the
-processor, and the names of the servers whose shares are mounted. Hiding them would stop programs that start a sandbox of their own, as GNOME's thumbnails and the
-web pages in GNOME apps do. The list of what is mounted where also gives the real path of its home folder,
+processor, and the names of the servers whose shares are mounted. Hiding them would stop programs that start
+a sandbox of their own, as GNOME's thumbnails and the web pages in GNOME apps do. The list of what is mounted where also gives the real path of its home folder,
 which is in your cache folder for a trial on the disk, or in your home folder for a Box, and names your
 account. Of your settings it sees only what programs read — fonts, certificates, the desktop's defaults and
 your time zone — and nothing of your accounts, network or VPN settings, package mirrors, or anything put in
@@ -792,7 +792,7 @@ fix.
 - **~/Outbox**: drop a file in, and a cleaned copy (metadata removed) appears in `~/Outbox/Cleaned`; the
   original moves to `~/Outbox/Originals`. A file that can't be cleaned goes to `~/Outbox/Not cleaned`, and
   so does one whose cleaned copy still says where it was made, who made it, the device or a title or
-  comment, or one that couldn't be cleaned at all (it can't be read, or there isn't room); the others are
+  comment, or holds what a camera recorded along with a video, or one that couldn't be cleaned at all (it can't be read, or there isn't room); the others are
   still cleaned, and the notification counts both. A file is taken once it has finished arriving. Nothing is
   deleted.
 - **Right-click entries**: adds *Verify download…* and *Remove metadata…* to the file manager (Nemo,

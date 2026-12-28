@@ -30,7 +30,7 @@ def usual_limit():
     yield
     resource.setrlimit(resource.RLIMIT_NOFILE, old)
     for n in list(owner._HELD):
-        owner.let_go(owner._HELD.pop(n))
+        os.close(owner._HELD.pop(n)[0])
 
 
 def deep(top: Path, depth: int = DEPTH, last: str | None = "secret") -> int:

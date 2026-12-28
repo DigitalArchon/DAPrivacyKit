@@ -262,7 +262,10 @@ DESC, CTL = "http://192.168.1.1:5000/rootDesc.xml", "http://192.168.1.1:5000/ctl
 FAULT = b"<s:Fault><detail><UPnPError><errorCode>%s</errorCode></UPnPError></detail></s:Fault>"
 
 
-def router(*entries, end=HttpResult(500, FAULT % b"713"), desc=HttpResult(200, T.IGD_XML.encode())):
+END, DESCRIBED = HttpResult(500, FAULT % b"713"), HttpResult(200, T.IGD_XML.encode())
+
+
+def router(*entries, end=END, desc=DESCRIBED):
     """A router whose list has a forward to each address, then `end`."""
     def soap(url, body):
         i = int(body.decode().split("<NewPortMappingIndex>")[1].split("<")[0])

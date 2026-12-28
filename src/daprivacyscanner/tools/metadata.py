@@ -2,12 +2,13 @@
 was taken, who wrote a document, which camera or computer made it, with what software, when), and a
 cleaned copy made with mat2 beside it. The original is never changed.
 
-Reading uses exiftool when it is installed (`-json`: every tag, grouped), else mat2's own list
-(`mat2 --show`). exiftool alone misses two things. What a video records second by second in a track of its own (a
-GoPro's or a drone's position) it only reads when asked again, with `-ee` (`_exiftool`), and mat2 copies those tracks
-as they are: without it a cleaned copy that still held the whole route looked clean. And what is inside a document or
-an archive (a photo in a .docx, with where it was taken) it doesn't open at all: mat2 lists that (`_inside`). Cleaning is mat2 only: exiftool can't clean every format (in a PDF its edits can be
-undone), mat2 can. Both are the host's programs; neither is bundled.
+Reading uses exiftool when it is installed (`-json`: every tag, grouped), else mat2's own list (`mat2 --show`).
+exiftool alone misses two things. What a video records second by second in a track of its own (a GoPro's or a drone's
+position) it only reads when asked again, with `-ee` (`_exiftool`), and mat2 copies those tracks as they are: without
+it a cleaned copy that still held the whole route looked clean. And what is inside a document or an archive (a photo in
+a .docx, with where it was taken) it doesn't open at all: mat2 lists that (`_inside`). Cleaning is mat2 only: exiftool
+can't clean every format (in a PDF its edits can be undone), mat2 can. Both are the host's programs; neither is
+bundled.
 
 mat2 (0.15, read from its source): `--show` prints "[+] Metadata for FILE:" then "    key: value"
 lines (a nested file of an archive or document gets "[++] Metadata for MEMBER:" and two more spaces),
@@ -102,8 +103,8 @@ CONTAINERS = re.compile(r"\.(docx|xlsx|pptx|od[cfgipst]|epub|zip|tar|t[gbx]z2?|t
 ARCHIVES = re.compile(r"\.(zip|tar|t[gbx]z2?|tar\.(gz|bz2|xz))$", re.I)
 ODF = re.compile(r"\.od[cfgipst]$", re.I)
 ODF_MAX = 64 << 20                               # of a document's content.xml, unpacked, read for its comments
-EXIFTOOL_SKIP_TAGS = {"SampleTime", "SampleDuration", "SourceFile", "FileType", "FileTypeExtension", "MIMEType", "ExifByteOrder", "ImageWidth",
-                      "ImageHeight", "EncodingProcess", "BitsPerSample", "ColorComponents", "YCbCrSubSampling",
+EXIFTOOL_SKIP_TAGS = {"SampleTime", "SampleDuration", "SourceFile", "FileType", "FileTypeExtension", "MIMEType",
+                      "ExifByteOrder", "ImageWidth", "ImageHeight", "EncodingProcess", "BitsPerSample", "ColorComponents", "YCbCrSubSampling",
                       "CurrentIPTCDigest"}
 SKIP_NAMES = re.compile(r"(^\.|\.part$|\.crdownload$|\.download$|\.tmp$|~$|\.swp$)", re.I)
 OUTBOX, CLEANED, ORIGINALS, NOT_CLEANED = "Outbox", "Cleaned", "Originals", "Not cleaned"
@@ -136,8 +137,9 @@ class FileMeta:
 
     def telling(self) -> list[str]:
         """The groups worth a look before it is shared, in GROUPS' order: where it was made, who made it, the device,
-        what a camera recorded along with the video (WARN_GROUPS), and a title, comment or description with something in it. What the check after cleaning warns
-        of: the page above the rest, and the Outbox, where nobody looks, by not counting the copy as cleaned."""
+        what a camera recorded along with the video (WARN_GROUPS), and a title, comment or description with something
+        in it. What the check after cleaning warns of: the page above the rest, and the Outbox, where nobody looks, by
+        not counting the copy as cleaned."""
         found = {it.group for it in self.items if it.group in WARN_GROUPS or (
             it.group == "text" and it.value.strip() and not FORMAT_TEXT.search(it.key.split(":")[-1]))}
         return [g for g, _, _ in GROUPS if g in found]

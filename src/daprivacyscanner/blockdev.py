@@ -191,7 +191,7 @@ def add_sysfs_facts(host: Host, devices: list[Device]) -> None:
 def btrfs_members(host: Host) -> list[set[str]]:
     """The devices of every mounted btrfs, as lsblk names them (/sys/fs/btrfs/<uuid>/devices). lsblk shows a
     filesystem spread over several drives as mounted on one of them only; the others hold it just as much."""
-    out = []
+    out: list[set[str]] = []
     try:
         filesystems = list(host.sys_path("/sys/fs/btrfs").iterdir())
     except OSError:
@@ -300,8 +300,9 @@ def plain_data_mounts(devices: list[Device]) -> list[str]:
 def assess_fde(devices: list[Device]) -> FdeAssessment:
     """'none' if / is not on dm-crypt; 'partial' if / is but another fixed, mounted data
     filesystem isn't (boot partitions, removable drives and read-only images don't count), or
-    / is one btrfs over several devices and only some of them are; 'full' otherwise. None when / isn't a block device lsblk knows (a container, ZFS or
-    bcachefs native encryption): the app can't tell, so it doesn't guess."""
+    / is one btrfs over several devices and only some of them are; 'full' otherwise. None when / isn't a
+    block device lsblk knows (a container, ZFS or bcachefs native encryption): the app can't tell, so it
+    doesn't guess."""
     mounts = mounted(devices)
     # ostree systems (Fedora Silverblue, Kinoite, Bazzite...) mount the real root at /sysroot; / is a composefs overlay
     roots = [d for mp, d in mounts if mp == "/"] or [d for mp, d in mounts if mp == "/sysroot"]

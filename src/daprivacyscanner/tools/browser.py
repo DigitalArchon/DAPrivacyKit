@@ -2164,10 +2164,11 @@ def close_disk(host: Host, helper: Callable[[], object]) -> str:
         w, error = wiped.get("w"), wiped.get("error")
         if error is not None and not isinstance(error, OSError):
             raise error
+        why = (error.strerror or type(error).__name__) if error is not None else ""
         if h is None and w is None:
             note_left_open(host, "its files couldn't all be overwritten, and it couldn't be unmounted without "
                                  "administrator access, so some are still in it")
-            return (f"~/{DISK} stays open: its files couldn't all be overwritten ({error.strerror or type(error).__name__}), "
+            return (f"~/{DISK} stays open: its files couldn't all be overwritten ({why}), "
                     "and it couldn't be unmounted without administrator access. Close it in the app's Tools panel later, "
                     "or restart the computer.")
         if h is None:
@@ -2179,7 +2180,7 @@ def close_disk(host: Host, helper: Callable[[], object]) -> str:
         forget_left_open(host)
         if w is None:                                   # unmounted all the same: its files are gone with it
             return (f"~/{DISK} was closed, and its files are gone from it, but they couldn't all be overwritten first "
-                    f"({error.strerror or type(error).__name__}).")
+                    f"({why}).")
         return f"~/{DISK} was closed: {w.files} file{'' if w.files == 1 else 's'} overwritten and deleted."
     finally:
         for fd in held:
