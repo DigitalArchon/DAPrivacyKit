@@ -146,27 +146,37 @@ def detect_fde(devices: list[blockdev.Device] | None, lsblk_error: str = "", hos
         # "full", and every data-at-rest finding was lowered for it
         native = native_filesystems(host, devices)
         root = native.get("/")
+        plain, unsure = set(unencrypted), {mp: "spread over several devices" for mp in a.unsure}
+        protected = value in ("full", "partial") or bool(a.unsure)      # / is encrypted, wholly or in part
         if value is None and root is not None:
             ev.append(Evidence.val("Root filesystem", f"{root[1]} ({root[2]})"))
             if root[0] is False:
                 value, reason, unencrypted = "none", f"/ is {root[1]} without its own encryption", ["/"]
             elif root[0] is True:
-                plain = blockdev.plain_data_mounts(devices)
-                value, unencrypted = ("partial" if plain else "full"), plain
-                reason = f"/ is {root[1]} with its own encryption" + ("; some other mounted filesystems are not"
-                                                                       if plain else "")
-        others = {mp: v for mp, v in native.items() if mp != "/"}
-        others.update({mp: (None, what, "") for mp, what in unlisted_mounts(host, devices).items() if mp not in others})
-        if value in ("full", "partial"):
-            plain = sorted(mp for mp, (enc, _, _) in others.items() if enc is False)
-            unsure = sorted(mp for mp, (enc, _, _) in others.items() if enc is None)
-            if plain:
-                value, unencrypted = "partial", sorted(set(unencrypted) | set(plain))
-                reason = reason if a.mixed_root else "/ is encrypted; some other mounted filesystems are not"
-            elif unsure and value == "full":
-                ev += [Evidence.val("Its encryption couldn't be read", f"{mp} ({others[mp][1]})") for mp in unsure]
-                return ContextValue("fde", None, ev, "/ is encrypted, but whether " + ", ".join(unsure)
-                                    + " is couldn't be told (lsblk doesn't show it)")
+                protected, reason = True, f"/ is {root[1]} with its own encryption"
+                plain = set(blockdev.plain_data_mounts(devices))
+                unsure = {mp: "spread over several devices" for mp in blockdev.unsure_data_mounts(devices)}
+        if protected:
+            for mp, (encrypted, what, _) in native.items():
+                if mp != "/" and encrypted is False:
+                    plain.add(mp)
+                elif mp != "/" and encrypted is None:
+                    unsure[mp] = what
+            for mp, what in unlisted_mounts(host, devices).items():
+                if mp not in native:
+                    unsure[mp] = what
+            head = reason if root is not None and root[0] else "/ is encrypted"
+            unencrypted = sorted(plain)
+            if a.mixed_root:
+                pass
+            elif plain:
+                value, reason = "partial", head + "; some other mounted filesystems are not"
+            elif unsure:
+                ev += [Evidence.val("Its encryption couldn't be read", f"{mp} ({what})") for mp, what in sorted(unsure.items())]
+                return ContextValue("fde", None, ev, f"{head}, but whether {', '.join(sorted(unsure))} is couldn't be told (lsblk doesn't "
+                                                     "show it, or which devices it is spread over couldn't all be read)")
+            else:
+                value = "full"
     for mp in unencrypted:
         ev.append(Evidence.path("Not encrypted", mp))
     return ContextValue("fde", value, ev, reason, mixed_root=a.mixed_root)
@@ -184,7 +194,8 @@ def unlisted_mounts(host: Host, devices: list[blockdev.Device]) -> dict[str, str
         source, mp = unescape_mount(f[0]), unescape_mount(f[1])
         if mp in shown or mp in blockdev.BOOT_MOUNTS or f[2] in blockdev.IMAGE_FSTYPES | NATIVE_FS or mp.startswith("/run/"):
             continue
-        if blockdev.find(devices, host, source) is None:
+        d = blockdev.find(devices, host, source)            # (one it lists, and not where it is mounted: just now, perhaps)
+        if d is None or not d.encrypted and blockdev.holds_data(devices, d, mp):
             out[mp] = source
     return out
 

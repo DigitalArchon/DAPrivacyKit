@@ -189,6 +189,34 @@ def mount_table(host: Host) -> list[Mount]:
     return out
 
 
+def short_table(host: Host) -> list[Mount]:
+    """The same from /proc/mounts, which says less of each (not its number, its parent or its root): for what a listing
+    leaves out, never for what a mount is."""
+    try:
+        text = host.read_sys("/proc/mounts") or ""
+    except (Unreadable, OSError):
+        return []
+    lines = [ln.split() for ln in text.splitlines()]
+    return [Mount(unescape_mount(f[1]), "", f[2], unescape_mount(f[0]), f[3]) for f in lines if len(f) > 3]
+
+
+def visible(mounts: list[Mount], path: str) -> Mount | None:
+    """The mount a path is in, gone to folder by folder as the kernel does. A mount stays in the table while another over
+    a folder above it hides it: the one at `path` isn't what is seen there then. None where the table doesn't say."""
+    ids = {m.id for m in mounts}
+    here = next((m for m in mounts if m.point == "/" and (m.parent not in ids or m.parent == m.id)), None)
+    on: dict[tuple[str, str], Mount] = {}
+    for m in mounts:
+        if m.parent != m.id:
+            on[(m.parent, m.point)] = m
+    been = set()
+    for point in reversed([path, *map(str, Path(path).parents)]):
+        while here is not None and (up := on.get((here.id, point))) is not None and up.id not in been:
+            been.add(up.id)
+            here = up
+    return here
+
+
 def seen_mounts(mounts: list[Mount]) -> dict[str, Mount]:
     """{mount point: the mount seen there}: where several are on top of each other (a filesystem on the automount that
     waits for it), the one no other is on, by the kernel's own parents."""
@@ -227,18 +255,26 @@ def device_of(host: Host, m: Mount) -> str | None:
     return kernel_name(host, m.source) if m.source.startswith("/dev/") else None
 
 
+def all_mounts(host: Host) -> dict[str, Mount]:
+    """{mount point: the mount seen there}, from both of the kernel's tables: /proc/self/mountinfo, and /proc/mounts for
+    what it has none of (one of them may not be readable: a plain /home was then left out of the encryption checks)."""
+    return {**{m.point: m for m in short_table(host)}, **seen_mounts(mount_table(host))}
+
+
 def add_mount_points(host: Host, devices: list[Device]) -> None:
-    """The mount points lsblk listed for no device, from the kernel's mount table, which it reads too: it can leave them
+    """The mount points lsblk listed for no device, from the kernel's mount tables, which it reads too: it can leave them
     null and still exit with success, and a plain /home then went unnoticed beside an encrypted /."""
     shown = {mp for d in devices for mp in d.mountpoints}
     by_name: dict[str, list[Device]] = {}
     for d in devices:
         by_name.setdefault(d.name, []).append(d)
-    for point, m in seen_mounts(mount_table(host)).items():
+    for point, m in all_mounts(host).items():
         if point in shown:
             continue
         kernel = device_of(host, m)
         name = sys_text(host, f"/sys/block/{kernel}/dm/name") if kernel and kernel.startswith("dm-") else kernel
+        if name not in by_name and m.source.startswith("/dev/") and (named := find(devices, host, m.source)):
+            name = named.name
         for d in by_name.get(name or "", []):
             d.mountpoints.append(point)
             d.fstype = d.fstype or m.fstype
@@ -345,14 +381,54 @@ def add_sysfs_facts(host: Host, devices: list[Device]) -> None:
         elif fs.unread or any(n not in by_name for n in fs.names):
             for d in members:
                 d.unsure = True
+    # and one that keeps its journal, or a part of its files, on a device of its own (XFS, ext4)
+    mounts = all_mounts(host)
+    for m in mounts.values():
+        told = {all(d.encrypted for d in by_name[name]) if name in by_name else encrypts(host, k) if k else None
+                for k, name in further_devices(host, m)}
+        for d in devices if told - {True} else ():
+            if m.point in d.mountpoints:
+                d.partly_plain |= False in told
+                d.unsure |= False not in told
     # a mounted btrfs the kernel's list has none of (it couldn't be read, or isn't there): on which others it is, isn't known
     known = {n for fs in groups for n in fs.names}
     if any(d.mountpoints and d.name not in known for d in devices):
-        kinds = {point: m.fstype for point, m in seen_mounts(mount_table(host)).items()}
+        kinds = {point: m.fstype for point, m in mounts.items()}
         for d in devices:
             if d.name not in known and any("btrfs" in (d.fstype or "", kinds.get(p, "" if d.fstype else "btrfs"))
                                            for p in d.mountpoints if p.startswith("/")):
                 d.unsure = True
+
+
+# mount options that name a further device of the filesystem's: XFS's journal and its files' own device, reiserfs's journal
+OWN_DEVICES = ("logdev", "rtdev", "jdev")
+
+
+def further_devices(host: Host, m: Mount) -> list[tuple[str | None, str]]:
+    """(the kernel's name, lsblk's) of each device a mounted filesystem writes to beside the one it is named by: those its
+    options name, and an ext4's journal kept apart. (None, "") for one that can't be told, or found by its name."""
+    kernel = [kernel_name(host, node) for key, _, node in (o.partition("=") for o in m.options.split(","))
+              if key in OWN_DEVICES and node.startswith("/")]
+    if m.fstype in ("ext3", "ext4") and (own := device_of(host, m)):
+        kernel += _journal_apart(host, own)
+    return [(k, (sys_text(host, f"/sys/block/{k}/dm/name") if k.startswith("dm-") else k) if k else "") for k in kernel]
+
+
+def _journal_apart(host: Host, own: str) -> list[str | None]:
+    """The device the ext4 on `own` keeps its journal on, where that is another one: only the kernel's thread for it says so
+    in its name, jbd2/sdb1, which is jbd2/sda3-8 for a journal within the filesystem (15 letters of it, no more)."""
+    thread = sys_text(host, f"/sys/fs/ext4/{own}/journal_task")
+    said, within = sys_text(host, f"/proc/{thread}/comm") if thread.isdigit() else "", f"jbd2/{own}-"
+    if said.startswith("jbd2/"):
+        if said.startswith(within) or len(said) == 15 and within.startswith(said):
+            return []
+        return [said[5:] if len(said) < 15 and sys_block(host, said[5:]) else None]
+    # others' processes are hidden (hidepid): the kernel's list of journals in use says whether any is kept apart
+    try:
+        apart = [p for p in host.sys_path("/proc/fs/jbd2").iterdir() if not re.search(r"-\d+$", p.name)]
+    except OSError:
+        apart = []
+    return [None] if apart else []
 
 
 def _not_listed_under(host: Host, kernel: str, listed: set[str]) -> set[bool | None]:
@@ -449,9 +525,11 @@ def read_partitions(host: Host) -> list[Device]:
     if not r.ok:
         raise LsblkError(f"lsblk failed: {r.stderr.strip()[:200]}")
     try:
-        return parse_lsblk(r.stdout)
+        devices = parse_lsblk(r.stdout)
     except (ValueError, AttributeError) as e:
         raise LsblkError(f"could not parse lsblk output: {e}") from e
+    add_mount_points(host, devices)
+    return devices
 
 
 def disk_of(d: Device) -> Device:
@@ -512,6 +590,7 @@ class FdeAssessment:
     unencrypted: list[str] = field(default_factory=list)   # mountpoints holding data, not encrypted
     reason: str = ""
     mixed_root: bool = False                 # 'partial' because / itself is only partly encrypted
+    unsure: list[str] = field(default_factory=list)        # mountpoints holding data, of which that can't be told
 
 
 def holds_data(devices: list[Device], d: Device, mp: str) -> bool:
@@ -566,5 +645,5 @@ def assess_fde(devices: list[Device]) -> FdeAssessment:
     unsure = unsure_data_mounts(devices)
     if unsure:
         return FdeAssessment(None, root, [], f"/ is encrypted, but {', '.join(unsure)} is spread over several devices, and "
-                                             "which they are couldn't all be read")
+                                             "which they are couldn't all be read", unsure=unsure)
     return FdeAssessment("full", root, [], "/ and every other fixed data filesystem are encrypted")

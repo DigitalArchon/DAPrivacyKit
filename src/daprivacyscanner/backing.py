@@ -37,7 +37,6 @@ SYSTEM_TREES = ("/boot", "/efi", "/usr", "/etc", "/nix", "/gnu", "/sysroot", "/b
 # while they are mounted (lsblk and udev can miss one)
 SPREAD = frozenset({"btrfs", "bcachefs", "f2fs", "zfs_member"})
 PERHAPS = ", perhaps: "                         # of what of the system may be on a drive (Backing.system), and why it isn't known
-OWN_DEVICES = ("logdev", "rtdev")               # mount options naming further devices of the filesystem's (XFS)
 DEEPEST = 12                                    # layers followed (a loop on a file on a loop…) before giving up
 MOST_LINKS = 40                                 # as the kernel follows in one path
 UNITS = ("/etc/systemd/system", "/run/systemd/system", "/run/systemd/generator.early", "/run/systemd/generator",
@@ -195,9 +194,8 @@ class Backing:
             and not (m.source.startswith("/") and program not in POOLS)
 
     def _further(self, m: Mount, depth: int = 0) -> list[set[str] | None]:
-        """Of the devices its mount options name beside its own (XFS's log and realtime ones)."""
-        named = (o.partition("=") for o in m.options.split(","))
-        return [self.node(v, depth + 1) for k, _, v in named if k in OWN_DEVICES and v.startswith("/")]
+        """Of the devices it writes to beside its own (an XFS's log and realtime ones, an ext4's journal)."""
+        return [self.device(k, depth + 1) if k else None for k, _ in blockdev.further_devices(self.host, m)]
 
     def _btrfs(self, m: Mount, depth: int) -> set[str] | None:
         """Of every device the filesystem is spread over: a mount names one of them."""
