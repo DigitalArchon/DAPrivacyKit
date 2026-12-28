@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, ClassVar
 
+from .history import Busy
 from .host import Host, unescape_mount
 from .nm import NmUnread, nm_get, nm_show
 
@@ -2360,6 +2361,8 @@ def apply_plan(plan: FixPlan, host: Host, log: "UndoLog", confirmed_irreversible
     extra = {"via": dict(plan.via) or {"fix": True}, "also": list(plan.also) or None}
     try:
         log.begin(entry_id, plan.check_id, plan.title, extra)
+    except Busy as e:                                                  # not begun, and it can be tried again
+        return ApplyResult(False, None, [], f"Nothing was changed: {e.strerror}.", blocked=True)
     except OSError as e:
         return ApplyResult(False, None, [], NOT_RECORDED.format(why=e.strerror or type(e).__name__))
     ctx = FixContext(host, log.backup_dir(entry_id))
@@ -2486,6 +2489,10 @@ def revert_entry(entry: dict, host: Host, log: "UndoLog", force: bool = False) -
                                     f"{'thing' if sum(len(b['what']) for b in later) == 1 else 'things'} again and is "
                                     "still in place. Reverting this first would put back what was there before over that "
                                     "change. Revert the later one first, then this.", blocked_by=later)]
+    try:
+        log.wait_free()                            # Busy now, before anything is put back, rather than after
+    except Busy as e:
+        return [RevertResult(False, f"Not reverted: {e.strerror}")]
     ctx = FixContext(host, log.backup_dir(entry["id"]))
     results = []
     for rec in reversed(entry["records"]):
@@ -2510,7 +2517,14 @@ def revert_entry(entry: dict, host: Host, log: "UndoLog", force: bool = False) -
         if res.ok and (res.ran or ran):
             rec["revert_ran"] = res.ran or ran
         results.append(res)
-    log.update(entry)
+    try:
+        log.update(entry)
+    except Busy:
+        # the answer that came was "Nothing was changed", with everything put back
+        if any(r.ok for r in results):
+            results.append(RevertResult(False, "It was put back, but History couldn't note it and still lists it as "
+                                               "applied: another copy of DA Privacy Kit is changing what the app keeps. "
+                                               "Revert it there once more in a moment, for the note"))
     return results
 
 

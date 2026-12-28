@@ -1947,8 +1947,9 @@ async function openUpdate() {
     clearTimeout(timer);
     const job = data.job, rel = data.release, plan = data.plan, done = data.replaced;
     const parts = [h("p", {}, `This copy is DA Privacy Kit ${data.version}`, data.path ? [", ", h("code", {}, data.path)] : null, ".")];
-    if (data.updated) parts.push(h("div", { class: "notebox info small" }, `This copy was put in place by an update from `
-      + `${data.updated.from}. ` + (data.updated.removed ? `The old copy it kept, ${data.updated.kept}, has been removed.`
+    if (data.updated) parts.push(h("div", { class: "notebox info small" }, (data.updated.to === data.version
+      ? `This copy was put in place by an update from ${data.updated.from}. `
+      : `An update from ${data.updated.from} to ${data.updated.to} was replaced by this copy before it was started. `) + (data.updated.removed ? `The old copy it kept, ${data.updated.kept}, has been removed.`
       : `${data.updated.kept} isn't the file the update kept, so it was left alone.`)));
     if (error) parts.push(h("div", { class: "warnbox", role: "alert" }, error));
     if (data.mode !== "appimage") {

@@ -197,6 +197,11 @@ class UndoLog:
         """The entry of a plan about to be applied, written before its first step: "applying", by this process."""
         return self.add(entry_id, check_id, title, [], state=APPLYING, extra={**(extra or {}), "owner": owner_now()})
 
+    def wait_free(self) -> None:
+        """Waits for the records' lock, as a change to them does, and lets it go again: Busy when it isn't free."""
+        with locked(self.dir):
+            pass
+
     def _change(self, entry_id: str, fn) -> None:
         with locked(self.dir):
             entries = self._load()

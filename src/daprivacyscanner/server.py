@@ -572,6 +572,13 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
     def report_copy() -> dict | None:
         return copy.deepcopy(app.state.report)
 
+    async def noted(work):
+        """What the app notes beside a change, before or after it: its answer, or None when its records are held by
+        another copy of the app. The change was made (or is still to be), and the answer must say so: "Nothing was
+        changed" came back for a fix that was in place, and in History."""
+        with contextlib.suppress(HistoryBusy):
+            return await work
+
     async def persist(host: Host) -> None:
         """Keeps the report as it is now for the next start (after a scan, a fix, a revert or the
         online tests). Not while another copy of the app holds the records for longer than it ever takes: what was
@@ -588,8 +595,10 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         if report is None:
             return []
         results = copy.deepcopy(report["results"])
-        undone = await asyncio.to_thread(
-            lambda: undo_log(host).undone(results, Accepted(paths_of(host)).all(), host))
+        undone = await noted(asyncio.to_thread(
+            lambda: undo_log(host).undone(results, Accepted(paths_of(host)).all(), host)))
+        if undone is None:
+            return report.get("undone") or []
         report["undone"] = undone
         return undone
 
@@ -1223,15 +1232,15 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
                 await asyncio.to_thread(reconcile, host, log)
                 res = await asyncio.to_thread(apply_plan, plan, host, log, bool(body.get("confirm_irreversible")))
                 if res.blocked:
-                    # a program the plan needs closed was started since it was shown: nothing was changed, and the
-                    # same plan can be applied once it is closed
+                    # a program the plan needs closed was started since it was shown, or the app's records were busy:
+                    # nothing was changed, and the same plan can be applied once that is over
                     plans[plan.id] = stored
                     return JSONResponse({"error": res.error, "blocked": True}, status_code=409)
                 # with the checks the plan deals with too (br.start_script's makes br.shader_cache's fix possible), as a
                 # revert and the Easy fixes do
                 again = await refresh(host, plan.check_id, tuple(plan.also))
                 if res.ok and res.entry_id:           # what the check said right after: undone later if it comes back
-                    await asyncio.to_thread(log.set_outcome, res.entry_id, again.get("result"))
+                    await noted(asyncio.to_thread(log.set_outcome, res.entry_id, again.get("result")))
             undone = await recheck_undone(host)
             await persist(host)
             # the History entry as made: what each step did, exactly (a failed attempt's too, when it got as far
@@ -1347,7 +1356,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
                 again = await refresh(host, checked[0], tuple(checked[1:]))
                 for r in out:                         # what the check said right after: undone later if it comes back
                     if r.get("entry_id") and r["ok"]:
-                        await asyncio.to_thread(log.set_outcome, r["entry_id"], again["rechecked"].get(r["check_id"]))
+                        await noted(asyncio.to_thread(log.set_outcome, r["entry_id"], again["rechecked"].get(r["check_id"])))
             for r in out:                             # each History entry as made: what every step did, exactly
                 r["entry"] = await asyncio.to_thread(lambda: UndoLog.summary(log.get(r["entry_id"]), host)) \
                     if r.get("entry_id") else None
@@ -3394,21 +3403,23 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
     async def run_update_job(job: Job, rel) -> None:
         from . import update
         host = make_host()
+        host.stop = lambda: bool(job["cancel"])         # Stop ends the copy run for its version, and gpgv, too
         state, error, staged = "failed", "", None
         try:
             staged = await in_thread(update.download, host, make_net(), rel, job, lambda: job["cancel"],
                                      name="update-download")
             if job["cancel"]:
-                raise update.Stopped("Stopped: nothing was kept, and nothing was replaced.")
+                raise update.Stopped()
             await in_thread(update.verify, host, staged, job=job, name="update-verify")
             if job["cancel"]:
-                raise update.Stopped("Stopped: nothing was kept, and nothing was replaced.")
+                raise update.Stopped()
             app.state.update["staged"] = staged
             state = "done"
-        except update.Stopped as e:
-            state, error = "stopped", str(e)
+        except (update.Stopped, Stopped):
+            state, error = "stopped", str(update.Stopped())
         except update.UpdateError as e:
-            error = str(e)
+            # what Stop ended may have failed for it: a version not read, a signature not checked
+            state, error = ("stopped", str(update.Stopped())) if job["cancel"] else ("failed", str(e))
         except OSError as e:
             error = f"It couldn't be written beside the AppImage ({e.strerror or e}). Nothing was replaced."
         except Exception as e:  # noqa: BLE001 - shown on the page rather than spin forever

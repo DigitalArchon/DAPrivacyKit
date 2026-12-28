@@ -76,7 +76,10 @@ class UpdateError(Exception):
 
 
 class Stopped(UpdateError):
-    pass
+    """The user's Stop, while the download was fetched or checked."""
+
+    def __init__(self) -> None:
+        super().__init__("Stopped: nothing was kept, and nothing was replaced.")
 
 
 # ------------------------------------------------------------------ versions (PEP 440)
@@ -291,11 +294,14 @@ def situation(host: Host, current: str = __version__, repo: Path | None = None, 
             return out
         out.update(mode="appimage", problem=replace_problem(host, path))
         rec = load_pending(host)
-        by = rec["to"] if rec is not None and rec["path"] == str(path) else ""     # the version another window put there
         try:
-            moved = started is not None and _identity(os.stat(path)) != started
+            here = _identity(os.stat(path))
         except OSError:
-            moved = False
+            here = None
+        moved = started is not None and here is not None and here != started
+        # the version another window put there, while the file is still the one it put there
+        by = rec["to"] if rec is not None and rec["path"] == str(path) and here is not None \
+            and list(here) == rec["new_id"] else ""
         if not out["problem"] and (moved or by and by != current):
             out["problem"] = (f"{path} has been replaced since this window started"
                               + (f", by version {by}" if by and by != current else "")
@@ -371,7 +377,7 @@ def download(host: Host, net, rel: Release, job: dict, stop: Callable[[], bool])
             part = path.with_name(path.name + ".part")
             r = net.download(url, part, progress=progress, stop=stop, limit=size, timeout=60.0, hosts=ASSET_HOSTS)
             if stop():
-                raise Stopped("Stopped: nothing was kept, and nothing was replaced.")
+                raise Stopped()
             if not r.ok:
                 raise UpdateError(f"The {what} couldn't be downloaded ({_failed(r)}). Nothing was replaced.")
             got = part.stat().st_size
@@ -658,7 +664,14 @@ def finish_pending(host: Host, current: str = __version__) -> dict | None:
     except OSError:
         return None
     if current != rec["to"]:
-        return None                                      # the old copy, still or again: its kept file stays
+        try:
+            replaced = list(_identity(os.stat(path))) != rec["new_id"]
+        except OSError:
+            return None
+        if current == rec["from"] or not replaced:
+            return None                                  # the old copy, still or again: its kept file stays
+        # neither the old copy nor the update's: a later one, put there another way before the update was ever started.
+        # The record stood for good, and with it "has been replaced since this window started" at every check
     ours = (keep.parent == path.parent and keep.name.startswith(".") and keep.name.endswith(".old")
             and stat.S_ISREG(kst.st_mode) and kst.st_uid == host.uid and list(_identity(kst)) == rec["keep_id"])
     out = {"from": rec["from"], "to": rec["to"], "kept": str(keep), "removed": False}

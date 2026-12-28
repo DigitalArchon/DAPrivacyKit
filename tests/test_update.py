@@ -457,7 +457,7 @@ def test_a_copy_whose_appimage_another_window_replaced_doesnt_update_it_again(tm
     # without the identity, the record another window left says so too
     from daprivacyscanner.history import write_json
     write_json(U._record_path(host), {"path": str(f), "keep": str(f.with_name(".x.old")), "from": "0.1.0b9",
-                                      "to": NEW, "keep_id": [], "new_id": []})
+                                      "to": NEW, "keep_id": [], "new_id": list(U._identity(f.stat()))})
     s = U.situation(host, "0.1.0b9")
     assert "replaced since this window started, by version 9.1.0" in s["problem"] and "start the app again" in s["problem"]
     assert U.situation(host, NEW)["problem"] == ""                   # the new copy itself
