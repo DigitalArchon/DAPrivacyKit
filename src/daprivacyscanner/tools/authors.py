@@ -88,12 +88,13 @@ SVG = "urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"        # an Ope
 # who made a page, in its head: what a <meta> there is called (author, DC.creator, dcterms:creator, citation_author, web_author);
 # not a program (authoring-tool), nor the name of what the page is about (itemprop="name")
 MADE = re.compile(r"creator|contributor|author(?!i)|mail|owner|manager|company|\bby\b|(?:user|full|first|last|sur|nick|display)[ _-]?name", re.I)
-# a page links to its book's other parts, and to parts of a site (/home/news, ../home/chapter2.xhtml): only what can't be such a link is
-# a folder there, but in a description. One of this computer's all the same: /home/jane/Pictures/…
-DESCRIBES = frozenset({"alt", "title"})
-NO_SITES = re.compile(r"file:|\\|(?<![a-z])[a-z]:/|(?:smb|sftp|ssh|nfs|afp|fish|davs?|ftps?)://"
-                      r"|/(?:home|Users)/[^/]+/(?:Desktop|Documents|Downloads|Pictures|Music|Videos|Movies|Library|Dropbox|OneDrive|\.\w+)/", re.I)
-MOST_ENTITIES, LONGEST_ENTITY = 2000, 20        # that a page declares itself: a space or a dash, by a name (HTML has 253)
+# a page links to its book's other parts, and to parts of a site: /home/news, ../home/chapter2.xhtml. In its links (LINKS, data-…, on…)
+# those are no folder of somebody's, unless there is one in it that a home folder has: /home/jane/Pictures/
+LINKS = frozenset({"href", "src", "srcset", "cite", "action", "formaction", "poster", "data", "background", "longdesc", "profile", "codebase",
+                   "manifest", "about", "resource", "style"})
+_OF_A_SITE = re.compile(r"""(?<![\w/\\:.])(?:(?:\.\./){1,40}|/)(?:home|Users|media)/(?![^/\s"'|<>]{1,255}/(?-i:Desktop|Documents|Downloads|Pictures|Music|Videos
+            |Movies|Library|Dropbox|OneDrive|\.\w{1,40})/)[^\s"'|<>,;)]*""", re.I | re.X)
+MOST_ENTITIES = 2000                # that a page declares itself (HTML has 253)
 _STANDALONE = re.compile(rb"""^((?:\xef\xbb\xbf)?<\?xml[^>]{1,200}?standalone\s*=\s*)(["'])yes\2""")
 # what programs write where nobody's name is set, or Office where names were removed: nobody
 NOBODY = frozenset({"author", "unknown author", "unknown", "unbekannter autor", "auteur inconnu", "autor desconocido", "autore sconosciuto",
@@ -203,9 +204,9 @@ class _Reader:
             self.add(what, who, part)
         return real
 
-    def place(self, text: str, part: str) -> None:
-        """Lists the first folder of a user's that `text`, a link or a formula say, names."""
-        if "/" not in text and "\\" not in text and ":Users:" not in text:
+    def place(self, text: str, part: str, link: bool = False) -> None:
+        """Lists the first folder of a user's that `text`, a link or a formula say, names. `link`: of a page (LINKS)."""
+        if not any(x in text for x in ("/", "\\", ":Users:", "%2", "%5")):        # (%2F is a / too)
             return
         for at in range(0, len(text), PIECE):       # a piece at a time, a little of the next with it
             if at:
@@ -215,7 +216,8 @@ class _Reader:
             if not found:
                 if "://" in piece or ":\\/" in piece:
                     piece = _WEB.sub(" ", piece)
-                found = USERS_FOLDER.search(unquote(piece) if "%" in piece else piece)
+                piece = unquote(piece) if "%" in piece else piece
+                found = USERS_FOLDER.search(_OF_A_SITE.sub(" ", piece) if link else piece)
             if found and (found.end() < len(found.string) or at + PIECE + _OVERLAP >= len(text)):     # else whole in the next piece
                 self.add(PLACE, _PASSWORD.sub(r"\1…@", found.group(0)), part)
                 return
@@ -349,6 +351,7 @@ class _Reader:
         deep = 0
         properties = "docProps/" in part or part.endswith(("meta.xml", ".psmdcp"))
         whose = False                           # in a property the user made up that says whose something is
+        maker = 0                               # how deep the part of a page is that is about who made it (itemprop="author")
 
         def text(data: str) -> None:
             nonlocal most
@@ -365,13 +368,15 @@ class _Reader:
             p.CharacterDataHandler = text
 
         def start(tag: str, attrs: dict[str, str]) -> None:
-            nonlocal around, named, whose, deep
+            nonlocal around, named, whose, deep, maker
             space, _, name = tag.rpartition(SEP)
             deep += 1
             if deep > MOST_DEEP:
                 raise _Cut()
             if attrs:
                 attributes(space, name, attrs)
+            if page and not maker and MADE.search(attrs.get("itemprop", "")):
+                maker = deep
             if until:
                 return
             if page and name.lower() in ("meta", "link"):
@@ -414,7 +419,7 @@ class _Reader:
                     to = said.get("href", "")           # their own page or address; not a page of the book or the site
                     self.person(PAGE, said.get("title", "").strip() or (
                         to if "@" in to or re.match(r"\s*(?:https?:)?//", to, re.I) else ""), part)
-            elif any(MADE.search(said.get(k, "")) for k in ("name", "property", "itemprop", "http-equiv")):
+            elif any(MADE.search(said.get(k, "")) for k in ("name", "property", "itemprop", "http-equiv")) or maker and said.get("itemprop") == "name":
                 self.person(PAGE, said.get("content", ""), part)
                 read(tag, lambda who: self.person(PAGE, who, part))
 
@@ -446,8 +451,7 @@ class _Reader:
                 if name == "absPath" and a == "url":
                     self.add(FOLDER, value, part)
                     continue
-                if not page or a.lower() in DESCRIBES or NO_SITES.search(unquote(value) if "%" in value else value):
-                    self.place(value, part)
+                self.place(value, part, page and (a.lower() in LINKS or a.lower().startswith(("data-", "on"))))
                 if name == "scenario" and a == "comment" and (made := _MADE_BY.match(value)):
                     self.add(SCENARIO, made.group(1), part)
                 elif not office:
@@ -463,8 +467,10 @@ class _Reader:
                         self.person(CHANGE if "wordprocessingml" in space and name != "comment" else COMMENT, value, part)
 
         def end(tag: str) -> None:
-            nonlocal around, until, whose, deep
+            nonlocal around, until, whose, deep, maker
             deep -= 1
+            if deep < maker:
+                maker = 0
             name = tag.rpartition(SEP)[2]
             if name in ("annotation", "change-info"):
                 around = whom
@@ -480,8 +486,10 @@ class _Reader:
         def entity(name: str, parameter: int, value: str | None, *_elsewhere) -> None:
             nonlocal entities
             entities += 1
-            # no document of these kinds declares any, but a page of a book its spaces and dashes: not read any further
-            if not page or parameter or value is None or len(value) > LONGEST_ENTITY or set("&<%") & set(value) or entities > MOST_ENTITIES:
+            # no document of these kinds declares any, but a page of a book its spaces and dashes: not read any further. One longer
+            # than what it stands in for (&nbsp;) would make more of a page than there is in it
+            if not page or parameter or value is None or len(value.encode()) > len(name.encode()) + 2 or set("&<%") & set(value) \
+                    or entities > MOST_ENTITIES:
                 raise _Cut()
 
         def attlist(*_args) -> None:

@@ -2574,10 +2574,11 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
   the manual: a document's own text, its macros and variables, comments in a book's code, a `<link rel="author">` of an HTML file
   outside a book. A book's page is read as the XML it has to be, whatever its encoding, how far down its author stands and however
   its name is written (`auth&#111;r`), with the HTML entities it doesn't declare passed over (`UseForeignDTD`), also in one that says it stands
-  alone, and the short ones it declares itself read (a space, a dash; `LONGEST_ENTITY`); one that isn't XML to its end wasn't read (mat2
-  0.13 writes such a page for one that declares entities: its cleaned copy is broken, and held back). Its links go to other parts of the
-  book or of a site (`/home/news`), so a folder in one counts only where it can't be such a link (`NO_SITES`: `file:`, `C:\Users\`,
-  `/home/jane/Pictures/`), and in a description as anywhere. Each part is read as a stream, up to
+  alone, and those it declares itself read where they are no longer than what stands for them (a space, a dash), so that they can't
+  unpack to more than the page; one that isn't XML to its end wasn't read (mat2 0.13 writes such a page for one that declares
+  entities: its cleaned copy is broken, and held back). The links in it (`LINKS`, `data-…`, `on…`) go to other parts of the book or of a
+  site (`/home/news`), which are passed over there and nowhere else (`_OF_A_SITE`), unless a folder in one is of those only a home
+  folder has (`/home/jane/Pictures/`); what else such a link names (`file:`, `C:\Users\`) counts as anywhere. Each part is read as a stream, up to
   512 MB unpacked, 512 MB of archives inside others is held at once, 120 seconds in all, Stop looked at every 64 KB, a tar
   archive's headers up to 1 MB (Python's reader takes a name as long as the file says, gigabytes, in one piece). A file of 100 KB can
   unpack to one tag of 500 MB, a million of them in one another, as many names of tags or a list of as many files, each of which took
