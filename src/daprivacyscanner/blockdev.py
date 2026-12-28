@@ -4,10 +4,12 @@ and the encryption checks."""
 from __future__ import annotations
 
 import json
+import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .host import Host, unescape_mount
+from .host import Host, Unreadable, unescape_mount
 
 COLUMNS = "NAME,TYPE,FSTYPE,MOUNTPOINTS,RM,HOTPLUG,TRAN,LABEL"
 # util-linux before 2.37 has only MOUNTPOINT (one per device)
@@ -150,8 +152,94 @@ def read_devices(host: Host) -> list[Device]:
         devices = parse_lsblk(r.stdout)
     except (ValueError, AttributeError) as e:
         raise LsblkError(f"could not parse lsblk output: {e}") from e
+    add_mount_points(host, devices)
     add_sysfs_facts(host, devices)
     return devices
+
+
+@dataclass(frozen=True)
+class Mount:
+    """One line of the kernel's mount table."""
+    point: str
+    device: str                                 # major:minor
+    fstype: str
+    source: str
+    options: str = ""                           # the filesystem's own (an overlay's folders)
+    id: str = ""
+    parent: str = ""                            # the mount it is on
+
+
+def mount_table(host: Host) -> list[Mount]:
+    """What is mounted (/proc/self/mountinfo), in the order it was; [] when it can't be read."""
+    try:
+        text = host.read_sys("/proc/self/mountinfo") or ""
+    except (Unreadable, OSError):
+        return []
+    out = []
+    for line in text.splitlines():
+        f = line.split(" ")
+        if "-" not in f[6:]:
+            continue
+        rest = f[f.index("-", 6) + 1:]
+        if len(rest) >= 2:
+            out.append(Mount(unescape_mount(f[4]), f[2], rest[0], unescape_mount(rest[1]),
+                             rest[2] if len(rest) > 2 else "", f[0], f[1]))
+    return out
+
+
+def seen_mounts(mounts: list[Mount]) -> dict[str, Mount]:
+    """{mount point: the mount seen there}: where several are on top of each other (a filesystem on the automount that
+    waits for it), the one no other is on, by the kernel's own parents."""
+    at: dict[str, list[Mount]] = {}
+    for m in mounts:
+        at.setdefault(m.point, []).append(m)
+    out = {}
+    for point, stack in at.items():
+        under = {m.parent for m in stack}
+        out[point] = next((m for m in reversed(stack) if m.id not in under), stack[-1])
+    return out
+
+
+def kernel_name(host: Host, node: str) -> str | None:
+    """The kernel's name (sda2, dm-1) of a device by its node: /dev/sda2, /dev/dm-1, /dev/mapper/NAME, a link to one in
+    /dev/disk. None where /sys has none by it."""
+    name = node.removeprefix("/dev/")
+    if name.startswith("mapper/"):
+        wanted = name.removeprefix("mapper/")
+        return next((k for k, v in dm_names(host).items() if v == wanted), None)
+    if "/" in name:
+        try:
+            name = os.path.basename(os.readlink(host.sys_path(node)))
+        except (OSError, ValueError):
+            return None
+    return name if sys_block(host, name) is not None else None
+
+
+def device_of(host: Host, m: Mount) -> str | None:
+    """The kernel's name of the block device a mount is on (of a btrfs, the one the mount names)."""
+    if re.fullmatch(r"\d+:\d+", m.device) and not m.device.startswith("0:"):
+        try:
+            return host.sys_path(f"/sys/dev/block/{m.device}").resolve(strict=True).name
+        except (OSError, RuntimeError):
+            pass
+    return kernel_name(host, m.source) if m.source.startswith("/dev/") else None
+
+
+def add_mount_points(host: Host, devices: list[Device]) -> None:
+    """The mount points lsblk listed for no device, from the kernel's mount table, which it reads too: it can leave them
+    null and still exit with success, and a plain /home then went unnoticed beside an encrypted /."""
+    shown = {mp for d in devices for mp in d.mountpoints}
+    by_name: dict[str, list[Device]] = {}
+    for d in devices:
+        by_name.setdefault(d.name, []).append(d)
+    for point, m in seen_mounts(mount_table(host)).items():
+        if point in shown:
+            continue
+        kernel = device_of(host, m)
+        name = sys_text(host, f"/sys/block/{kernel}/dm/name") if kernel and kernel.startswith("dm-") else kernel
+        for d in by_name.get(name or "", []):
+            d.mountpoints.append(point)
+            d.fstype = d.fstype or m.fstype
 
 
 def sys_text(host: Host, path: str) -> str:
@@ -222,11 +310,23 @@ def add_sysfs_facts(host: Host, devices: list[Device]) -> None:
             m = next((ln[len("E:ID_PART_ENTRY_TYPE="):] for ln in udev.splitlines()
                       if ln.startswith("E:ID_PART_ENTRY_TYPE=")), None)
             d.parttype = m.lower() if m else None
-    # listed once under each device it is on: an LVM volume or a RAID over an encrypted drive and a plain one
-    for same in by_name.values():
-        if len(same) > 1 and any(d.encrypted for d in same) and not all(d.encrypted for d in same):
+    # listed once under each device it is on: an LVM volume or a RAID over an encrypted drive and a plain one; and one
+    # of those devices may be missing from the list, which only the kernel's own (its `slaves`) shows
+    kernel = {name: k for k, name in dm_names(host).items() if name}
+    for name, same in by_name.items():
+        if same[0].encrypting or same[0].type in ("disk", "part") or not any(d.on_crypt for d in same):
+            continue
+        missing = _not_listed_under(host, kernel.get(name, name), {d.parent.name for d in same if d.parent})
+        if not all(d.on_crypt for d in same) or False in missing:
             for d in same:
                 d.partly_plain = True
+        elif None in missing:
+            for d in same:
+                d.unsure = True
+    for d in devices:                           # and what is on such a device, unless it is encrypted again there
+        if d.parent is not None and not d.encrypting:
+            d.partly_plain |= d.parent.partly_plain
+            d.unsure |= d.parent.unsure
     groups = btrfs_members(host)
     for fs in groups:
         members = [d for n in fs.names for d in by_name.get(n, [])]
@@ -241,6 +341,45 @@ def add_sysfs_facts(host: Host, devices: list[Device]) -> None:
         for d in devices:
             if d.mountpoints and (d.fstype or "btrfs") == "btrfs" and d.name not in known:
                 d.unsure = True
+
+
+def _not_listed_under(host: Host, kernel: str, listed: set[str]) -> set[bool | None]:
+    """Whether each device the kernel has a device on (its `slaves` in /sys), and lsblk's list doesn't, encrypts what is
+    written to it: True, False, None where that can't be told. Empty when lsblk listed them all."""
+    real = sys_block(host, kernel)
+    if real is None:
+        return set()
+    try:
+        under = sorted(p.name for p in (real / "slaves").iterdir())
+    except FileNotFoundError:
+        return set()
+    except OSError:
+        return {None}
+    names = {k: sys_text(host, f"/sys/block/{k}/dm/name") if k.startswith("dm-") else k for k in under}
+    return {encrypts(host, k) for k, name in names.items() if name not in listed}
+
+
+def encrypts(host: Host, kernel: str, depth: int = 0) -> bool | None:
+    """Whether what is written to a block device (by its kernel name) is encrypted on its way to the drive, from /sys
+    alone; None when that can't be told."""
+    real = sys_block(host, kernel)
+    if real is None or depth > 12:
+        return None
+    uuid = sys_text(host, f"/sys/block/{kernel}/dm/uuid").upper() if kernel.startswith("dm-") else ""
+    if uuid.startswith("CRYPT-") and not uuid.startswith(NOT_ENCRYPTING_DM):
+        return True
+    if (real / "partition").exists():
+        return encrypts(host, real.parent.name, depth + 1)
+    try:
+        under = sorted(p.name for p in (real / "slaves").iterdir())
+    except FileNotFoundError:
+        under = []
+    except OSError:
+        return None
+    if not under:                               # a drive; a loop's file, or a layer that names nothing, isn't known
+        return None if kernel.startswith(("dm-", "md", "loop", "bcache", "zd")) else False
+    got = {encrypts(host, k, depth + 1) for k in under}
+    return False if False in got else None if None in got else True
 
 
 @dataclass(frozen=True)

@@ -1,4 +1,5 @@
-"""Which whole drives the running system is on, as the kernel says (/proc/self/mountinfo, /proc/swaps, /sys).
+"""Which whole drives the running system is on, and what in use is on each drive, as the kernel says
+(/proc/self/mountinfo, /proc/swaps, /sys).
 
 lsblk's list is made from /sys and udev's database and can leave a drive, a partition or a filesystem's type out while
 it exits with success. Retire a drive gives commands that erase one, so it asks here too: a drive lsblk said nothing of
@@ -9,45 +10,36 @@ from __future__ import annotations
 
 import os
 import re
-from dataclasses import dataclass
+from pathlib import Path
 
 from . import blockdev
+from .blockdev import Mount, mount_table
 from .host import Host, Unreadable, unescape_mount
 from .remote import network_fs
 
 # filesystems with no drive under them: what is in them is in memory
 IN_MEMORY = frozenset({"tmpfs", "ramfs", "rootfs", "devtmpfs"})
+# folders a virtual machine's host shares with it: on none of this computer's drives
+FROM_THE_HOST = frozenset({"vboxsf", "vmhgfs", "prl_fs", "prl_tg", "9p", "virtiofs"})
 # where live systems keep the stick or disc they started from: Ubuntu and Mint, Debian, Fedora, Arch, Manjaro, NixOS
 LIVE_MEDIA = ("/cdrom", "/run/live/medium", "/lib/live/mount/medium", "/run/initramfs/live", "/run/archiso/bootmnt",
               "/run/miso/bootmnt", "/iso")
+# the running system's own mount points: these, and everything below those of the second list
+SYSTEM_MOUNTS = frozenset({"/", "/home", "/var", "/opt", "/root", "/tmp"})
+SYSTEM_TREES = ("/boot", "/efi", "/usr", "/etc", "/nix", "/gnu", "/sysroot", "/bin", "/sbin", "/lib", "/lib64")
 DEEPEST = 12                                    # layers followed (a loop on a file on a loop…) before giving up
+MOST_LINKS = 40                                 # as the kernel follows in one path
+UNITS = ("/etc/systemd/system", "/run/systemd/system", "/run/systemd/generator.early", "/run/systemd/generator",
+         "/usr/lib/systemd/system", "/lib/systemd/system", "/run/systemd/generator.late")
 
 
-@dataclass(frozen=True)
-class Mount:
-    point: str
-    device: str                                 # major:minor
-    fstype: str
-    source: str
-    options: str                                # the filesystem's own (an overlay's folders)
-
-
-def mount_table(host: Host) -> list[Mount]:
-    """What is mounted, in the order it was (the last at a mount point is the one seen); [] when it can't be read."""
-    try:
-        text = host.read_sys("/proc/self/mountinfo") or ""
-    except (Unreadable, OSError):
-        return []
-    out = []
-    for line in text.splitlines():
-        f = line.split(" ")
-        if "-" not in f[6:]:
-            continue
-        rest = f[f.index("-", 6) + 1:]
-        if len(rest) >= 2:
-            out.append(Mount(unescape_mount(f[4]), f[2], rest[0], unescape_mount(rest[1]),
-                             rest[2] if len(rest) > 2 else ""))
-    return out
+def system_point(point: str, homes: tuple[str, ...] = ()) -> bool:
+    """Whether a mount point is one the running system (or the user's own home folder) is on."""
+    if point in SYSTEM_MOUNTS or re.fullmatch(r"/var/[^/]+", point):
+        return True
+    if any(point == t or point.startswith(t + "/") for t in SYSTEM_TREES):
+        return True
+    return any(h == point or h.startswith(point.rstrip("/") + "/") for h in homes)
 
 
 class Backing:
@@ -56,7 +48,9 @@ class Backing:
     def __init__(self, host: Host, devices: list[blockdev.Device]):
         self.host, self.devices = host, devices
         self.mounts = mount_table(host)
+        self.seen = blockdev.seen_mounts(self.mounts)
         self.btrfs = blockdev.btrfs_members(host)
+        self._pools: dict[str, list[str]] = {}
 
     # each answer: the drives' names; empty when there is no drive under it (memory, the network); None when it
     # can't be told
@@ -68,57 +62,85 @@ class Backing:
         real = blockdev.sys_block(self.host, kernel)
         if real is None:
             return None
-        if (real / "partition").exists():
-            return {real.parent.name}
+        if (real / "partition").exists():       # of a drive, or of a RAID or a loop device, which has drives under it
+            return self.device(real.parent.name, depth + 1)
         if kernel.startswith("zram"):
             back = self._text(f"/sys/block/{kernel}/backing_dev")
             return self.node(back, depth + 1) if back.startswith("/") else set()
         if kernel.startswith("loop"):
             path = self._text(f"/sys/block/{kernel}/loop/backing_file").removesuffix(" (deleted)")
+            if path.startswith("/dev/"):
+                return self.node(path, depth + 1)
             return self.path(path, depth + 1) if path.startswith("/") else None
+        if kernel.startswith(("nbd", "rbd", "ram")):
+            return set()                        # over the network, or memory
         try:
             under = sorted(p.name for p in (real / "slaves").iterdir())
         except FileNotFoundError:
             under = []
         except OSError:
             return None
-        if not under:
-            return None if kernel.startswith(("dm-", "md", "bcache")) else {kernel}
+        if not under:                           # a drive, or a layer that doesn't name what it is on
+            return None if "/virtual/block/" in str(real) or kernel.startswith(("dm-", "md", "bcache", "zd")) else {kernel}
         return self._all(self.device(k, depth + 1) for k in under)
 
     def node(self, path: str, depth: int = 0) -> set[str] | None:
         """Of a device by its node: /dev/sda2, /dev/dm-1, /dev/mapper/NAME, a link to one in /dev/disk."""
-        kernel = self.kernel_name(path)
+        kernel = blockdev.kernel_name(self.host, path)
         return self.device(kernel, depth) if kernel else None
 
-    def kernel_name(self, path: str) -> str | None:
-        name = path.removeprefix("/dev/")
-        if name.startswith("mapper/"):
-            wanted = name.removeprefix("mapper/")
-            for k in blockdev.dm_names(self.host).items():
-                if k[1] == wanted:
-                    return k[0]
-            return None
-        if "/" in name:
-            try:
-                name = os.path.basename(os.readlink(self.host.sys_path(path)))
-            except OSError:
-                return None
-        return name if blockdev.sys_block(self.host, name) is not None else None
-
-    def path(self, path: str, depth: int = 0) -> set[str] | None:
-        """Of a file or folder: of the mount it is on."""
+    def on(self, path: str, without: Mount | None = None) -> Mount | None:
+        """The mount a path is on, by the table (`without` one, which is on top of what is asked for)."""
         best: Mount | None = None
-        for m in self.mounts:
-            if (path == m.point or path.startswith(m.point.rstrip("/") + "/")) \
-                    and (best is None or len(m.point) >= len(best.point)):
-                best = m
-        return self.mount(best, depth + 1) if best is not None else None
+        for point in self._above(path):
+            stack = [m for m in self.mounts if m.point == point and m is not without]
+            if without is not None and point == without.point:
+                stack = [m for m in stack if m.id == without.parent]
+            if stack:
+                best = self.seen[point] if self.seen[point] in stack else stack[-1]
+                break
+        return best
+
+    @staticmethod
+    def _above(path: str) -> list[str]:
+        """A path and every folder above it, the nearest first."""
+        p = os.path.normpath(path)
+        return [p, *(str(x) for x in Path(p).parents)]
+
+    def path(self, path: str, depth: int = 0, without: Mount | None = None) -> set[str] | None:
+        """Of a file or folder: of the mount it is on."""
+        m = self.on(self.real(path), without)
+        return self.mount(m, depth + 1) if m is not None else None
+
+    def real(self, path: str) -> str:
+        """A path with its links followed (/home, a link to /data/home), as far as they can be read; not looked for on
+        a network share, which may not answer."""
+        done, todo, links = "/", [p for p in path.split("/") if p], 0
+        while todo:
+            part = todo.pop(0)
+            if part in (".", ".."):
+                done = os.path.dirname(done) if part == ".." else done
+                continue
+            here = os.path.join(done, part)
+            m = self.on(done)
+            if m is not None and network_fs(m.fstype):
+                return os.path.join(here, *todo)
+            try:
+                to = os.readlink(self.host.sys_path(here))
+            except OSError:
+                done = here
+                continue
+            links += 1
+            if links > MOST_LINKS:
+                return path
+            done = "/" if to.startswith("/") else done
+            todo = [p for p in to.split("/") if p] + todo
+        return done
 
     def mount(self, m: Mount, depth: int = 0) -> set[str] | None:
         if depth > DEEPEST:
             return None
-        if m.fstype in IN_MEMORY or network_fs(m.fstype):
+        if m.fstype in IN_MEMORY or m.fstype in FROM_THE_HOST:
             return set()
         if m.fstype == "btrfs":
             return self._btrfs(m, depth)
@@ -128,49 +150,73 @@ class Backing:
             return self._all(self.node(p, depth + 1) for p in m.source.split(":"))
         if m.fstype == "overlay":
             return self._overlay(m, depth)
-        if m.device.startswith("0:"):
-            return None                         # no device of its own, and not a kind known here
-        try:
-            kernel = self.host.sys_path(f"/sys/dev/block/{m.device}").resolve(strict=True).name
-        except (OSError, RuntimeError):
-            return self.node(m.source, depth + 1)
-        return self.device(kernel, depth + 1)
+        no_device = not m.device or m.device.startswith("0:")
+        if no_device and m.source.startswith("/") and not m.source.startswith("/dev/") \
+                and (not network_fs(m.fstype) or m.fstype.startswith("fuse")):
+            # another view of a folder, which is on a mount of its own: eCryptfs, gocryptfs, bindfs
+            return self.path(m.source, depth + 1, without=m)
+        if network_fs(m.fstype):
+            return set()
+        kernel = blockdev.device_of(self.host, m)
+        return self.device(kernel, depth + 1) if kernel else None
 
     def _btrfs(self, m: Mount, depth: int) -> set[str] | None:
         """Of every device the filesystem is spread over: a mount names one of them."""
-        kernel = self.kernel_name(m.source)
+        kernel = blockdev.kernel_name(self.host, m.source)
         fs = next((b for b in self.btrfs if kernel in b.kernel), None)
         if fs is None or fs.unread:
             return None
         return self._all(self.device(k, depth + 1) for k in fs.kernel)
 
+    def _pool(self, dataset: str) -> list[str]:
+        """The devices of a ZFS pool, as zpool lists them; [] where it can't say. VERIFY: on a real ZFS install, zpool
+        status as a user."""
+        pool = dataset.split("/")[0]
+        if pool not in self._pools:
+            r = self.host.run("zpool", "status", "-LP", pool)
+            self._pools[pool] = re.findall(r"^\s+(/dev/\S+)\s", r.stdout, re.M) if r.ok else []
+        return self._pools[pool]
+
     def _zfs(self, m: Mount, depth: int) -> set[str] | None:
-        """Of the pool's devices, as zpool lists them; where it can't say, of every device that may be part of a pool:
-        lsblk calls it one, or can't say what it holds. VERIFY: on a real ZFS install, zpool status as a user."""
-        r = self.host.run("zpool", "status", "-LP", m.source.split("/")[0])
-        nodes = re.findall(r"^\s+(/dev/\S+)\s", r.stdout, re.M) if r.ok else []
+        """Of the pool's devices; where zpool can't say, of every device that may be part of a pool: lsblk calls it
+        one, or can't say what it holds."""
+        nodes = self._pool(m.source)
         if nodes:
             return self._all(self.node(n, depth + 1) for n in nodes)
         return {blockdev.disk_of(d).name for d in self.devices if d.fstype == "zfs_member"
                 or d.fstype is None and not d.children and d.type in ("disk", "part")} or None
 
     def _overlay(self, m: Mount, depth: int) -> set[str] | None:
-        """Of the folders an overlay is made of, where they can still be found (a live system's were named before its
-        root was moved), and of every image a loop device reads: a live system's own is one of them."""
+        """Of the folders an overlay is made of. None when any of them can't be found: an overlay at / has folders the
+        start-up system named before it moved its root, and what they were on is then not known."""
         found: set[str] = set()
-        known = False
-        folders = [p for o in m.options.split(",") if o.split("=")[0].rstrip("+") in ("lowerdir", "upperdir", "workdir", "datadir")
-                   for p in o.partition("=")[2].split(":") if p.startswith("/")]
-        images = [blockdev.loop_file(self.host, p.name) for p in blockdev.sys_blocks(self.host) if p.name.startswith("loop")]
-        for p in dict.fromkeys([*folders, *(i for i in images if i)]):
-            on = max((x for x in self.mounts if p == x.point or p.startswith(x.point.rstrip("/") + "/")),
-                     key=lambda x: len(x.point), default=None)
-            if on is None or on.point == m.point:
+        named = False
+        for option in m.options.split(","):
+            key, _, folders = option.partition("=")
+            if key.rstrip("+") not in ("lowerdir", "upperdir", "datadir"):
                 continue
-            got = self.mount(on, depth + 1)
-            if got is not None:
-                found, known = found | got, True
-        return found if known else None
+            for p in filter(None, folders.split(":")):
+                named = True
+                if not p.startswith("/"):       # ostree's writable /usr: from the folder the overlay is in
+                    p = os.path.join(os.path.dirname(m.point), p)
+                under = self.on(p, without=m)
+                if under is None or under.point == m.point == "/":
+                    return None
+                if under.fstype in IN_MEMORY and key != "upperdir" and self._empty(p):
+                    return None                 # only the place its lower folder was mounted at
+                got = self.mount(under, depth + 1)
+                if got is None:
+                    return None
+                found |= got
+        return found if named else None
+
+    def _empty(self, folder: str) -> bool:
+        try:
+            return not os.listdir(self.host.sys_path(folder))
+        except PermissionError:
+            return False
+        except OSError:
+            return True
 
     @staticmethod
     def _all(parts) -> set[str] | None:
@@ -186,47 +232,143 @@ class Backing:
 
     # ------------------------------------------------------------------ the running system
 
-    def system(self, points: tuple[str, ...], home: str) -> tuple[dict[str, set[str]], list[str]]:
-        """({drive: what of the running system is on it}, what couldn't be told of): the mounts at `points` and those
-        the home folder is on, a live system's stick, and the swap in use. Empty, and nothing couldn't be told, where
-        there is no mount table to read."""
+    def system(self, home: str) -> tuple[dict[str, set[str]], list[str]]:
+        """({drive: what of the running system is on it}, what couldn't be told of): its mount points, those the home
+        folder is on, a live system's stick, the swap in use, and what is only mounted when it is asked for (/boot, on
+        an automount or not mounted now). Empty, and nothing couldn't be told, where there is no mount table to read."""
         on: dict[str, set[str]] = {}
         doubts: list[str] = []
-        last = {m.point: m for m in self.mounts if m.point in points or m.point in LIVE_MEDIA or m.point == home
-                or home.startswith(m.point.rstrip("/") + "/")}
-        media = False
-        for point, m in last.items():
-            got = self.mount(m)
+
+        def add(got: set[str] | None, what: str, doubt: str) -> None:
             if got is None:
-                doubts.append(point)
-            media |= bool(got) and point in LIVE_MEDIA
+                doubts.append(doubt)
             for d in got or ():
-                on.setdefault(d, set()).add(point)
-        if media and "/" in doubts:                     # a live system: the stick it started from is known
-            doubts.remove("/")
+                on.setdefault(d, set()).add(what)
+
+        homes = self.homes(home)
+        known = False
+        for point, m in self.seen.items():
+            if point in (*LIVE_MEDIA, "/sysroot"):
+                known |= self.mount(m) is not None
+            elif not system_point(point, homes):
+                continue
+            if m.fstype == "autofs":
+                add(self._waiting(point, m), f"{point}, not mounted now",
+                    f"{point}, which is mounted only when it is opened (open it, or run ls {point}, and try again)")
+            else:
+                add(self.mount(m), point, f"what is under {point} couldn't be read")
+        if known:                               # a live system's stick, or ostree's own root: / is made of it
+            doubts = [d for d in doubts if d != "what is under / couldn't be read"]
+        if self.mounts:
+            for line in self._fstab():
+                if line.point not in self.seen and system_point(line.point, homes):
+                    add(self._spec(line), f"{line.point}, not mounted now",
+                        f"{line.point}, which /etc/fstab names and isn't mounted now (mount it, and try again)")
         for name, kind in blockdev.swap_areas(self.host):
             got = self.path(name) if kind == "file" else self.node(name)
-            if got is None and self.mounts:
-                doubts.append(f"swap on {name}")
-            for d in got or ():
-                on.setdefault(d, set()).add(f"swap on {name}")
+            if got is not None or self.mounts:
+                add(got, f"swap on {name}", f"what the swap on {name} is on couldn't be read")
         return on, doubts
+
+    def homes(self, home: str) -> tuple[str, ...]:
+        """The home folder as it is named and, where that goes through a link, where it is."""
+        return tuple(dict.fromkeys((home, self.real(home))))
+
+    def in_use(self) -> dict[str, list[Mount]]:
+        """{drive: every mount that is on it, in the order they were mounted}: also those on a file on it, or on a
+        folder of it (a loop device, an encrypted folder), which have to be unmounted first."""
+        out: dict[str, list[Mount]] = {}
+        for m in self.mounts:
+            if m.fstype == "zfs" and not self._pool(m.source):
+                continue                        # _zfs only says which drives it may be on
+            for d in self.mount(m) or ():
+                out.setdefault(d, []).append(m)
+        return out
+
+    # ------------------------------------------------------------------ what isn't mounted now
+
+    def _fstab(self) -> list[Mount]:
+        out = []
+        for line in self._lines("/etc/fstab"):
+            f = line.split()
+            if len(f) >= 3 and f[1].startswith("/"):
+                out.append(Mount(os.path.normpath(unescape_mount(f[1])), "", f[2], unescape_mount(f[0]).replace('"', "")))
+        return out
+
+    def _lines(self, path: str) -> list[str]:
+        try:
+            text = self.host.read_sys(path) or ""
+        except (Unreadable, OSError):
+            return []
+        return [ln for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith(("#", ";"))]
+
+    def _waiting(self, point: str, m: Mount) -> set[str] | None:
+        """Of what an automount will mount: systemd's by its mount unit, or fstab. Others' are maps of shares."""
+        if not m.source.startswith("systemd-"):
+            return set()
+        unit = "".join(c if c.isascii() and (c.isalnum() or c in ":_.") else "-" if c == "/"
+                       else "".join(f"\\x{b:02x}" for b in c.encode()) for c in point.strip("/")) + ".mount"
+        for folder in UNITS:
+            f = dict(ln.partition("=")[::2] for ln in self._lines(f"{folder}/{unit}"))
+            if f.get("What"):
+                return self._spec(Mount(point, "", f.get("Type", ""), f["What"].strip().strip('"').replace("%%", "%")))
+        line = next((x for x in self._fstab() if x.point == point), None)
+        return self._spec(line) if line else None
+
+    def _spec(self, m: Mount) -> set[str] | None:
+        """Of a filesystem named as fstab does (UUID=…, a device, a share), and not mounted now."""
+        source = m.source
+        key, _, value = source.partition("=")
+        folder = {"UUID": "by-uuid", "LABEL": "by-label", "PARTUUID": "by-partuuid", "PARTLABEL": "by-partlabel",
+                  "ID": "by-id"}.get(key)
+        if folder:
+            source = f"/dev/disk/{folder}/" + "".join(c if c.isalnum() or c in "#+-.:=@_" else f"\\x{ord(c):02x}"
+                                                      if ord(c) < 128 else c for c in value)
+        if not source.startswith("/dev/"):      # a share, memory, another folder, a ZFS dataset
+            return self.mount(Mount(m.point, "", m.fstype, source)) if m.fstype != "none" else self.path(source)
+        kernel = blockdev.kernel_name(self.host, source)
+        if kernel is None and source.startswith("/dev/disk/"):
+            # udev names every drive there is: one it has no such name for isn't connected
+            # (or is on something closed)
+            return set() if self._listed(os.path.dirname(source)) and not self._any_closed() else None
+        if kernel is None:
+            name = source.removeprefix("/dev/")
+            if name.startswith(("sd", "nvme", "mmcblk", "vd", "xvd")):
+                return set() if self._listed("/sys/class/block") else None
+            return self._closed(name.removeprefix("mapper/"))
+        fs = next((b for b in self.btrfs if kernel in b.kernel and not b.unread), None)
+        return self._all(self.device(k) for k in fs.kernel) if fs else self.device(kernel)
+
+    def _listed(self, folder: str) -> bool:
+        try:
+            return bool(os.listdir(self.host.sys_path(folder)))
+        except OSError:
+            return False
+
+    def _any_closed(self) -> bool:
+        """Whether there is an encrypted volume that isn't open, or a part of a RAID or a volume group nothing uses."""
+        return any((d.fstype == "crypto_LUKS" or (d.fstype or "").endswith("_member")) and not d.children
+                   for d in self.devices)
+
+    def _closed(self, name: str) -> set[str] | None:
+        """Of an encrypted volume that isn't open now, by /etc/crypttab."""
+        for line in self._lines("/etc/crypttab"):
+            f = line.split()
+            if len(f) >= 2 and f[0] == name and not f[1].startswith("/dev/mapper/" + name):
+                return self._spec(Mount("", "", "", f[1]))
+        return None
 
 
 def left_out(host: Host, name: str, tree: list[blockdev.Device]) -> list[str]:
     """What /sys shows of the drive `name` that lsblk's `tree` of it doesn't: its partitions, and what is open on it or
-    on them (encrypted volumes, LVM, RAID), by name. The drive itself when lsblk listed nothing of it."""
+    on them (encrypted volumes, LVM, RAID and its partitions), by name. The drive itself when lsblk listed nothing of
+    it."""
     if not tree:
         return [name]
     listed, dm = {d.name for d in tree}, blockdev.dm_names(host)
-    real = blockdev.sys_block(host, name)
-    if real is None:
-        return []
-    missing, seen = [], set()
-    try:
-        todo = [name, *sorted(p.name for p in real.iterdir() if (p / "partition").exists())]
-    except OSError:
-        return [name]
+    missing: list[str] = []
+    seen: set[str] = set()
+    todo = [name]
     while todo:
         kernel = todo.pop(0)
         if kernel in seen:
@@ -236,10 +378,13 @@ def left_out(host: Host, name: str, tree: list[blockdev.Device]) -> list[str]:
         if re.sub("!", "/", shown) not in listed and shown not in listed:
             missing.append(shown)
         where = blockdev.sys_block(host, kernel)
+        if where is None:
+            continue
         try:
-            todo += sorted(p.name for p in (where / "holders").iterdir()) if where is not None else []
+            todo += sorted(p.name for p in where.iterdir() if (p / "partition").exists())
+            todo += sorted(p.name for p in (where / "holders").iterdir())
         except FileNotFoundError:
             continue
         except OSError:
             missing.append(shown)
-    return missing
+    return list(dict.fromkeys(missing))

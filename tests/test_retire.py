@@ -111,14 +111,14 @@ def test_hard_disk_overwrite_unmounting_first(host):
     assert g.advice and work(g)[0].title == "Unmount it" and work(g)[0].commands == ["udisksctl unmount -b /dev/sda1"]
     assert any("SMR" in st.title for st in g.steps)
     cmds = commands(g)
-    assert "sudo dd if=/dev/zero of=/dev/sda bs=16M oflag=direct conv=nocreat status=progress" in cmds
+    assert "sudo wipefs -qna /dev/sda && sudo dd if=/dev/zero of=/dev/sda bs=16M oflag=direct conv=nocreat status=progress" in cmds
     assert "sudo cmp /dev/sda /dev/zero" in cmds
     assert not any("security-erase" in c for c in cmds)              # not without knowing it is supported and not frozen
     facts = {"ata": {"supported": True, "frozen": False, "enhanced": True, "enhanced_minutes": 480, "erase_minutes": 470,
                      "sanitize": {}}}
     g = RT.guide(host, "sda", "sda", facts=facts)
     erase = next(st for st in g.steps if st.title.startswith("ATA Secure Erase"))
-    assert "480 minutes" in erase.text and "sudo hdparm --user-master u --security-erase-enhanced Eins /dev/sda" in erase.commands
+    assert "480 minutes" in erase.text and "sudo wipefs -qna /dev/sda && sudo hdparm --user-master u --security-erase-enhanced Eins /dev/sda" in erase.commands
     frozen = RT.guide(host, "sda", "sda", facts={"ata": {**facts["ata"], "frozen": True}})
     assert any(st.title == "Unfreeze it" for st in frozen.steps)
     assert not any(st.title.startswith("ATA Secure Erase") for st in frozen.steps)
@@ -134,7 +134,7 @@ def test_nothing_but_a_hard_disk_is_offered_an_overwrite(host, name, kind):
 
 def test_an_external_disk_the_user_says_is_a_hard_disk(host):
     cmds = commands(RT.guide(host, "sdd", "sdd", kind="hdd"))
-    assert "sudo dd if=/dev/zero of=/dev/sdd bs=16M oflag=direct conv=nocreat status=progress" in cmds
+    assert "sudo wipefs -qna /dev/sdd && sudo dd if=/dev/zero of=/dev/sdd bs=16M oflag=direct conv=nocreat status=progress" in cmds
     assert not any("security" in c for c in cmds)                     # never ATA security through a USB adapter
     unsure = RT.guide(host, "sdd", "sdd")
     assert work(unsure)[0].title == "There is no reliable erase" and "can't tell" in work(unsure)[0].text
@@ -146,7 +146,7 @@ def test_ssd_crypto_erase_and_firmware_erase(host):
     assert titles[0] == "Unmount it" and work(g)[0].commands == ["sudo cryptsetup close backup"]
     crypto = work(g)[1]
     assert crypto.title.startswith("Destroy the keys") and "strong option" not in crypto.title   # sdb2 isn't encrypted
-    assert crypto.commands == ["sudo cryptsetup erase /dev/sdb1", "sudo cryptsetup luksDump /dev/sdb1"]
+    assert crypto.commands == ["sudo wipefs -qna /dev/sdb1 && sudo cryptsetup erase /dev/sdb1", "sudo cryptsetup luksDump /dev/sdb1"]
     assert any("/dev/sdb2 isn't encrypted" in e for e in crypto.side_effects)
     fw = next(st for st in g.steps if st.title.startswith("The drive's own erase"))
     assert any("not proof" in e for e in fw.side_effects)
@@ -157,8 +157,8 @@ def test_nvme_sanitize_from_its_facts(host):
     facts = {"nvme": {"format": True, "format_crypto": True, "sanitize": {"crypto": True, "block": True, "overwrite": False}}}
     g = RT.guide(host, "nvme1n1", "nvme1n1", from_start=True, facts=facts)
     assert work(g)[0].title == "Destroy the keys (crypto-erase) — the strong option here"
-    assert commands(g)[2:] == ["sudo nvme sanitize /dev/nvme1 --sanact=4", "sudo nvme sanitize /dev/nvme1 --sanact=2",
-                               "sudo nvme sanitize-log /dev/nvme1", "sudo nvme format /dev/nvme1n1 --ses=2"]
+    assert commands(g)[2:] == ["sudo wipefs -qna /dev/nvme1n1 && sudo nvme sanitize /dev/nvme1 --sanact=4", "sudo wipefs -qna /dev/nvme1n1 && sudo nvme sanitize /dev/nvme1 --sanact=2",
+                               "sudo nvme sanitize-log /dev/nvme1", "sudo wipefs -qna /dev/nvme1n1 && sudo nvme format /dev/nvme1n1 --ses=2"]
 
 
 def test_an_encrypted_external_drive_is_unmounted_inside_out(tmp_path):
@@ -193,7 +193,11 @@ def test_an_encrypted_external_drive_is_unmounted_inside_out(tmp_path):
     assert RT.guide(h, "sdh", "sdh").steps[1].commands == ["udisksctl unmount -b /dev/sdh"]   # no partition table
     assert RT.guide(h, "sdi", "sdi").steps[1].commands == ["udisksctl unmount -b /dev/mapper/vault-plain",
                                                            "udisksctl unmount -b /dev/mapper/luks-ef56",
-                                                           "sudo cryptsetup close luks-ef56", "sudo vgchange -an vault"]
+                                                           "sudo cryptsetup close luks-ef56"]
+    # the volume the encrypted one is on stays there until its keys are destroyed
+    steps = RT.guide(h, "sdi", "sdi").steps
+    assert steps[2].commands[0] == "sudo wipefs -qna /dev/mapper/vault-secret && sudo cryptsetup erase /dev/mapper/vault-secret"
+    assert steps[3].title.startswith("Take it out") and steps[3].commands == ["sudo vgchange -an vault", "sudo wipefs -a /dev/sdi1"]
 
 
 def test_volume_group_names():

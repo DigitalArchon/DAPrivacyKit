@@ -19,9 +19,15 @@ What works depends on the drive, and the guide says so plainly:
 Refused for a drive that holds the running system (/, /boot, /home, swap in use), as lsblk lists it and as the
 kernel's own mount table and /sys say (backing.py): lsblk can leave a drive or a part of one out and still exit
 with success. No commands either for a drive it didn't list whole, and none for any when which drives the system
-runs from can't be told. A drive with something mounted gets unmounting as its first step. ATA's "frozen" security state, enhanced erase
-and Sanitize, and NVMe's sanitize and format capabilities come from the helper's erase_facts
-(identify data, read-only) when the user grants administrator access."""
+runs from can't be told. What the app read is not the last word: every command that erases runs only after `wipefs -n`,
+which opens the drive as its only user and changes nothing, and which the kernel refuses while anything on the drive is
+in use (a mount, swap, an open LUKS volume, LVM, RAID, any drive of a btrfs: checked on Fedora 45 with simulated drives).
+
+A drive with something mounted gets unmounting as its first step, with what the kernel says is on it: also a mount on a
+file or a folder of it. A RAID and a volume group start again by themselves as soon as a command has opened a drive for
+writing (udev), so their mark is taken off the drive before the rest. ATA's "frozen" security state, enhanced erase and
+Sanitize, and NVMe's sanitize and format capabilities come from the helper's erase_facts (identify data, read-only)
+when the user grants administrator access."""
 
 from __future__ import annotations
 
@@ -31,11 +37,11 @@ import shlex
 from dataclasses import dataclass, field
 
 from .. import blockdev
-from ..backing import Backing, left_out
+from ..backing import Backing, left_out, system_point
+from ..blockdev import Mount
 from ..guide import Guide, Step
 from ..host import Host, Unreadable
 
-SYSTEM_MOUNTS = ("/", "/boot", "/boot/efi", "/efi", "/home", "/usr", "/var", "/sysroot")
 VIRTUAL_VENDORS = ("QEMU", "VBOX", "VMware", "Msft", "Xen", "Red Hat")
 # Hard disks their makers list as drive-managed SMR (they don't say so themselves). VERIFY against the
 # makers' current lists (WD, Seagate and Toshiba published theirs in 2020) before adding to it.
@@ -74,6 +80,8 @@ class Disk:
     parts_by_id: dict[str, str] = field(default_factory=dict)   # its partitions' (/dev/sdb1 -> /dev/disk/by-id/…-part1)
     unread: str = ""                                      # why what is on it isn't all known: no commands then
     tree: list[blockdev.Device] = field(default_factory=list, repr=False)       # what lsblk listed of it
+    mounts: list[Mount] = field(default_factory=list, repr=False)    # every mount on it, as the kernel says, in order
+    siblings: list["Disk"] = field(default_factory=list, repr=False)     # NVMe: the other namespaces of the same drive
 
     @property
     def path(self) -> str:
@@ -195,26 +203,25 @@ def btrfs_mounts(host: Host, devices: list[blockdev.Device]) -> dict[str, list[s
     return out
 
 
-def _system(host: Host, devices: list[blockdev.Device]) -> dict[str, set[str]]:
+def _system(host: Host, devices: list[blockdev.Device], where: Backing) -> dict[str, set[str]]:
     """{drive: what of the running system is on it}, from the kernel's mount table and /sys. Refused when which
     drives those are can't be told: the commands could then be for one of them."""
     def refuse(why: str) -> Refused:
         return Refused(f"Which drives this system runs from couldn't be told ({why}), so the app gives no commands to "
                        "erase any: try again.")
     listed = {d.name for d in devices}
-    for fs in blockdev.btrfs_members(host):
+    for fs in where.btrfs:
         if fs.unread:
             raise refuse("the drives one of its filesystems is spread over couldn't all be read")
         gone = sorted(n for n in fs.names if n not in listed)
-        if gone:
+        if gone and not where.mounts:           # else the kernel says which filesystem that is, and what it is on
             raise refuse(f"lsblk didn't list {', '.join(gone)}, which one of its filesystems is on")
-    where = Backing(host, devices)
-    on, doubts = where.system(SYSTEM_MOUNTS, str(host.home))
+    on, doubts = where.system(str(host.home))
     shown = {mp for d in devices for mp in d.mountpoints}
     if not where.mounts and not shown & {"/", "/sysroot"}:
         raise refuse("lsblk didn't say which drive / is on")
     if doubts:
-        raise refuse(f"what is under {', '.join(doubts)} couldn't be read")
+        raise refuse("; ".join(doubts))
     return on
 
 
@@ -243,12 +250,14 @@ def disks(host: Host) -> list[Disk]:
     """Every whole drive (not loop, RAM, zram or optical devices), with what is on it. Refused when that can't be
     read (_devices)."""
     devices = _devices(host)
-    system = _system(host, devices)
+    where = Backing(host, devices)
+    system = _system(host, devices, where)
+    in_use = where.in_use()
     swaps = {found.name for s, _ in blockdev.swap_areas(host) if (found := blockdev.find(devices, host, s))}
     btrfs = btrfs_mounts(host, devices)
     ids = by_id_names(host)
-    home = str(host.home)
-    out = []
+    homes = where.homes(str(host.home))
+    out: list[Disk] = []
     try:
         names = sorted(p.name for p in host.sys_path("/sys/block").iterdir())
     except OSError:
@@ -287,7 +296,7 @@ def disks(host: Host) -> list[Disk]:
         for x in tree:
             # a member of a mounted btrfs is one whatever type lsblk gives it (none, where udev had no answer yet)
             for mp in set(x.mountpoints) | set(btrfs.get(x.name, [])):
-                if mp in SYSTEM_MOUNTS or home == mp or home.startswith(mp.rstrip("/") + "/"):
+                if system_point(mp, homes):
                     d.system.append(mp)
                 elif mp.startswith("/"):
                     d.mounted.append(mp)
@@ -302,9 +311,15 @@ def disks(host: Host) -> list[Disk]:
             elif x.fstype and x.fstype not in ("swap",) and x.type in ("part", "disk") \
                     and not (x.parent and x.parent.fstype == "crypto_LUKS"):
                 d.plain.append(x.path)
+        if not d.system:                        # and what the kernel says is mounted from it (backing.in_use)
+            d.mounts = in_use.get(name, [])
+            d.mounted += [m.point for m in d.mounts]
         d.system, d.mounted = sorted(set(d.system)), sorted(set(d.mounted))
         d.open_crypt, d.volume_groups = sorted(set(d.open_crypt)), sorted(set(d.volume_groups))
         out.append(d)
+    for d in out:
+        if d.kind == "nvme":
+            d.siblings = [x for x in out if x is not d and re.sub(r"n\d+$", "", x.name) == re.sub(r"n\d+$", "", d.name)]
     return out
 
 
@@ -381,13 +396,20 @@ def guide(host: Host, name: str, typed: str, kind: str | None = None, from_start
     g = Guide("tool.retire", f"Erase {d.path}", advice=True,
               intro=f"Every command below erases {d.path} ({who}). Run them yourself, in a terminal, in order; the "
                     "app erases nothing. Check the model and serial against the label on the drive before you start. "
-                    + named)
+                    + named + " Each one first asks whether anything on the drive is in use (wipefs -n, which changes "
+                    "nothing): if it says \"Device or resource busy\", the rest isn't run and nothing is erased. Close what "
+                    "uses the drive, then choose it here again.")
     g.steps.append(Step("Check it is this drive", f"It should say {who or d.name}. If it says anything else, or nothing, "
                         "stop: close this and choose the drive again.",
                         commands=[f"lsblk -d -o PATH,MODEL,SERIAL,SIZE {d.dev}"]))
-    if d.mounted or d.open_crypt or d.volume_groups:
-        g.steps.append(Step("Unmount it", f"Parts of it are in use ({', '.join(d.mounted + d.open_crypt)}): unmount "
-                            "them first, and close what is open on it, in this order.", commands=_unmount_commands(d)))
+    first, later = _unmount_commands(d)
+    if kind == "virtual":                       # nothing is erased from inside: all of it closed here
+        first, later = first + later, []
+    if first:
+        raids = [x.name for x in d.tree if _raid(x)]
+        used = ", ".join(dict.fromkeys([*d.mounted, *d.open_crypt, *d.volume_groups, *raids]))
+        g.steps.append(Step("Unmount it", f"Parts of it are in use ({used}): unmount them first, and close what is open "
+                            "on it, in this order.", commands=first))
     if facts and facts.get("ata", {}) and facts["ata"].get("frozen"):
         g.steps.append(Step("Unfreeze it", "The drive's security commands are frozen: most computers freeze them at "
                             "start-up. Suspending and waking the computer usually unfreezes them; then read what the "
@@ -396,6 +418,7 @@ def guide(host: Host, name: str, typed: str, kind: str | None = None, from_start
                                           "/dev name: close this, choose the drive again, read what it says and show "
                                           "the commands again before running any of them."]))
     crypto = _crypto_erase(d, from_start)
+    freed = _forget(d, later)
     if kind == "virtual":
         g.steps.append(Step("Delete it on the host", "This is a virtual disk: whatever erases it from inside, the "
                             "host may keep copies (snapshots, the image file's old blocks). Delete the disk image on "
@@ -404,11 +427,11 @@ def guide(host: Host, name: str, typed: str, kind: str | None = None, from_start
     if kind == "hdd":
         if crypto:
             g.steps.append(crypto)
-        g.steps += _hdd_steps(d, facts)
+        g.steps += [*freed, *_hdd_steps(d, facts)]
     elif kind in ("ssd", "nvme", "emmc"):
         if crypto:
             g.steps.append(crypto)
-        g.steps += _flash_firmware_steps(d, kind, facts)
+        g.steps += [*freed, *_flash_firmware_steps(d, kind, facts)]
         g.steps.append(_destroy(d, encrypted=bool(crypto)))
     else:                                       # USB sticks, SD cards, an external disk it can't tell, unknown
         g.steps.append(Step("There is no reliable erase", (
@@ -422,30 +445,80 @@ def guide(host: Host, name: str, typed: str, kind: str | None = None, from_start
             "flash. Treat it as flash: no erase can be checked.")))
         if crypto:
             g.steps.append(crypto)
-        g.steps.append(_destroy(d, encrypted=bool(crypto)))
+        g.steps += [*freed, _destroy(d, encrypted=bool(crypto))]
     return g
 
 
-def _unmount_commands(d: Disk) -> list[str]:
+def _raid(x: blockdev.Device) -> bool:
+    """A Linux software RAID (lsblk's type is its level: raid1, linear), not one of its partitions."""
+    return re.match(r"md[\d_]", x.name) is not None and x.type != "part"
+
+
+def _unmount_commands(d: Disk) -> tuple[list[str], list[str]]:
     """What is on the drive, closed from the top down: every mounted filesystem (on a partition, the
-    whole disk, an encrypted volume or LVM inside it), the mount points a btrfs spread over this and
-    another drive is mounted on, then the layers under them, the deepest first: the volume group
-    before the encrypted volume it is on (LVM on LUKS), the encrypted volume before the volume group
-    it is on (LUKS on LVM: vgchange refuses while it is open)."""
+    whole disk, an encrypted volume or LVM inside it), what is mounted from a file or a folder on it, and the mount
+    points a btrfs spread over this and another drive is mounted on, the last mounted first; then the layers under
+    them, the deepest first: the volume group before the encrypted volume it is on (LVM on LUKS), the encrypted volume
+    before the volume group it is on (LUKS on LVM: vgchange refuses while it is open).
+
+    Second list: what may only be closed once the keys of an encrypted volume on it are destroyed (the volume group, or
+    the RAID, that volume is on: `cryptsetup erase` needs it there)."""
     tree = d.tree
-    cmds = [f"udisksctl unmount -b {x.path}" for x in reversed(tree) if any(m.startswith("/") for m in x.mountpoints)]
+    when = {m.point: i for i, m in enumerate(d.mounts)}
+    jobs = []
+    for x in reversed(tree):
+        points = [p for p in x.mountpoints if p.startswith("/")]
+        # (udisksctl unmounts one of a device's mount points, whichever it finds first)
+        jobs += [(when.get(p, -1), f"udisksctl unmount -b {x.path}" if len(points) == 1 else f"sudo umount {shlex.quote(p)}")
+                 for p in points]
     shown = {m for x in tree for m in x.mountpoints}
-    cmds += [f"sudo umount {shlex.quote(mp)}" for mp in d.mounted if mp not in shown]
+    kinds = {m.point: m for m in d.mounts}
+    for mp in d.mounted:
+        if mp not in shown:
+            m = kinds.get(mp)
+            jobs.append((when.get(mp, -1), f"sudo zpool export {shlex.quote(m.source.split('/')[0])}" if m and m.fstype == "zfs"
+                         else f"sudo umount {shlex.quote(mp)}"))
+    cmds = [c for _, c in sorted(jobs, key=lambda j: -j[0])]
+    under_keys = set()                          # the layers an encrypted volume is on
+    for x in tree:
+        if x.fstype == "crypto_LUKS":
+            up: blockdev.Device | None = x
+            while up is not None:
+                under_keys.add(volume_group(up.name) if up.type == "lvm" else up.name)
+                up = up.parent
     # reversed, the tree has every device after all those on top of it; a volume group goes where the last of its
     # volumes comes (lsblk lists a volume, and what is on it, under each drive of its group)
+    later: list[str] = []
     layers = list(reversed(tree))
     last = {volume_group(x.name): i for i, x in enumerate(layers) if x.type == "lvm"}
     for i, x in enumerate(layers):
+        group = volume_group(x.name) if x.type == "lvm" else ""
         if x.type == "crypt":
-            cmds.append(f"sudo cryptsetup close {shlex.quote(x.name)}")
-        elif x.type == "lvm" and last[volume_group(x.name)] == i:
-            cmds.append(f"sudo vgchange -an {shlex.quote(volume_group(x.name))}")
-    return list(dict.fromkeys(cmds))
+            (later if x.name in under_keys else cmds).append(f"sudo cryptsetup close {shlex.quote(x.name)}")
+        elif group and last[group] == i:
+            (later if group in under_keys else cmds).append(f"sudo vgchange -an {shlex.quote(group)}")
+        elif _raid(x):
+            (later if x.name in under_keys else cmds).append(f"sudo mdadm --stop /dev/{x.name}")
+    return list(dict.fromkeys(cmds)), list(dict.fromkeys(later))
+
+
+def _forget(d: Disk, later: list[str]) -> list[Step]:
+    """The step that takes this drive's part of a RAID or a volume group off it, after closing what is still open."""
+    members = [x for x in d.tree if (x.fstype or "").endswith("_member") and x.type in ("disk", "part")
+               and x.fstype not in ("mpath_member", "zfs_member") and not (x.parent and _raid(x.parent))]
+    if not members and not later:
+        return []
+    return [Step("Take it out of its RAID or volume group", (
+        "Linux starts a RAID or a volume group again by itself as soon as a command has opened the drive, and this drive "
+        "would be in use again. This takes off the mark it finds them by, on this drive only."),
+        commands=[*later, *(f"sudo wipefs -a {shlex.quote(d.stable(x.path))}" for x in members)],
+        side_effects=["What is spread over this drive and others (a RAID without spare copies, a volume group) can't be "
+                      "used without this drive any more: copy what you want to keep first."])]
+
+
+def _idle(*devices: str) -> str:
+    """The start of every command that erases: goes on only while nothing uses the drive (see the top of this file)."""
+    return f"sudo wipefs -qna {' '.join(shlex.quote(x) for x in devices)} && "
 
 
 def _q(path: str) -> str:
@@ -455,7 +528,7 @@ def _q(path: str) -> str:
 def _crypto_erase(d: Disk, from_start: bool) -> Step | None:
     if not d.luks:
         return None
-    cmds = [f"sudo cryptsetup erase {shlex.quote(d.stable(p))}" for p in d.luks] + \
+    cmds = [f"{_idle(d.stable(p))}sudo cryptsetup erase {shlex.quote(d.stable(p))}" for p in d.luks] + \
         [f"sudo cryptsetup luksDump {shlex.quote(d.stable(p))}" for p in d.luks]
     text = ("Destroy the encryption keys: without them, what is on the drive is unreadable, wherever the drive keeps "
             "it. `cryptsetup erase` asks you to type YES, then removes every keyslot; luksDump afterwards should list "
@@ -488,8 +561,8 @@ def _hdd_steps(d: Disk, facts: dict | None) -> list[Step]:
             "The disk erases itself, including sectors it has set aside after errors, which no overwrite reaches. It "
             "first needs a temporary password (Eins below; any word works), which the erase removes again."
             + (f" The drive estimates {mins} minutes." if mins else "")),
-            commands=[f"sudo hdparm --user-master u --security-set-pass Eins {_q(d.dev)}",
-                      f"sudo hdparm --user-master u {verb} Eins {_q(d.dev)}"],
+            commands=[f"{_idle(d.dev)}sudo hdparm --user-master u --security-set-pass Eins {_q(d.dev)}",
+                      f"{_idle(d.dev)}sudo hdparm --user-master u {verb} Eins {_q(d.dev)}"],
             side_effects=["Don't interrupt it, or unplug the drive, until it finishes: an interrupted erase can leave the "
                           f"drive locked with that password (sudo hdparm --user-master u --security-disable Eins {_q(d.dev)} "
                           "unlocks it)."]))
@@ -497,7 +570,7 @@ def _hdd_steps(d: Disk, facts: dict | None) -> list[Step]:
         "One full pass is enough on a hard disk: data overwritten on its platters can't be read back. It takes "
         "hours on a large disk (about 2 to 3 hours per TB). It doesn't reach sectors the drive has remapped after "
         "errors; ATA Secure Erase does."),
-        commands=[f"sudo dd if=/dev/zero of={_q(d.dev)} bs=16M oflag=direct conv=nocreat status=progress",
+        commands=[f"{_idle(d.dev)}sudo dd if=/dev/zero of={_q(d.dev)} bs=16M oflag=direct conv=nocreat status=progress",
                   f"sudo cmp {_q(d.dev)} /dev/zero"],
         side_effects=["dd ends with \"No space left on device\": that is the end of the disk, as expected.",
                       "conv=nocreat: if the drive has gone (unplugged, or named otherwise now), dd stops with \"No such "
@@ -513,13 +586,20 @@ def _flash_firmware_steps(d: Disk, kind: str, facts: dict | None) -> list[Step]:
         nv = (facts or {}).get("nvme") or {}
         san = nv.get("sanitize") or {}
         cmds = []
+        others = ", ".join(x.name for x in d.siblings)
+        kept = next((x for x in d.siblings if blocked(x)), None)
+        if kept:
+            return [Step("The drive's own erase isn't offered (NVMe)", (
+                f"This drive is divided into several ({d.name}, {others}), and on many drives its own erase commands clear "
+                f"all of them. {kept.name} can't be erased now: {blocked(kept)}"))]
+        idle = _idle(d.dev, *(x.dev for x in d.siblings))
         if san.get("crypto"):
-            cmds.append(f"sudo nvme sanitize {_q(d.controller)} --sanact=4")
+            cmds.append(f"{idle}sudo nvme sanitize {_q(d.controller)} --sanact=4")
         if san.get("block"):
-            cmds.append(f"sudo nvme sanitize {_q(d.controller)} --sanact=2")
+            cmds.append(f"{idle}sudo nvme sanitize {_q(d.controller)} --sanact=2")
         if cmds:
             cmds.append(f"sudo nvme sanitize-log {_q(d.controller)}")
-        fmt = f"sudo nvme format {_q(d.dev)} --ses={'2' if nv.get('format_crypto') else '1'}"
+        fmt = f"{idle}sudo nvme format {_q(d.dev)} --ses={'2' if nv.get('format_crypto') else '1'}"
         return [Step("The drive's own erase (NVMe)", (
             ("Sanitize erases every part of the drive, including blocks it keeps out of sight; sanitize-log shows its "
              "progress. Format with secure erase is the older command." if cmds else
@@ -527,23 +607,25 @@ def _flash_firmware_steps(d: Disk, kind: str, facts: dict | None) -> list[Step]:
             + ("" if facts else " Read what the drive says (above) to see which kinds it supports.")),
             commands=cmds + [fmt], side_effects=[caveat, "Needs nvme-cli (the nvme command)."]
             + (["Sanitize is the controller's: it erases every namespace on it, not only this one (nvme-cli takes the "
-                "namespace's name for the controller's commands)."] if cmds else []))]
+                "namespace's name for the controller's commands)."] if cmds else [])
+            + ([f"This drive is divided into several ({d.name}, {others}): on many drives both commands "
+                "erase all of them, so all must be out of use."] if d.siblings else []))]
     if kind == "emmc":
         return [Step("The drive's own erase (eMMC)", "blkdiscard's secure mode asks the chip to erase every block.",
-                     commands=[f"sudo blkdiscard --secure {_q(d.dev)}"], side_effects=[caveat])]
+                     commands=[f"{_idle(d.dev)}sudo blkdiscard --secure {_q(d.dev)}"], side_effects=[caveat])]
     ata = (facts or {}).get("ata") or {}
     san = ata.get("sanitize") or {}
     cmds = []
     if san.get("crypto"):
-        cmds.append(f"sudo hdparm --yes-i-know-what-i-am-doing --sanitize-crypto-scramble {_q(d.dev)}")
+        cmds.append(f"{_idle(d.dev)}sudo hdparm --yes-i-know-what-i-am-doing --sanitize-crypto-scramble {_q(d.dev)}")
     if san.get("block"):
-        cmds.append(f"sudo hdparm --yes-i-know-what-i-am-doing --sanitize-block-erase {_q(d.dev)}")
+        cmds.append(f"{_idle(d.dev)}sudo hdparm --yes-i-know-what-i-am-doing --sanitize-block-erase {_q(d.dev)}")
     if cmds:
         cmds.append(f"sudo hdparm --sanitize-status {_q(d.dev)}")
     if not facts or ata.get("supported"):
         verb = "--security-erase-enhanced" if ata.get("enhanced") else "--security-erase"
-        cmds += [f"sudo hdparm --user-master u --security-set-pass Eins {_q(d.dev)}",
-                 f"sudo hdparm --user-master u {verb} Eins {_q(d.dev)}"]
+        cmds += [f"{_idle(d.dev)}sudo hdparm --user-master u --security-set-pass Eins {_q(d.dev)}",
+                 f"{_idle(d.dev)}sudo hdparm --user-master u {verb} Eins {_q(d.dev)}"]
     if not cmds:
         return [Step("The drive's own erase (SATA SSD)", (
             "This drive says it has neither Sanitize nor ATA Secure Erase, so there is no erase it can be asked to do. "

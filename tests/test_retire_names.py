@@ -38,18 +38,18 @@ def test_commands_name_the_drive_by_its_lasting_name(named):
     g = RT.guide(named, "sdb", "sdb", facts={"ata": {"supported": True, "sanitize": {"crypto": True}}})
     assert g.steps[0].commands == [f"lsblk -d -o PATH,MODEL,SERIAL,SIZE {sdb}"]
     cmds = [c for st in work(g) for c in st.commands]
-    assert f"sudo cryptsetup erase {sdb}-part1" in cmds
-    assert f"sudo hdparm --yes-i-know-what-i-am-doing --sanitize-crypto-scramble {sdb}" in cmds
+    assert f"sudo wipefs -qna {sdb}-part1 && sudo cryptsetup erase {sdb}-part1" in cmds
+    assert f"sudo wipefs -qna {sdb} && sudo hdparm --yes-i-know-what-i-am-doing --sanitize-crypto-scramble {sdb}" in cmds
     assert not any("/dev/sdb" in c for c in cmds if "erase" in c or "hdparm" in c)
     assert "its lasting name" in g.intro
     # a hard disk's overwrite: never creates its output
     cmds = [c for st in work(RT.guide(named, "sda", "sda")) for c in st.commands]
-    assert "sudo dd if=/dev/zero of=/dev/disk/by-id/ata-WDC_WD40EFAX-68JH4N1_WD-123 bs=16M oflag=direct conv=nocreat " \
+    assert "sudo wipefs -qna /dev/disk/by-id/ata-WDC_WD40EFAX-68JH4N1_WD-123 && sudo dd if=/dev/zero of=/dev/disk/by-id/ata-WDC_WD40EFAX-68JH4N1_WD-123 bs=16M oflag=direct conv=nocreat " \
            "status=progress" in cmds
     # NVMe: its model-and-serial name rather than the EUI, sanitize through it too
     facts = {"nvme": {"format": True, "sanitize": {"crypto": True}}}
     nv = [c for st in work(RT.guide(named, "nvme1n1", "nvme1n1", facts=facts)) for c in st.commands]
-    assert "sudo nvme sanitize /dev/disk/by-id/nvme-WD_BLACK_SN770_500GB_22XYZ --sanact=4" in nv
+    assert "sudo wipefs -qna /dev/disk/by-id/nvme-WD_BLACK_SN770_500GB_22XYZ && sudo nvme sanitize /dev/disk/by-id/nvme-WD_BLACK_SN770_500GB_22XYZ --sanact=4" in nv
 
 
 def test_a_drive_without_a_lasting_name_says_to_check_it(named):

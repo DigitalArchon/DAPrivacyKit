@@ -1,0 +1,425 @@
+"""Which drives the running system is on, layout by layout: what lsblk says, the kernel's mount table and /sys of each,
+as the second review of the drives' fixes built them. Retire a drive never gives commands for a drive of the system, or
+for any while that can't be told, and gives them for the others; every command that erases first asks the kernel whether
+the drive is in use. And the two encryption checks on the same computers."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from conftest import make_host, skip_if_root
+from daprivacyscanner import blockdev
+from daprivacyscanner.backing import Backing, system_point
+from daprivacyscanner.host import CommandResult
+from daprivacyscanner.model import Status
+from daprivacyscanner.runner import Runner
+from daprivacyscanner.tools import retire as RT
+
+LSBLK = ("lsblk", "-J", "-o", blockdev.COLUMNS)
+
+
+def n(name, type_="part", fs=None, mp=None, ch=(), tran="sata", rm=False):
+    return {"name": name, "type": type_, "fstype": fs, "mountpoints": mp if isinstance(mp, list) else [mp], "rm": rm,
+            "hotplug": False, "tran": tran, "label": None, "children": list(ch)}
+
+
+def computer(tmp, disks, tree, mountinfo, swaps="", dm=(), md=(), loops=None, usb=(), files=None):
+    """disks {sda: [sda1]}; dm [(dm-0, name, [what it is on])]; md [(md126, [what it is on], [its partitions])]; loops
+    {loop0: its file}."""
+    tmp.mkdir(exist_ok=True)
+    h = make_host(tmp, files={"/proc/swaps": "Filename Type Size Used Priority\n" + swaps, "/proc/mounts": "", **(files or {})})
+    mountinfo = mountinfo.replace("HOME", str(h.home))
+    table = [ln for ln in mountinfo.splitlines() if " - " in ln]
+    proc = h.root / "proc/self"
+    proc.mkdir(parents=True, exist_ok=True)
+    (proc / "mountinfo").write_text(mountinfo)
+    (h.root / "proc/mounts").write_text("".join(
+        f"{ln.split(' - ')[1].split()[1]} {ln.split()[4]} {ln.split(' - ')[1].split()[0]} rw 0 0\n" for ln in table))
+    h.runner.outputs[LSBLK] = CommandResult(LSBLK, 0, json.dumps({"blockdevices": tree}))
+    h.runner.installed.add("lsblk")
+    block, every = h.root / "sys/block", h.root / "sys/class/block"
+    block.mkdir(parents=True, exist_ok=True)
+    every.mkdir(parents=True)
+
+    def device(name, bus, parts=()):
+        real = h.root / "sys/devices" / bus / "block" / name
+        for s in ("queue", "device", "holders", "slaves"):
+            (real / s).mkdir(parents=True)
+        for f, text in {"queue/rotational": "1", "removable": "0", "size": "7814037168", "device/vendor": "ATA",
+                        "device/model": f"Model {name}"}.items():
+            (real / f).write_text(text + "\n")
+        for folder in (block, every):
+            os.symlink(real, folder / name)
+        for p in parts:
+            (real / p / "holders").mkdir(parents=True)
+            (real / p / "partition").write_text("1\n")
+            os.symlink(real / p, every / p)
+        return real
+
+    def on(name, real, slaves):
+        for s in slaves:
+            os.symlink(every / s, real / "slaves" / s)
+            os.symlink(real, every / s / "holders" / name)
+    for i, (name, parts) in enumerate(disks.items()):
+        device(name, "usb1" if name in usb else f"ata{i}", parts)
+    for name, file in (loops or {}).items():
+        real = device(name, "virtual")
+        (real / "loop").mkdir()
+        (real / "loop/backing_file").write_text(file + "\n")
+    for name, slaves, parts in md:
+        on(name, device(name, "virtual", parts), slaves)
+    for kernel, name, slaves in dm:
+        real = device(kernel, "virtual")
+        (real / "dm").mkdir()
+        (real / "dm/name").write_text(name + "\n")
+        (real / "dm/uuid").write_text("LVM-x\n" if name.startswith("vg") else "CRYPT-LUKS2-x\n")
+        on(kernel, real, slaves)
+    return h
+
+
+ROOT = ("22 1 8:2 / / rw shared:1 - ext4 /dev/sda2 rw\n23 22 8:1 / /boot/efi rw - vfat /dev/sda1 rw\n"
+        "24 22 0:5 / /proc rw - proc proc rw\n")
+DISKS = {"sda": ["sda1", "sda2"], "sdb": ["sdb1"]}
+SYSTEM = n("sda", "disk", ch=[n("sda1", fs="vfat", mp="/boot/efi"), n("sda2", fs="ext4", mp="/")])
+SPARE = n("sdb", "disk", ch=[n("sdb1", fs="ext4")])
+DATA = n("sdb", "disk", ch=[n("sdb1", fs="ext4", mp="/data")])
+ON_DATA = ROOT + "90 22 8:17 / /data rw - ext4 /dev/sdb1 rw\n"
+
+
+def offered(h) -> set[str]:
+    """The drives the commands to erase are given for."""
+    out = set()
+    for name in sorted(p.name for p in (h.root / "sys/block").iterdir() if p.name.startswith("sd")):
+        try:
+            commands = [c for s in RT.guide(h, name, name, kind="hdd").steps for c in s.commands]
+        except RT.Refused:
+            continue
+        assert any(c.startswith(f"sudo wipefs -qna /dev/{name} && sudo dd ") for c in commands)
+        out.add(name)
+    return out
+
+
+def test_an_ordinary_computer(tmp_path):
+    h = computer(tmp_path, DISKS, [SYSTEM, SPARE], ROOT)
+    assert offered(h) == {"sdb"}
+    assert {d.name: d.system for d in RT.disks(h)} == {"sda": ["/", "/boot/efi"], "sdb": []}
+
+
+# ------------------------------------------------------------------ a RAID with partitions
+
+def raid(*children, disks=("sda", "sdb")):
+    return [n(d, "disk", ch=[n("md126", "raid1", ch=children)]) for d in disks]
+
+
+@pytest.mark.parametrize("shown", ["/", None], ids=["lsblk says where", "lsblk doesn't"])
+def test_the_partition_of_a_raid_is_on_every_drive_of_it(tmp_path, shown):
+    """The drive under md126p1 was said to be "md126", which is none: both were offered."""
+    h = computer(tmp_path, {"sda": [], "sdb": []}, raid(n("md126p1", fs="ext4", mp=shown)),
+                 "22 1 259:0 / / rw - ext4 /dev/md126p1 rw\n", md=[("md126", ["sda", "sdb"], ["md126p1"])])
+    assert offered(h) == set() and all(d.system == ["/"] for d in RT.disks(h))
+
+
+def test_a_partition_of_a_raid_lsblk_left_out(tmp_path):
+    h = computer(tmp_path, {"sda": [], "sdb": []}, raid(), "22 1 0:28 / / rw - tmpfs tmpfs rw\n",
+                 md=[("md126", ["sda", "sdb"], ["md126p2"])], dm=[("dm-0", "cr", ["md126p2"])])
+    assert all("didn't list md126p2, cr" in RT.blocked(d) for d in RT.disks(h)) and offered(h) == set()
+    h = computer(tmp_path / "root", {"sda": [], "sdb": []}, raid(), "22 1 253:0 / / rw - ext4 /dev/mapper/cr rw\n",
+                 md=[("md126", ["sda", "sdb"], ["md126p2"])], dm=[("dm-0", "cr", ["md126p2"])])
+    assert all(d.system == ["/"] for d in RT.disks(h))
+
+
+def test_a_swap_file_on_a_raid(tmp_path):
+    h = computer(tmp_path, {**DISKS, "sdb": [], "sdc": []},
+                 [SYSTEM, *raid(n("md126p1", fs="ext4", mp="/data"), disks=("sdb", "sdc"))],
+                 ROOT + "90 22 259:0 / /data rw - ext4 /dev/md126p1 rw\n", swaps="/data/swapfile file 100 0 -2\n",
+                 md=[("md126", ["sdb", "sdc"], ["md126p1"])])
+    assert offered(h) == set() and RT.find(h, "sdc").system == ["swap on /data/swapfile"]
+
+
+# ------------------------------------------------------------------ what is mounted only when it is asked for
+
+IDLE = ROOT.replace("23 22 8:1 / /boot/efi rw - vfat /dev/sda1 rw\n", "") + "30 22 0:33 / /boot rw - autofs systemd-1 rw,fd=50\n"
+UNIT = "/run/systemd/generator/boot.mount"
+
+
+@pytest.mark.parametrize("files, link", [
+    ({UNIT: "[Mount]\nWhat=/dev/sdb1\nWhere=/boot\nType=ext4\n"}, ""),
+    ({UNIT: "[Mount]\nWhat=/dev/disk/by-uuid/AB%%2D12\nWhere=/boot\n"}, "by-uuid/AB%2D12"),
+    ({"/etc/fstab": "# boot\nUUID=AB-12 /boot vfat noauto,x-systemd.automount 0 2\n"}, "by-uuid/AB-12"),
+    ({"/etc/fstab": 'LABEL="My\\040Boot" /boot vfat noauto 0 2\n'}, "by-label/My\\x20Boot")],
+    ids=["its unit", "its unit, by UUID", "fstab, by UUID", "fstab, by label"])
+@pytest.mark.parametrize("table", [IDLE, IDLE[:IDLE.index("30 22")]], ids=["an automount", "not mounted"])
+def test_boot_that_isnt_mounted_now(tmp_path, files, link, table):
+    """/boot on a drive of its own, which systemd mounts when it is opened: it was on "no drive", and that drive had
+    commands. The kernel holds nothing on it then, so nothing else would have stopped them."""
+    h = computer(tmp_path, DISKS, [SYSTEM, SPARE], table, files=files)
+    if link:
+        (h.root / "dev/disk" / link).parent.mkdir(parents=True)
+        os.symlink("../../sdb1", h.root / "dev/disk" / link)
+    if table == IDLE or "/etc/fstab" in files:
+        assert offered(h) == set() and "/boot, not mounted now" in RT.blocked(RT.find(h, "sdb"))
+    else:
+        assert offered(h) == {"sdb"}                         # only a unit nothing uses
+
+
+def test_an_automount_that_cant_be_told_of(tmp_path):
+    h = computer(tmp_path, DISKS, [SYSTEM, SPARE], IDLE)
+    with pytest.raises(RT.Refused, match="/boot, which is mounted only when it is opened .*ls /boot"):
+        RT.disks(h)
+    # an encrypted volume that isn't open now: by /etc/crypttab
+    h = computer(tmp_path / "crypt", DISKS, [SYSTEM, SPARE], IDLE,
+                 files={"/etc/fstab": "/dev/mapper/cryptboot /boot ext4 noauto 0 2\n", "/etc/crypttab": "cryptboot /dev/sdb1 none\n"})
+    assert offered(h) == set() and RT.find(h, "sdb").system == ["/boot, not mounted now"]
+
+
+def test_a_boot_drive_that_isnt_connected(tmp_path):
+    """/boot on a stick kept apart: its UUID is none of the drives connected now, and they keep their commands."""
+    files = {"/etc/fstab": "UUID=AB-12 /boot vfat noauto 0 2\n/dev/sdq1 /boot/efi vfat noauto 0 2\nnas:/x /opt nfs noauto 0 0\n"}
+    h = computer(tmp_path, DISKS, [SYSTEM, SPARE], ROOT, files=files)
+    (h.root / "dev/disk/by-uuid").mkdir(parents=True)
+    os.symlink("../../sda2", h.root / "dev/disk/by-uuid/CD-34")
+    assert offered(h) == {"sdb"}
+    # unless something on them is closed, which it may be in
+    h = computer(tmp_path / "closed", DISKS, [SYSTEM, n("sdb", "disk", ch=[n("sdb1", fs="crypto_LUKS")])], ROOT, files=files)
+    (h.root / "dev/disk/by-uuid").mkdir(parents=True)
+    os.symlink("../../sda2", h.root / "dev/disk/by-uuid/CD-34")
+    with pytest.raises(RT.Refused, match="/etc/fstab names and isn't mounted now"):
+        RT.disks(h)
+
+
+# ------------------------------------------------------------------ where the home folder is
+
+def test_a_home_reached_through_a_link(tmp_path):
+    """/home, a link to /data/home: the drive on /data was offered, as one with a data folder."""
+    h = computer(tmp_path, DISKS, [SYSTEM, DATA], ON_DATA)
+    (h.root / "data/home/alice").mkdir(parents=True)
+    os.symlink("/data/home", h.root / "home")
+    h.home = Path("/home/alice")
+    assert offered(h) == set() and RT.find(h, "sdb").system == ["/data"]
+
+
+@pytest.mark.parametrize("line, on", [
+    ("80 22 0:52 / HOME rw - ecryptfs /home/.ecryptfs/alice/.Private rw,ecryptfs_cipher=aes\n", "sda"),
+    ("80 22 0:52 / HOME rw - ecryptfs HOME/.Private rw,ecryptfs_cipher=aes\n", "sda"),
+    ("80 22 0:60 / HOME rw - fuse.gocryptfs /data/alice.cipher rw\n", "sdb"),
+    ("80 22 0:44 / /home rw - vboxsf home rw\n", ""), ("80 22 0:44 / /home rw - nfs4 srv:/home rw\n", "")],
+    ids=["eCryptfs", "eCryptfs in the home folder", "gocryptfs on the other drive", "the host's folder", "a share"])
+def test_a_home_on_another_view_of_a_folder(tmp_path, line, on):
+    """An encrypted home folder is on the drive its files are on; one the virtual machine's host shares, on none. For
+    each of them no drive had commands, or (gocryptfs) the one under it had."""
+    h = computer(tmp_path, DISKS, [SYSTEM, DATA], ON_DATA + line)
+    d = {x.name: x.system for x in RT.disks(h)}
+    assert (str(h.home) in d.get(on, []) or not on), d
+    assert offered(h) == (set() if on == "sdb" else {"sdb"})
+
+
+# ------------------------------------------------------------------ an overlay at /
+
+def test_a_live_system_is_on_its_stick(tmp_path):
+    stick = n("sdb", "disk", fs="iso9660", tran="usb", rm=True, ch=[
+        n("sdb1", fs="iso9660", mp="/cdrom"), n("sdb4", fs="ext4", mp=["/var/log", "/var/crash"])])
+    h = computer(tmp_path, {"sda": ["sda1", "sda2"], "sdb": ["sdb1", "sdb4"]},
+                 [n("sda", "disk", ch=[n("sda1", fs="vfat"), n("sda2", fs="ext4")]), stick],
+                 "22 1 0:30 / / rw - overlay /cow rw,lowerdir=/minimal.standard.live.squashfs:/minimal.squashfs,upperdir=/cow/upper,"
+                 "workdir=/cow/work\n30 22 8:17 / /cdrom ro - iso9660 /dev/sdb1 ro\n31 22 8:20 / /var/log rw - ext4 /dev/sdb4 rw\n",
+                 loops={"loop0": "/cdrom/casper/minimal.squashfs"}, usb=("sdb",))
+    assert offered(h) == {"sda"} and "/cdrom" in RT.find(h, "sdb").system
+
+
+@pytest.mark.parametrize("private", ["shut", "gone"])
+@skip_if_root
+def test_an_image_based_system_is_on_the_drive_of_its_sysroot(tmp_path, private):
+    h = computer(tmp_path, DISKS, [
+        n("sda", "disk", ch=[n("sda1", fs="vfat", mp="/boot/efi"), n("sda2", fs="btrfs", mp=["/var", "/sysroot", "/etc", "/var/home"])]),
+        SPARE], "22 1 0:30 / / ro - overlay composefs ro,lowerdir=/run/ostree/.private/cfsroot-lower::/sysroot/ostree/repo/objects,"
+        "redirect_dir=on\n23 22 0:31 /root /sysroot ro - btrfs /dev/sda2 rw\n25 22 0:31 /var /var rw - btrfs /dev/sda2 rw\n"
+        "26 22 0:20 / /run rw - tmpfs tmpfs rw\n27 22 8:1 / /boot/efi rw - vfat /dev/sda1 rw\n")
+    (h.root / "sys/fs/btrfs/u/devices/sda2").mkdir(parents=True)
+    folder = h.root / "run/ostree/.private"
+    if private == "shut":
+        (folder / "cfsroot-lower").mkdir(parents=True)
+        folder.chmod(0)
+    try:
+        assert offered(h) == {"sdb"} and "/sysroot" in RT.find(h, "sda").system
+    finally:
+        if private == "shut":
+            folder.chmod(0o700)
+
+
+@pytest.mark.parametrize("options", ["lowerdir=/lower,upperdir=/rw/upper,workdir=/rw/work", "lowerdir=/run/ro,upperdir=/run/rw", ""])
+def test_an_overlay_whose_folders_cant_be_found(tmp_path, options):
+    """The start-up system named them before it moved its root. An ISO from another drive, mounted, was taken for the
+    system's own image: / was then "on" that drive, and the one it is on had commands."""
+    h = computer(tmp_path, DISKS, [n("sda", "disk", ch=[n("sda1", fs="vfat"), n("sda2", fs="ext4")]), DATA,
+                                   n("loop0", "loop", "iso9660", "/mnt/iso")],
+                 f"22 1 0:30 / / rw - overlay overlay rw,{options}\n26 22 0:20 / /run rw - tmpfs tmpfs rw\n"
+                 "90 22 8:17 / /data rw - ext4 /dev/sdb1 rw\n92 22 7:0 / /mnt/iso ro - iso9660 /dev/loop0 ro\n",
+                 loops={"loop0": "/data/some.iso"})
+    (h.root / "run/ro").mkdir(parents=True)                  # the place its lower folder was mounted at
+    with pytest.raises(RT.Refused, match="what is under / couldn't be read"):
+        RT.disks(h)
+
+
+def test_an_overlay_whose_folders_are_there(tmp_path):
+    """overlayroot keeps them where they can be seen; ostree's writable /usr names its lower folder from where it is."""
+    h = computer(tmp_path, DISKS, [n("sda", "disk", ch=[n("sda1", fs="vfat"), n("sda2", fs="ext4", mp="/media/root-ro")]), SPARE],
+                 "22 1 0:30 / / rw - overlay overlayroot rw,lowerdir=/media/root-ro,upperdir=/media/root-rw/overlay\n"
+                 "23 22 8:2 / /media/root-ro ro - ext4 /dev/sda2 ro\n24 22 0:29 / /media/root-rw rw - tmpfs tmpfs rw\n")
+    assert offered(h) == {"sdb"} and RT.find(h, "sda").system == ["/"]
+    h = computer(tmp_path / "usr", DISKS, [SYSTEM, SPARE],
+                 ROOT + "60 22 0:55 / /usr rw - overlay overlay rw,lowerdir=usr,upperdir=/var/tmp/x/upper,workdir=/var/tmp/x/work\n")
+    assert offered(h) == {"sdb"} and RT.find(h, "sda").system == ["/", "/boot/efi", "/usr"]
+
+
+# ------------------------------------------------------------------ everything else
+
+def test_the_systems_own_mount_points():
+    system = ("/", "/boot", "/boot/EFI", "/boot/esp", "/efi", "/usr", "/usr/local", "/nix", "/nix/store", "/var", "/var/log",
+              "/etc", "/opt", "/home", "/home/alice", "/data")
+    data = ("/mnt/x", "/media/alice/Backup", "/run/media/alice/Backup", "/srv", "/bootleg", "/var/lib/libvirt/images", "/opt/games")
+    homes = ("/home/alice", "/data/alice")
+    assert [p for p in system if not system_point(p, homes)] == [] and [p for p in data if system_point(p, homes)] == []
+
+
+def test_boot_and_nix_on_another_drive(tmp_path):
+    h = computer(tmp_path, {"sda": ["sda1"], "sdb": ["sdb1"], "sdc": ["sdc1"]}, [
+        n("sda", "disk", ch=[n("sda1", fs="vfat", mp="/boot/EFI")]), n("sdb", "disk", ch=[n("sdb1", fs="ext4", mp=["/nix", "/nix/store"])]),
+        n("sdc", "disk", ch=[n("sdc1", fs="ext4")])],
+        "22 1 0:28 / / rw - tmpfs tmpfs rw\n23 22 8:1 / /boot/EFI rw - vfat /dev/sda1 rw\n24 22 8:17 / /nix rw - ext4 /dev/sdb1 rw\n")
+    assert offered(h) == {"sdc"}
+
+
+def test_a_btrfs_stick_pulled_out_while_it_was_mounted(tmp_path):
+    """The kernel keeps its filesystem, on a device that is gone: every drive was refused until a restart."""
+    h = computer(tmp_path, DISKS, [SYSTEM, SPARE], ROOT + "70 22 0:44 / /media/alice/Stick rw - btrfs /dev/sdc1 rw\n")
+    gone = h.root / "sys/fs/btrfs/cccc/devices"
+    gone.mkdir(parents=True)
+    os.symlink("/nonexistent/sdc1", gone / "sdc1")
+    assert offered(h) == {"sdb"}
+
+
+def test_what_is_mounted_from_a_file_on_the_drive_goes_first(tmp_path):
+    """An image on /data mounted at /mnt/iso, a folder of it shown elsewhere, and a loop device straight on a partition
+    (whose mount the kernel doesn't count as a use of it): in reverse of the order they were mounted in."""
+    h = computer(tmp_path, {**DISKS, "sdb": ["sdb1", "sdb2"]}, [
+        SYSTEM, n("sdb", "disk", ch=[n("sdb1", fs="ext4", mp="/data"), n("sdb2", fs="ext4")]),
+        n("loop0", "loop", "iso9660", "/mnt/iso")],
+        ON_DATA + "91 90 0:61 / /data/plain rw - fuse.gocryptfs /data/cipher rw\n92 22 7:0 / /mnt/iso ro - iso9660 /dev/loop0 ro\n"
+        "93 22 7:1 / /mnt/raw rw - ext4 /dev/loop1 rw\n94 22 0:62 / /mnt/share rw - nfs4 srv:/x rw\n",
+        loops={"loop0": "/data/some.iso", "loop1": "/dev/sdb2"})
+    d = RT.find(h, "sdb")
+    assert d.mounted == ["/data", "/data/plain", "/mnt/iso", "/mnt/raw"] and not RT.find(h, "sda").mounted
+    for i, minor in enumerate(("7:0", "7:1")):
+        folder = h.root / "sys/dev/block"
+        folder.mkdir(parents=True, exist_ok=True)
+        os.symlink(h.root / f"sys/class/block/loop{i}", folder / minor)
+    step = RT.guide(h, "sdb", "sdb", kind="hdd").steps[1]
+    assert step.commands == ["sudo umount /mnt/raw", "sudo umount /mnt/iso", "sudo umount /data/plain", "udisksctl unmount -b /dev/sdb1"]
+
+
+def test_a_raid_and_a_volume_group_are_closed_and_stay_closed(tmp_path):
+    """Neither was mentioned (the overwrite went under a running RAID), or came back with the next command: udev starts
+    both again when a command has had the drive open for writing (seen on Fedora 45)."""
+    lv = n("vg-data", "lvm", "ext4", "/data")
+    h = computer(tmp_path, {**DISKS, "sdb": ["sdb1", "sdb2"], "sdc": ["sdc1"]}, [
+        SYSTEM, n("sdb", "disk", ch=[n("sdb1", fs="linux_raid_member", ch=[n("md0", "raid1", "LVM2_member", ch=[lv])]), n("sdb2", fs="swap")]),
+        n("sdc", "disk", ch=[n("sdc1", fs="linux_raid_member", ch=[n("md0", "raid1", "LVM2_member", ch=[lv])])])],
+        ROOT + "90 22 253:0 / /data rw - ext4 /dev/mapper/vg-data rw\n", md=[("md0", ["sdb1", "sdc1"], [])], dm=[("dm-0", "vg-data", ["md0"])])
+    steps = RT.guide(h, "sdb", "sdb", kind="hdd").steps
+    assert steps[1].commands == ["udisksctl unmount -b /dev/mapper/vg-data", "sudo vgchange -an vg", "sudo mdadm --stop /dev/md0"]
+    assert steps[2].title == "Take it out of its RAID or volume group" and steps[2].commands == ["sudo wipefs -a /dev/sdb1"]
+    assert steps[3].commands[0].startswith("sudo wipefs -qna /dev/sdb && sudo dd ")
+
+
+def test_every_command_that_erases_asks_first(tmp_path):
+    """Whatever kind of drive, and whatever it says it can do: nothing that erases runs unless the drive is out of use."""
+    d = RT.Disk("sdb", kind="ssd", luks=["/dev/sdb1"], tree=[blockdev.Device("sdb", "disk", None, [], False)])
+    ata = {"supported": True, "enhanced": True, "sanitize": {"crypto": True, "block": True}}
+    nvme = {"format": True, "format_crypto": True, "sanitize": {"crypto": True, "block": True}}
+    commands = [c for s in [RT._crypto_erase(d, True), *RT._hdd_steps(d, {"ata": ata}), *RT._flash_firmware_steps(d, "ssd", {"ata": ata}),
+                            *RT._flash_firmware_steps(d, "nvme", {"nvme": nvme}), *RT._flash_firmware_steps(d, "emmc", None)] for c in s.commands]
+    reads = ("sudo cryptsetup luksDump ", "sudo cmp ", "sudo nvme sanitize-log ", "sudo hdparm --sanitize-status ")
+    erases = [c for c in commands if not c.startswith(reads)]
+    assert len(erases) == 12 and all(c.startswith("sudo wipefs -qna /dev/sdb") and " && sudo " in c for c in erases)
+
+
+def test_an_nvme_drive_divided_into_several(tmp_path):
+    """Sanitize, and on many drives format, clears every namespace: also the one the system is on."""
+    h = computer(tmp_path, {"nvme0n1": ["nvme0n1p1"], "nvme0n2": ["nvme0n2p1"], "nvme1n1": [], "nvme1n2": []}, [
+        n("nvme0n1", "disk", ch=[n("nvme0n1p1", fs="ext4", mp="/")]), n("nvme0n2", "disk", ch=[n("nvme0n2p1", fs="ext4")]),
+        n("nvme1n1", "disk"), n("nvme1n2", "disk")], "22 1 259:1 / / rw - ext4 /dev/nvme0n1p1 rw\n")
+    step = next(s for s in RT.guide(h, "nvme0n2", "nvme0n2").steps if "own erase" in s.title)
+    assert not step.commands and "nvme0n1 can't be erased now" in step.text and "holds the running system" in step.text
+    step = next(s for s in RT.guide(h, "nvme1n1", "nvme1n1").steps if "own erase" in s.title)
+    assert step.commands == ["sudo wipefs -qna /dev/nvme1n1 /dev/nvme1n2 && sudo nvme format /dev/nvme1n1 --ses=1"]
+    assert any("nvme1n1, nvme1n2" in e for e in step.side_effects)
+
+
+def test_a_links_end_isnt_looked_for_on_a_share(tmp_path, monkeypatch):
+    h = computer(tmp_path, DISKS, [SYSTEM, SPARE], ROOT + "80 22 0:44 / /home rw - nfs4 srv:/home rw\n")
+    asked = []
+    monkeypatch.setattr(os, "readlink", lambda p: asked.append(str(p)) or (_ for _ in ()).throw(OSError()))
+    assert Backing(h, []).real("/home/alice/x") == "/home/alice/x"
+    assert asked == [str(h.root / "home")]
+
+
+# ------------------------------------------------------------------ is the root encrypted?
+
+LUKS = [("dm-0", "cr", ["sda2"])]
+CRYPT_ROOT = ROOT.replace("/dev/sda2", "/dev/mapper/cr")
+ENCRYPTED = n("sda", "disk", ch=[n("sda1", fs="vfat", mp="/boot/efi"), n("sda2", fs="crypto_LUKS", ch=[n("cr", "crypt", "ext4", "/")])])
+LV = n("vg-root", "lvm", "ext4", "/")
+PV = n("sda", "disk", ch=[n("sda1", fs="vfat", mp="/boot/efi"), n("sda2", fs="crypto_LUKS", ch=[n("cr", "crypt", "LVM2_member", ch=[LV])])])
+LVM_ROOT = ROOT.replace("/dev/sda2", "/dev/mapper/vg-root")
+
+
+def checks(cat, h):
+    res = Runner(cat, h).scan(only=["enc.fde_missing", "enc.partial_fde"]).results
+    return res["enc.fde_missing"].status, res["enc.partial_fde"].status
+
+
+@pytest.mark.parametrize("tree, under, dm, wanted", [
+    ([PV], ["dm-0"], (), (Status.PASS, Status.PASS)),
+    ([PV, n("sdb", "disk", ch=[n("sdb1", fs="LVM2_member", ch=[LV])])], ["dm-0", "sdb1"], (), (Status.FAIL, Status.FAIL)),
+    ([PV], ["dm-0", "sdb1"], (), (Status.FAIL, Status.FAIL)),
+    ([PV, n("sdb", "disk")], ["dm-0", "sdb1"], (), (Status.FAIL, Status.FAIL)),
+    ([PV], ["dm-0", "dm-2"], [("dm-2", "cr2", ["sdb1"])], (Status.PASS, Status.PASS)),
+    ([PV], ["dm-0", "loop0"], (), (Status.UNKNOWN, Status.UNKNOWN))],
+    ids=["one drive", "lsblk lists both", "the plain drive left out", "its partition left out", "an encrypted one left out",
+         "one that can't be told of"])
+def test_a_volume_partly_on_a_drive_lsblk_left_out(cat, tmp_path, tree, under, dm, wanted):
+    """/ on a volume over an encrypted partition and a plain one lsblk didn't list: both checks passed."""
+    h = computer(tmp_path, DISKS, tree, LVM_ROOT, loops={"loop0": "/x"}, dm=[*LUKS, *dm, ("dm-1", "vg-root", under)])
+    assert checks(cat, h) == wanted
+
+
+def test_an_encrypted_volume_on_a_partly_plain_one_is_encrypted(cat, tmp_path):
+    """LUKS on LVM: what is under the encryption doesn't matter; what is on it does."""
+    h = computer(tmp_path, DISKS, [n("sda", "disk", ch=[n("sda2", fs="crypto_LUKS", ch=[n("cr", "crypt", "LVM2_member", ch=[
+        n("vg-a", "lvm", "crypto_LUKS", ch=[n("cr2", "crypt", "ext4", "/")])])])])], ROOT.replace("/dev/sda2", "/dev/mapper/cr2"),
+        dm=[*LUKS, ("dm-1", "vg-a", ["dm-0", "sdb1"]), ("dm-2", "cr2", ["dm-1"])])
+    assert checks(cat, h) == (Status.PASS, Status.PASS)
+
+
+@pytest.mark.parametrize("sdb, wanted", [
+    ([n("sdb", "disk", ch=[n("sdb1", fs="ext4", mp="/home")])], (Status.PASS, Status.FAIL)),
+    ([n("sdb", "disk", ch=[n("sdb1", fs="ext4")])], (Status.PASS, Status.FAIL)),
+    ([n("sdb", "disk", ch=[n("sdb1")])], (Status.PASS, Status.FAIL)),
+    ([], (Status.UNKNOWN, Status.UNKNOWN))],
+    ids=["lsblk says where it is mounted", "lsblk doesn't", "nor what it is", "lsblk left it out"])
+def test_a_plain_home_lsblk_shows_no_mount_point_for(cat, tmp_path, sdb, wanted):
+    """The kernel's mount table says /home is on sdb1, which lsblk listed as mounted nowhere: "every other filesystem is
+    encrypted"."""
+    h = computer(tmp_path, DISKS, [ENCRYPTED, *sdb], CRYPT_ROOT + "90 22 8:17 / /home rw - ext4 /dev/sdb1 rw\n", dm=LUKS)
+    assert checks(cat, h) == wanted
+
+
+def test_the_mount_seen_is_the_one_on_top():
+    M = blockdev.Mount
+    auto, boot = M("/boot", "0:33", "autofs", "systemd-1", "", "30", "22"), M("/boot", "8:17", "vfat", "/dev/sdb1", "", "40", "30")
+    for order in ([auto, boot], [boot, auto]):              # newer kernels list them by another number than the order
+        assert blockdev.seen_mounts(order) == {"/boot": boot}
