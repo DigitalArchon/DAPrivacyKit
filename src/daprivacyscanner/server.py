@@ -1832,7 +1832,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
                                                           "few seconds. Nothing was closed."}, status_code=409)
                     else:
                         users = await asyncio.to_thread(B.disk_users, host, st.path)
-                        w = None if users else await in_thread(ramdisk.wipe, st.path, name="ramdisk-wipe")
+                        w = None if users else await in_thread(ramdisk.wipe, st.path, disk=True, name="ramdisk-wipe")
                 if users:
                     return JSONResponse({"error": f"Close {', '.join(users)} first: "
                                          f"{'it is' if len(users) == 1 else 'they are'} using files in ~/{name}.",

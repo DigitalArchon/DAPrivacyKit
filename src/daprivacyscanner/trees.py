@@ -7,10 +7,14 @@ of 0.1.0b14). `descend` keeps KEPT descriptors at most: deeper than that it come
 that is the folder it went down from.
 
 Never through a link, and never into anything mounted inside: another filesystem (a vault, a share, a drive), or a
-folder of the same one shown there too (mount --bind), whose device number is the same and whose mount isn't."""
+folder or a file of the same one shown there too (mount --bind), whose device number is the same and whose mount isn't.
+That is looked at before anything of it is changed, its permissions too: a file that was mounted over one of a trial's was
+overwritten, and a folder mounted on the trial's own was emptied (the review of e5c0dfc). Where the kernel doesn't say
+which mount something is on, it is left alone."""
 
 from __future__ import annotations
 
+import errno
 import os
 import stat
 from pathlib import Path
@@ -27,7 +31,7 @@ def chmod_entry(name: str, dir_fd: int, mode: int, folder: bool, dev: int) -> No
     following links (O_NOFOLLOW) and changed by its descriptor (fchmod); one the user can't read, as when a file is made
     unreadable, is opened as a path only (O_PATH, which needs no permission on it) and changed through
     /proc/self/fd, which is that descriptor's own file, never a name looked up again. Either way only when it is still a
-    folder (or a regular file) on the filesystem `dev`; else OSError."""
+    folder (or a regular file) on the filesystem `dev`, and nothing mounted there; else OSError."""
     kind = stat.S_ISDIR if folder else stat.S_ISREG
     flags = os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK | (os.O_DIRECTORY if folder else 0)
     try:
@@ -36,7 +40,7 @@ def chmod_entry(name: str, dir_fd: int, mode: int, folder: bool, dev: int) -> No
         fd, by_path = os.open(name, os.O_PATH | flags, dir_fd=dir_fd), True
     try:
         st = os.fstat(fd)
-        if not kind(st.st_mode) or st.st_dev != dev:
+        if not kind(st.st_mode) or st.st_dev != dev or not same_mount(fd, dir_fd):
             raise OSError(f"{name} isn't what it was a moment ago")
         if by_path:
             os.chmod(f"/proc/self/fd/{fd}", mode)
@@ -60,13 +64,32 @@ def mount_id(fd: int) -> int:
         return -1
 
 
+def same_mount(fd: int, other: int) -> bool:
+    """Whether two open files or folders are on one mount; False where the kernel doesn't say."""
+    return mount_id(fd) == mount_id(other) != -1
+
+
 def mounted_at(name: str, dir_fd: int) -> bool:
-    """Whether `name` in the folder open as `dir_fd` is something mounted there; also one nobody may read."""
+    """Whether `name` in the folder open as `dir_fd` is something mounted there, or may be; also one nobody may read."""
     fd = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dir_fd)
     try:
-        return mount_id(fd) != mount_id(dir_fd)
+        return not same_mount(fd, dir_fd)
     finally:
         os.close(fd)
+
+
+def open_folder(folder: Path | str, dir_fd: int | None = None) -> int:
+    """`folder` opened as itself, never through a link; OSError when it is something mounted there, or may be."""
+    name = os.path.basename(folder)
+    above = os.open(os.path.dirname(folder) or ".", O_DIR & ~os.O_NOFOLLOW, dir_fd=dir_fd)
+    try:
+        fd = os.open(name, O_DIR, dir_fd=above)
+        if not same_mount(fd, above):
+            os.close(fd)
+            raise OSError(errno.EBUSY, "something else is mounted there", str(folder))
+        return fd
+    finally:
+        os.close(above)
 
 
 def elsewhere(st: os.stat_result, name: str, dir_fd: int, dev: int) -> bool:
@@ -75,7 +98,7 @@ def elsewhere(st: os.stat_result, name: str, dir_fd: int, dev: int) -> bool:
     a file's other number says so only where its mount is another too. Nothing in a live session could be deleted."""
     if st.st_dev == dev:
         return False
-    return stat.S_ISDIR(st.st_mode) or mount_id(dir_fd) < 0 or mounted_at(name, dir_fd)
+    return stat.S_ISDIR(st.st_mode) or mounted_at(name, dir_fd)
 
 
 def mounts_below(path: Path | str, table: str = "/proc/self/mounts") -> set[str] | None:
@@ -108,6 +131,8 @@ def descend(root: Path | str, enter: Callable[[int, list[str]], list[str]],
         st = os.fstat(fd)
         dev = st.st_dev if dev is None else dev
         mount = mount_id(fd)
+        if mount < 0:
+            raise OSError(errno.EIO, "the kernel doesn't say what is mounted there")
         who, todo = (st.st_dev, st.st_ino), list(enter(fd, names))
         while todo or above:
             if todo:
@@ -225,10 +250,10 @@ def measure(folder: Path) -> tuple[int, int, bool]:
     return files, size, unseen
 
 
-def empty(folder: Path | str, dev: int | None = None, dir_fd: int | None = None) -> None:
-    """Everything in `folder` deleted, deepest first; what is on another filesystem mounted inside it stays, with the
-    folders on the way to it. Raises OSError only when `folder` itself can't be opened."""
-    own = os.stat(folder, dir_fd=dir_fd, follow_symlinks=False).st_dev if dev is None else dev
+def empty(folder: int, dev: int | None = None) -> None:
+    """Everything in the folder open as `folder` deleted, deepest first; what is on another filesystem mounted inside it
+    stays, with the folders on the way to it."""
+    own = os.fstat(folder).st_dev if dev is None else dev
 
     def enter(fd: int, _names: list[str]) -> list[str]:
         below = []
@@ -252,16 +277,21 @@ def empty(folder: Path | str, dev: int | None = None, dir_fd: int | None = None)
             os.rmdir(name, dir_fd=fd)
         except OSError:
             pass
-    descend(folder, enter, leave, own, dir_fd)
+    descend(".", enter, leave, own, folder)
 
 
 def delete_at(dir_fd: int, name: str, dev: int) -> bool:
     """The folder `name` in the folder open as `dir_fd`, deleted with everything in it that is on the filesystem `dev`,
-    never through a link; read-only and unreadable folders in it too. Whether nothing of it is left."""
+    never through a link, and not one that is mounted there; read-only and unreadable folders in it too. Whether nothing
+    of it is left."""
     try:
-        if not _own_folder(name, dir_fd, dev):
+        if mounted_at(name, dir_fd) or not _own_folder(name, dir_fd, dev):
             return False
-        empty(name, dev, dir_fd)
+        fd = open_folder(name, dir_fd)
+        try:
+            empty(fd, dev)
+        finally:
+            os.close(fd)
         os.rmdir(name, dir_fd=dir_fd)
         return True
     except FileNotFoundError:

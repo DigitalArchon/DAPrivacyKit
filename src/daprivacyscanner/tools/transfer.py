@@ -48,6 +48,7 @@ from pathlib import Path
 from typing import Callable
 
 from .. import host as _host
+from .. import trees
 from ..host import Host
 from . import ramdisk, sniff
 from .sandbox import DOWNLOADS, UPLOADS
@@ -349,7 +350,7 @@ class Snapshot:
 
     def remove(self) -> None:
         ramdisk.wipe(self.folder)
-        shutil.rmtree(self.folder, ignore_errors=True)
+        trees.delete(self.folder)
 
 
 def _stage(host: Host, prefix: str) -> tuple[Path, int]:

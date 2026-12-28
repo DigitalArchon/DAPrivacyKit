@@ -428,8 +428,7 @@ def run_to_end(host: Host, box: Box, spawn=None, wait: float = 1.0) -> trial.Tri
         if told_to_end is not None:
             raise told_to_end
     finally:
-        import shutil
-        shutil.rmtree(t.private, ignore_errors=True)    # the sandbox's own files for this run: nothing to keep
+        trees.delete(t.private)                         # the sandbox's own files for this run: nothing to keep
         try:                                            # the folder bubblewrap made in the home to mount Exchange on:
             (t.home / "Exchange").rmdir()               # empty once the run ends (what the app saved there went to
         except OSError:                                 # the real Exchange); anything in it stays

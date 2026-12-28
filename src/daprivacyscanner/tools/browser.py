@@ -48,6 +48,7 @@ from typing import Callable
 from ..host import Host
 from ..procnames import comm
 from ..hostenv import host_env
+from ..trees import delete as delete_tree
 from ..untrusted import loads
 from . import owner, ramdisk, sandbox, seccomp, transfer, wayland
 
@@ -762,7 +763,7 @@ def unpack(host: Host, archive: Path, b: Browser, job: dict) -> Path:
                                f"~/{DISK} and open it again bigger.")
         staging = base / f".{b.folder}.unpacking"
         if staging.exists():
-            shutil.rmtree(staging)
+            delete_tree(staging)
         staging.mkdir(mode=0o700)
         job["total"] = size
         try:
@@ -783,7 +784,7 @@ def unpack(host: Host, archive: Path, b: Browser, job: dict) -> Path:
                 job["done"] = job.get("done", 0) + m.size
             os.rename(staging, target)
         except BaseException:
-            shutil.rmtree(staging, ignore_errors=True)
+            delete_tree(staging)
             raise
     return target
 
@@ -2074,7 +2075,7 @@ def wipe_disk(path: Path) -> "ramdisk.Wipe":
     emptied). Whoever owned it owns nothing from here on (its mark goes first, so it isn't counted among the user's
     files)."""
     owner.unmark(path)
-    w = ramdisk.wipe(path)
+    w = ramdisk.wipe(path, disk=True)
     transfer.forget_recent()
     forget_problem()                                    # the browsers whose start failed are gone with it
     return w

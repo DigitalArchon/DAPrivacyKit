@@ -37,6 +37,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+from .. import trees
 from ..host import Host
 from ..hostenv import host_env
 from . import ramdisk, sandbox, seccomp, sniff, transfer, wayland
@@ -376,7 +377,7 @@ def _staging(host: Host) -> tuple[Path, int]:
         for old in os.listdir(bfd):
             if old.startswith(VIEW_PREFIX) and not _keep(base, old, held, running, now):
                 ramdisk.wipe(base / old)
-                shutil.rmtree(base / old, ignore_errors=True)
+                trees.delete(base / old)
                 _VIEWS.pop(old, None)
         name = f"{VIEW_PREFIX}{os.urandom(6).hex()}"
         os.mkdir(name, 0o700, dir_fd=bfd)

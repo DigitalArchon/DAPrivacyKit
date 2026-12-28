@@ -264,7 +264,7 @@ disk = home / "RAMDisk"
 (disk / "vault/sub/precious.txt").write_text("the user's, on another filesystem")
 (disk / "vault/notes.txt").write_text("the user's too")
 st = R.status(Host(home=home, environ={"HOME": str(home)}, runner=FakeRunner()))
-w = R.wipe(disk)
+w = R.wipe(disk, disk=True)
 notes = disk / "vault/notes.txt"
 print(json.dumps({"open": st.open, "files": st.files, "overwritten": w.files,
                   "notes": notes.read_text() if notes.exists() else None,

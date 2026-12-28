@@ -1,0 +1,105 @@
+"""What the review of e5c0dfc found in deleting: something of the same disk mounted over a trial's file, or on its
+folder, was overwritten or emptied before that was noticed. With real mounts, in a namespace of the test's own."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+import pytest
+
+from daprivacyscanner import trees
+
+SCRIPT = """
+import json, os, subprocess, sys
+from pathlib import Path
+from daprivacyscanner import trees
+from daprivacyscanner.tools import ramdisk, trial
+top, how, where = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+mount = lambda *args: subprocess.run(["mount", *map(str, args)], check=True)
+mount("-t", "tmpfs", "-o", "size=4m", "none", top)
+ID = "0a1b2c3d4e5f"
+base, mine = top / "daprivacyscanner-trial", top / "external"
+folder = base / ID
+(folder / "home/sub").mkdir(parents=True)
+(folder / "home/own").write_text("of the trial")
+(folder / "sample").write_text("own")
+mine.mkdir()
+(mine / "sample").write_text("precious")
+(mine / "sample").chmod(0o400)
+(mine / "sub").mkdir()
+(mine / "sub/f").write_text("too")
+mine.chmod(0o500)
+state = lambda: [(mine / "sample").read_text(), (mine / "sub/f").read_text(), oct(mine.stat().st_mode), oct((mine / "sample").stat().st_mode)]
+before = state()
+if how == "a file":
+    mount("--bind", mine / "sample", folder / "sample")
+elif how == "a folder":
+    mount("--bind", mine, folder / "home/sub")
+elif how == "its own folder":
+    mount("--bind", mine, folder)
+elif how == "over the disk":
+    mount("--bind", mine, top / "daprivacyscanner-trial")
+    folder = base
+if where == "leftovers":
+    trial.places = lambda host: [{"id": "memory", "folder": str(base)}]
+    trial.clear_leftovers(None)
+    said = ""
+elif where == "wiped":
+    try:
+        said = str(ramdisk.wipe(folder).failed)
+    except OSError as e:
+        said = e.strerror
+else:
+    t = trial.Trial(ID, folder, where, "program", "tool", "a program", state="ended")
+    class Host:
+        display = staticmethod(str)
+    said = trial.discard(Host, t)
+print(json.dumps({"same": state() == before, "said": said, "own": (folder / "home/own").exists(), "there": folder.exists()}))
+"""
+
+
+def mounted(tmp_path, *args) -> dict:
+    unshare = shutil.which("unshare")
+    if not unshare or subprocess.run([unshare, "-Urm", "true"], capture_output=True).returncode:
+        pytest.skip("no mount namespace of one's own here")
+    r = subprocess.run([unshare, "-Urm", sys.executable, "-c", textwrap.dedent(SCRIPT), str(tmp_path), *args], capture_output=True,
+                       text=True, timeout=30, env={**os.environ, "PYTHONPATH": str(Path(trees.__file__).parents[1])})
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+@pytest.mark.parametrize("where", ["memory", "disk", "leftovers", "wiped"])
+@pytest.mark.parametrize("how", ["a file", "a folder", "its own folder"])
+def test_what_is_mounted_on_a_trial_is_left_as_it_is(tmp_path, how, where):
+    got = mounted(tmp_path, how, where)
+    assert got["same"] and got["there"]
+    assert got["own"] is False                                          # the trial's own go, or are hidden by the mount
+    if where != "leftovers":
+        assert got["said"]
+
+
+@pytest.mark.parametrize("where", ["memory", "disk", "leftovers"])
+def test_a_trial_with_nothing_mounted_goes_whole(tmp_path, where):
+    assert mounted(tmp_path, "nothing", where) == {"same": True, "said": "", "own": False, "there": False}
+
+
+@pytest.mark.parametrize("where", ["memory", "disk"])
+def test_where_the_kernel_doesnt_say_what_is_mounted_nothing_is_touched(tmp_path, monkeypatch, where):
+    from daprivacyscanner.tools import trial
+    folder = tmp_path / "daprivacyscanner-trial/0a1b2c3d4e5f"
+    (folder / "shut").mkdir(parents=True)
+    (folder / "f").write_text("x")
+    (folder / "shut").chmod(0o500)
+    monkeypatch.setattr(trees, "mount_id", lambda fd: -1)
+    t = trial.Trial("0a1b2c3d4e5f", folder, where, "program", "tool", "a program", state="ended")
+
+    class Host:
+        display = staticmethod(str)
+    assert "Not everything of the trial could be removed" in trial.discard(Host, t)
+    assert (folder / "f").read_text() == "x" and (folder / "shut").stat().st_mode & 0o777 == 0o500

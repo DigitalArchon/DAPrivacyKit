@@ -182,6 +182,7 @@ def test_what_a_program_left_is_counted_and_listed_however_deep_it_goes(tmp_path
     assert ramdisk._count(top) == 3 and ramdisk._count(tmp_path / "none") == 0
     seen = [here for here, dirs, _ in trees.walk(top) if not dirs.clear()]
     assert seen == [str(top)]                       # cut by the caller, as os.walk's
+    trees.delete(top)                               # which pytest can't, tidying up after later runs
 
 
 def test_quitting_closes_the_browsers_disk_whatever_is_in_it(host, monkeypatch):  # noqa: F811

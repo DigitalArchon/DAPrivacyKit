@@ -21,6 +21,7 @@ import stat
 from pathlib import Path
 from typing import Callable
 
+from .. import trees
 from ..host import Host
 
 FOLDER = "browsers"                     # in the app's cache folder: $XDG_CACHE_HOME/daprivacyscanner/browsers
@@ -114,7 +115,7 @@ def _remove(path: Path) -> None:
     if path.is_symlink() or path.is_file():
         path.unlink(missing_ok=True)
     elif path.is_dir():
-        shutil.rmtree(path, ignore_errors=True)
+        trees.delete(path)
 
 
 STOPPED = "it was stopped."

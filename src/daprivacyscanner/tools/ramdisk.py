@@ -410,13 +410,20 @@ def _overwrite(fd: int, size: int) -> int:
     return written
 
 
-def wipe(path: Path, device: int | None = None, delete: bool = True) -> Wipe:
+def wipe(path: Path, device: int | None = None, delete: bool = True, disk: bool = False) -> Wipe:
     """Overwrite the contents of every regular file under `path` with zeros, then delete everything
-    in it. Only on the folder's own device (the RAM disk), never through a link, never in another filesystem
-    mounted inside it, and however deep it goes (trees.descend); folders and files the user made unreadable or read-only
-    are made writable first (they are the user's)."""
-    root = Path(path)
-    dev = os.stat(root, follow_symlinks=False).st_dev if device is None else device
+    in it. Only on the folder's own device (the RAM disk), never through a link, never in anything
+    mounted inside it, nor a file mounted over one of its own, and however deep it goes (trees.descend); folders and
+    files the user made unreadable or read-only are made writable first (they are the user's). `disk`: `path` is a whole
+    RAM disk, where it is mounted; any other folder that something is mounted on is left as it is (OSError)."""
+    root = os.open(path, trees.O_DIR) if disk else trees.open_folder(path)
+    try:
+        return _wipe(root, os.fstat(root).st_dev if device is None else device, delete)
+    finally:
+        os.close(root)
+
+
+def _wipe(root: int, dev: int, delete: bool) -> Wipe:
     w = Wipe()
 
     def overwrite(dfd: int, names: list[str]) -> list[str]:
@@ -444,7 +451,7 @@ def wipe(path: Path, device: int | None = None, delete: bool = True) -> Wipe:
                 w.failed.append("/".join([*names, name]))
                 continue
             try:
-                if os.fstat(fd).st_dev == dev and stat.S_ISREG(os.fstat(fd).st_mode):
+                if os.fstat(fd).st_dev == dev and stat.S_ISREG(os.fstat(fd).st_mode) and trees.same_mount(fd, dfd):
                     w.bytes += _overwrite(fd, os.fstat(fd).st_size)
                     w.files += 1
             except OSError:
@@ -452,7 +459,7 @@ def wipe(path: Path, device: int | None = None, delete: bool = True) -> Wipe:
             finally:
                 os.close(fd)
         return below
-    w.failed += trees.descend(root, overwrite, dev=dev)
+    w.failed += trees.descend(".", overwrite, dev=dev, dir_fd=root)
     if delete:                                            # once all is overwritten
         trees.empty(root, dev)
     return w
