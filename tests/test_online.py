@@ -595,6 +595,28 @@ def test_a_scan_from_the_terminal_keeps_them_too(cat, tmp_path, monkeypatch):
         assert r.status_code == 200 and r.json()["guide"]["steps"]
 
 
+@pytest.mark.parametrize("disk", ["ok", "full"])
+def test_online_results_are_saved_before_the_tests_are_said_to_be_done(cat, tmp_path, monkeypatch, disk):
+    """Quitting waits for a job until it says it has ended: one that said so first lost its results to it."""
+    from daprivacyscanner.history import LastReport
+    host = make_host(tmp_path)
+    fake = FakeNet(dns={DEFAULTS["dnssec_valid"]: ["93.184.215.14"], DEFAULTS["dnssec_failed"]: ["203.0.113.9"]})
+    app = create_app("t", cat, make_host=lambda: host, make_net=lambda: fake)
+    seen, save = [], LastReport.save
+
+    def saving(self, report):
+        if "net.dnssec_validation" in report["results"]:
+            seen.append(app.state.online_job["state"])
+            if disk == "full":
+                raise OSError(28, "No space left on device")
+        save(self, report)
+    monkeypatch.setattr(LastReport, "save", saving)
+    with TestClient(app) as c:
+        c.post("/api/scan", headers=H)
+        assert run_job(c, {"ids": ["net.dnssec_validation"]})["state"] == "done"
+        assert seen == ["running"] and not app.state.online_job["winding_down"]
+
+
 def test_online_job_shows_progress_and_stops_between_tests(cat, tmp_path):
     import threading
     gate, started = threading.Event(), threading.Event()
@@ -838,6 +860,9 @@ def test_stop_now_discards_the_running_test_and_keeps_earlier_results(cat, tmp_p
         assert job["state"] == "stopped" and list(job["results"]) == ["net.dnssec_validation"]   # result dropped
         rep = c.get("/api/state", headers=H).json()["report"]
         assert "net.nxdomain_rewrite" not in rep["results"] and rep["online"]["ids"] == ["net.dnssec_validation"]
+        with TestClient(create_app("t", cat, make_host=lambda: make_host(tmp_path))) as after:     # kept for the next start
+            rep = after.get("/api/state", headers=H).json()["report"]
+            assert "net.dnssec_validation" in rep["results"] and rep["online"]["ids"] == ["net.dnssec_validation"]
         assert run_job(c, {"ids": ["net.dnssec_validation"]})["state"] == "done"                  # free again
 
 

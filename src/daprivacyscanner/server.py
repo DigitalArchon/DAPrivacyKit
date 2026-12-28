@@ -1039,6 +1039,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
     async def run_online_job(job: dict, settings: dict, want_admin: bool) -> None:
         loop = asyncio.get_running_loop()
         host = make_host()
+        end = None                                         # how it ended: said once its results are saved
         try:
             host = await asyncio.to_thread(host_now)
             if want_admin and host.privileged is None:
@@ -1046,7 +1047,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
                 problem = await with_root(host)
                 job["admin_message"] = (problem or "").replace(" Nothing was changed.", "")
             if job["cancel"]:                              # told to stop while access was asked for (quitting)
-                job["state"] = "stopped"
+                end = "stopped"
                 return
             job["privileged"] = host.privileged is not None
             job["state"], job["started"] = "running", time.time()
@@ -1079,17 +1080,21 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
                 except (Stopped, LetGo):            # "Stop now": the job says so already; nothing of it is used
                     pass
             await asyncio.sleep(0)                         # let the last merge run first
-            if not job["abort"]:
-                job["state"] = "stopped" if job["cancel"] and job["done"] < job["total"] else "done"
+            end = "stopped" if job["cancel"] and job["done"] < job["total"] else "done"
         except Exception as e:  # noqa: BLE001 - report it on the page rather than spin forever
-            if not job["abort"]:
-                job["state"], job["error"] = "failed", f"{type(e).__name__}: {e}"
+            end, job["error"] = "failed", "" if job["abort"] else f"{type(e).__name__}: {e}"
         finally:
-            job["winding_down"] = False
             if not job["abort"]:                           # "stop now" already ended it
                 job["current"], job["finished"] = None, time.time()
                 mark_online(job)
+            # saved before it is said to have ended, which is what quitting waits for: a test said to be done was gone at
+            # the next start when the app was quit right then, and so were those that finished before a "stop now"
+            try:
                 await persist(host)
+            finally:                                       # ended all the same where it can't be saved (a full disk)
+                if end and not job["abort"]:
+                    job["state"] = end
+                job["winding_down"] = False
 
     @app.post("/api/online/run", dependencies=[Depends(auth)])
     async def online_run(request: Request):
