@@ -6,7 +6,8 @@ Reading uses exiftool when it is installed (`-json`: every tag, grouped), else m
 exiftool alone misses two things. What a video records second by second in a track of its own (a GoPro's or a drone's
 position) it only reads when asked again, with `-ee` (`_exiftool`), and mat2 copies those tracks as they are: without
 it a cleaned copy that still held the whole route looked clean. And what is inside a document or an archive (a photo in
-a .docx, with where it was taken) it doesn't open at all: mat2 lists that (`_inside`). A cleaned copy is read again
+a .docx, with where it was taken) it doesn't open at all: mat2 lists that (`_inside`). Neither lists whom the comments
+and changes in a document name, which mat2 often leaves: `authors.py` reads those. A cleaned copy is read again
 the same way, and called clean only when that reading was complete and found nothing telling (`not_clean`): a reader
 that failed, stopped part of the way or isn't installed says so (`FileMeta.error`), here, in the Outbox and before
 anything goes to a browser. Cleaning is mat2 only: exiftool
@@ -52,12 +53,12 @@ import stat
 import tempfile
 import threading
 import time
-import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 
 from ..host import CANT_RUN, CommandResult, Host, Stopped as HostStopped
+from . import authors
 
 MAX_VALUE = 300
 TIMEOUT = 300
@@ -133,15 +134,16 @@ _LOCKED = re.compile(r"password.protected|encrypted", re.I)
 LOCKED = "It is protected with a password, so what it carries couldn't be read."
 UNREAD_TRACK = "couldn't be read"
 # the kinds of file that hold others, which mat2 opens (libmat2/office.py, epub.py, archive.py)
-CONTAINERS = re.compile(r"\.(docx|xlsx|pptx|od[cfgipst]|epub|zip|tar|t[gbx]z2?|tar\.(gz|bz2|xz))$", re.I)
+CONTAINERS = authors.KINDS
 ARCHIVES = re.compile(r"\.(zip|tar|t[gbx]z2?|tar\.(gz|bz2|xz))$", re.I)
-ODF = re.compile(r"\.od[cfgipst]$", re.I)
-TARS = re.compile(r"\.(tar|t[gbx]z2?|tar\.(gz|bz2|xz))$", re.I)
 VIDEOS = re.compile(r"\.(mp4|m4v|mpg4|mov|qt|3gp|3g2|insv|360|avi|wmv|asf|mkv|webm|mts|m2ts|mpg|mpeg)$", re.I)
 NO_VIDEO_READER = ("What a video records along with it (its position, a camera's readings) can only be read with exiftool, "
                    "which isn't installed.")
-LISTING_TIME = 120.0                             # seconds the names in an archive may take to list
-ODF_MAX = 64 << 20                               # of a document's content.xml, unpacked, read for its comments
+LISTING_TIME = 120.0                             # seconds what is in a document or an archive may take to read (authors.look)
+# what to do about a name mat2 leaves, by what it is listed as (authors.py). LibreOffice saves a workbook without the
+# folder Excel had written in it (tried, 24.2)
+ADVICE = {authors.COMMENT: "accept its tracked changes and delete its comments", authors.CHANGE: "accept its tracked changes and "
+          "delete its comments", authors.FOLDER: "save it again with LibreOffice"}
 EXIFTOOL_SKIP_TAGS = {"SampleTime", "SampleDuration", "SourceFile", "FileType", "FileTypeExtension", "MIMEType",
                       "ExifByteOrder", "ImageWidth", "ImageHeight", "EncodingProcess", "BitsPerSample", "ColorComponents", "YCbCrSubSampling",
                       "CurrentIPTCDigest"}
@@ -189,7 +191,9 @@ class FileMeta:
         The one answer for everything that hands a cleaned copy on. No full stop: the caller says what it did."""
         left = self.telling()
         if left:
-            return f"Its cleaned copy still says {says(left)}: mat2 couldn't remove all of it"
+            todo = list(dict.fromkeys(ADVICE[it.key] for it in self.items if it.key in ADVICE))
+            return f"Its cleaned copy still says {says(left)}: mat2 couldn't remove all of it" + (
+                f" ({' and '.join(todo)}, then clean it again)" if todo else "")
         if self.error:
             return "What its cleaned copy still carries couldn't be checked (" + self.error.rstrip(". ") + ")"
         return ""
@@ -352,67 +356,30 @@ def _position_in(text: str) -> bool:
     return False
 
 
-def _odf_comments(path: Path) -> list[Item] | None:
-    """Who wrote the comments in an OpenDocument file: mat2 (0.13 to 0.15) leaves them in its cleaned copy, names and
-    all, and lists nothing of them. Read here, with Python's own zip reader, a bounded piece; None when it couldn't be."""
-    import html
-    import zipfile
-    try:
-        with zipfile.ZipFile(path) as z, z.open("content.xml") as f:
-            raw = f.read(ODF_MAX + 1)
-    except KeyError:
-        return []                                       # none in it: nothing to comment on
-    except (OSError, ValueError, RuntimeError, EOFError, NotImplementedError, zipfile.BadZipFile, zlib.error):
-        return None
-    if len(raw) > ODF_MAX:
-        return None
-    text = raw.decode("utf-8", errors="replace")
-    names = []
-    for block in text.split("<office:annotation")[1:]:
-        m = re.search(r"<dc:creator>([^<]*)</dc:creator>", block.split("</office:annotation>", 1)[0])
-        if m and m[1].strip():
-            names.append(html.unescape(m[1]).strip())
-    return [Item("comment by", _short(n), "people", "content.xml") for n in dict.fromkeys(names)]
-
-
-def _names_inside(path: Path, stop=None) -> list[str] | None:
-    """The names of the files in a document or an archive, read with Python's own readers; None when they couldn't all
-    be listed (a tar's come one after another through the whole file: LISTING_TIME at most)."""
-    import lzma
-    import tarfile
-    import zipfile
-    until = time.monotonic() + LISTING_TIME
-    try:
-        if not TARS.search(path.name):
-            with zipfile.ZipFile(path) as z:
-                return z.namelist()
-        names = []
-        with tarfile.open(path) as t:
-            for member in t:
-                if stop is not None and stop():
-                    raise Stopped()
-                if time.monotonic() > until:
-                    return None
-                names.append(member.name)
-        return names
-    except (OSError, ValueError, RuntimeError, EOFError, NotImplementedError, zipfile.BadZipFile, tarfile.TarError,
-            zlib.error, lzma.LZMAError):
-        return None
+def _look_inside(path: Path, stop=None) -> authors.Inside:
+    """What a document or an archive has in it, and whom its documents name (authors.py): exiftool lists neither, nor
+    does mat2, which leaves many of the names in its cleaned copy."""
+    def check() -> None:
+        if stop is not None and stop():
+            raise Stopped()
+    return authors.look(path, LISTING_TIME, check)
 
 
 def _mat2_shown(host: Host, paths: list[Path], stop=None) -> dict[Path, tuple[list[Item], bool, str]]:
     """What mat2 lists of each file: (items, whether it knows the format, its complaint). One it said nothing of in a
-    run of several is asked about on its own; one it says nothing of then either couldn't be read."""
+    run of several is asked about on its own, as is each of a run that failed, which can list a part of what is in one;
+    one it says nothing of then either, or fails on again, couldn't be read."""
     if not paths:
         return {}
     r = run_tool(host, ["mat2", "--show", "--", *map(str, paths)], read=paths, timeout=TIMEOUT + 10 * len(paths), stop=stop)
     said = r.stdout + r.stderr
     if len(paths) == 1:
         items, supported, error = parse_mat2_show(said, str(paths[0]))
-        if not _SPOKE.search(said):
-            error = "mat2 couldn't read it" + (f" ({_failure(r)})" if _failure(r) else "") + "."
+        # it exits with success whatever it finds, and complains in words: a failed run stopped part of the way
+        if not _SPOKE.search(said) or not r.ok:
+            error = error or "mat2 couldn't read it" + (f" ({_failure(r)})" if _failure(r) else "") + "."
         return {paths[0]: (items, supported, error)}
-    shown = parse_mat2_show_files(said, [str(p) for p in paths])
+    shown = parse_mat2_show_files(said, [str(p) for p in paths]) if r.ok else {}
     out = {p: shown[str(p)] for p in paths if str(p) in shown}
     for p in paths:
         if p not in out:
@@ -422,20 +389,24 @@ def _mat2_shown(host: Host, paths: list[Path], stop=None) -> dict[Path, tuple[li
 
 def _inside(host: Host, metas: list[FileMeta], stop=None) -> None:
     """What exiftool doesn't open: the files in a document or an archive, as mat2 lists them, added to what it read of
-    each (`metas`); who wrote an OpenDocument file's comments, which neither lists; and a video in one, whose own tracks
-    neither reads there."""
+    each (`metas`); whom the comments and changes in a document name, which neither lists (_look_inside); and a video in
+    one, whose own tracks neither reads there."""
     mat2 = host.runner.which("mat2")
+    seen: dict[Path, authors.Inside] = {}
     for m in metas:
-        if ODF.search(m.path.name):
-            comments = _odf_comments(m.path)
-            m.items += comments or []
-            if comments is None:
-                m.error = m.error or "Who wrote the comments in it couldn't be read."
+        if CONTAINERS.search(m.path.name) and m.error != LOCKED:
+            seen[m.path] = got = _look_inside(m.path, stop)
+            m.items += [Item(what, _short(who), "people", part) for what, who, part in got.people]
+
+    def unread(m: FileMeta) -> str:
+        part = seen[m.path].unread
+        return "" if not part else "What is inside it couldn't be read to its end." if part == m.path.name else (
+            f"{_short(part)}, inside it, couldn't be read to its end, so whom it names isn't known.")
     # what exiftool couldn't read, mat2 may (it knows every kind it cleans): a video's tracks it can't
-    unread = [m for m in metas if m.tool == "exiftool" and m.error and m.error != LOCKED
+    failed = [m for m in metas if m.tool == "exiftool" and m.error and m.error != LOCKED
               and not CONTAINERS.search(m.path.name) and not VIDEOS.search(m.path.name)] if mat2 else []
-    for p, (items, supported, said) in _mat2_shown(host, [m.path for m in unread], stop).items():
-        m = next(m for m in unread if m.path == p)
+    for p, (items, supported, said) in _mat2_shown(host, [m.path for m in failed], stop).items():
+        m = next(m for m in failed if m.path == p)
         if supported and not said:
             have = {it.value for it in m.items}
             m.items, m.error = m.items + [it for it in items if it.value not in have], ""
@@ -445,14 +416,13 @@ def _inside(host: Host, metas: list[FileMeta], stop=None) -> None:
     todo = [m for m in metas if CONTAINERS.search(m.path.name) and m.error != LOCKED]
     if todo and not mat2:
         for m in todo:
-            m.error = m.error or ("What is inside it (a document's pictures, an archive's files) wasn't read: that needs "
+            m.error = m.error or unread(m) or ("What is inside it (a document's pictures, an archive's files) wasn't read: that needs "
                                   "mat2, which isn't installed.")
         return
     shown = _mat2_shown(host, [m.path for m in todo if m.tool == "exiftool"], stop)
     for m in todo:
         items, supported, said = shown.get(m.path, (m.items, m.supported, m.error))
-        names = _names_inside(m.path, stop)
-        video = next((n for n in [*(names or []), *(it.member for it in items)] if VIDEOS.search(n)), None)
+        video = next((n for n in [*seen[m.path].names, *(it.member for it in items)] if VIDEOS.search(n)), None)
         if m.path in shown:
             have = {it.value for it in m.items}
             # the dates of a document's own parts say nothing its own date doesn't
@@ -461,7 +431,7 @@ def _inside(host: Host, metas: list[FileMeta], stop=None) -> None:
         if supported:
             if ARCHIVES.search(m.path.name) and _NOT_ITS_KIND.search(m.error):
                 m.error = ""
-            m.error = m.error or said or ("What is inside it couldn't be listed." if names is None else "") or (
+            m.error = m.error or said or unread(m) or (
                 f"{os.path.basename(video)}, a video inside it, may have recorded its position or a camera's readings, which "
                 "can't be read in there: look at it, and clean it, on its own." if video else "")
 

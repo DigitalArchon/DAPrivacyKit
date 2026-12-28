@@ -156,10 +156,15 @@ def test_who_wrote_a_documents_comments_is_said(tmp_path, tool):
     if tool == "mat2":
         del host.runner.handlers["exiftool"]
     with zipfile.ZipFile(path, "w") as z:
-        z.writestr("content.xml", "<office:text><dc:creator>not a comment's</dc:creator><office:annotation office:name='c'>"
+        z.writestr("content.xml", "<office:text xmlns:office='urn:oasis:names:tc:opendocument:xmlns:office:1.0' "
+                                  "xmlns:dc='http://purl.org/dc/elements/1.1/' "
+                                  "xmlns:text='urn:oasis:names:tc:opendocument:xmlns:text:1.0'>"
+                                  "<dc:creator>Someone else</dc:creator><office:annotation office:name='c'>"
                                   "<dc:creator>Jane &amp; Co</dc:creator><text:p>x</text:p></office:annotation></office:text>")
     meta = M.show(host, path)
-    assert [(i.value, i.group) for i in meta.items] == [("Jane & Co", "people")] and meta.telling() == ["people"]
+    # a name outside of a comment or a change isn't where OpenDocument puts one: said all the same
+    assert [(i.value, i.group) for i in meta.items] == [("Someone else", "people"), ("Jane & Co", "people")]
+    assert meta.telling() == ["people"]
     path.write_bytes(b"PK not really")
     meta = M.show(host, path)
     assert meta.items == [] and "couldn't be read" in meta.error and "couldn't be checked" in meta.not_clean()
