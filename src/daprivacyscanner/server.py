@@ -64,6 +64,7 @@ KEEPS_LEFT = 180.0               # seconds a watch goes on once its app has clos
 QUIT_WAIT = 10.0                 # seconds quitting waits for the jobs it told to stop
 CHANGES_WAIT = 120.0             # and for a fix, a revert or a set-up under way (never cut short half-way)
 QUIT_STEP_WAIT = 30.0            # and for each of its own steps after (a trial discarded, Presentation mode turned off)
+QUIT_SAVE_WAIT = 5.0             # and to save online results not saved yet, told to hurry or not
 SHORT_WORKERS = 16               # threads for requests' short work (asyncio.to_thread); long work has its own
 LOOK_WAIT = 15.0                 # seconds a look at a path the user chose may take (a share answers in 10, remote.py)
 VIEW_WAIT = 60.0                 # and a dry run's view (it sizes and lists what a deletion would delete)
@@ -579,14 +580,18 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         with contextlib.suppress(HistoryBusy):
             return await work
 
+    # how many results of online tests came into the report, and how many of those the saved one has
+    online_results = {"merged": 0, "saved": 0}
+
     async def persist(host: Host) -> None:
         """Keeps the report as it is now for the next start (after a scan, a fix, a revert or the
         online tests). Not while another copy of the app holds the records for longer than it ever takes: what was
         done stands, and is what the answer says; the next change saves it."""
-        snap = report_copy()
+        snap, merged = report_copy(), online_results["merged"]
         if snap is not None:
             with contextlib.suppress(HistoryBusy):
                 await asyncio.to_thread(LastReport(paths_of(host)).save, snap)
+                online_results["saved"] = max(online_results["saved"], merged)
 
     async def recheck_undone(host: Host) -> list:
         """Fixes the user applied that have been undone since (UndoLog.undone), against the report as
@@ -1015,7 +1020,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
 
     def mark_online(job: dict) -> None:
         if app.state.report is not None and job["results"]:
-            app.state.report["online"] = {"ran": job["finished"], "ids": sorted(job["results"]),
+            app.state.report["online"] = {"ran": job["finished"] or time.time(), "ids": sorted(job["results"]),
                                           "privileged": job.get("privileged", False)}
 
     def merge_online(job: dict, cid: str, result: dict, states: list, extra: dict) -> None:
@@ -1030,11 +1035,25 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
             return
         rep["results"][cid] = result
         rep["modifiers"][cid] = states
+        online_results["merged"] += 1
         for target, notes in extra.items():
             res = rep["results"].get(target)
             if res is not None:
                 titles = {n["title"] for n in res["notes"]}
                 res["notes"] = res["notes"] + [n for n in notes if n["title"] not in titles]
+
+    def save_online() -> None:
+        """At quitting, from its thread: results of finished online tests that aren't saved yet. The job saves them as
+        it ends, which a test under way that doesn't end holds back: after "stop now" the page says it has stopped, and
+        quitting then no longer waits for it (the review of e5c0dfc)."""
+        job = app.state.online_job
+        if job is None or job.task is None or online_results["merged"] <= online_results["saved"]:
+            return
+
+        async def save() -> None:
+            mark_online(job)
+            await persist(make_host())
+        asyncio.run_coroutine_threadsafe(save(), job.task.get_loop()).result(QUIT_SAVE_WAIT)
 
     async def run_online_job(job: dict, settings: dict, want_admin: bool) -> None:
         loop = asyncio.get_running_loop()
@@ -3592,7 +3611,8 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         """Quitting, however it comes (the page's Quit in --browser mode, the window closed, a logout's SIGTERM or
         SIGHUP, Ctrl+C), once: nothing new starts (jobs.quitting), every job is told to stop as its Stop does (the
         online tests, a download, mat2 over a folder, the TRIM test, a listing, a watch) and a file chooser left open
-        is closed; then up to QUIT_WAIT seconds for the jobs to end, and CHANGES_WAIT for a fix, a revert or a set-up
+        is closed; then up to QUIT_WAIT seconds for the jobs to end, the online results no job saved yet saved, and
+        CHANGES_WAIT for a fix, a revert or a set-up
         under way (never cut short half-way, an update being put in place included); then what is for while the app
         runs: ~/TempBrowser closed (asking for the password if it must, its files overwritten meanwhile), a trial
         discarded, an update's download not put in place deleted, administrator access dropped, Presentation mode
@@ -3603,13 +3623,14 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         from .tools import metadata, presentation
         from .tools.pick import end_dialogs
 
-        def bounded(what: str, step: Callable[[], object], limit: float = QUIT_STEP_WAIT) -> None:
-            """One of quitting's steps, let go of after `limit` seconds (or as soon as it is told to hurry): each ran
-            with no limit of its own, one after another (Presentation mode's revert commands, a trial's discard)."""
+        def bounded(what: str, step: Callable[[], object], limit: float = QUIT_STEP_WAIT, cut: bool = True) -> None:
+            """One of quitting's steps, let go of after `limit` seconds (or, with `cut`, as soon as it is told to
+            hurry): each ran with no limit of its own, one after another (Presentation mode's revert commands, a
+            trial's discard)."""
             try:
-                in_time(step, timeout=limit, stop=hurry.is_set, name="quit")
+                in_time(step, timeout=limit, stop=hurry.is_set if cut else None, name="quit")
             except Exception as e:  # noqa: BLE001 - quitting goes on; its kind only (a message can name a path)
-                print(f"{what} couldn't be ended at quit: {type(e).__name__}", file=sys.stderr)
+                print(f"{what} not finished as the app quit: {type(e).__name__}", file=sys.stderr)
 
         begun.set()
         with quit_done:
@@ -3631,6 +3652,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
                 except Exception:  # noqa: BLE001 - quitting goes on
                     pass
             left = jobs.wait(QUIT_WAIT if wait is None else wait, hurry.is_set) if told else []
+            bounded("The online tests' results", save_online, QUIT_SAVE_WAIT, cut=False)
             until = time.monotonic() + (CHANGES_WAIT if changes_wait is None else changes_wait)
             with in_flight:
                 while changes["n"] and not hurry.is_set() and time.monotonic() < until:

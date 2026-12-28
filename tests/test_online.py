@@ -2,6 +2,7 @@
 network. Also: a normal scan never uses the network at all."""
 
 import json
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -864,6 +865,42 @@ def test_stop_now_discards_the_running_test_and_keeps_earlier_results(cat, tmp_p
             rep = after.get("/api/state", headers=H).json()["report"]
             assert "net.dnssec_validation" in rep["results"] and rep["online"]["ids"] == ["net.dnssec_validation"]
         assert run_job(c, {"ids": ["net.dnssec_validation"]})["state"] == "done"                  # free again
+
+
+@pytest.mark.parametrize("how", ["stopped now", "still running"])
+def test_quitting_keeps_what_finished_though_a_test_doesnt_end(cat, tmp_path, monkeypatch, capsys, how):
+    """The job saves its results as it ends, which the test under way holds back: after "stop now" quitting no longer
+    waited for it, and in a test that doesn't end the wait ran out. Either way the results that had come in were lost
+    (the review of e5c0dfc)."""
+    import threading
+    gate, blocked = threading.Event(), threading.Event()
+
+    def resolver(name):
+        if name.startswith("daps-"):                       # the second test: doesn't end before the app has quit
+            blocked.set()
+            gate.wait(20)
+        return Resolved(("93.184.215.14",)) if name == "example.com" else Resolved((), "not found")
+    try:
+        with TestClient(create_app("t", cat, make_host=lambda: make_host(tmp_path),
+                                   make_net=lambda: FakeNet(resolver=resolver))) as c:
+            c.post("/api/scan", headers=H)
+            c.post("/api/online/run", headers=H, json={"ids": ["net.dnssec_validation", "net.nxdomain_rewrite"]})
+            assert blocked.wait(5)
+            if how == "stopped now":
+                assert c.post("/api/online/stop", headers=H, json={"now": True}).json()["job"]["winding_down"]
+            t0 = time.monotonic()
+            said = c.app.state.shutdown(wait=0.2)
+            assert time.monotonic() - t0 < 5 and not gate.is_set()          # and it isn't waited for
+            assert said["left"] == ([] if how == "stopped now" else ["online"])
+            assert not c.app.state.online_job.ended.is_set()
+            with TestClient(create_app("t", cat, make_host=lambda: make_host(tmp_path))) as after:
+                rep = after.get("/api/state", headers=H).json()["report"]
+                assert rep["online"]["ids"] == ["net.dnssec_validation"] and rep["online"]["ran"]
+                assert "net.dnssec_validation" in rep["results"] and "net.nxdomain_rewrite" not in rep["results"]
+            gate.set()
+    finally:
+        gate.set()
+    assert "not finished" not in capsys.readouterr().err
 
 
 def test_traffic_is_watched_in_chunks_so_a_stop_is_quick(cat, tmp_path):
