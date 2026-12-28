@@ -103,3 +103,31 @@ def test_where_the_kernel_doesnt_say_what_is_mounted_nothing_is_touched(tmp_path
         display = staticmethod(str)
     assert "Not everything of the trial could be removed" in trial.discard(Host, t)
     assert (folder / "f").read_text() == "x" and (folder / "shut").stat().st_mode & 0o777 == 0o500
+
+
+@pytest.mark.parametrize("name", ["RAMDisk", "TempBrowser"])
+def test_what_is_mounted_over_the_ram_disk_isnt_the_ram_disk(tmp_path, name):
+    """A folder of /tmp's own filesystem, in memory as well, bound over it: said to be open with nothing inside, and
+    closing it emptied that folder; the RAM disk's own files stayed."""
+    from conftest import make_host
+    from daprivacyscanner.tools import ramdisk as R
+    host = make_host(tmp_path)
+    folder = host.home / name
+    folder.mkdir()
+
+    def table(*mounted):
+        text = {"/proc/mounts": "", "/proc/self/mountinfo": "22 1 8:2 / / rw - ext4 /dev/sda2 rw\n"}
+        for i, (root, fs) in enumerate(mounted):
+            text["/proc/mounts"] += f"none {folder} {fs} rw,noexec,size=1024k 0 0\n"
+            text["/proc/self/mountinfo"] += f"{90 + i} {89 + i if i else 22} 0:{60 + i} {root} {folder} rw - {fs} none rw\n"
+        for path, content in text.items():
+            (host.root / path[1:]).parent.mkdir(parents=True, exist_ok=True)
+            (host.root / path[1:]).write_text(content)
+        st = R.status(host, name)
+        assert R.mounted(host, name) is st.open
+        return st.open, st.other, R.mounts_inside(host, folder)
+    assert table(("/", "tmpfs")) == (True, "", [])
+    assert table(("/", "tmpfs"), ("/mine", "tmpfs")) == (True, "", [f"what is over ~/{name}"])
+    assert table(("/", "tmpfs"), ("/", "ext4")) == (True, "", [f"what is over ~/{name}"])
+    assert table(("/mine", "tmpfs"))[:2] == (False, "another folder")
+    assert table(("/", "ext4"))[:2] == (False, "ext4")

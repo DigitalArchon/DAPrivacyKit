@@ -25,7 +25,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .. import trees
+from .. import blockdev, trees
 from ..host import Host, unescape_mount
 from ..procnames import comm
 
@@ -141,17 +141,26 @@ def _here(host: Host, path: Path) -> list[list[str]]:
 
 def mounts_inside(host: Host, path: Path) -> list[str]:
     """What else is mounted inside the RAM disk at `path` (a vault, a network share, a drive, a folder bound there),
-    as ~/NAME/…, from the mount table. Closing waits until it is unmounted: its files aren't the RAM disk's to
-    overwrite and delete, and the RAM disk can't be unmounted around it."""
+    as ~/NAME/…, and what is mounted over it, from the mount table. Closing waits until it is unmounted: its files aren't
+    the RAM disk's to overwrite and delete, and the RAM disk can't be unmounted around it."""
     real = _seen(host, path)
     inside = sorted({f[1] for f in _mounts(host) if f[1].startswith(real + "/")})
-    return [f"~/{Path(path).name}/{m[len(real) + 1:]}" for m in inside]
+    return [f"~/{Path(path).name}/{m[len(real) + 1:]}" for m in inside] + (
+        [f"what is over ~/{Path(path).name}"] if len(_here(host, path)) > 1 else [])
+
+
+def _is_disk(host: Host, path: Path, here: list[list[str]]) -> bool:
+    """Whether a RAM disk is mounted at `path`, under something else perhaps (mounts_inside): a tmpfs there, whole. A
+    folder of another one bound there is somebody else's files, in memory too (/tmp's, say)."""
+    seen = _seen(host, path)
+    roots = [m.root for m in blockdev.mount_table(host) if m.point in (seen, str(path))]
+    return bool(here) and here[0][2] == "tmpfs" and (not roots or roots[0] == "/")
 
 
 def mounted(host: Host, name: str = NAME) -> bool:
     """Whether it is open (a tmpfs there), from the mount table alone: cheap enough to ask every few seconds."""
-    here = _here(host, folder(host, name))
-    return bool(here) and here[-1][2] == "tmpfs"
+    path = folder(host, name)
+    return _is_disk(host, path, _here(host, path))
 
 
 def status(host: Host, name: str = NAME) -> Status:
@@ -159,11 +168,10 @@ def status(host: Host, name: str = NAME) -> Status:
     here = _here(host, path)
     st = Status(path, False)
     if here:
-        last = here[-1]
-        if last[2] != "tmpfs":
-            st.other = last[2]
+        if not _is_disk(host, path, here):
+            st.other = here[-1][2] if here[-1][2] != "tmpfs" else "another folder"
             return st
-        opts = dict((o.split("=", 1) + [""])[:2] for o in last[3].split(","))
+        opts = dict((o.split("=", 1) + [""])[:2] for o in here[0][3].split(","))
         st.open, st.size, st.noexec, st.noswap = True, opts.get("size", ""), "noexec" in opts, "noswap" in opts
         try:
             v = os.statvfs(path)

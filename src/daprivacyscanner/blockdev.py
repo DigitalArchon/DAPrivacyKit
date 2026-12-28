@@ -168,6 +168,7 @@ class Mount:
     options: str = ""                           # the filesystem's own (an overlay's folders)
     id: str = ""
     parent: str = ""                            # the mount it is on
+    root: str = "/"                             # the folder of the filesystem that is seen there (another one: a bind mount)
 
 
 def mount_table(host: Host) -> list[Mount]:
@@ -184,7 +185,7 @@ def mount_table(host: Host) -> list[Mount]:
         rest = f[f.index("-", 6) + 1:]
         if len(rest) >= 2:
             out.append(Mount(unescape_mount(f[4]), f[2], rest[0], unescape_mount(rest[1]),
-                             rest[2] if len(rest) > 2 else "", f[0], f[1]))
+                             rest[2] if len(rest) > 2 else "", f[0], f[1], unescape_mount(f[3])))
     return out
 
 
