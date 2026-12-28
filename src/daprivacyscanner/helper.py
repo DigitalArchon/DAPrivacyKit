@@ -1583,13 +1583,45 @@ REMOTE_ACCESS = frozenset({"ssh.service", "ssh.socket", "sshd.service", "xrdp.se
                            "rustdesk.service"})
 
 
+class NoState(Refused):
+    """systemctl didn't say how a unit is: not that there is none, nor that it is off."""
+
+
+def _there(program: str) -> bool:
+    """Whether a program is installed, whatever starting it just gave."""
+    return any(os.path.lexists(_p(f"{d}/{program}")) for d in _ENV["PATH"].split(":"))
+
+
 def _unit_state(unit: str) -> tuple[str, str]:
-    code, out, _ = RUN(["systemctl", "show", "--property=LoadState", "--value", unit])
-    if code != 0 or out.strip() in ("", "not-found"):
+    """A unit's (enabled, active), in systemctl's words. NoState when it doesn't answer: taken for a unit that isn't
+    installed, or that is off, a revert left one as it was and called it put back."""
+    def none(why: str) -> NoState:
+        return NoState(f"systemctl didn't say how {unit} is set up ({why.strip()[:120] or 'no answer'})")
+    code, out, err = RUN(["systemctl", "show", "--property=LoadState", "--value", unit])
+    if code != 0 or not out.strip():                        # (where the computer wasn't started by systemd, it can't say)
+        if _there("systemctl") and os.path.isdir(_p("/run/systemd/system")):
+            raise none(err)
         raise Refused(f"{unit} isn't installed")
-    _, enabled, _ = RUN(["systemctl", "is-enabled", unit])
-    _, active, _ = RUN(["systemctl", "is-active", unit])
-    return enabled.strip().splitlines()[0] if enabled.strip() else "unknown", active.strip() or "unknown"
+    if out.strip() == "not-found":
+        raise Refused(f"{unit} isn't installed")
+    code, enabled, err = RUN(["systemctl", "is-enabled", unit])
+    if not enabled.strip() and (code in (124, 126, 127) or "No such file" not in err):
+        raise none(err)                                     # (a unit without a file, to an older systemctl: that, on stderr)
+    code, active, err = RUN(["systemctl", "is-active", unit])
+    if not active.strip():
+        raise none(err)
+    return enabled.strip().splitlines()[0] if enabled.strip() else "unknown", active.strip()
+
+
+def _state_after(unit: str, meant: Any) -> tuple[str, str]:
+    """A unit's state once it was changed, for the journal: as it was `meant` to be where systemctl doesn't say, so that
+    it can be put back."""
+    try:
+        return _unit_state(unit)
+    except NoState:
+        return (str(meant[0]), str(meant[1]))
+    except Refused:
+        return ("not-found", "inactive")
 
 
 def _unit_id(unit: str) -> str:
@@ -1691,7 +1723,7 @@ def set_service(args: dict) -> dict:
                 raise Refused(f"{u} is {now[u][0]} now, not {want}")
     except Refused as e:
         # a unit whose state can't be read now had one before: it changed, and is recorded so
-        after = {u: _unit_state_or_none(u) or ("not-found", "inactive") for u in units}
+        after = {s["unit"]: _state_after(s["unit"], s["after"]) for s in change["services"]}
         if all(after[u] == before[u] for u in units):
             _journal_close(change, "failed", failed=str(e))
             raise
@@ -1700,7 +1732,7 @@ def set_service(args: dict) -> dict:
                       state="failed", failed=str(e), **({"dirs": made} if made else {}))
         raise Refused(f"{e} (what it had changed by then is recorded, so it can be put back)",
                       {"change_id": change["id"]}) from None
-    after = {u: _unit_state_or_none(u) or now[u] for u in units}
+    after = {u: _state_after(u, now[u]) for u in units}
     if all(after[u] == before[u] for u in units):
         _journal_forget(change)
         return {"changed": False}
@@ -1782,10 +1814,14 @@ UFW_CONF = "/etc/ufw/ufw.conf"
 
 def _ufw_set_on() -> bool | None:
     """Whether ufw is set to be on (ENABLED=yes in its ufw.conf): ufw.service loads its rules at the next start then,
-    though `ufw status` says inactive now (the service was stopped). None when that can't be read."""
+    though `ufw status` says inactive now (the service was stopped). Read where ufw reads it, through a link too (the
+    file kept in a configuration folder); nothing else of it is used. None when that can't be read."""
     try:
-        said = re.findall(rb"^\s*ENABLED\s*=\s*[\"']?(\w+)", _read(UFW_CONF) or b"", re.M)
-    except (Refused, OSError):
+        fd = os.open(_p(UFW_CONF), os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, "rb") as f:
+            text = f.read(MAX_FILE) if stat.S_ISREG(os.fstat(f.fileno()).st_mode) else b""
+        said = re.findall(rb"^\s*ENABLED\s*=\s*[\"']?(\w+)", text, re.M)
+    except OSError:
         return None
     return said[-1].lower() == b"yes" if said else None
 
@@ -1801,7 +1837,12 @@ def _ufw_undo(ufw: dict, loaded: bool = True) -> tuple[list[str], list[str], lis
     added, said, problems = ufw["added"], [], []
     was_active, was_set = ufw["was_active"], ufw.get("was_set") is True    # set to be on, and not loaded: its service was off
     state, why = "", ""
-    if was_active and loaded and _ufw_may_be_off():
+    # as it was already: set to be on, not loaded, and no rule of the change's left to remove, which needs it off
+    as_was = was_set and not was_active and _ufw_set_on() is True and not _ufw_active() and not any(
+        r.group(0) == f"ufw allow {a}" for a, r in _ufw_rules().items() if a in added)
+    if as_was:
+        pass
+    elif was_active and loaded and _ufw_may_be_off():
         code, out, err = _do_code(["ufw", "--force", "enable"])
         state = "" if _ufw_active() else "ufw was on before, and is off now"
         why = f" (turning it on failed: {(err or out).strip()[:120]})" if code else ""
@@ -1833,9 +1874,17 @@ def _ufw_undo(ufw: dict, loaded: bool = True) -> tuple[list[str], list[str], lis
     if state:
         problems.append(state + why + (f", so its rules for {', '.join(left)} were left too" if stay and left else ""))
     elif not was_active:
+        kept_off = ""
         if was_set and _ufw_set_on() is False:
-            _write(UFW_CONF, re.sub(rb"(?m)^\s*ENABLED\s*=.*$", b"ENABLED=yes", _read(UFW_CONF) or b""))
-        said.append("the firewall turned off again" + (", and set to come on when the computer starts, as it was" if was_set else ""))
+            try:
+                _write(UFW_CONF, re.sub(rb"(?m)^\s*ENABLED\s*=.*$", b"ENABLED=yes", _read(UFW_CONF) or b""))
+            except (Refused, OSError) as e:
+                kept_off = str(e) if isinstance(e, Refused) else _why(e)
+        if kept_off:
+            problems.append(f"ufw was set to come on when the computer starts, and isn't now: {UFW_CONF} couldn't be written "
+                            f"({kept_off}). Put ENABLED=yes in it")
+        said.append("the firewall turned off again" + (", and set to come on when the computer starts, as it was"
+                                                       if was_set and not kept_off else ""))
     return said, problems, left
 
 
@@ -1844,9 +1893,12 @@ UFW_PORTS = 20                      # the most ports one request lets in (the ap
 
 
 def _ufw_unit_state() -> tuple[str, str] | None:
-    """ufw.service's (enabled, active) state, or None when there is no such unit (no systemd, or ufw without it)."""
+    """ufw.service's (enabled, active) state, or None when there is no such unit (no systemd, or ufw without it). NoState
+    when systemctl doesn't say."""
     try:
         return _unit_state(UFW_UNIT)
+    except NoState:
+        raise
     except Refused:
         return None
 
@@ -1905,16 +1957,15 @@ def ufw_enable(args: dict) -> dict:
         made = sorted(_unit_dirs() - had)
         _remove_dirs(made)
         if left:
-            now = _ufw_unit_state()
-            if "service" in change and now is not None:
-                change["service"]["after"] = now
+            if "service" in change:
+                change["service"]["after"] = _state_after(UFW_UNIT, change["service"]["after"])
             change["ufw"]["loaded"] = active            # for the revert: off now, perhaps, for this failed
             _journal_save(change, state="failed", failed=str(e), **({"dirs": made} if made else {}))
             raise Refused(f"{e}; and not all of it could be put back: {'; '.join(left)}. What it changed is recorded, so "
                           "it can be put back", {"change_id": change["id"]}) from None
         _journal_close(change, "failed", failed=str(e))
         raise
-    unit_after = _ufw_unit_state() if unit_needed else unit_before
+    unit_after = _state_after(UFW_UNIT, ("enabled", "active")) if unit_needed else unit_before
     unit_changed = unit_needed and unit_after != unit_before
     if active and not to_add and not unit_changed:
         _journal_forget(change)
@@ -2288,9 +2339,11 @@ def clear_opensnitch_log(args: dict) -> dict:
 # ------------------------------------------------------------------ revert
 
 def _unit_state_or_none(unit: str) -> tuple[str, str] | None:
-    """A unit's state, or None once it isn't installed (its package removed since)."""
+    """A unit's state, or None once it isn't installed (its package removed since). NoState when systemctl doesn't say."""
     try:
         return _unit_state(unit)
+    except NoState:
+        raise
     except Refused:
         return None
 
@@ -2327,7 +2380,10 @@ def revert(args: dict) -> dict:
     # one unit (journals before protocol 28) or several turned on or off together; a unit whose package was removed
     # since is a conflict, and a forced revert puts back the rest (its own files above all)
     services = change.get("services") or ([change["service"]] if change.get("service") else [])
-    units_now = {s["unit"]: _unit_state_or_none(s["unit"]) for s in services}
+    try:
+        units_now = {s["unit"]: _unit_state_or_none(s["unit"]) for s in services}
+    except NoState as e:
+        return _nothing_put_back(f"{e}")
     gone = [s["unit"] for s in services if units_now[s["unit"]] is None]
     for svc in services:
         now = units_now[svc["unit"]]
@@ -2351,16 +2407,15 @@ def revert(args: dict) -> dict:
     if conflicts and not force:
         return {"ok": False, "conflict": True, "message": "; ".join(conflicts)}
     ufw = change.get("ufw")
-    has_ufw = ufw is not None and RUN(["ufw", "status"])[0] != 127
-    if ufw and has_ufw and "loaded" not in ufw:
+    # (one that can't be started now, and is there, isn't gone: its change was then called put back)
+    has_ufw = ufw is not None and (RUN(["ufw", "status"])[0] != 127 or _there("ufw"))
+    if ufw and has_ufw:
         # whether its rules are loaded, before putting its service back unloads them. Kept for a second revert: one that
         # ended half-way left ufw off, and the next took that for how it was found. Without an answer nothing is changed
         try:
-            ufw["loaded"] = _ufw_active()
+            ufw.setdefault("loaded", _ufw_active())
         except Refused as e:
-            return {"ok": False, "conflict": False, "warnings": [str(e)], "files": [],
-                    "message": f"Nothing was put back: {e}, and putting the change back could then leave the firewall off. It stays in "
-                               "History, so it can be reverted again"}
+            return _nothing_put_back(f"{e}, and putting the change back could then leave the firewall off")
     _revert_consent(services, units_now)
     said: list[str] = []                # what was put back, by kind of change: the revert's message
     problems: list[str] = [f"{u} isn't installed any more, so it was left as it is" for u in gone]
@@ -2388,11 +2443,12 @@ def revert(args: dict) -> dict:
             f.pop("_back", None)
         _journal_save(change)
     if services:
+        states = {u: now for u, now in units_now.items() if now is not None}        # as they were read before anything was changed
         masked = [s["unit"] for s in services if str(s["after"][0]).startswith("masked")
-                  and not str(s["before"][0]).startswith("masked") and _unit_state(s["unit"])[0].startswith("masked")]
+                  and not str(s["before"][0]).startswith("masked") and states[s["unit"]][0].startswith("masked")]
         if masked:                      # unmasked first: a masked unit can't be enabled or started
             _do(["systemctl", "unmask", *masked])
-        states = {s["unit"]: _unit_state(s["unit"]) for s in services}
+            states.update((u, _unit_state(u)) for u in masked)
         _set_units({s["unit"]: (s["before"][0] == "enabled" if s["before"][0] in ("enabled", "disabled") else None,
                                 s["before"][1] == "active") for s in services}, states)
         said += _units_said(services)
@@ -2439,6 +2495,11 @@ def revert(args: dict) -> dict:
     message += f". {'; '.join(problems)}" if problems else ""
     return {"ok": True, "conflict": False, "message": message,
             "warnings": problems, "files": [f["path"] for f in change.get("files", [])]}
+
+
+def _nothing_put_back(why: str) -> dict:
+    return {"ok": False, "conflict": False, "warnings": [why], "files": [],
+            "message": f"Nothing was put back: {why}. It stays in History, so it can be reverted again"}
 
 
 def _units_said(services: list[dict]) -> list[str]:
