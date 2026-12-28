@@ -38,6 +38,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from .. import trees
 from ..host import Host
 from ..launch import desktop_exec
 from . import trial
@@ -216,7 +217,7 @@ _SAME: dict[tuple, bool] = {}          # what same_program found, by both folder
 
 def _listing(top: Path) -> dict[str, tuple]:
     out: dict[str, tuple] = {}
-    for dirpath, dirs, files in os.walk(top):                 # links aren't followed: listed as links
+    for dirpath, dirs, files in trees.walk(top):              # links aren't followed: listed as links
         for n in dirs + files:
             p = os.path.join(dirpath, n)
             st = os.lstat(p)

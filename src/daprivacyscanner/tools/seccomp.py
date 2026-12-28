@@ -64,6 +64,8 @@ import stat
 import struct
 from collections.abc import Callable
 
+from .. import trees
+
 # seccomp_data: int nr, __u32 arch, __u64 instruction_pointer, __u64 args[6]
 NR, ARCH, ARGS = 0, 4, 16
 AUDIT_ARCH_X86_64, AUDIT_ARCH_I386 = 0xC000003E, 0x40000003
@@ -389,7 +391,7 @@ def _in_listing(names) -> str | None:
 
 def _tree_names(top: str):
     count = 0
-    for _dir, dirs, files in os.walk(top):              # links aren't followed
+    for _dir, dirs, files in trees.walk(top):           # links aren't followed
         for n in dirs + files:
             count += 1
             if count > TREE_MAX:

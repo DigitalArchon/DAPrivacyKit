@@ -530,7 +530,8 @@ hashed (`HashKnownHosts._real`).
 
 **Whole trees** (`trees.py`): what a program left (a trial's folder, `~/TempBrowser`, a folder `DeleteFiles` deletes
 whole) can be thousands of folders deep, where a walk that keeps a descriptor for each level (`os.fwalk`,
-`shutil.rmtree`) runs out of them part of the way. `trees.descend` keeps 32 open and goes back up through `..`, checked
+`shutil.rmtree`) runs out of them part of the way, and Python 3.11's `os.walk`, which calls itself, ends in an error
+(`trees.walk` where one is only looked at). `trees.descend` keeps 32 open and goes back up through `..`, checked
 to be the folder it came from; it follows no link and stays on the root's filesystem. A folder closed to its owner is
 opened first through a descriptor (`trees.chmod_entry`). `trees.delete` and `trees.empty` delete the same way.
 

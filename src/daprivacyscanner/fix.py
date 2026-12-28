@@ -1892,7 +1892,7 @@ class DeleteFiles(Action):
             try:
                 total += f.lstat().st_size
                 if self.whole and f.is_dir() and not f.is_symlink():
-                    for d, _dirs, names in os.walk(f, followlinks=False):
+                    for d, _dirs, names in trees.walk(f):
                         total += sum(os.lstat(os.path.join(d, n)).st_size for n in names)
             except OSError:
                 pass
@@ -1927,7 +1927,7 @@ class DeleteFiles(Action):
                 if p.is_symlink():
                     return shown(p) + "  (a link: the link only)"
                 if p.is_dir():
-                    n = sum(len(names) for _, _, names in os.walk(p, followlinks=False))
+                    n = sum(len(names) for _, _, names in trees.walk(p))
                     return shown(p) + f"/  (a folder, with everything in it: {n} file{'s' if n != 1 else ''})"
                 return shown(p)
             items = sorted(self.files)

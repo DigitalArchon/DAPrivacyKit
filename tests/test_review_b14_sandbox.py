@@ -166,6 +166,24 @@ def _browsed(disk: Path) -> Path:
     return profile
 
 
+def test_what_a_program_left_is_counted_and_listed_however_deep_it_goes(tmp_path):
+    """Python 3.11's os.walk calls itself for every level: a RecursionError where a deletion is shown, a Box's program
+    compared, or a program looked through for a sandbox of its own."""
+    from daprivacyscanner import trees
+    from daprivacyscanner.fix import DeleteFiles
+    from daprivacyscanner.tools import box, seccomp
+    top = tmp_path / "cache"
+    os.close(deep(top / "app"))
+    (top / "app/beside").write_text("beside it")
+    (top / "app/link").symlink_to(tmp_path)
+    gone = DeleteFiles(top, [top / "app"], "a cache", "~/.cache", whole=True)
+    assert "2 files" in gone.preview()[0] and gone.describe().startswith("Delete 1 item")
+    assert len(box._listing(top)) == DEPTH + 4 and sum(1 for _ in seccomp._tree_names(str(top))) == DEPTH + 4
+    assert ramdisk._count(top) == 3 and ramdisk._count(tmp_path / "none") == 0
+    seen = [here for here, dirs, _ in trees.walk(top) if not dirs.clear()]
+    assert seen == [str(top)]                       # cut by the caller, as os.walk's
+
+
 def test_quitting_closes_the_browsers_disk_whatever_is_in_it(host, monkeypatch):  # noqa: F811
     disk = open_ramdisk(host)
     quiet(monkeypatch)

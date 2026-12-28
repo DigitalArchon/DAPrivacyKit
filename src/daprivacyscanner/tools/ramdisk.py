@@ -197,22 +197,19 @@ def init_on_free(host: Host) -> bool:
 def _count(path: Path) -> int:
     """The files in the RAM disk, as closing it overwrites and deletes them: on its own device, never in another
     filesystem mounted inside it (the close dialog counted a vault's files there among them)."""
-    try:
-        dev = os.stat(path, follow_symlinks=False).st_dev
-    except OSError:
-        return 0
     n = 0
-    for top, dirs, files in os.walk(path):
-        dirs[:] = [d for d in dirs if _device(os.path.join(top, d)) == dev]
-        n += len(files)
-    return n
 
-
-def _device(path: str) -> int | None:
+    def count(fd: int, _names: list[str]) -> list[str]:
+        nonlocal n
+        with os.scandir(fd) as entries:
+            kinds = [(e.name, e.is_dir(follow_symlinks=False)) for e in entries]
+        n += sum(not folder for _, folder in kinds)
+        return [name for name, folder in kinds if folder]
     try:
-        return os.lstat(path).st_dev
-    except OSError:
-        return None
+        trees.descend(path, count)
+    except OSError:                             # not there, or closed while it was counted
+        pass
+    return n
 
 
 def left_by_app(path: Path) -> bool:

@@ -13,7 +13,7 @@ from __future__ import annotations
 import os
 import stat
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 KEPT = 32                                   # levels whose folder stays open on the way down
 # a folder opened as itself: never through a link, so what is done in it is done there and nowhere else
@@ -115,6 +115,26 @@ def descend(root: Path, enter: Callable[[int, list[str]], list[str]],
         for up, _who, _todo in above:
             if up >= 0:
                 os.close(up)
+
+
+def walk(top: str | Path) -> Iterator[tuple[str, list[str], list[str]]]:
+    """os.walk(top), to look only: folders first, links not followed, what can't be listed left out, and `dirs` the
+    caller's to cut. Python 3.11's calls itself for every level, so a folder a thousand deep ended it (RecursionError);
+    later ones don't."""
+    todo = [os.fspath(top)]
+    while todo:
+        here = todo.pop()
+        dirs: list[str] = []
+        files: list[str] = []
+        try:
+            with os.scandir(here) as entries:
+                for e in entries:
+                    (dirs if e.is_dir() else files).append(e.name)
+        except OSError:
+            continue
+        yield here, dirs, files
+        below = [os.path.join(here, d) for d in dirs]
+        todo += [p for p in reversed(below) if not os.path.islink(p)]
 
 
 def _own_folder(name: str, fd: int, dev: int) -> bool | None:
