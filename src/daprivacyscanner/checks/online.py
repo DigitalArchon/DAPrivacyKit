@@ -510,13 +510,13 @@ class VpnIpv6Leak(OnlineCheck):
         if not v6.ok:
             return passed("IPv6 doesn't reach the internet, so it can't bypass the VPN.", *ev, notes=[kill])
         if seen is None:
-            # an empty page, an IPv4 address, a sign-in page: whatever answered didn't say where IPv6 leaves. The route
+            # an empty page, an IPv4 address, one of a local network, a sign-in page: whatever answered didn't say where IPv6 leaves. The route
             # says which way it is meant to go, not what websites see (the review of e5c0dfc)
             way = "which way this computer sends IPv6 traffic couldn't be read either" if links is None else \
                 "this computer sends IPv6 traffic outside the VPN, so it may well go around it" if outside else \
                 "this computer sends IPv6 traffic into the VPN" if v6_routes else \
                 "this computer has no way out for IPv6 traffic"
-            return unknown("Couldn't tell: the IPv6 address service answered with something other than an IPv6 address, "
+            return unknown("Couldn't tell: the IPv6 address service answered with something other than a public IPv6 address, "
                            f"so where IPv6 traffic leaves wasn't seen ({way}).", *ev, notes=[kill])
         local = {a for iface, addrs in net.global_ipv6(scan.host).items() if iface not in vpns for a in addrs}
         leaked = any(_address(a, 6) == seen for a in local)
@@ -524,12 +524,13 @@ class VpnIpv6Leak(OnlineCheck):
             return failed("IPv6 traffic goes around the VPN: websites reachable over IPv6 see your real address.",
                           *ev, notes=[kill])
         if not v6_routes:                      # couldn't be read, or none, which the answer contradicts
-            return unknown("Couldn't tell: websites see an IPv6 address that isn't one of this computer's, but which way its "
-                           "IPv6 traffic goes couldn't be read.", *ev, notes=[kill])
+            return unknown("Couldn't tell: websites see an IPv6 address that isn't one of this computer's, but "
+                           + ("which way its IPv6 traffic goes couldn't be read." if links is None else
+                              "its settings show no way out for IPv6 traffic."), *ev, notes=[kill])
         return passed("IPv6 traffic goes through the VPN.", *ev, notes=[kill])
 
 
-NO_ADDRESS = "the answer wasn't an address"
+NO_ADDRESS = "the answer wasn't a public address"
 
 
 def _no_answer(error: str) -> bool:
@@ -595,13 +596,25 @@ class Exit:
         return self.provider.name if self.kind == "vpn" and self.provider else self.name or "an unknown network"
 
 
+# what no website on the internet sees anybody come from: this computer's own, a local network's, a provider's behind its
+# router, multicast and reserved ones. Of IPv6, only 2000::/3 is given out for the internet (not ::1, fe80::, fd00::, nor
+# ::ffff:198.51.100.7, an IPv4 address written as one)
+_NOT_PUBLIC4 = [ipaddress.ip_network(n) for n in ("0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
+                                                 "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/3")]
+_PUBLIC6 = ipaddress.ip_network("2000::/3")
+
+
 def _address(text: str, family: int) -> str | None:
-    """The address of that IP version a service answered with, as the standard writes it; None for anything else."""
+    """The public address of that IP version a service answered with, as the standard writes it; None for anything else,
+    which something in the service's place answered."""
     try:
         a = ipaddress.ip_address(text.strip())
     except ValueError:
         return None
-    return str(a) if a.version == family else None
+    if a.version != family or "%" in str(a):
+        return None
+    public = a in _PUBLIC6 if family == 6 else not any(a in n for n in _NOT_PUBLIC4)
+    return str(a) if public else None
 
 
 def _echo(scan: OnlineScan, url: str, family: int) -> str | None:
@@ -653,7 +666,7 @@ class VpnExit(OnlineCheck):
         e.address, e.answers = a or b, (a is not None) + (b is not None)
         if e.address is None:
             if not _cant_leave(first.error):
-                e.silent = first.error[:100] or "its answer wasn't an address"
+                e.silent = first.error[:100] or "its answer wasn't a public address"
             return e
         if not e.owner:
             e.owner = _owner(scan, e.address)

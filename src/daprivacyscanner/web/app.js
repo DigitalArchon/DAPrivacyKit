@@ -2099,7 +2099,7 @@ async function openHistory() {
       { label: "Export everything…", onclick: () => openExport("everything") },
       { label: "Forget reverted and old entries", onclick: (close) => forget(false) },
       { label: "Forget everything", kind: "danger", onclick: (close) => {
-        modal({ title: "Forget all history?", body: h("p", {}, "The changes stay as they are; they just can't be reverted from here any more, and the backups of the files they changed are deleted. The saved results of the last scan are deleted too."),
+        modal({ title: "Forget all history?", body: h("p", {}, "The changes stay as they are; they just can't be reverted from here any more, and the backups of the files they changed are deleted. The saved results of the last scan are deleted too: they stay on this page until the next scan, and aren't saved again."),
           buttons: [{ label: "Keep it" }, { label: "Forget everything", kind: "danger", onclick: (c2) => { c2(); void forget(true); } }] });
       } },
       { label: "Close", kind: "primary" }] });

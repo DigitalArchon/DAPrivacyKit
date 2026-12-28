@@ -342,7 +342,8 @@ made that History had no entry for appears as **Recovered**, and can be reverted
   until the later one is: reverting out of order would put an old value back over the later change. The
   message names the later fix, and **Revert that one first, then this** does both, in order.
 - Deletions (caches, history) can't be reverted. They are listed as such.
-- **Forget reverted and old entries** or **Forget everything** clears History and its backups.
+- **Forget reverted and old entries** or **Forget everything** clears History and its backups. The second deletes the
+  saved report too: the page shows it until the next scan, and nothing of it is saved again.
 - History also offers to remove the administrator helper.
 
 ---

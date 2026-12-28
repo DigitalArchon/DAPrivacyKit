@@ -903,6 +903,65 @@ def test_quitting_keeps_what_finished_though_a_test_doesnt_end(cat, tmp_path, mo
     assert "not finished" not in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("how", ["stopped now", "still running", "ends by itself"])
+def test_forget_everything_isnt_undone_by_what_ends_after_it(cat, tmp_path, monkeypatch, how):
+    """Quitting saves the online results that aren't saved yet, and a job its own as it ends: with them, all of the report
+    that had just been forgotten was saved again."""
+    import threading
+    gate, blocked = threading.Event(), threading.Event()
+
+    def resolver(name):
+        if name.startswith("daps-"):
+            blocked.set()
+            gate.wait(20)
+        return Resolved(("93.184.215.14",)) if name == "example.com" else Resolved((), "not found")
+
+    def saved():
+        return [p.name for p in tmp_path.rglob("last-*.json")]
+    try:
+        with TestClient(create_app("t", cat, make_host=lambda: make_host(tmp_path),
+                                   make_net=lambda: FakeNet(resolver=resolver))) as c:
+            c.post("/api/scan", headers=H)
+            c.post("/api/online/run", headers=H, json={"ids": ["net.dnssec_validation", "net.nxdomain_rewrite"]})
+            assert blocked.wait(5) and saved()
+            if how == "stopped now":
+                c.post("/api/online/stop", headers=H, json={"now": True})
+            assert c.post("/api/undo/forget", headers=H, json={"everything": True}).status_code == 200 and not saved()
+            if how == "ends by itself":
+                gate.set()
+                assert c.app.state.online_job.ended.wait(10)
+                assert "net.nxdomain_rewrite" in c.get("/api/state", headers=H).json()["report"]["results"] and not saved()
+                assert saved_after_scan(c, tmp_path) == ["net.nxdomain_rewrite"]        # what came after is kept again
+            else:
+                c.app.state.shutdown(wait=0.2)
+                assert not saved()
+            gate.set()
+    finally:
+        gate.set()
+
+
+def saved_after_scan(c, tmp_path) -> list[str]:
+    """The online tests' results in the report kept after another scan."""
+    c.post("/api/scan", headers=H)
+    report = json.loads(next(tmp_path.rglob("last-report.json")).read_text())
+    kept = sorted(i for i in report["results"] if i in ("net.dnssec_validation", "net.nxdomain_rewrite"))
+    assert report["online"]["ids"] == kept
+    return kept
+
+
+def test_nor_by_a_fix(cat, tmp_path):
+    from test_server import TOKEN, fix_client
+    c, host, gs = fix_client(cat, tmp_path)
+    h = {"X-Token": TOKEN}
+    c.post("/api/scan", headers=h)
+    c.post("/api/undo/forget", headers=h, json={"everything": True})
+    plan = c.post("/api/fix/tel.location/plan", headers=h).json()["plan"]
+    assert c.post("/api/fix/apply", headers=h, json={"plan_id": plan["id"]}).json()["ok"]
+    assert not list(tmp_path.rglob("last-report.json")) and list(tmp_path.rglob("undo.json"))
+    c.post("/api/scan", headers=h)
+    assert list(tmp_path.rglob("last-report.json"))
+
+
 def test_traffic_is_watched_in_chunks_so_a_stop_is_quick(cat, tmp_path):
     host = make_host(tmp_path)
     host.privileged = FakePrivileged()

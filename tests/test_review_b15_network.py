@@ -241,7 +241,10 @@ def test_a_card_in_a_containers_bridge_lets_the_network_in(tmp_path, port_of, ou
 
 
 @pytest.mark.parametrize("body", [b"", b"203.0.113.9", b"<!doctype html><title>Sign in</title>", b"\xff\xfe", b"2001:db8::5 "
-                                  b"2001:db8::6"], ids=["empty", "an IPv4 address", "a page", "not text", "two"])
+                                  b"2001:db8::6", b"::1", b"::", b"fe80::1", b"fe80::1%eth0", b"fd00::2", b"ff02::1", b"::ffff:198.51.100.7",
+                                  b"64:ff9b::c633:6407", b"2001:db8:9::1%eth0"],
+                         ids=["empty", "an IPv4 address", "a page", "not text", "two", "this computer", "no address", "a link's", "a link's, named",
+                              "a local network's", "multicast", "an IPv4 one as IPv6", "a gateway's for IPv4", "one with a link"])
 @pytest.mark.parametrize("way, said", [(V6_TUNNEL, "sends IPv6 traffic into the VPN"), (V6_LAN, "outside the VPN"),
                                        (NO_ANSWER, "couldn't be read"), ("unreachable 2606:4700:4700::1111 dev lo\n", "no way out")])
 def test_an_answer_that_isnt_an_ipv6_address_says_nothing_of_the_vpn(cat, tmp_path, body, way, said):
@@ -250,9 +253,9 @@ def test_an_answer_that_isnt_an_ipv6_address_says_nothing_of_the_vpn(cat, tmp_pa
     host = silent_routes(tmp_path, **{GET4: V4_TUNNEL, GET6: way})
     net = FakeNet(http={"https://api.ipify.org": HttpResult(200, b"<html>"), "https://api6.ipify.org": HttpResult(200, body)})
     out = T.run(cat, "net.vpn_ipv6_leak", host, net)
-    assert out.status is Status.UNKNOWN and "other than an IPv6 address" in out.summary and said in out.summary
+    assert out.status is Status.UNKNOWN and "other than a public IPv6 address" in out.summary and said in out.summary
     assert "real address" not in out.summary
-    assert T.val(out, "Public IPv4 address websites see") == T.val(out, "Public IPv6 address websites see") == "the answer wasn't an address"
+    assert T.val(out, "Public IPv4 address websites see") == T.val(out, "Public IPv6 address websites see") == "the answer wasn't a public address"
 
 
 def test_an_ipv6_address_seen_says_where_it_leaves(cat, tmp_path):
@@ -262,6 +265,19 @@ def test_an_ipv6_address_seen_says_where_it_leaves(cat, tmp_path):
     assert run(V6_TUNNEL, b" 2001:DB8:1::7\n") is Status.PASS and run(V6_LAN, b"2001:db8:9::1") is Status.FAIL
     assert run(V6_TUNNEL, b"2001:0db8:0:0::5") is Status.FAIL           # this computer's own, however it is written
     assert run("unreachable 2606:4700:4700::1111 dev lo\n", b"2001:db8:9::1") is Status.UNKNOWN     # the two disagree
+
+
+@pytest.mark.parametrize("way, said", [(NO_ANSWER, "couldn't be read"), ("unreachable 2606:4700:4700::1111 dev lo\n", "no way out")])
+def test_no_way_out_isnt_one_that_couldnt_be_read(cat, tmp_path, way, said):
+    host = silent_routes(tmp_path, **{GET4: V4_TUNNEL, GET6: way})
+    out = T.run(cat, "net.vpn_ipv6_leak", host, FakeNet(http={"https://api6.ipify.org": HttpResult(200, b"2001:db8:9::1")}))
+    assert out.status is Status.UNKNOWN and said in out.summary
+
+
+@pytest.mark.parametrize("body", [b"127.0.0.1", b"192.168.1.7", b"100.100.0.1", b"0.0.0.0", b"169.254.1.1", b"239.1.1.1"])
+def test_a_local_ipv4_address_isnt_where_a_vpn_leaves(cat, tmp_path, body):
+    from daprivacyscanner.checks import online
+    assert online._address(body.decode(), 4) is None and online._address("203.0.113.9", 4) == "203.0.113.9"
 
 
 # ------------------------------------------------------------------ more ports than the helper lets in

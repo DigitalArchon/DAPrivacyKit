@@ -379,6 +379,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
                   lifespan=lifespan, telemetry=cast(TelemetryConfig, FASTAPI_TELEMETRY_OFF))
     app.state.report = None
     app.state.restored = False             # whether the saved last report was looked for
+    app.state.forgotten = None             # "Forget everything" was asked for since the last scan: the ids of what was known then
     # the jobs the page follows, one of each kind (jobs.KINDS), as app.state.<kind>_job: the online tests; the TRIM
     # test; the names of the user's deleted files, handed to the page once, and cleaning the folders they are in
     # (ext4); Remove metadata, reading or cleaning files and folders; Tor or Mullvad Browser into the RAM disk
@@ -586,12 +587,15 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
     async def persist(host: Host) -> None:
         """Keeps the report as it is now for the next start (after a scan, a fix, a revert or the
         online tests). Not while another copy of the app holds the records for longer than it ever takes: what was
-        done stands, and is what the answer says; the next change saves it."""
+        done stands, and is what the answer says; the next change saves it. Nor after "Forget everything", until the next
+        scan: an online test ending, a fix, or quitting saved all of what had just been forgotten again."""
         snap, merged = report_copy(), online_results["merged"]
-        if snap is not None:
+        if snap is not None and app.state.forgotten is None:
             with contextlib.suppress(HistoryBusy):
                 await asyncio.to_thread(LastReport(paths_of(host)).save, snap)
                 online_results["saved"] = max(online_results["saved"], merged)
+                if app.state.forgotten is not None:         # asked for while it was being saved
+                    await asyncio.to_thread(forget_scans, paths_of(host))
 
     async def recheck_undone(host: Host) -> list:
         """Fixes the user applied that have been undone since (UndoLog.undone), against the report as
@@ -845,14 +849,15 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
             new = {**report.to_dict(), "admin": granted}
             new["changes"] = await asyncio.to_thread(Baseline(paths_of(host)).record, new)
             old = app.state.report
-            if old is not None:                       # a new scan keeps the online tests' results
-                for cid in list(old["results"]):
-                    if cid in catalogue.checks and catalogue[cid].scope.value == "online":
-                        new["results"][cid] = old["results"][cid]
-                        new["modifiers"][cid] = old["modifiers"].get(cid, [])
-                if old.get("online"):
-                    new["online"] = old["online"]
-            app.state.report = new
+            if old is not None:                       # a new scan keeps the online tests' results, not forgotten ones
+                kept = [cid for cid in old["results"] if cid in catalogue.checks and catalogue[cid].scope.value == "online"
+                        and cid not in (app.state.forgotten or ())]
+                for cid in kept:
+                    new["results"][cid] = old["results"][cid]
+                    new["modifiers"][cid] = old["modifiers"].get(cid, [])
+                if old.get("online") and kept:
+                    new["online"] = {**old["online"], "ids": [i for i in old["online"].get("ids", ()) if i in kept]}
+            app.state.report, app.state.forgotten = new, None
             await recheck_undone(host)
             await persist(host)
             if host.privileged is not None and not any(needs_root_to_fix(catalogue, dict(r, id=cid))
@@ -1036,6 +1041,8 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         rep["results"][cid] = result
         rep["modifiers"][cid] = states
         online_results["merged"] += 1
+        if app.state.forgotten is not None:
+            app.state.forgotten.discard(cid)
         for target, notes in extra.items():
             res = rep["results"].get(target)
             if res is not None:
@@ -1477,8 +1484,8 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
     async def forget(request: Request):
         """Body {"everything": bool}. Without it: reverted entries, failed ones with nothing left to revert,
         and applied ones older than 90 days, go (with their file backups). Changes made stay as they are. With
-        everything, the saved last scan goes too (the page keeps showing it until a new one). Not while a fix is
-        applied or reverted here (its backups are being written); one applied by another copy of the app is kept
+        everything, the saved last scan goes too: the page keeps showing it until a new one, and it isn't saved again
+        (persist). Not while a fix is applied or reverted here (its backups are being written); one applied by another copy of the app is kept
         (UndoLog.forget)."""
         body = await body_of(request)
         if scan_lock.locked():
@@ -1490,6 +1497,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
             with changing():
                 gone = await asyncio.to_thread(log.forget, everything)
                 if everything:
+                    app.state.forgotten = set((app.state.report or {}).get("results") or ())
                     await asyncio.to_thread(forget_scans, paths_of(host))
         undone = await recheck_undone(host)
         # with the host, as GET /api/undo: History draws the entries left from this answer, Wi-Fi connections by name
