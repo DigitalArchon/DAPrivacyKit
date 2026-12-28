@@ -6,7 +6,8 @@ gave up part of the way: ~/TempBrowser stayed open with its files as they were, 
 of 0.1.0b14). `descend` keeps KEPT descriptors at most: deeper than that it comes back up through "..", and only when
 that is the folder it went down from.
 
-Never through a link, and never onto another filesystem mounted inside (a vault, a share, a drive)."""
+Never through a link, and never into anything mounted inside: another filesystem (a vault, a share, a drive), or a
+folder of the same one shown there too (mount --bind), whose device number is the same and whose mount isn't."""
 
 from __future__ import annotations
 
@@ -50,10 +51,41 @@ def _same(fd: int, who: tuple[int, int]) -> bool:
     return (st.st_dev, st.st_ino) == who
 
 
+def mount_id(fd: int) -> int:
+    """Which mount an open folder is on, as the kernel numbers them; -1 where it doesn't say."""
+    try:
+        with open(f"/proc/self/fdinfo/{fd}", encoding="ascii") as f:
+            return next((int(ln.split()[1]) for ln in f if ln.startswith("mnt_id:")), -1)
+    except (OSError, ValueError, IndexError):
+        return -1
+
+
+def mounted_at(name: str, dir_fd: int) -> bool:
+    """Whether the folder `name` in the folder open as `dir_fd` is something mounted there; also one nobody may read."""
+    fd = os.open(name, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dir_fd)
+    try:
+        return mount_id(fd) != mount_id(dir_fd)
+    finally:
+        os.close(fd)
+
+
+def mounts_below(path: Path | str, table: str = "/proc/self/mounts") -> set[str] | None:
+    """The mount points at or below `path`, by the kernel's table, which names them by their real paths: `path` is
+    looked up as that (a home reached through a link had none). None when the table can't be read."""
+    from .host import unescape_mount
+    try:
+        text = Path(table).read_text(encoding="utf-8", errors="surrogateescape")
+    except OSError:
+        return None
+    p = os.path.realpath(path).rstrip("/")
+    points = {unescape_mount(ln.split()[1]) for ln in text.splitlines() if len(ln.split()) >= 2}
+    return {t for t in points if t == p or t.startswith(p + "/")}
+
+
 def descend(root: Path | str, enter: Callable[[int, list[str]], list[str]],
             leave: Callable[[int, str], None] | None = None, dev: int | None = None,
             dir_fd: int | None = None) -> list[str]:
-    """Goes through `root` and the folders below it on its filesystem (`dev` when given), one at a time. `enter(fd,
+    """Goes through `root` and the folders below it on its own mount (and filesystem `dev`), one at a time. `enter(fd,
     names)` is called in each as it is reached, `names` the way there from `root`, and answers the names of the folders
     in it to go into; `leave(fd, name)` in the folder above, once everything below `name` is done. With `dir_fd`, `root`
     is a name in the folder open as that ("." for the folder itself). Returns the folders that couldn't be gone into, or
@@ -66,6 +98,7 @@ def descend(root: Path | str, enter: Callable[[int, list[str]], list[str]],
     try:
         st = os.fstat(fd)
         dev = st.st_dev if dev is None else dev
+        mount = mount_id(fd)
         who, todo = (st.st_dev, st.st_ino), list(enter(fd, names))
         while todo or above:
             if todo:
@@ -76,7 +109,7 @@ def descend(root: Path | str, enter: Callable[[int, list[str]], list[str]],
                     missed.append("/".join([*names, name]))
                     continue
                 st = os.fstat(sub)
-                if st.st_dev != dev:
+                if st.st_dev != dev or mount_id(sub) != mount:
                     os.close(sub)
                     continue
                 if len(above) < KEPT:

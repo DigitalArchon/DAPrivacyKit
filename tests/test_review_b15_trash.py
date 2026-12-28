@@ -3,8 +3,14 @@ its record deleted all the same, and the fix said to be done."""
 
 from __future__ import annotations
 
+import json
 import os
 import resource
+import shutil
+import socket
+import subprocess
+import sys
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -184,3 +190,76 @@ def test_few_descriptors_are_open_while_it_deletes_and_counts(tmp_path, monkeypa
     finally:
         os.close(top)
     assert most[0] <= before + trees.KEPT + 5
+
+
+# ------------------------------------------------------------------ what is mounted inside, for real
+
+BIND = """
+import json, os, subprocess, sys
+from pathlib import Path
+from daprivacyscanner import trees
+from daprivacyscanner.checks._util import files_under
+from daprivacyscanner.fix import DeleteFiles
+top = Path(sys.argv[1])
+trash, album = top / "disk/alice/Trash/files", top / "disk/alice/Trash/files/album"
+subprocess.run(["mount", "--bind", top / "disk/precious", album / "shown"], check=True)
+if sys.argv[2] == "the item itself":
+    subprocess.run(["mount", "--bind", top / "disk/precious", album], check=True)
+home = top / "home/alice"                          # through a link, as the app's home is named
+class Ctx:
+    class host: pass
+Ctx.host.home = home
+if sys.argv[2] == "the table can't be matched":
+    DeleteFiles._mounted_under = staticmethod(lambda path: False)
+root = home / "Trash/files"
+listed = [str(p) for p in files_under(home / "Trash")[0]]
+measured = trees.measure(root / "album")[0]
+print(json.dumps([DeleteFiles(root, [root / "album"], "x", "x", whole=True).apply(Ctx), listed, measured]))
+"""
+
+
+@pytest.mark.parametrize("how", ["below", "the table can't be matched", "the item itself"])
+def test_a_folder_of_the_same_disk_mounted_in_an_item_is_never_emptied(tmp_path, how):
+    """Its device number is the item's own, and the mount table names it by its real path: with /home a link to another
+    disk's folder, the plan's path was in it nowhere, and what was mounted there was deleted with the item."""
+    unshare = shutil.which("unshare")
+    if not unshare or subprocess.run([unshare, "-Urm", "true"], capture_output=True).returncode:
+        pytest.skip("no mount namespace of one's own here")
+    for d in ("disk/precious", "disk/alice/Trash/files/album/shown", "disk/alice/Trash/files/album/more"):
+        (tmp_path / d).mkdir(parents=True)
+    (tmp_path / "disk/precious/taxes.pdf").write_text("x")
+    (tmp_path / "disk/alice/Trash/files/album/more/f").write_text("x")
+    (tmp_path / "home").symlink_to(tmp_path / "disk")
+    r = subprocess.run([unshare, "-Urm", sys.executable, "-c", textwrap.dedent(BIND), str(tmp_path), how], capture_output=True, text=True,
+                       timeout=30, env={**os.environ, "PYTHONPATH": str(Path(fix.__file__).parents[1])})
+    assert r.returncode == 0, r.stderr
+    assert (tmp_path / "disk/precious/taxes.pdf").read_text() == "x"
+    record, listed, measured = json.loads(r.stdout)
+    assert record["left"] == 1 and record["deleted"] == 0
+    assert not any("taxes" in p for p in listed) and measured == 1                # nor counted as what goes
+    assert (tmp_path / "disk/alice/Trash/files/album/more/f").exists() is (how != "the table can't be matched")
+
+
+def test_an_apps_folder_with_its_sockets_and_pipes_goes(tmp_path, monkeypatch):
+    """They hold nothing, and were left with the folder, which History then said was removed."""
+    host = make_host(tmp_path, home_files={"app/data": "x", "app/run/keep": "x"})
+    app = host.home / "app"
+    os.mkfifo(app / "pipe")
+    monkeypatch.chdir(app)
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.bind("run/socket")
+    files = [app / "data", app / "run/keep"]
+    out = DeleteFiles(app, files, "data of an uninstalled app", "~/app", remove_root=True).apply(fix.FixContext(host, tmp_path / "backups"))
+    assert (out["left"], app.exists()) == (0, False) and "still there" not in out["text"]
+
+
+@pytest.mark.parametrize("files", [["data"], []], ids=["with files", "that held none"])
+def test_an_apps_folder_that_stays_is_said_to(cat, tmp_path, files):
+    """Something the plan didn't list (added since, or too deep to be listed) keeps it there: said, not "removed"."""
+    host = make_host(tmp_path, home_files={"app/new": "x", **{f"app/{f}": "x" for f in files}})
+    app = host.home / "app"
+    log = UndoLog(host.home / ".local/state/daprivacyscanner")
+    plan = FixPlan("x", "t", [DeleteFiles(app, [app / f for f in files], "data of an uninstalled app", "~/app", remove_root=True)])
+    res = apply_plan(plan, host, log, confirmed_irreversible=True)
+    assert os.listdir(app) == ["new"] and len(res.left) == 1 and "still there" in res.left[0]
+    assert [st["left"] for st in held(host, log, res)] == [1]

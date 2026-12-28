@@ -1820,8 +1820,8 @@ def _open_way(base: str, names: list[str]) -> int:
 
 
 def _tidy_at(rootfd: int, dev: int) -> None:
-    """Below the folder open as `rootfd`: links unlinked (never what they point to) and empty folders removed, deepest
-    first; files and other filesystems left."""
+    """Below the folder open as `rootfd`: links unlinked (never what they point to), and programs' sockets and pipes,
+    which hold nothing; empty folders removed, deepest first; files and what is mounted there left."""
     def enter(fd: int, _names: list[str]) -> list[str]:
         below = []
         try:
@@ -1831,7 +1831,7 @@ def _tidy_at(rootfd: int, dev: int) -> None:
         for name in names:
             try:
                 st = os.stat(name, dir_fd=fd, follow_symlinks=False)
-                if stat.S_ISLNK(st.st_mode):
+                if stat.S_ISLNK(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISFIFO(st.st_mode):
                     os.unlink(name, dir_fd=fd)
                 elif stat.S_ISDIR(st.st_mode) and st.st_dev == dev:
                     below.append(name)
@@ -1955,14 +1955,8 @@ class DeleteFiles(Action):
 
     @staticmethod
     def _mounted_under(path: Path) -> bool:
-        """Something is mounted at or below `path` (a folder deleted whole must not reach into another filesystem)."""
-        try:
-            text = Path(MOUNT_TABLE).read_text(encoding="utf-8", errors="surrogateescape")
-        except OSError:
-            return True
-        p = str(path).rstrip("/")
-        targets = (unescape_mount(ln.split()[1]) for ln in text.splitlines() if len(ln.split()) >= 2)
-        return any(t == p or t.startswith(p + "/") for t in targets)
+        """Something is mounted at or below `path` (a folder deleted whole must not reach into what is mounted in it)."""
+        return trees.mounts_below(path, MOUNT_TABLE) != set()
 
     # How it deletes (the 2026-11-12 review): from a descriptor of the root folder, opened one name at a time without
     # following a link, each folder below it opened the same way and checked to be on the root's own filesystem, each
@@ -1990,24 +1984,24 @@ class DeleteFiles(Action):
     @staticmethod
     def _down(fd: int, names, dev: int) -> int:
         """A new descriptor of the folder `names` below the one open as `fd`: each opened without following a link and
-        on the filesystem `dev`, or OSError."""
+        on the same mount, of the filesystem `dev`, or OSError."""
         cur = os.dup(fd)
         try:
             for name in names:
                 nxt = os.open(name, trees.O_DIR, dir_fd=cur)
                 os.close(cur)
                 cur = nxt
-                if os.fstat(cur).st_dev != dev:
-                    raise OSError(errno.EXDEV, "another filesystem")
+                if os.fstat(cur).st_dev != dev or trees.mount_id(cur) != trees.mount_id(fd):
+                    raise OSError(errno.EXDEV, "something else is mounted there")
         except BaseException:
             os.close(cur)
             raise
         return cur
 
-    def _delete_at(self, dfd: int, name: str, dev: int, folder: tuple[str, ...]) -> bool | None:
-        """One listed entry, by its name in its folder's descriptor: a regular file, or with `whole` anything (a link
-        unlinked, never followed; a folder with everything in it, on this filesystem only). Whether it went; None when
-        it wasn't there any more."""
+    def _delete_at(self, dfd: int, name: str, dev: int, path: Path) -> bool | None:
+        """One listed entry (at `path`, its real one), by its name in its folder's descriptor: a regular file, or with
+        `whole` anything (a link unlinked, never followed; a folder with everything in it, unless something is mounted
+        in it). Whether it went; None when it wasn't there any more."""
         try:
             st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
         except FileNotFoundError:
@@ -2015,7 +2009,7 @@ class DeleteFiles(Action):
         if st.st_dev != dev:                                    # a mount point
             return False
         if self.whole and stat.S_ISDIR(st.st_mode):
-            if self._mounted_under(Path(self.root, *folder, name)):
+            if self._mounted_under(path) or trees.mounted_at(name, dfd):
                 return False
             return trees.delete_at(dfd, name, dev)              # however deep it goes, with few descriptors open
         if not self.whole and not stat.S_ISREG(st.st_mode):
@@ -2068,7 +2062,7 @@ class DeleteFiles(Action):
                             kept += 1
                             continue
                         try:
-                            ok = self._delete_at(dfd, name, dev, folder)
+                            ok = self._delete_at(dfd, name, dev, Path(base, *way, *folder, name))
                         except OSError:
                             ok = False
                         deleted, skipped, left = deleted + bool(ok), skipped + (not ok), left + (ok is False)
@@ -2082,11 +2076,12 @@ class DeleteFiles(Action):
                 self._prune(rootfd, emptied, dev)
         finally:
             os.close(rootfd)
+        stays = self.remove_root and bool(way) and _still_there(self.root)
         if not self.files and self.remove_root:
-            text = (f"Removed {self.display_root} ({self.label}), which held no files" if not os.path.lexists(self.root)
-                    else f"{self.display_root} ({self.label}) holds no files, but something was added to it: it was left")
+            text = (f"Removed {self.display_root} ({self.label}), which held no files" if not stays else
+                    f"{self.display_root} ({self.label}) is still there: something was added to it, or couldn't be deleted")
             return {"kind": self.kind, "label": self.label, "root": self.display_root, "deleted": 0, "skipped": skipped,
-                    "text": text}
+                    "left": int(stays), "text": text}
         what = "item" if self.whole else "file"
         text = (f"Deleted {deleted} {what}{'s' if deleted != 1 else ''} of {self.label} in {self.display_root}"
                 + (f" ({skipped - left} skipped)" if skipped > left else ""))
@@ -2094,11 +2089,13 @@ class DeleteFiles(Action):
             text += (f". {left} {what}{'s' if left != 1 else ''} couldn't be deleted"
                      + (" completely: what is left is still there" if self.whole else f", and {'are' if left != 1 else 'is'} "
                         "still there"))
+        elif stays:
+            text += f". {self.display_root} itself is still there: something in it was added since, or couldn't be deleted"
         if kept:
             text += (f". {kept} record{'s' if kept != 1 else ''} kept: what {'they are' if kept != 1 else 'it is'} about is "
                      "still in the trash, and can be restored")
         return {"kind": self.kind, "label": self.label, "root": self.display_root, "deleted": deleted, "skipped": skipped,
-                "left": left, "text": text}
+                "left": left or int(stays), "text": text}
 
     def _prune(self, rootfd: int, emptied: set, dev: int) -> None:
         """Each folder a deletion emptied removed, then its folder while that is empty too, up to the root (kept)."""

@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable
 
+from .. import trees
 from ..host import CANT_RUN, TIMED_OUT, FormatChanged, Host, NoAnswer, Unreadable, unescape_mount
 from ..model import Evidence, Note, Outcome, Status
 from ..paths import Base, Location, PathResolver
@@ -1153,13 +1154,16 @@ def recent_hrefs(host: Host, xbel: Path) -> list[str]:
 
 
 def files_under(root: Path, limit: int = WALK_LIMIT, pattern: re.Pattern | None = None) -> tuple[list[Path], bool]:
-    """Every regular file under `root` (symlinks not followed, never into another filesystem mounted inside: what
-    DeleteFiles leaves alone isn't listed as deleted), for a deletion plan; and whether the walk stopped at `limit`."""
+    """Every regular file under `root` (symlinks not followed, never into what is mounted inside, another filesystem or
+    a folder of the same one: what DeleteFiles leaves alone isn't listed as deleted), for a deletion plan; and whether
+    the walk stopped at `limit`."""
     out, stack = [], [root]
     try:
         dev = os.stat(root).st_dev                  # the folder scandir lists (the root as given, as before)
     except OSError:
         return [], False
+    top, real = os.fspath(root), os.path.realpath(root)
+    mounted = (trees.mounts_below(root) or set()) - {real}
     while stack:
         d = stack.pop()
         try:
@@ -1174,7 +1178,8 @@ def files_under(root: Path, limit: int = WALK_LIMIT, pattern: re.Pattern | None 
             for e in it:
                 try:
                     if e.is_dir(follow_symlinks=False):
-                        if os.stat(e.path, follow_symlinks=False).st_dev == dev:
+                        if os.stat(e.path, follow_symlinks=False).st_dev == dev \
+                                and (not mounted or real + e.path[len(top):] not in mounted):
                             stack.append(Path(e.path))
                     elif e.is_file(follow_symlinks=False) and (pattern is None or pattern.search(e.name)):
                         out.append(Path(e.path))
