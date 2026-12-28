@@ -167,11 +167,49 @@ def test_the_dry_run_says_ufw_is_turned_off_before_a_rule_is_added(root):
     """Only where it is set to be on and its service, which loads its rules, isn't enabled (Arch's package)."""
     write(root, "/usr/lib/systemd/system/ufw.service", "[Unit]\n")
     write(root, "/etc/ufw/ufw.conf", "ENABLED=yes\n")
-    turned_on = ["ufw --force enable", "systemctl enable --now ufw.service"]
-    assert helper.planned("ufw_enable", {"allow": ["22/tcp"]}) == ["ufw --force disable", "ufw allow 22/tcp", *turned_on]
-    assert helper.planned("ufw_enable", {"allow": []}) == turned_on
+    unit, when = "systemctl enable --now ufw.service", "   # only if its rules aren't loaded now"
+    assert helper.planned("ufw_enable", {"allow": ["22/tcp"]}) == [f"ufw --force disable{when}", "ufw allow 22/tcp", f"ufw --force enable{when}", unit]
+    assert helper.planned("ufw_enable", {"allow": []}) == [f"ufw --force enable{when}", unit]
     write(root, "/etc/ufw/ufw.conf", "ENABLED=no\n")
-    assert helper.planned("ufw_enable", {"allow": ["22/tcp"]}) == ["ufw allow 22/tcp", *turned_on]
+    assert helper.planned("ufw_enable", {"allow": ["22/tcp"]}) == ["ufw allow 22/tcp", "ufw --force enable", unit]
+
+
+@pytest.mark.parametrize("units, active, enabled", [
+    (OFF, False, False), (OFF, False, True), (OFF, True, True), ({"ufw.service": ["enabled", "inactive"]}, False, True), (UFW_ON, False, False)],
+    ids=["off", "set to be on, its service off", "on, its service off", "set to be on, its service stopped", "off, its service on"])
+def test_the_dry_run_names_every_command_ufw_gets(ufw, root, units, active, enabled):
+    """Rule 7. Whether its rules are loaded only root can ask: a command that hangs on that says so, and may be skipped."""
+    s = ufw(units=units, active=active, enabled=enabled)
+    write(root, "/usr/lib/systemd/system/ufw.service", "[Unit]\n")
+    if units["ufw.service"][0] == "enabled":
+        write(root, "/etc/systemd/system/multi-user.target.wants/ufw.service", "")
+    plan = helper.planned("ufw_enable", {"allow": ["22/tcp"]})
+    ran = call("ufw_enable", allow=["22/tcp"])["ran"]
+    named = [p.partition("   # ")[0] for p in plan]
+    assert [c for c in named if c in ran] == ran                                 # all of them, in the order they ran
+    assert all("   # only if" in p for p, c in zip(plan, named) if c not in ran)
+    assert s.ufw_active and s.at_boot()
+
+
+@pytest.mark.parametrize("rules", [(), ("allow 22/tcp",)], ids=["a rule added", "none added"])
+@pytest.mark.parametrize("how", ["turning it on fails", "the helper ends half-way"])
+def test_a_revert_that_stopped_half_way_turns_ufw_on_again_the_next_time(ufw, monkeypatch, rules, how):
+    """Putting its service back had unloaded its rules: the next revert found ufw off, took that for how it was, and
+    closed the change, or kept it for good (ufw removes no rule then), with the firewall off either way."""
+    s = ufw(units=OFF, active=True, enabled=True, rules=rules)
+    r = call("ufw_enable", allow=["22/tcp"])
+    if how == "turning it on fails":
+        s.stuck = {"enable"}
+        back = call("revert", change_id=r["change_id"])
+        assert not back["ok"] and "is off now" in back["message"]
+        s.stuck = set()
+    else:
+        with monkeypatch.context() as m:
+            m.setattr(helper, "_ufw_undo", lambda *a: (_ for _ in ()).throw(helper.Refused("ended here")))
+            assert "ended here" in request("revert", change_id=r["change_id"])["error"]
+    assert not s.ufw_active and states() == ["applied"]
+    back = call("revert", change_id=r["change_id"])
+    assert back["ok"] and s.ufw_active and s.at_boot() and s.rules == [f"ufw {x}" for x in rules] and states() == ["reverted"]
 
 
 def test_ufw_left_set_to_be_on_isnt_put_back(ufw):

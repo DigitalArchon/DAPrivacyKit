@@ -1892,6 +1892,7 @@ def ufw_enable(args: dict) -> dict:
             now = _ufw_unit_state()
             if "service" in change and now is not None:
                 change["service"]["after"] = now
+            change["ufw"]["loaded"] = active            # for the revert: off now, perhaps, for this failed
             _journal_save(change, state="failed", failed=str(e), **({"dirs": made} if made else {}))
             raise Refused(f"{e}; and not all of it could be put back: {'; '.join(left)}. What it changed is recorded, so "
                           "it can be put back", {"change_id": change["id"]}) from None
@@ -2356,7 +2357,12 @@ def revert(args: dict) -> dict:
         if not mount_unit:              # the mount unit's own file is said above
             said.append(f"{f['path']} removed" if f["before"] is None else f"{f['path']} put back as it was")
     ufw = change.get("ufw")
-    loaded = bool(ufw) and RUN(["ufw", "status"])[1].strip().startswith("Status: active")      # before its service is put back
+    if ufw and "loaded" not in ufw:     # whether its rules are loaded, before putting its service back unloads them. Kept for
+        # a second revert: one that ended half-way left ufw off, and the next took that for how it was found
+        ufw["loaded"] = RUN(["ufw", "status"])[1].strip().startswith("Status: active")
+        for f in change.get("files", []):
+            f.pop("_back", None)
+        _journal_save(change)
     if services:
         masked = [s["unit"] for s in services if str(s["after"][0]).startswith("masked")
                   and not str(s["before"][0]).startswith("masked") and _unit_state(s["unit"])[0].startswith("masked")]
@@ -2374,7 +2380,7 @@ def revert(args: dict) -> dict:
     if ufw and RUN(["ufw", "status"])[0] == 127:
         problems.append("ufw isn't installed any more, so its rules were left as they are")
     elif ufw:
-        put_back, not_yet, still_there = _ufw_undo(ufw, loaded)
+        put_back, not_yet, still_there = _ufw_undo(ufw, ufw["loaded"])
         said += put_back
         unfinished += not_yet
         ufw["added"] = still_there if not_yet else ufw["added"]
@@ -6081,13 +6087,16 @@ def planned(request: str, args: dict, home: str | None = None) -> list[str]:
         elif request == "set_sysctl":
             out.append(q(["sysctl", "-w", f"{args['key']}={args['value']}"]))
         elif request == "ufw_enable":
-            # ufw.service, where it is installed and not enabled (read from its .wants link: no root, no systemctl)
+            # ufw.service, where it is installed and not enabled (read from its .wants link: no root, no systemctl). Whether
+            # its rules are loaded only root can ask: what depends on that, where it is set to be on, says so
             off = any(os.path.exists(_p(f"{d}/{UFW_UNIT}")) for d in ("/usr/lib/systemd/system", "/lib/systemd/system")) \
                 and not os.path.lexists(_p(f"/etc/systemd/system/multi-user.target.wants/{UFW_UNIT}"))
-            allow = args.get("allow") or []
-            out += [q(["ufw", "--force", "disable"])] if off and allow and _ufw_set_on() else []
-            out += [q(["ufw", "allow", a]) for a in allow] + [q(["ufw", "--force", "enable"])]
-            out += [q(["systemctl", "enable", "--now", UFW_UNIT])] if off else []
+            allow, unsure = args.get("allow") or [], _ufw_set_on() is True
+            when = "   # only if its rules aren't loaded now" if unsure else ""
+            out += [q(["ufw", "--force", "disable"]) + when] if allow and unsure else []
+            out += [q(["ufw", "allow", a]) for a in allow] + [q(["ufw", "--force", "enable"]) + when]
+            out += [q(["systemctl", "enable", "--now", UFW_UNIT])] if off else \
+                [q(["systemctl", "start", UFW_UNIT]) + "   # only if it is stopped"] if unsure else []
         elif request == "mount_tmpfs" and home:
             target = args.get("target", "thumbnails")
             path = in_memory_path(home, target)
