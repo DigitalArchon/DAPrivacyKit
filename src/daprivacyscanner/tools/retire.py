@@ -262,9 +262,9 @@ def _spread(d: Disk, host: Host, devices: list[blockdev.Device], where: Backing)
     mine = {kernel.get(x.name, x.name) for x in d.tree}
     for fs in where.btrfs:
         if mine & fs.kernel:
-            on = where._all(where.device(k) for k in fs.kernel) or set()
-            if on - {d.name}:
-                d.also_on.setdefault(next(x.name for x in d.tree if kernel.get(x.name, x.name) in fs.kernel), sorted(on - {d.name}))
+            elsewhere = sorted(set().union(*(where.device(k) or set() for k in fs.kernel)) - {d.name})
+            if elsewhere:
+                d.also_on.setdefault(next(x.name for x in d.tree if kernel.get(x.name, x.name) in fs.kernel), elsewhere)
     volumes = {x.name for x in devices if x.type == "lvm"}
     for group in sorted({volume_group(x.name) for x in d.tree if x.type == "lvm"}):
         here = [x.name for x in d.tree if x.type == "lvm" and volume_group(x.name) == group]

@@ -480,8 +480,9 @@ def test_an_encrypted_part_of_a_mirrored_group_keeps_its_own_keys_step(tmp_path)
 ON_LVM = ROOT.replace("8:2 / / ", "253:0 / / ").replace("/dev/sda2", "/dev/mapper/vg0-root")
 
 
-def group(*here, other=("sda", n("vg0-root", "lvm", "ext4", "/"))):
+def group(*here, other=None):
     """The volume group vg0 on sda2, or on `other`, and on sdb1, which holds `here`."""
+    other = other or ("sda", n("vg0-root", "lvm", "ext4", "/"))
     first = SYSTEM if other[0] != "sda" else n("sda", "disk", ch=[n("sda1", fs="vfat", mp="/boot/efi"), n("sda2", fs="LVM2_member", ch=[other[1]])])
     more = [] if other[0] == "sda" else [n(other[0], "disk", ch=[n(other[0] + "1", fs="LVM2_member", ch=[other[1]])])]
     return [first, n("sdb", "disk", ch=[n("sdb1", fs="LVM2_member", ch=here)]), *more]
