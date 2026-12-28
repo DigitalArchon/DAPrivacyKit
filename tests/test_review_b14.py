@@ -186,6 +186,79 @@ def test_every_check_that_lists_entries_is_an_inventory():
     assert "app.login_items" in lists and lists == {cid for cid, c in load_all().items() if c.inventory}
 
 
+# ------------------------------------------------------------------ 4: changed while the fix is applied
+
+def test_a_network_given_a_password_after_the_first_step_is_left_alone(cat, tmp_path):
+    host = make_host(tmp_path)
+    nm = networks(host, "Orchid", "Partners")
+    plan, log = planned(cat, host, "net.open_autoconnect")
+    asked = []
+
+    def nmcli(argv):
+        asked.append(list(argv))
+        out = nm(argv)
+        if list(argv[1:4]) == ["connection", "modify", "u0"]:
+            nm.connections["u1"]["802-11-wireless-security.key-mgmt"] = "wpa-psk"
+        return out
+    host.runner.handlers["nmcli"] = nmcli
+    res = apply_plan(plan, host, log)
+    assert not res.ok and "set differently since this was shown. Open the fix again" in res.error
+    # the second is as its owner left it, the first is put back, and History says what happened, without a name
+    assert nm.connections["u1"]["connection.autoconnect"] == nm.connections["u0"]["connection.autoconnect"] == "yes"
+    assert not any(a[1:4] == ["connection", "modify", "u1"] for a in asked)
+    [entry] = log.entries()
+    assert entry["state"] == "failed" and [r["reverted"] for r in entry["records"]] == [True]
+    assert not any(n in state_folder(host) + res.error for n in ("Orchid", "Partners"))
+
+
+def test_the_last_thing_read_before_a_network_is_changed_is_everything_it_was_judged_by(cat, tmp_path):
+    host = make_host(tmp_path)
+    nm = networks(host, "Orchid")
+    plan, log = planned(cat, host, "net.open_autoconnect")
+    asked = []
+    host.runner.handlers["nmcli"] = lambda argv: (asked.append(list(argv)), nm(argv))[1]
+    assert apply_plan(plan, host, log).ok
+    before = asked[next(i for i, a in enumerate(asked) if a[1:3] == ["connection", "modify"]) - 1]
+    assert {"connection.autoconnect", "802-11-wireless-security.key-mgmt"} <= set(before[before.index("-f") + 1].split(","))
+
+
+@pytest.mark.parametrize("wal", [False, True])
+def test_a_document_added_once_the_fix_has_begun_is_kept(cat, tmp_path, wal):
+    host = make_host(tmp_path)
+    zathura_db(host.home / ZDB, marks=1)
+    if wal:
+        with sqlite3.connect(host.home / ZDB) as db:
+            db.execute("PRAGMA journal_mode = WAL")
+        db.close()
+    plan, log = planned(cat, host, "app.pdf_readers")
+    begin, open_ = log.begin, []
+
+    def then_another(*a, **kw):
+        begin(*a, **kw)
+        db = sqlite3.connect(host.home / ZDB)
+        db.execute("INSERT INTO fileinfo VALUES ('/home/alice/second.pdf', 1)")
+        db.commit()
+        open_.append(db)
+    log.begin = then_another
+    res = apply_plan(plan, host, log, confirmed_irreversible=True)
+    assert not res.ok and "has changed since this was shown. Open the fix again" in res.error and not log.entries()
+    assert zathura_rows(host.home / ZDB) == {"fileinfo": 2, "jumplist": 1, "history": 1, "bookmarks": 1, "quickmarks": 0}
+    open_[0].close()
+
+
+def test_a_database_with_a_write_ahead_log_nobody_changed_is_cleared(cat, tmp_path):
+    """Opening it makes the log's file, empty: not a change since the plan was shown."""
+    host = make_host(tmp_path)
+    zathura_db(host.home / ZDB, marks=1)
+    db = sqlite3.connect(host.home / ZDB)
+    db.execute("PRAGMA journal_mode = WAL")
+    db.close()
+    assert not (host.home / (ZDB + "-wal")).exists()
+    _, res, _ = run_fix(cat, host, "app.pdf_readers")
+    assert res.ok, res.error
+    assert zathura_rows(host.home / ZDB) == {"fileinfo": 0, "jumplist": 0, "history": 0, "bookmarks": 1, "quickmarks": 0}
+
+
 # ------------------------------------------------------------------ 5: the saved report, cleaned while another writes it
 
 def between_the_reading_and_the_writing(monkeypatch, last, then):

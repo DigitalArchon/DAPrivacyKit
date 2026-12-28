@@ -59,14 +59,15 @@ def test_a_bookmark_made_after_the_plan_was_shown_is_kept(cat, tmp_path, wal):
 
 
 def test_a_bookmark_made_as_the_fix_is_applied_is_kept(cat, tmp_path):
-    """After the last look, before the deletion: only the history tables are named, so no moment can lose a mark."""
+    """After the plan's last look, before the deletion: the step looks again itself, and takes nothing."""
     host = make_host(tmp_path)
     zathura_db(host.home / ZDB)
     plan, log = planned(cat, host, "app.pdf_readers")
     step, = plan.actions
     step.outdated = lambda host: add_bookmark(host.home / ZDB) or ""
-    assert apply_plan(plan, host, log, confirmed_irreversible=True).ok
-    assert zathura_rows(host.home / ZDB) == {"fileinfo": 0, "jumplist": 0, "history": 0, "bookmarks": 1, "quickmarks": 0}
+    res = apply_plan(plan, host, log, confirmed_irreversible=True)
+    assert not res.ok and "has changed since this was shown" in res.error and not log.entries()
+    assert zathura_rows(host.home / ZDB) == {"fileinfo": 1, "jumplist": 1, "history": 1, "bookmarks": 1, "quickmarks": 0}
 
 
 def test_a_zathura_database_that_cant_be_read_is_unknown_and_left(cat, tmp_path):

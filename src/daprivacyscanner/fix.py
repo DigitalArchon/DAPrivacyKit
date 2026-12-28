@@ -47,6 +47,10 @@ class FixError(Exception):
         self.data = dict(data or {})
 
 
+# said with why a plan, or a step of one, is no longer what was shown (Action.outdated)
+OPEN_AGAIN = "Open the fix again to see what it would do now."
+
+
 @dataclass
 class FixContext:
     host: Host
@@ -286,7 +290,8 @@ class Action:
         """Why this step is no longer what the dry run showed ("" while it still is), read just before the plan's first
         step (apply_plan), after the prechecks: what it was planned on (a program's database, a network's security) has
         changed since. Unlike a program to close, waiting doesn't help: the plan is dropped, and the fix opened again
-        shows what it would do now."""
+        shows what it would do now. A step that has one asks again in its own `apply`, as the last thing before it
+        changes anything (earlier steps, or the History entry, came between), and raises FixError with OPEN_AGAIN."""
         return ""
 
     def under_way(self) -> dict:
@@ -1234,7 +1239,9 @@ class NmSet(Action):
 
     def __init__(self, uuid_: str, name: str, prop: str, value: str, seen: dict[str, str] | None = None):
         """`seen`: the settings this change was planned on (nm.nm_show's), as they were read: they are read again just
-        before the plan is applied (outdated)."""
+        before the plan is applied (outdated), and once more with the setting changed, right before this step changes
+        it. nmcli has no "change it if it is still so": between that read and the change is the time one nmcli takes to
+        start."""
         self.uuid, self.name, self.prop, self.value, self.seen = uuid_, name, prop, value, seen
 
     @staticmethod
@@ -1259,18 +1266,25 @@ class NmSet(Action):
         now = nm_get(host, self.uuid, *self.seen)
         if now is None:
             return "A saved network this would change couldn't be read again: it is gone, or NetworkManager didn't answer."
-        return "" if all(now[f] == v for f, v in self.seen.items()) else \
+        return self._differs(now)
+
+    def _differs(self, now: dict[str, str]) -> str:
+        return "" if all(now[f] == v for f, v in (self.seen or {}).items()) else \
             "A saved network this would change has been set differently since this was shown."
 
-    def _get(self, host: Host, uuid_: str, prop: str) -> str:
+    def _get(self, host: Host, *fields: str) -> dict[str, str]:
         try:
-            return nm_show(host, uuid_, prop)[prop]
+            return nm_show(host, self.uuid, *fields)
         except NmUnread as e:
             raise FixError(str(e)) from None
 
     def apply(self, ctx: FixContext) -> dict:
         try:
-            before = self._get(ctx.host, self.uuid, self.prop)
+            now = self._get(ctx.host, *(self.seen or {}), self.prop)        # one answer: all of the same moment
+            why = self._differs(now)
+            if why:
+                raise FixError(f"{why} {OPEN_AGAIN}")
+            before = now[self.prop]
             _change(ctx.host, "nmcli", "connection", "modify", self.uuid, self.prop, self.value)
         except FixError as e:
             raise self._unnamed(e) from None
@@ -1279,7 +1293,7 @@ class NmSet(Action):
         record = {"kind": self.kind, "uuid": self.uuid, "prop": self.prop, "before": before, "after": self.value,
                   "value": self.value}
         try:
-            after = self._get(ctx.host, self.uuid, self.prop)
+            after = self._get(ctx.host, self.prop)[self.prop]
         except FixError as e:
             # changed, but not read back: the record goes with the error, so it is put back and kept in History
             # (as GSettingsSet's: a change made, then lost to History, was the review of 2026-12-19's finding 3)
@@ -2331,7 +2345,7 @@ def apply_plan(plan: FixPlan, host: Host, log: "UndoLog", confirmed_irreversible
     (killed, out of memory, a power cut) leaves an entry History shows as interrupted, revertible for the steps it
     records. A root step's change id is made here and recorded before the helper is asked, so one whose answer never
     came is known by it and settled later (UndoLog.reconcile). Before any of it, every step's precheck, and whether
-    what it was planned on is still so (outdated)."""
+    what it was planned on is still so (outdated); a step asks the second again itself, right before its change."""
     if plan.blockers:
         return ApplyResult(False, None, [], "Can't apply: " + "; ".join(plan.blockers))
     if plan.irreversible and not confirmed_irreversible:
@@ -2341,8 +2355,7 @@ def apply_plan(plan: FixPlan, host: Host, log: "UndoLog", confirmed_irreversible
         return ApplyResult(False, None, [], "Can't apply: " + " ".join(why), blocked=True)
     why = outdated(plan, host)
     if why:
-        return ApplyResult(False, None, [], "Nothing was changed: " + " ".join(why) + " Open the fix again to see what "
-                           "it would do now.")
+        return ApplyResult(False, None, [], "Nothing was changed: " + " ".join(why) + f" {OPEN_AGAIN}")
     entry_id = uuid.uuid4().hex
     extra = {"via": dict(plan.via) or {"fix": True}, "also": list(plan.also) or None}
     try:
@@ -2581,6 +2594,7 @@ class ClearRows(Action):
     destructive = True
     phase = 2
     BUSY_SECONDS = 2.0              # how long a database the program is writing is waited for
+    CHANGED = "{} has changed since this was shown."
 
     def __init__(self, path: Path, tables: tuple[str, ...], what: str, kept: str, display: str):
         self.path, self.tables, self.what, self.kept, self.display = path, tables, what, kept, display
@@ -2603,7 +2617,13 @@ class ClearRows(Action):
         return [self.BEFORE, *self._sql(), self.AFTER]
 
     def outdated(self, host: Host) -> str:
-        return "" if self._stamps() == self.shown else f"{self.display} has changed since this was shown."
+        return "" if self._as_shown() else self.CHANGED.format(self.display)
+
+    def _as_shown(self) -> bool:
+        db, wal = self._stamps()
+        if db is not None and wal is not None and self.shown[1] is None and wal[2] == 0:
+            wal = None                              # an empty log, made by opening the database: nobody's change
+        return (db, wal) == self.shown
 
     def apply(self, ctx: FixContext) -> dict:
         import sqlite3
@@ -2622,6 +2642,9 @@ class ClearRows(Action):
                 con.execute("PRAGMA temp_store = MEMORY")
                 con.execute("BEGIN IMMEDIATE")
                 try:
+                    # nothing else can write to it from here on: what is deleted is what was shown, or nothing is
+                    if not self._as_shown():
+                        raise FixError(f"{self.CHANGED.format(self.display)} {OPEN_AGAIN}")
                     for sql in self._sql():
                         gone += con.execute(sql).rowcount
                     con.execute("COMMIT")

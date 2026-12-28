@@ -493,10 +493,14 @@ would give, changing nothing; the server keeps the plan, so it can be applied on
 What a plan was made on is read again too (`Action.outdated`, for every step, after the prechecks and before the
 first change): a program's database that changed since the dry run, a saved network given other settings, or one of
 them that can't be read any more. The plan is refused with the reason and dropped, for waiting doesn't help: the fix
-opened again shows what it would do now. `NmSet(seen=…)` carries the settings the network was judged by. `ClearRows`
-empties the history tables of a database that also holds what the user made (Zathura's `bookmarks.sqlite`, with their
-bookmarks), in one transaction, never deleting the file, and carries the identity, size and times of the database and
-of its write-ahead log.
+opened again shows what it would do now. Earlier steps, and the History entry, come between that look and a step's own
+turn, so such a step looks again as the last thing before its change; when it is no longer so, the step fails, and the
+steps before it are put back. `NmSet(seen=…)` carries the settings the network was judged by, and reads them and the
+one it changes in a single `nmcli` answer. What is left is the time from that answer to the change (`nmcli` has no
+"change it if it is still so"): a network given a password in that moment is still changed. `ClearRows` empties the
+history tables of a database that also holds what the user made (Zathura's `bookmarks.sqlite`, with their bookmarks),
+in one transaction, never deleting the file. It carries the identity, size and times of the database and of its
+write-ahead log, and compares them inside the transaction, when nothing else can write: what goes is what was shown.
 
 `DeleteFiles` deletes from descriptors: the root folder is opened one name at a time without following a link (from
 the home's real path, or from /), each folder below it opened the same way and checked to be on the root's
