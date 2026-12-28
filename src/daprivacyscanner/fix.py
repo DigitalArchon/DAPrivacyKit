@@ -2006,7 +2006,7 @@ class DeleteFiles(Action):
             st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
         except FileNotFoundError:
             return None
-        if st.st_dev != dev:                                    # a mount point
+        if trees.elsewhere(st, name, dfd, dev):                 # a mount point
             return False
         if self.whole and stat.S_ISDIR(st.st_mode):
             if self._mounted_under(path) or trees.mounted_at(name, dfd):

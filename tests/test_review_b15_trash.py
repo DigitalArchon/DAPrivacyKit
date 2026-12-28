@@ -263,3 +263,50 @@ def test_an_apps_folder_that_stays_is_said_to(cat, tmp_path, files):
     res = apply_plan(plan, host, log, confirmed_irreversible=True)
     assert os.listdir(app) == ["new"] and len(res.left) == 1 and "still there" in res.left[0]
     assert [st["left"] for st in held(host, log, res)] == [1]
+
+
+OVERLAY = """
+    import json, os, subprocess, sys
+    from pathlib import Path
+    from types import SimpleNamespace
+    from daprivacyscanner import trees
+    from daprivacyscanner.checks._util import files_under
+    from daprivacyscanner.fix import DeleteFiles
+    top = Path(sys.argv[1])
+    sh = lambda c: subprocess.run(c, shell=True, check=True, cwd=top)
+    sh("mount -t tmpfs none cow && mkdir cow/up cow/work && mount -t overlay none -o lowerdir=$PWD/low,upperdir=$PWD/cow/up,"
+       "workdir=$PWD/cow/work,userxattr live")
+    home = top / "live/home/alice"
+    (home / "cache/new").write_text("x")
+    trash = home / "Trash/files"
+    (trash / "album/sub").mkdir(parents=True)
+    for p in (trash / "album/sub/f", trash / "note", trash / "bound"):
+        p.write_text("x")
+    os.symlink("note", trash / "link")
+    sh(f"mount --bind precious/taxes.pdf {trash}/bound")
+    other = os.stat(home / "cache/old/f").st_dev != os.stat(home / "cache").st_dev
+    ctx = SimpleNamespace(host=SimpleNamespace(home=home))
+    out = [DeleteFiles(home / "cache", files_under(home / "cache")[0], "cache", "~/cache").apply(ctx),
+           DeleteFiles(trash, sorted(trash.iterdir()), "trashed files", "~/Trash", whole=True, prune=False).apply(ctx)]
+    print(json.dumps([other, [[r["deleted"], r["left"]] for r in out], sorted(os.listdir(home / "cache")), sorted(os.listdir(trash))]))
+"""
+
+
+def test_a_live_systems_home_can_be_cleaned(tmp_path):
+    """On an overlay, whose files have another device number than their folders: each was taken for something mounted
+    there, and nothing in a live session could be deleted. A file mounted over one still is."""
+    unshare = shutil.which("unshare")
+    if not unshare or subprocess.run([unshare, "-Urm", "true"], capture_output=True).returncode:
+        pytest.skip("no mount namespace of one's own here")
+    for d in ("low/home/alice/cache/old", "cow", "live", "precious"):
+        (tmp_path / d).mkdir(parents=True)
+    (tmp_path / "low/home/alice/cache/old/f").write_text("x")
+    (tmp_path / "precious/taxes.pdf").write_text("x")
+    r = subprocess.run([unshare, "-Urm", sys.executable, "-c", textwrap.dedent(OVERLAY), str(tmp_path)], capture_output=True, text=True,
+                       timeout=30, env={**os.environ, "PYTHONPATH": str(Path(fix.__file__).parents[1])})
+    if "mount" in r.stderr and "overlay" in r.stderr:
+        pytest.skip("no overlay in a namespace of one's own here")
+    assert r.returncode == 0, r.stderr
+    other, gone, cache, trash = json.loads(r.stdout)
+    assert other and gone == [[2, 0], [3, 1]] and cache == [] and trash == ["bound"]
+    assert (tmp_path / "precious/taxes.pdf").read_text() == "x"

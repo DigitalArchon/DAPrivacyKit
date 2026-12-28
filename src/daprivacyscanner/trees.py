@@ -61,12 +61,21 @@ def mount_id(fd: int) -> int:
 
 
 def mounted_at(name: str, dir_fd: int) -> bool:
-    """Whether the folder `name` in the folder open as `dir_fd` is something mounted there; also one nobody may read."""
-    fd = os.open(name, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dir_fd)
+    """Whether `name` in the folder open as `dir_fd` is something mounted there; also one nobody may read."""
+    fd = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dir_fd)
     try:
         return mount_id(fd) != mount_id(dir_fd)
     finally:
         os.close(fd)
+
+
+def elsewhere(st: os.stat_result, name: str, dir_fd: int, dev: int) -> bool:
+    """Whether the entry `name` (`st`: its own) of the folder open as `dir_fd`, on the filesystem `dev`, is on another.
+    An overlay (a live system's home) gives its files the device number of the drive under it, never its own folders':
+    a file's other number says so only where its mount is another too. Nothing in a live session could be deleted."""
+    if st.st_dev == dev:
+        return False
+    return stat.S_ISDIR(st.st_mode) or mount_id(dir_fd) < 0 or mounted_at(name, dir_fd)
 
 
 def mounts_below(path: Path | str, table: str = "/proc/self/mounts") -> set[str] | None:
@@ -177,7 +186,7 @@ def _own_folder(name: str, fd: int, dev: int) -> bool | None:
     None for one on another filesystem, or that can't be made so."""
     try:
         st = os.stat(name, dir_fd=fd, follow_symlinks=False)
-        if st.st_dev != dev:
+        if elsewhere(st, name, fd, dev):
             return None
         if not stat.S_ISDIR(st.st_mode):
             return False
