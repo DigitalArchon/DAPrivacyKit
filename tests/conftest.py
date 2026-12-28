@@ -4,15 +4,19 @@ captured command output. Tests never read the developer's real system.
 That is enforced here, for every test (`_isolated`, autouse), rather than left to convention: each test runs in a
 working directory of its own, with HOME, the XDG folders and GNUPGHOME in a temporary folder and no session bus or
 display to reach, and Python's sockets refuse anything but Unix sockets and loopback addresses (a test that tries is
-failed, even when the code under test took the refusal for being offline). Programs a test starts are not covered:
-they get the same environment, which keeps them out of the real home, but not off the network."""
+failed, even when the code under test took the refusal for being offline). Nor does a test ask for administrator
+access: polkit's agent isn't reached through the environment but by the login session, so a pkexec started by a test
+put a password prompt on the developer's screen. Programs a test starts are not covered: they get the same
+environment, which keeps them out of the real home, but not off the network."""
 
 from __future__ import annotations
 
 import errno
 import ipaddress
 import os
+import shutil
 import socket
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -103,18 +107,57 @@ class _NetworkGuard:
         monkeypatch.setattr(socket, "create_connection", create_connection)
 
 
+# what asks for administrator access, or answers whether it would be given (pkcheck may prompt too)
+_ASKS_FOR_ROOT = {"pkexec", "pkcheck", "sudo", "sudo-rs", "su", "doas", "run0"}
+_which = shutil.which                       # as it is before a test puts its own in place
+_SYSTEM_BIN = tuple(Path(d) for d in ("/usr/bin", "/bin", "/usr/sbin", "/sbin", "/usr/local/bin", "/usr/lib"))
+
+
+class _RootGuard:
+    """Programs started from Python, refused where they would ask for administrator access on this computer: the
+    system's own pkexec, sudo and the like. A test's stand-in of the same name, in a folder of its own, is let through.
+    Every refusal is recorded, and the test fails at its end, like the network's."""
+
+    def __init__(self):
+        self.tried: list[str] = []
+
+    def _refuse(self, args, kwargs) -> None:
+        argv = args[0] if args else kwargs.get("args", ())
+        first = argv.split()[:1] if isinstance(argv, str) else list(argv)[:1]
+        # with `env`, its PATH is the one the program is looked up in
+        path = (kwargs.get("env") or os.environ).get("PATH")
+        for name in (kwargs.get("executable"), *first):
+            if name is None or Path(os.fsdecode(name)).name not in _ASKS_FOR_ROOT:
+                continue
+            found = _which(os.fsdecode(name), path=path)
+            if found and any(Path(found).parent.is_relative_to(d) for d in _SYSTEM_BIN):
+                self.tried.append(Path(found).name)
+                raise PermissionError(errno.EPERM, "tests never ask for administrator access (tests/conftest.py)", found)
+
+    def install(self, monkeypatch) -> None:
+        guard, real = self, subprocess.Popen.__init__
+
+        def init(self, *args, **kwargs):
+            guard._refuse(args, kwargs)
+            real(self, *args, **kwargs)
+
+        monkeypatch.setattr(subprocess.Popen, "__init__", init)
+
+
 @pytest.fixture(autouse=True)
 def _isolated(request, tmp_path_factory, monkeypatch):
     """Every test: a working directory of its own (litter lands there, not in the checkout), HOME, the XDG folders and
-    GNUPGHOME in a temporary folder, none of the session's buses, displays, agents or proxies, and no network beyond
-    loopback. `@pytest.mark.real_environment` leaves the environment alone (the network guard stays)."""
+    GNUPGHOME in a temporary folder, none of the session's buses, displays, agents or proxies, no network beyond
+    loopback and no administrator access asked for. `@pytest.mark.real_environment` leaves the environment alone (both
+    guards stay)."""
     from daprivacyscanner import no_telemetry, privileged
 
     # no_telemetry.user_environment() reads the environment as it was before seal() first ran: in tests (where nothing
     # seals this process) the test's own environment stands in for it
     monkeypatch.setattr(no_telemetry, "_BEFORE", None)
-    guard = _NetworkGuard()
+    guard, root = _NetworkGuard(), _RootGuard()
     guard.install(monkeypatch)
+    root.install(monkeypatch)
     base = tmp_path_factory.mktemp("isolated")
     # whether the administrator helper is installed was read from this computer's /usr/libexec (the page's state, the
     # helper started): a developer's machine with it installed gave other answers than one without
@@ -135,11 +178,13 @@ def _isolated(request, tmp_path_factory, monkeypatch):
     yield
     if guard.tried:
         pytest.fail("the test tried to reach the network: " + ", ".join(guard.tried), pytrace=False)
+    if root.tried:
+        pytest.fail("the test tried to ask for administrator access: " + ", ".join(root.tried), pytrace=False)
 
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "real_environment: keep the developer's environment variables and working "
-                                       "directory for this test (the network guard stays)")
+                                       "directory for this test (the guards stay)")
     # Each test runs in a folder of its own, so a relative PYTHONPATH (PYTHONPATH=src) would no longer reach the
     # programs a test starts: they would import an installed copy of the package instead (the dev venv's editable
     # install, which in a worktree is another checkout's code), or none at all.
