@@ -5,8 +5,9 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from pathlib import Path
 
-from .host import Host
+from .host import Host, unescape_mount
 
 COLUMNS = "NAME,TYPE,FSTYPE,MOUNTPOINTS,RM,HOTPLUG,TRAN,LABEL"
 # util-linux before 2.37 has only MOUNTPOINT (one per device)
@@ -57,7 +58,10 @@ class Device:
     uuid: str | None = None
     dm_uuid: str | None = None       # a device-mapper device's DM UUID (read_devices, from /sys/block/dm-N/dm/uuid)
     backing_file: str | None = None  # a loop device's file (read_devices, from /sys/block/loopN/loop/backing_file)
-    partly_plain: bool = False       # its btrfs is spread over several devices, some encrypted and some not (read_devices)
+    # what it holds is spread over several devices (a btrfs's, an LVM volume's or a RAID's), and some are encrypted and
+    # some not; or some of them couldn't be read or named, so whether all are isn't known (read_devices)
+    partly_plain: bool = False
+    unsure: bool = False
 
     @property
     def encrypting(self) -> bool:
@@ -68,9 +72,12 @@ class Device:
     @property
     def encrypted(self) -> bool:
         """This device is, or sits on top of, a dm-crypt mapping that encrypts; not where the filesystem on it also
-        writes to a device that doesn't."""
-        if self.partly_plain:
-            return False
+        writes to a device that doesn't, or may (`unsure`)."""
+        return self.on_crypt and not self.partly_plain and not self.unsure
+
+    @property
+    def on_crypt(self) -> bool:
+        """The same of this device alone, whatever others its filesystem is on."""
         d: Device | None = self
         while d is not None:
             if d.encrypting:
@@ -147,11 +154,50 @@ def read_devices(host: Host) -> list[Device]:
     return devices
 
 
-def _sys_text(host: Host, path: str) -> str:
+def sys_text(host: Host, path: str) -> str:
     try:
         return (host.read_file(host.sys_path(path)) or "").strip()
     except Exception:  # noqa: BLE001 - sysfs and udev's database are readable; anything else is just not known
         return ""
+
+
+def sys_blocks(host: Host) -> list[Path]:
+    """/sys/block's entries: every whole device, dm-0 and loop0 included."""
+    try:
+        return sorted(host.sys_path("/sys/block").iterdir())
+    except OSError:
+        return []
+
+
+def sys_block(host: Host, kernel: str) -> Path | None:
+    """The folder in /sys of a block device by its kernel name (sda, sda1, dm-0), where there is one."""
+    if not kernel or "/" in kernel or kernel.startswith("."):
+        return None
+    for base in ("/sys/class/block", "/sys/block"):
+        p = host.sys_path(f"{base}/{kernel}")
+        if p.exists():
+            return p.resolve()
+    return None
+
+
+def dm_names(host: Host) -> dict[str, str]:
+    """dm-0 -> the name lsblk and /dev/mapper know it by ("" when it couldn't be read)."""
+    return {p.name: sys_text(host, f"/sys/block/{p.name}/dm/name") for p in sys_blocks(host) if p.name.startswith("dm-")}
+
+
+def loop_file(host: Host, name: str) -> str | None:
+    """The file a loop device reads."""
+    return sys_text(host, f"/sys/block/{name}/loop/backing_file").removesuffix(" (deleted)") or None
+
+
+def swap_areas(host: Host) -> list[tuple[str, str]]:
+    """(its device or file, "partition" or "file") of each swap area in use."""
+    out = []
+    for line in sys_text(host, "/proc/swaps").splitlines()[1:]:
+        f = line.split()
+        if f:
+            out.append((unescape_mount(f[0]), f[1] if len(f) > 1 else "partition"))
+    return out
 
 
 def add_sysfs_facts(host: Host, devices: list[Device]) -> None:
@@ -161,47 +207,70 @@ def add_sysfs_facts(host: Host, devices: list[Device]) -> None:
     by_name: dict[str, list[Device]] = {}
     for d in devices:
         by_name.setdefault(d.name, []).append(d)
-    try:
-        blocks = [p.name for p in host.sys_path("/sys/block").iterdir()]
-    except OSError:
-        blocks = []
-    for b in blocks:
+    for b in (p.name for p in sys_blocks(host)):
         if b.startswith("dm-"):
-            name, uuid = _sys_text(host, f"/sys/block/{b}/dm/name"), _sys_text(host, f"/sys/block/{b}/dm/uuid")
+            name, uuid = sys_text(host, f"/sys/block/{b}/dm/name"), sys_text(host, f"/sys/block/{b}/dm/uuid")
             for d in by_name.get(name, []):
                 d.dm_uuid = uuid or None
         elif b.startswith("loop"):
-            backing = _sys_text(host, f"/sys/block/{b}/loop/backing_file")
             for d in by_name.get(b, []):
-                d.backing_file = backing.removesuffix(" (deleted)") or None
+                d.backing_file = loop_file(host, b)
     for d in devices:
         if d.type == "part" and d.parttype is None and d.mountpoints:
-            devno = _sys_text(host, f"/sys/class/block/{d.name}/dev")
-            udev = _sys_text(host, f"/run/udev/data/b{devno}") if devno else ""
+            devno = sys_text(host, f"/sys/class/block/{d.name}/dev")
+            udev = sys_text(host, f"/run/udev/data/b{devno}") if devno else ""
             m = next((ln[len("E:ID_PART_ENTRY_TYPE="):] for ln in udev.splitlines()
                       if ln.startswith("E:ID_PART_ENTRY_TYPE=")), None)
             d.parttype = m.lower() if m else None
-    for names in btrfs_members(host):
-        members = [d for d in devices if d.name in names]
+    # listed once under each device it is on: an LVM volume or a RAID over an encrypted drive and a plain one
+    for same in by_name.values():
+        if len(same) > 1 and any(d.encrypted for d in same) and not all(d.encrypted for d in same):
+            for d in same:
+                d.partly_plain = True
+    groups = btrfs_members(host)
+    for fs in groups:
+        members = [d for n in fs.names for d in by_name.get(n, [])]
         if any(d.encrypted for d in members) and not all(d.encrypted for d in members):
             for d in members:
                 d.partly_plain = True
+        elif fs.unread or any(n not in by_name for n in fs.names):
+            for d in members:
+                d.unsure = True
+    if any(fs.unread for fs in groups):         # one whose devices couldn't all be listed or named: any not found above
+        known = {n for fs in groups for n in fs.names}
+        for d in devices:
+            if d.mountpoints and (d.fstype or "btrfs") == "btrfs" and d.name not in known:
+                d.unsure = True
 
 
-def btrfs_members(host: Host) -> list[set[str]]:
-    """The devices of every mounted btrfs, as lsblk names them (/sys/fs/btrfs/<uuid>/devices). lsblk shows a
-    filesystem spread over several drives as mounted on one of them only; the others hold it just as much."""
-    out: list[set[str]] = []
+@dataclass(frozen=True)
+class Members:
+    """The devices of one mounted btrfs."""
+    kernel: frozenset[str] = frozenset()        # as the kernel names them: sda1, dm-0
+    names: frozenset[str] = frozenset()         # as lsblk does: sda1, luks-root
+    unread: bool = False                        # they couldn't be listed, or one of them couldn't be named
+
+
+def btrfs_members(host: Host) -> list[Members]:
+    """The devices of every mounted btrfs (/sys/fs/btrfs/<uuid>/devices). lsblk shows a filesystem spread over several
+    drives as mounted on one of them only; the others hold it just as much."""
+    out: list[Members] = []
     try:
         filesystems = list(host.sys_path("/sys/fs/btrfs").iterdir())
+    except FileNotFoundError:
+        return out                                          # the kernel's btrfs isn't loaded: none is mounted
     except OSError:
-        return out
+        return [Members(unread=True)]
     for fs in filesystems:
         try:
             kernel = [x.name for x in (fs / "devices").iterdir()]
-        except OSError:
+        except (FileNotFoundError, NotADirectoryError):
             continue                                        # /sys/fs/btrfs/features
-        out.append({(_sys_text(host, f"/sys/block/{k}/dm/name") or k) if k.startswith("dm-") else k for k in kernel})
+        except OSError:
+            out.append(Members(unread=True))
+            continue
+        named = {k: sys_text(host, f"/sys/block/{k}/dm/name") if k.startswith("dm-") else k for k in kernel}
+        out.append(Members(frozenset(kernel), frozenset(n for n in named.values() if n), not all(named.values()) or not kernel))
     return out
 
 
@@ -275,6 +344,7 @@ class FdeAssessment:
     root: Device | None = None
     unencrypted: list[str] = field(default_factory=list)   # mountpoints holding data, not encrypted
     reason: str = ""
+    mixed_root: bool = False                 # 'partial' because / itself is only partly encrypted
 
 
 def holds_data(devices: list[Device], d: Device, mp: str) -> bool:
@@ -294,7 +364,12 @@ def holds_data(devices: list[Device], d: Device, mp: str) -> bool:
 
 def plain_data_mounts(devices: list[Device]) -> list[str]:
     """The mounted filesystems holding data that aren't encrypted."""
-    return sorted({mp for mp, d in mounted(devices) if not d.encrypted and holds_data(devices, d, mp)})
+    return sorted({mp for mp, d in mounted(devices) if not d.encrypted and not (d.unsure and d.on_crypt) and holds_data(devices, d, mp)})
+
+
+def unsure_data_mounts(devices: list[Device]) -> list[str]:
+    """Those spread over several devices of which some couldn't be read: whether all are encrypted isn't known."""
+    return sorted({mp for mp, d in mounted(devices) if d.unsure and d.on_crypt and holds_data(devices, d, mp)})
 
 
 def assess_fde(devices: list[Device]) -> FdeAssessment:
@@ -313,9 +388,16 @@ def assess_fde(devices: list[Device]) -> FdeAssessment:
         return FdeAssessment(None, root, reason=f"/ is {root.fstype}, whose own encryption lsblk can't see")
     plain = plain_data_mounts(devices)
     if root.partly_plain:
-        return FdeAssessment("partial", root, plain, "/ is spread over several devices, and not all of them are encrypted")
+        return FdeAssessment("partial", root, plain, "/ is spread over several devices, and not all of them are encrypted",
+                             mixed_root=True)
+    if root.unsure and root.on_crypt:
+        return FdeAssessment(None, root, plain, "/ is spread over several devices, and which they are couldn't all be read")
     if not root.encrypted:
         return FdeAssessment("none", root, ["/"], "/ is not on an encrypted (dm-crypt) device")
     if plain:
         return FdeAssessment("partial", root, plain, "/ is encrypted; some other mounted filesystems are not")
+    unsure = unsure_data_mounts(devices)
+    if unsure:
+        return FdeAssessment(None, root, [], f"/ is encrypted, but {', '.join(unsure)} is spread over several devices, and "
+                                             "which they are couldn't all be read")
     return FdeAssessment("full", root, [], "/ and every other fixed data filesystem are encrypted")

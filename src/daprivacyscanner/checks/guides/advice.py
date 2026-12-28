@@ -304,6 +304,21 @@ INSTALLER_OPTION = {
 }
 
 
+def _plain_member(scan) -> list[Step]:
+    """A root spread over an encrypted device and a plain one: the plain one taken out of the filesystem."""
+    if not scan.context.values["fde"].mixed_root:
+        return []
+    parts = [d for d in scan.context.devices or [] if d.partly_plain]
+    plain = sorted({d.path for d in parts if not d.on_crypt})
+    btrfs = any(d.fstype == "btrfs" for d in parts)
+    return [Step("Or take the unencrypted device out", "The system's filesystem is spread over several devices, and "
+                 f"{', '.join(plain) or 'one of them'} isn't encrypted. If the encrypted ones have room for everything, it "
+                 "can be taken out instead of reinstalling." + (" The command moves what it holds to the others first; btrfs "
+                 "refuses for a mirrored filesystem (RAID1) until `btrfs balance` has made it a single copy." if btrfs else "")
+                 + " What it held can still be read on it until the drive is erased (Tools, Retire a drive).",
+                 commands=[f"sudo btrfs device remove {p} /" for p in plain] if btrfs else [])]
+
+
 @guide("enc.fde_missing")
 def fde_missing(check, scan, outcome):
     os_id, like = os_release(scan)
@@ -328,6 +343,7 @@ def fde_missing(check, scan, outcome):
                    "you use; settings in your home folder come back with the files."),
              Step("Reinstall with encryption", how + " Choose a long passphrase: five or more random words. Then "
                   "restore your files."),
+             *_plain_member(scan),
              Step("Or convert the disk in place (risky)",
                   "cryptsetup can encrypt an existing filesystem from a live USB, after shrinking it to make room. A "
                   "power cut or mistake loses everything on it, the boot setup (crypttab, initramfs, bootloader) has "

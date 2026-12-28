@@ -33,6 +33,9 @@ class ContextValue:
     # unknown only because this scan has no administrator access: a scan with it would tell (what would settle a
     # severity that depends on it, catalogue.Severity)
     needs_admin: bool = False
+    # fde 'partial' because / itself is only partly encrypted (spread over an encrypted device and a plain one), not
+    # because another filesystem isn't: enc.fde_missing says so, where a separate one is enc.partial_fde's alone
+    mixed_root: bool = False
 
     def to_dict(self) -> dict:
         return {"key": self.key, "value": self.value, "evidence": [e.to_dict() for e in self.evidence],
@@ -153,19 +156,37 @@ def detect_fde(devices: list[blockdev.Device] | None, lsblk_error: str = "", hos
                 reason = f"/ is {root[1]} with its own encryption" + ("; some other mounted filesystems are not"
                                                                        if plain else "")
         others = {mp: v for mp, v in native.items() if mp != "/"}
+        others.update({mp: (None, what, "") for mp, what in unlisted_mounts(host, devices).items() if mp not in others})
         if value in ("full", "partial"):
             plain = sorted(mp for mp, (enc, _, _) in others.items() if enc is False)
             unsure = sorted(mp for mp, (enc, _, _) in others.items() if enc is None)
             if plain:
                 value, unencrypted = "partial", sorted(set(unencrypted) | set(plain))
-                reason = "/ is encrypted; some other mounted filesystems are not"
+                reason = reason if a.mixed_root else "/ is encrypted; some other mounted filesystems are not"
             elif unsure and value == "full":
                 ev += [Evidence.val("Its encryption couldn't be read", f"{mp} ({others[mp][1]})") for mp in unsure]
                 return ContextValue("fde", None, ev, "/ is encrypted, but whether " + ", ".join(unsure)
-                                    + " is couldn't be told (its own encryption, which lsblk doesn't show)")
+                                    + " is couldn't be told (lsblk doesn't show it)")
     for mp in unencrypted:
         ev.append(Evidence.path("Not encrypted", mp))
-    return ContextValue("fde", value, ev, reason)
+    return ContextValue("fde", value, ev, reason, mixed_root=a.mixed_root)
+
+
+def unlisted_mounts(host: Host, devices: list[blockdev.Device]) -> dict[str, str]:
+    """{mount point: its device} for the mounted filesystems on a device of their own that lsblk's list leaves out (it
+    can, and still exit with success): whether they are encrypted isn't known, where they went unnoticed."""
+    shown = {mp for mp, _ in blockdev.mounted(devices)}
+    out = {}
+    for line in (host.read_sys("/proc/mounts") or "").splitlines():
+        f = line.split()
+        if len(f) < 3 or not f[0].startswith("/dev/") or f[0] in ("/dev/root", "/dev/fuse"):
+            continue
+        source, mp = unescape_mount(f[0]), unescape_mount(f[1])
+        if mp in shown or mp in blockdev.BOOT_MOUNTS or f[2] in blockdev.IMAGE_FSTYPES | NATIVE_FS or mp.startswith("/run/"):
+            continue
+        if blockdev.find(devices, host, source) is None:
+            out[mp] = source
+    return out
 
 
 NATIVE_FS = frozenset({"zfs", "bcachefs"})

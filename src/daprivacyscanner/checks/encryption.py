@@ -54,6 +54,10 @@ class FdeMissing(Check):
             return failed(HOME_ONLY_SUMMARY.get(method or "", "Only the home folder is encrypted; the rest of the disk "
                                                 "isn't."),
                           *fde.evidence, notes=home_only_notes(method), findings={"home_ecryptfs": method == "ecryptfs"})
+        if fde.mixed_root:
+            return failed("Only part of the root filesystem is encrypted: it is spread over several devices, and what it "
+                          "keeps on the others can be read by anyone who has them.", *fde.evidence,
+                          findings={"home_ecryptfs": False})
         return passed("The root filesystem is encrypted.", *fde.evidence, findings={"home_ecryptfs": False})
 
 
@@ -1788,7 +1792,7 @@ def storage_of(scan: Scan, path: str) -> Storage:
     d = blockdev.holding(_devices(scan) or [], path)
     if d is None:
         return st
-    st.encrypted = d.encrypted
+    st.encrypted = None if d.unsure and d.on_crypt else d.encrypted
     disk = d
     while disk.parent is not None:
         disk = disk.parent

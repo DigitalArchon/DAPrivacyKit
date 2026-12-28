@@ -16,8 +16,10 @@ What works depends on the drive, and the guide says so plainly:
 - USB sticks and SD cards: there is no reliable erase.
 - A virtual disk: erasing it from inside says nothing about where the host keeps it.
 
-Refused for a drive that holds the running system (/, /boot, /home, swap in use); a drive with
-something mounted gets unmounting as its first step. ATA's "frozen" security state, enhanced erase
+Refused for a drive that holds the running system (/, /boot, /home, swap in use), as lsblk lists it and as the
+kernel's own mount table and /sys say (backing.py): lsblk can leave a drive or a part of one out and still exit
+with success. No commands either for a drive it didn't list whole, and none for any when which drives the system
+runs from can't be told. A drive with something mounted gets unmounting as its first step. ATA's "frozen" security state, enhanced erase
 and Sanitize, and NVMe's sanitize and format capabilities come from the helper's erase_facts
 (identify data, read-only) when the user grants administrator access."""
 
@@ -29,6 +31,7 @@ import shlex
 from dataclasses import dataclass, field
 
 from .. import blockdev
+from ..backing import Backing, left_out
 from ..guide import Guide, Step
 from ..host import Host, Unreadable
 
@@ -69,6 +72,8 @@ class Disk:
     wwn: str = ""                                         # its World Wide Name, where udev knows one
     by_id: str = ""                                       # its lasting name, /dev/disk/by-id/…, where it has one
     parts_by_id: dict[str, str] = field(default_factory=dict)   # its partitions' (/dev/sdb1 -> /dev/disk/by-id/…-part1)
+    unread: str = ""                                      # why what is on it isn't all known: no commands then
+    tree: list[blockdev.Device] = field(default_factory=list, repr=False)       # what lsblk listed of it
 
     @property
     def path(self) -> str:
@@ -104,7 +109,7 @@ def blocked(d: Disk) -> str:
     if d.system:
         return (f"This drive holds the running system ({', '.join(d.system)}): it can't be erased while the computer "
                 "runs from it. Erase it from another computer, or from a live USB.")
-    return ""
+    return d.unread
 
 
 def _sys(host: Host, path: str) -> str:
@@ -179,20 +184,38 @@ def _kind(host: Host, d: Disk, vendor: str) -> str:
     return "unknown"
 
 
-def _swaps(host: Host) -> list[str]:
-    return [ln.split()[0] for ln in _sys(host, "/proc/swaps").splitlines()[1:] if ln.split()]
-
-
 def btrfs_mounts(host: Host, devices: list[blockdev.Device]) -> dict[str, list[str]]:
     """Device name (as lsblk names it) -> the mount points of the btrfs filesystem it belongs to, for
-    every device of a mounted btrfs (blockdev.btrfs_members)."""
+    every device of a mounted btrfs (blockdev.btrfs_members); [] where none of its devices is listed with one."""
     out: dict[str, list[str]] = {}
-    for names in blockdev.btrfs_members(host):
-        mps = sorted({mp for d in devices if d.name in names for mp in d.mountpoints if mp.startswith("/")})
-        if mps:
-            for n in names:
-                out[n] = mps
+    for fs in blockdev.btrfs_members(host):
+        mps = sorted({mp for d in devices if d.name in fs.names for mp in d.mountpoints if mp.startswith("/")})
+        for n in fs.names:
+            out[n] = mps
     return out
+
+
+def _system(host: Host, devices: list[blockdev.Device]) -> dict[str, set[str]]:
+    """{drive: what of the running system is on it}, from the kernel's mount table and /sys. Refused when which
+    drives those are can't be told: the commands could then be for one of them."""
+    def refuse(why: str) -> Refused:
+        return Refused(f"Which drives this system runs from couldn't be told ({why}), so the app gives no commands to "
+                       "erase any: try again.")
+    listed = {d.name for d in devices}
+    for fs in blockdev.btrfs_members(host):
+        if fs.unread:
+            raise refuse("the drives one of its filesystems is spread over couldn't all be read")
+        gone = sorted(n for n in fs.names if n not in listed)
+        if gone:
+            raise refuse(f"lsblk didn't list {', '.join(gone)}, which one of its filesystems is on")
+    where = Backing(host, devices)
+    on, doubts = where.system(SYSTEM_MOUNTS, str(host.home))
+    shown = {mp for d in devices for mp in d.mountpoints}
+    if not where.mounts and not shown & {"/", "/sysroot"}:
+        raise refuse("lsblk didn't say which drive / is on")
+    if doubts:
+        raise refuse(f"what is under {', '.join(doubts)} couldn't be read")
+    return on
 
 
 def volume_group(dm_name: str) -> str:
@@ -220,7 +243,8 @@ def disks(host: Host) -> list[Disk]:
     """Every whole drive (not loop, RAM, zram or optical devices), with what is on it. Refused when that can't be
     read (_devices)."""
     devices = _devices(host)
-    swaps = {(found.name if (found := blockdev.find(devices, host, s)) else s) for s in _swaps(host)}
+    system = _system(host, devices)
+    swaps = {found.name for s, _ in blockdev.swap_areas(host) if (found := blockdev.find(devices, host, s))}
     btrfs = btrfs_mounts(host, devices)
     ids = by_id_names(host)
     home = str(host.home)
@@ -252,19 +276,22 @@ def disks(host: Host) -> list[Disk]:
         d.wwn = _udev(host, name, "ID_WWN")
         lasting = _lasting(ids.get(name, []), d.serial)
         d.by_id = f"{BY_ID}/{lasting}" if lasting else ""
-        tree = _tree(devices, name)
+        d.tree = tree = _tree(devices, name)
+        d.system = sorted(system.get(name, ()))
+        d.unread = _unread(host, d, btrfs)
         if lasting:
             for x in tree[1:]:
                 part = next((n for n in ids.get(x.name, []) if n.startswith(lasting + "-part")), None)
                 if part:
                     d.parts_by_id[x.path] = f"{BY_ID}/{part}"
         for x in tree:
-            for mp in set(x.mountpoints) | set(btrfs.get(x.name, []) if x.fstype == "btrfs" else []):
+            # a member of a mounted btrfs is one whatever type lsblk gives it (none, where udev had no answer yet)
+            for mp in set(x.mountpoints) | set(btrfs.get(x.name, [])):
                 if mp in SYSTEM_MOUNTS or home == mp or home.startswith(mp.rstrip("/") + "/"):
                     d.system.append(mp)
                 elif mp.startswith("/"):
                     d.mounted.append(mp)
-            if x.name in swaps:
+            if x.name in swaps and f"swap on {x.path}" not in d.system:
                 d.system.append(f"swap on {x.path}")
             if x.type == "crypt":
                 d.open_crypt.append(x.name)
@@ -279,6 +306,22 @@ def disks(host: Host) -> list[Disk]:
         d.open_crypt, d.volume_groups = sorted(set(d.open_crypt)), sorted(set(d.volume_groups))
         out.append(d)
     return out
+
+
+def _unread(host: Host, d: Disk, btrfs: dict[str, list[str]]) -> str:
+    """Why what is on the drive isn't all known, or ""."""
+    if not d.tree and not d.size:
+        return "There is nothing in it now: no card, disc or stick."
+    missing = left_out(host, d.name, d.tree)
+    if missing:
+        what = "it" if missing == [d.name] else f"{', '.join(missing)}, which {'is' if len(missing) == 1 else 'are'} on it"
+        return (f"What is on this drive couldn't all be read (lsblk didn't list {what}), so the app gives no commands to "
+                "erase it: try again.")
+    unseen = [x.name for x in d.tree if x.name in btrfs and not btrfs[x.name]]
+    if unseen:
+        return (f"{', '.join(unseen)}, on this drive, is part of a filesystem that is in use, and where it is mounted "
+                "couldn't be read, so the app gives no commands to erase it: try again.")
+    return ""
 
 
 def find(host: Host, name: str) -> Disk:
@@ -344,7 +387,7 @@ def guide(host: Host, name: str, typed: str, kind: str | None = None, from_start
                         commands=[f"lsblk -d -o PATH,MODEL,SERIAL,SIZE {d.dev}"]))
     if d.mounted or d.open_crypt or d.volume_groups:
         g.steps.append(Step("Unmount it", f"Parts of it are in use ({', '.join(d.mounted + d.open_crypt)}): unmount "
-                            "them first, and close what is open on it, in this order.", commands=_unmount_commands(host, d)))
+                            "them first, and close what is open on it, in this order.", commands=_unmount_commands(d)))
     if facts and facts.get("ata", {}) and facts["ata"].get("frozen"):
         g.steps.append(Step("Unfreeze it", "The drive's security commands are frozen: most computers freeze them at "
                             "start-up. Suspending and waking the computer usually unfreezes them; then read what the "
@@ -383,13 +426,13 @@ def guide(host: Host, name: str, typed: str, kind: str | None = None, from_start
     return g
 
 
-def _unmount_commands(host: Host, d: Disk) -> list[str]:
+def _unmount_commands(d: Disk) -> list[str]:
     """What is on the drive, closed from the top down: every mounted filesystem (on a partition, the
     whole disk, an encrypted volume or LVM inside it), the mount points a btrfs spread over this and
     another drive is mounted on, then the layers under them, the deepest first: the volume group
     before the encrypted volume it is on (LVM on LUKS), the encrypted volume before the volume group
     it is on (LUKS on LVM: vgchange refuses while it is open)."""
-    tree = _tree(_devices(host), d.name)
+    tree = d.tree
     cmds = [f"udisksctl unmount -b {x.path}" for x in reversed(tree) if any(m.startswith("/") for m in x.mountpoints)]
     shown = {m for x in tree for m in x.mountpoints}
     cmds += [f"sudo umount {shlex.quote(mp)}" for mp in d.mounted if mp not in shown]
