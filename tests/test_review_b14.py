@@ -101,6 +101,20 @@ def test_files_that_cant_be_rewritten_are_still_never_exported_with_the_name(cat
         folder.chmod(0o700)
 
 
+@skip_if_root
+def test_the_app_opens_though_its_history_cant_be_rewritten(cat, tmp_path):
+    """Only History holds a name, in a folder that can't be written: cleaning it failed the start."""
+    host, folder, c = served(cat, tmp_path, {**B13_REPORT, "undone": []})
+    folder.chmod(0o500)
+    try:
+        assert c.get("/api/state").status_code == 200
+        for fmt in ("text", "json"):
+            r = c.get(f"/api/export?format={fmt}&redact=1")
+            assert r.status_code == 200 and "Orchid" not in r.text and "Stop probing for a hidden network" in r.text
+    finally:
+        folder.chmod(0o700)
+
+
 # ------------------------------------------------------------------ 2: a network named by a fix that was undone
 
 def undone_report(cat, host, nm):
