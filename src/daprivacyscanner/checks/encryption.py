@@ -1840,7 +1840,7 @@ class DeletedDataRecoverable(Check):
     def detect(self, scan: Scan) -> Outcome:
         if _devices(scan) is None:
             return unknown("Couldn't list block devices (lsblk).")
-        seen, ev, btrfs, untrimmed, plain = set(), [], [], [], []
+        seen, ev, btrfs, untrimmed, plain, untold = set(), [], [], [], [], []
         for where in ("/", str(scan.host.home)):
             st = storage_of(scan, where)
             if st.mount is None or st.mount in seen:
@@ -1851,13 +1851,16 @@ class DeletedDataRecoverable(Check):
             trim = {"continuous": "trimmed at once (discard)", "weekly": "trimmed weekly (fstrim.timer)",
                     "no": "not trimmed", None: "trimming unknown"}[st.trim] if st.ssd else ""
             ev.append(Evidence.val(st.mount, ", ".join(x for x in (st.fstype or "?", kind, trim,
-                      "encrypted" if st.encrypted else "not encrypted" if st.encrypted is False else "") if x)))
+                      "encrypted" if st.encrypted else "not encrypted" if st.encrypted is False else
+                      "encrypted or not: couldn't be told") if x)))
             if st.fstype == "btrfs":
                 btrfs.append(st.mount)
             if st.ssd and st.trim == "no":
                 untrimmed.append(st.mount)
             if st.encrypted is False:
                 plain.append(st.mount)
+            elif st.encrypted is None:
+                untold.append(st.mount)
         if not ev:
             return unknown("Couldn't tell where / and the home folder are stored.")
         notes = [Note("info", "Encryption is what protects deleted data",
@@ -1894,6 +1897,10 @@ class DeletedDataRecoverable(Check):
         if untrimmed:
             what.append("freed space on the SSD isn't trimmed")
         if what:
-            return warned("Deleted files can be recovered from this disk: " + "; ".join(what) + ".", *ev, notes=notes)
+            return warned("Deleted files can be recovered from this disk: " + "; ".join(what) + ".", *ev, notes=notes,
+                          partial=bool(untold))
+        if untold:                                      # a pass rests on the encryption: never on one not seen
+            return unknown(f"Couldn't tell whether {' and '.join(untold)} {'is' if len(untold) == 1 else 'are'} encrypted, "
+                           "which is what protects deleted files.", *ev, notes=notes)
         return passed("Deleted files are unlinked, as everywhere; the disk encryption is what protects them.", *ev,
                       notes=notes)

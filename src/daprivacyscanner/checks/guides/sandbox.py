@@ -45,7 +45,8 @@ def flatpak_broad(check, scan, outcome):
         perms = sb.flatpak_permissions(scan, app)
         ctx = perms.get(("Context",), {})
         fs = sorted({name for name, ro in (sb._fs_name(x) for x in ctx.get("filesystems", "").split(";") if x)
-                     if name in sb.BROAD_FS or name in sb.SECRET_FS or (name in sb.ESCAPE_FS and not ro)})
+                     if name in sb.BROAD_FS or name in sb.SECRET_FS or (name in sb.ESCAPE_FS and not ro)
+                     and not (app == sb.FLATSEAL and name.endswith("/flatpak/overrides"))})
         bus = perms.get(("Session Bus Policy",), {})
         names = [n for n in sb.BUS_NAMES if bus.get(n) in ("talk", "own")]
         if not fs and not names:

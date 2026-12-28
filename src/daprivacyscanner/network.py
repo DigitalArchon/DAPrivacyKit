@@ -5,7 +5,7 @@ from __future__ import annotations
 import ipaddress
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .host import Host
 
@@ -100,6 +100,8 @@ def ephemeral_range(host: Host) -> tuple[int, int]:
 # bridges and the virtual cables to them): a service bound to their address isn't offered to other machines
 HOST_ONLY_IFACES = re.compile(r"^(docker\d*|br-[0-9a-f]{12}|virbr\d+|lxcbr\d+|lxdbr\d+|podman\d+|cni-?\w*|veth\w*|vnet\d+|"
                               r"incusbr\d+)$")
+# a VPN's own: what a firewall lets in on one is open to the machines on that VPN, not to the network this one is on
+VPN_IFACES = re.compile(r"^(tailscale\d+|wg[\w-]*|tun\d+|tap\d+|zt\w+|nordlynx|netbird\d*|wt\d+)$")
 # servers in the ephemeral range that answer nobody who doesn't hold a peer's key: WireGuard's port and Tailscale's.
 # Reachable, but silent to everyone else; listed, never counted as an exposed service
 SILENT_UDP = {51820: "WireGuard", 41641: "Tailscale"}
@@ -190,6 +192,7 @@ class FirewallRules:
     default_allows: bool | None                         # the incoming policy: accept or not
     open_ports: list[tuple[int, int, str | None]]
     unparsed: int = 0                                   # allow rules this couldn't read
+    vpn: list[str] = field(default_factory=list)        # VPNs' interfaces it lets something in on, and nowhere else
 
     def allows(self, port: int, proto: str) -> bool | None:
         if self.default_allows:
@@ -208,6 +211,7 @@ UFW_PROFILES = {"openssh": "22/tcp", "ssh": "22/tcp", "cups": "631", "samba": "1
 
 _UFW_RULE = re.compile(r"^(.+?)\s+(ALLOW|LIMIT|DENY|REJECT)(?:\s+(IN|OUT|FWD))?(?:\s+|$)")
 # the application profile ufw prints after a rule's ports, "(KDE Connect)" or "(KDE Connect (v6))", and "(v6)" alone
+_UFW_ON = re.compile(r"\s+on\s+(\S+)$")
 _UFW_TAIL = re.compile(r"\s*\((?:[^()]|\([^()]*\))*\)$")
 
 
@@ -224,10 +228,19 @@ def parse_ufw_status(text: str) -> FirewallRules | None:
         if not m or m.group(2) not in ("ALLOW", "LIMIT") or m.group(3) in ("OUT", "FWD"):
             continue
         to = m.group(1).strip()
+        on = _UFW_ON.search(to)                         # "22/tcp on eth0", "Anywhere (v6) on tailscale0"
+        if on:
+            # a rule for one interface opens nothing to the network when that is a VPN's, or this computer's own
+            # virtual machines' (`ufw allow in on tailscale0` read as every port open to everyone)
+            if on.group(1) == "lo" or HOST_ONLY_IFACES.match(on.group(1)):
+                continue
+            if VPN_IFACES.match(on.group(1)):
+                rules.vpn += [on.group(1)] if on.group(1) not in rules.vpn else []
+                continue
+            to = to[:on.start()]
         profile = UFW_PROFILES.get(re.sub(r"\s*\(v6\)$", "", to).lower())
         while profile is None and _UFW_TAIL.search(to):
             to = _UFW_TAIL.sub("", to)
-        to = re.sub(r"\s+on\s+\S+$", "", to)            # "22/tcp on eth0"
         to = profile or UFW_PROFILES.get(to.lower(), to)
         if to.lower() == "anywhere":
             rules.open_ports.append((0, 65535, None))
@@ -238,6 +251,20 @@ def parse_ufw_status(text: str) -> FirewallRules | None:
         else:
             rules.unparsed += 1
     return rules
+
+
+def firewalld_zone_reach(text: str) -> tuple[str, list[str]]:
+    """Who reaches the interfaces a firewalld zone is for (`--list-all`): "lan"; "host" when they are all this
+    computer's own containers' and virtual machines' bridges (libvirt's and Docker's own zones, which accept
+    everything); "vpn" when they are VPNs' too. And their names."""
+    def field(name):
+        m = re.search(rf"^\s*{name}:[ \t]*(.*)$", text, re.M)
+        return m.group(1).split() if m else []
+    ifaces = field("interfaces")
+    others = [i for i in ifaces if i != "lo" and not HOST_ONLY_IFACES.match(i)]
+    if not ifaces or field("sources") or any(not VPN_IFACES.match(i) for i in others):
+        return "lan", ifaces
+    return ("vpn" if others else "host"), others or ifaces
 
 
 def parse_firewalld_zone(text: str, service_ports: dict[str, list[str]]) -> FirewallRules:

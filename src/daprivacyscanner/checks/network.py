@@ -223,11 +223,20 @@ def _firewalld_rules(host: Host) -> tuple[net.FirewallRules | None, str]:
         zones = d.stdout.split()[:1] if d.ok else []
         if not zones:
             return None, f"firewall-cmd didn't name its zones ({_firewall_cmd_error(d if not d.ok else r)})"
-    merged = None
-    for zone in zones:
+    # any interface no zone names is in the default zone, so that one always counts
+    default = next((ln.split()[0] for ln in r.stdout.splitlines() if ln.rstrip().endswith("(default)")), "") or \
+        next(iter(host.run("firewall-cmd", "--get-default-zone").stdout.split()), "")
+    merged, vpn = None, []
+    for zone in [*zones, *([default] if default and default not in zones else [])]:
+        if zone not in zones and merged is not None:
+            break
         z = host.run("firewall-cmd", f"--zone={zone}", "--list-all")
         if not z.ok:
             return None, f"firewall-cmd couldn't list the zone {zone} ({_firewall_cmd_error(z)})"
+        reach, ifaces = net.firewalld_zone_reach(z.stdout)
+        if reach != "lan" and zone != default:      # libvirt's and Docker's zones, a VPN's: nothing to the network
+            vpn += ifaces if reach == "vpn" else []
+            continue
         m = re.search(r"^\s*services:[ \t]*(.*)$", z.stdout, re.M)
         ports = {}
         for svc in (m.group(1).split() if m else []):
@@ -240,6 +249,9 @@ def _firewalld_rules(host: Host) -> tuple[net.FirewallRules | None, str]:
             merged.default_allows = merged.default_allows or rules.default_allows
             merged.open_ports += rules.open_ports
             merged.unparsed += rules.unparsed
+    if merged is None:
+        return None, "firewall-cmd didn't name its default zone"
+    merged.vpn = vpn
     return merged, ""
 
 
@@ -317,6 +329,12 @@ class ExposedServices(Check):
                 ev.append(Evidence.val(f"Blocked by {tool}", ", ".join(s.label() for s in blocked) or "none"))
                 if unsure:
                     ev.append(Evidence.val(f"Not sure whether {tool} lets in", ", ".join(s.label() for s in unsure)))
+                if rules.vpn:
+                    on = " and ".join(rules.vpn)
+                    notes.append(Note("info", "A VPN's machines are let in",
+                                      f"{tool} has rules for {on} alone: the other machines on that VPN reach what those "
+                                      "rules let in, whatever is blocked for the network this computer is on.",
+                                      ("net.firewall_off",)))
                 allowed = [s for s, v in verdict.items() if v]
                 # all blocked: lower severity; some let in: as before; only unsure ones left: can't tell
                 findings[self.FINDING] = False if allowed else None if unsure else True

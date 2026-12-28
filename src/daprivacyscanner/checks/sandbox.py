@@ -19,6 +19,8 @@ _CONFIG = "every program's settings, what starts at login among them"
 ESCAPE_FS = {"xdg-data": _DATA, "~/.local/share": _DATA, "~/.local": _DATA,
              "xdg-data/flatpak": "Flatpak's own permission overrides",
              "~/.local/share/flatpak": "Flatpak's own permission overrides",
+             "xdg-data/flatpak/overrides": "Flatpak's own permission overrides",
+             "~/.local/share/flatpak/overrides": "Flatpak's own permission overrides",
              "xdg-data/applications": "the menu's launchers", "~/.local/share/applications": "the menu's launchers",
              "xdg-config": _CONFIG, "~/.config": _CONFIG,
              "xdg-config/autostart": "what starts at login", "~/.config/autostart": "what starts at login",
@@ -36,6 +38,9 @@ BUS_NAMES = {"org.freedesktop.Flatpak": "can run commands outside its sandbox (o
              "org.kde.kwalletd5": "can read the KDE wallet", "org.kde.kwalletd6": "can read the KDE wallet",
              "org.kde.kwalletd": "can read the KDE wallet"}
 ESCAPE_NAMES = frozenset({"org.freedesktop.Flatpak", "org.freedesktop.systemd1"})
+
+
+FLATSEAL = "com.github.tchx84.Flatseal"     # the permissions' editor the app suggests
 
 
 def flatpak_apps(host: Host) -> list[str] | None:
@@ -136,12 +141,21 @@ class FlatpakBroadPerms(Check):
             return absent("No Flatpak apps are installed.")
         ev, broad, escape = [], [], []
         unread: list[str] = []
+        manager: list[Note] = []
         for shown, f in override_files(scan, "global")[::2]:            # the system's and the user's global overrides
             what, _ = broad_permissions(ini.parse(read_text(scan.host, f) or ""))
             if what:
                 ev.append(Evidence.val(f"Every app ({shown})", ", ".join(what)[:200]))
         for app in apps:
-            what, can_escape = broad_permissions(flatpak_permissions(scan, app, unread))
+            perms = flatpak_permissions(scan, app, unread)
+            if app == FLATSEAL:                         # changing them is what it is for: said, not counted
+                ctx = perms.get(("Context",), {})
+                kept = [x for x in ctx.get("filesystems", "").split(";") if not _fs_name(x)[0].endswith("/flatpak/overrides")]
+                if len(kept) < len(ctx.get("filesystems", "").split(";")):
+                    manager.append(Note("info", "Flatseal can change every Flatpak app's permissions",
+                                        "Its own among them: that is what it is for, so it isn't counted here."))
+                    ctx["filesystems"] = ";".join(kept)
+            what, can_escape = broad_permissions(perms)
             if can_escape:
                 escape.append(app)
             if what:
@@ -152,6 +166,7 @@ class FlatpakBroadPerms(Check):
                       "some apps then lose features. A permission given to every app (a global override) is taken "
                       "away with `flatpak override --user --nofilesystem=host` (no app named), or `sudo flatpak "
                       "override --nofilesystem=host` for the system's.")] if broad else []
+        notes += manager
         if unread:
             ev.append(Evidence.val("Flatpak didn't say the permissions of", ", ".join(unread)[:200]))
         if escape:
@@ -166,7 +181,7 @@ class FlatpakBroadPerms(Check):
             return unknown(f"The permissions of {len(unread)} of {len(apps)} Flatpak apps couldn't be read; none of the "
                            "others has broad ones." if len(unread) < len(apps) else
                            "The Flatpak apps' permissions couldn't be read.", *ev)
-        return passed(f"None of the {len(apps)} Flatpak apps has broad permissions.")
+        return passed(f"None of the {len(apps)} Flatpak apps has broad permissions.", notes=notes)
 
 
 @register

@@ -3490,7 +3490,8 @@ checks:
         as "Every app" too)'
       - 'Flag filesystems=home|host|host-os|host-etc|~|/|/home (or one account''s /home/NAME), devices=all, session or
         system bus access; secrets (~/.ssh, ~/.gnupg, the keyring''s folder, even read-only); and, writable, folders an app
-        escapes through: xdg-data and ~/.local/share/flatpak (Flatpak''s own overrides), xdg-config and its autostart, the
+        escapes through: xdg-data and ~/.local/share/flatpak (Flatpak''s own overrides; Flatseal''s access to them, which is
+        what it is for, only noted), xdg-config and its autostart, the
         menu''s launchers, the shells'' start files'
       - 'Flag talk (or own) access to org.freedesktop.Flatpak and org.freedesktop.systemd1 (session or system bus) as
         escaping the sandbox, and to org.freedesktop.secrets, KWallet (org.kde.kwalletd5/6) and dconf (ca.desrt.dconf)'
