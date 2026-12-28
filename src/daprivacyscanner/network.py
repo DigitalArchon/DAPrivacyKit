@@ -260,11 +260,20 @@ def firewalld_field(text: str, name: str) -> list[str]:
 
 
 def outside_links(host: Host) -> list[str]:
-    """This computer's interfaces a network can be on: not its own, its containers' and virtual machines', nor a
-    VPN's."""
+    """This computer's interfaces something can come in by from a network now: not its own, its containers' and virtual
+    machines', nor a VPN's; nor one with no cable or network on it, or that is part of a bridge or a bond (what comes in
+    by it comes in by that one, which is listed). One whose state can't be read is."""
     tunnels = vpn_links(host)
+
+    def out_of_use(name: str) -> bool:
+        base = f"/sys/class/net/{name}"
+        try:
+            state = host.sys_path(f"{base}/operstate").read_text().strip()
+        except (OSError, ValueError):
+            state = ""
+        return state in ("down", "lowerlayerdown", "notpresent") or os.path.lexists(host.sys_path(f"{base}/master"))
     return [i for i in _ifaces(host) if i != "lo" and i not in tunnels and not HOST_ONLY_IFACES.match(i)
-            and not VPN_IFACES.match(i)]
+            and not VPN_IFACES.match(i) and not out_of_use(i)]
 
 
 def firewalld_zone_reach(text: str) -> tuple[str, list[str]]:
@@ -291,6 +300,11 @@ def parse_firewalld_zone(text: str, service_ports: dict[str, list[str]]) -> Fire
             rules.unparsed += 1
         for spec in ports or []:
             rules.open_ports += _port_set(spec)
+    # a port of this computer's own that another one leads to, whether or not it is open itself; one that leads on to
+    # another computer (toaddr) opens nothing here
+    for port, proto, to_port, to_addr in re.findall(r"\bport=([\d-]+):proto=(\w+):toport=([\d-]*):toaddr=(\S*)", text):
+        if not to_addr or to_addr.startswith(("127.", "::1")):
+            rules.open_ports += _port_set(f"{to_port or port}/{proto}")
     # what lets in by more than a port: rich rules, a whole protocol, whatever comes from a port
     if re.search(r"^\s*rich rules:[ \t]*\n\s+\S", text, re.M) or {"tcp", "udp"} & set(firewalld_field(text, "protocols")) \
             or firewalld_field(text, "source-ports"):

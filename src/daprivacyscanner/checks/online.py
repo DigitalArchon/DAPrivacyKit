@@ -319,7 +319,8 @@ class DnsLeak(OnlineCheck):
             return unknown(f"The leak-test service ({domain}) gave no result.")
         ev = [Evidence.val("Websites see you as", _who(you))]
         ev += [Evidence.val("Resolver", _who(e)) for e in resolvers[:10]]
-        if not scan.context["vpn_active"]:
+        vpn_on = scan.context["vpn_active"]
+        if vpn_on is False:
             return passed(f"Your DNS is answered by {len(resolvers)} resolver{'s' if len(resolvers) > 1 else ''}; "
                           "with no VPN on, there is nothing to leak around.", *ev,
                           notes=[Note("info", "Who sees your lookups", "The networks listed under Resolver see every "
@@ -333,6 +334,10 @@ class DnsLeak(OnlineCheck):
         kinds: dict[str, list[dict]] = {}
         for e in resolvers:
             kinds.setdefault(_resolver_kind(e, you, data), []).append(e)
+        if vpn_on is None:                      # any of them can be where the lookups should go, or a leak
+            nets = sorted({e.get("asn") or e.get("isp") or "an unknown network" for e in resolvers})
+            return unknown(f"Resolvers in {', '.join(nets)[:150]} answered your lookups. Whether that is a leak can't be "
+                           f"told: {scan.context.values['vpn_active'].note or 'whether a VPN is on is not known'}.", *ev)
         if "other" in kinds:
             nets = sorted({e.get("asn") or e.get("isp") or "an unknown network" for e in kinds["other"]})
             return failed(f"DNS is leaking: resolvers in {', '.join(nets)[:150]} answered your lookups. That isn't the "

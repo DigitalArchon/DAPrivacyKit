@@ -29,8 +29,16 @@ FROM_OFFICE = "office\n  sources: 192.0.2.0/24\n"
 
 
 def links(host, *names):
-    for n in names:
-        (host.sys_path("/sys/class/net") / n).mkdir(parents=True)
+    """"enp3s0:down": its state; "enp3s0>br0": the bridge it is a port of."""
+    for name in names:
+        n, _, master = name.partition(">")
+        n, _, state = n.partition(":")
+        folder = host.sys_path("/sys/class/net") / n
+        folder.mkdir(parents=True)
+        if state:
+            (folder / "operstate").write_text(state + "\n")
+        if master:
+            (folder / "master").symlink_to(f"../{master}")
     return host
 
 
@@ -46,8 +54,11 @@ def test_the_default_zone_counts_beside_one_for_some_addresses(cat, tmp_path):
 
 
 @pytest.mark.parametrize("there, allowed", [
-    (("lo", "wlp2s0"), False), (("lo", "wlp2s0", "virbr0", "tun0", "docker0"), False), (("lo", "wlp2s0", "enp3s0"), True), ((), True)],
-    ids=["none left", "only its own and a VPN's", "a cable's", "not known"])
+    (("lo", "wlp2s0"), False), (("lo", "wlp2s0", "virbr0", "tun0", "docker0"), False), (("lo", "wlp2s0", "enp3s0:up"), True), ((), True),
+    (("lo", "wlp2s0", "enp3s0:down"), False), (("lo", "wlp2s0", "enp3s0:lowerlayerdown"), False), (("wlp2s0", "enp3s0:unknown"), True),
+    (("lo", "wlp2s0", "enp3s0:up>wlp2s0"), False)],
+    ids=["none left", "only its own and a VPN's", "a cable's", "not known", "no cable in it", "nothing under it", "it doesn't say",
+         "a part of the bridge a zone names"])
 def test_the_default_zone_counts_only_where_an_interface_is_left_to_it(tmp_path, there, allowed):
     host = links(firewalld(tmp_path, "home\n  interfaces: wlp2s0\n", public=PUBLIC, home=zone("home", "default", "wlp2s0")), *there)
     assert _firewalld_rules(host)[0].allows(8080, "tcp") is allowed
@@ -59,6 +70,19 @@ def test_zones_that_couldnt_be_listed_leave_it_unknown(cat, tmp_path, command):
     host.runner.outputs[("firewall-cmd", command)] = CommandResult((), 1, "", "Authorization failed.")
     rules, why = _firewalld_rules(host)
     assert rules is None and "Authorization failed" in why
+
+
+@pytest.mark.parametrize("forward, port, allowed", [
+    ("port=80:proto=tcp:toport=8080:toaddr=", 8080, True), ("port=8080:proto=tcp:toport=:toaddr=", 8080, True),
+    ("port=80:proto=tcp:toport=8000-8100:toaddr=127.0.0.1", 8080, True), ("port=80:proto=udp:toport=8080:toaddr=", 8080, False),
+    ("port=8080:proto=tcp:toport=8080:toaddr=192.168.122.5", 8080, False)],
+    ids=["another port leads to it", "it leads to itself", "a range", "of the other kind", "to a virtual machine"])
+@pytest.mark.parametrize("apart", [" ", "\n\t"], ids=["on the line", "on lines of their own"])
+def test_a_port_another_one_leads_to_is_open(tmp_path, forward, port, allowed, apart):
+    text = zone("public", "default", "wlp2s0").replace("  rich rules:", f"  forward-ports: {apart}{forward}\n  rich rules:")
+    assert forward in text
+    host = firewalld(tmp_path, "public (default)\n  interfaces: wlp2s0\n", public=text)
+    assert _firewalld_rules(host)[0].allows(port, "tcp") is allowed
 
 
 @pytest.mark.parametrize("line", ["  protocols: tcp\n", "  source-ports: 123/udp\n"])
@@ -198,3 +222,12 @@ def test_a_router_that_answers_everything_with_nothing_is_left_alone(cat, tmp_pa
 def test_a_router_with_no_list_to_ask_for_isnt_one_with_none(cat, tmp_path, change):
     net = router(desc=HttpResult(200, T.IGD_XML.replace(*change).encode()))
     assert T.run(cat, "net.upnp_forwards", make_host(tmp_path, commands=MINE), net).status is Status.UNKNOWN
+
+
+@pytest.mark.parametrize("resolver", ["AS1221 Telstra", "AS9009 M247", "AS13335 CLOUDFLARENET"])
+def test_a_leak_test_with_an_unknown_vpn_doesnt_say_there_is_none(cat, tmp_path, resolver):
+    """Not knowing whether a VPN is on was read as "no VPN on", a pass with nothing to leak around."""
+    out = T.run(cat, "net.dns_leak", silent_routes(tmp_path), T.leak_net(resolver), vpn_active=None)
+    assert out.status is Status.UNKNOWN and "no VPN" not in out.summary and resolver in out.summary
+    assert T.run(cat, "net.dns_leak", silent_routes(tmp_path / "off"), T.leak_net(resolver),
+                 vpn_active=False).status is Status.PASS
