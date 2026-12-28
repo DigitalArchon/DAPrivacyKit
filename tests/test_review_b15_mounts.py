@@ -124,10 +124,47 @@ def test_what_is_mounted_over_the_ram_disk_isnt_the_ram_disk(tmp_path, name):
             (host.root / path[1:]).parent.mkdir(parents=True, exist_ok=True)
             (host.root / path[1:]).write_text(content)
         st = R.status(host, name)
-        assert R.mounted(host, name) is st.open
+        assert R.mounted(host, name, under=True) is st.open
+        assert R.mounted(host, name) is (st.open and not st.over)       # what is written there now goes into what is over it
         return st.open, st.other, R.mounts_inside(host, folder)
     assert table(("/", "tmpfs")) == (True, "", [])
     assert table(("/", "tmpfs"), ("/mine", "tmpfs")) == (True, "", [f"what is over ~/{name}"])
     assert table(("/", "tmpfs"), ("/", "ext4")) == (True, "", [f"what is over ~/{name}"])
     assert table(("/mine", "tmpfs"))[:2] == (False, "another folder")
     assert table(("/", "ext4"))[:2] == (False, "ext4")
+
+
+def ram_disk(host, name, *lines):
+    folder = host.home / name
+    folder.mkdir(exist_ok=True)
+    texts = {"proc/mounts": "", "proc/self/mountinfo": "22 1 8:2 / / rw - ext4 /dev/sda2 rw\n23 22 8:2 /home /home rw - ext4 /dev/sda2 rw\n"}
+    for own, parent, root, fs in lines:
+        texts["proc/mounts"] += f"none {folder} {fs} rw,size=2048000k 0 0\n"
+        texts["proc/self/mountinfo"] += f"{own} {parent} 0:60 {root} {folder} rw - {fs} none rw\n"
+    for path, content in texts.items():
+        (host.root / path).parent.mkdir(parents=True, exist_ok=True)
+        (host.root / path).write_text(content)
+
+
+def test_no_browser_is_set_up_on_a_disk_that_is_over_its_ram_disk(tmp_path):
+    """A folder of the disk bound over ~/TempBrowser: the browser was said to be ready, and everything it kept went to the
+    disk."""
+    from conftest import make_host
+    from daprivacyscanner.tools import browser as B, ramdisk as R
+    host = make_host(tmp_path)
+    ram_disk(host, "TempBrowser", (90, 22, "/", "tmpfs"))
+    assert "is mounted" not in (B.ready(host) or "")
+    ram_disk(host, "TempBrowser", (90, 22, "/", "tmpfs"), (91, 90, "/home/alice/disk", "ext4"))
+    assert B.ready(host) == "Something else (ext4) is mounted over ~/TempBrowser. Unmount it first."
+    st = R.status(host, "TempBrowser")
+    assert st.open and st.over == "ext4" and not R.mounted(host, "TempBrowser")
+
+
+def test_a_ram_disk_that_is_in_the_table_twice_is_one(tmp_path):
+    """Where /home is bound onto itself, shared, the kernel lists the RAM disk under each: nothing is over it, and it could
+    not be closed."""
+    from conftest import make_host
+    from daprivacyscanner.tools import ramdisk as R
+    host = make_host(tmp_path)
+    ram_disk(host, "RAMDisk", (90, 23, "/", "tmpfs"), (91, 22, "/", "tmpfs"))
+    assert R.mounted(host) and R.mounts_inside(host, host.home / "RAMDisk") == [] and not R.status(host).over

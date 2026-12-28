@@ -538,8 +538,8 @@ CRASH_COMMANDS = ["echo 0 > /proc/self/coredump_filter", "prlimit --pid $$ --cor
 def ready(host: Host) -> str | None:
     """Why the browser can't go into the RAM disk now, or None."""
     rd = ramdisk.status(host, DISK)
-    if rd.other:
-        return f"Something else ({rd.other}) is mounted on ~/{DISK}."
+    if rd.other or rd.over:
+        return f"Something else ({rd.other or rd.over}) is mounted {'on' if rd.other else 'over'} ~/{DISK}. Unmount it first."
     if not rd.open:
         return (f"Open the browser's RAM disk (~/{DISK}) first, with programs allowed to run from it (at least "
                 f"{MIN_MB} MB).")

@@ -1984,7 +1984,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         copy that owns the disk now, as its panel is shown, and kept in its memory until dismissed or the disk is
         closed."""
         from .tools import browser as B, owner, ramdisk
-        if not ramdisk.mounted(host, ramdisk.BROWSER):
+        if not ramdisk.mounted(host, ramdisk.BROWSER, under=True):
             B.forget_left_open(host)
             app.state.left_open = None
         elif owner.owns(host, ramdisk.BROWSER, ramdisk.folder(host, ramdisk.BROWSER)):

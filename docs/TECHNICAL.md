@@ -2163,7 +2163,9 @@ network isn't passed on.
 
 1. Refused while a process of the user's holds anything in it ("Close X first"), and while another filesystem
    is mounted inside it, or over it, a vault, a share or a drive ("Unmount X first": its files aren't the RAM disk's, and
-   the RAM disk can't be unmounted around it; one over it would be emptied in its place).
+   the RAM disk can't be unmounted around it; one over it would be emptied in its place). What is over it is told by the
+   kernel's own parents in mountinfo (`_over`), never by the folder being in the table twice: with `/home` bound onto itself and
+   shared it is, and is one RAM disk. No browser is set up or started while something is over `~/TempBrowser`: its files would go there.
 2. `ramdisk.wipe` walks the tree with `trees.descend` (section 4: however deep it is, never through a link), only on
    the tmpfs's own device (links and other filesystems mounted inside are skipped). Each regular file is opened `O_WRONLY |
    O_NOFOLLOW`, re-checked with `fstat`, and every data region (`SEEK_DATA` / `SEEK_HOLE`) is overwritten

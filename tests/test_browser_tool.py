@@ -62,8 +62,10 @@ def open_ramdisk(host, noexec=False, name="TempBrowser"):
     """The browser's RAM disk (or the RAM disk tool's), open: a folder and a tmpfs in the mount table."""
     disk = host.home / name
     disk.mkdir(exist_ok=True)
-    with open(host.root / "proc/self/mounts", "a") as f:
-        f.write(f"tmpfs /home/alice/{name} tmpfs rw,nosuid,nodev,{'noexec,' if noexec else ''}size=1536M,noswap 0 0\n")
+    with open(host.root / "proc/self/mounts", "a+") as f:
+        f.seek(0)
+        if f" /home/alice/{name} tmpfs " not in f.read():       # (a second one would be mounted over the first)
+            f.write(f"tmpfs /home/alice/{name} tmpfs rw,nosuid,nodev,{'noexec,' if noexec else ''}size=1536M,noswap 0 0\n")
     return disk
 
 

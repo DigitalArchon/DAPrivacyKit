@@ -52,6 +52,7 @@ class Status:
     total: int = 0
     files: int = 0
     other: str = ""                 # something else is mounted there
+    over: str = ""                  # it is open, and something else is mounted over it: what that is
     leftover: bool = False          # closed, and its empty folder is still there (after a reboot, or a logout)
     notes: list[str] = field(default_factory=list)
     init_on_free: bool = False      # the kernel clears freed memory: what the overwrite can't reach is cleared too
@@ -146,7 +147,15 @@ def mounts_inside(host: Host, path: Path) -> list[str]:
     real = _seen(host, path)
     inside = sorted({f[1] for f in _mounts(host) if f[1].startswith(real + "/")})
     return [f"~/{Path(path).name}/{m[len(real) + 1:]}" for m in inside] + (
-        [f"what is over ~/{Path(path).name}"] if len(_here(host, path)) > 1 else [])
+        [f"what is over ~/{Path(path).name}"] if _over(host, path) else [])
+
+
+def _over(host: Host, path: Path) -> list[str]:
+    """The types of what is mounted over what was first mounted at `path`: on it, by the kernel's own parents. (Where /home
+    is bound onto itself and shared, one RAM disk is in the table twice, neither on the other.)"""
+    at = [m for m in blockdev.mount_table(host) if m.point in (_seen(host, path), str(path))]
+    ids = {m.id for m in at}
+    return [m.fstype for m in at if m.parent in ids] if at else [f[2] for f in _here(host, path)[1:]]
 
 
 def _is_disk(host: Host, path: Path, here: list[list[str]]) -> bool:
@@ -157,10 +166,11 @@ def _is_disk(host: Host, path: Path, here: list[list[str]]) -> bool:
     return bool(here) and here[0][2] == "tmpfs" and (not roots or roots[0] == "/")
 
 
-def mounted(host: Host, name: str = NAME) -> bool:
-    """Whether it is open (a tmpfs there), from the mount table alone: cheap enough to ask every few seconds."""
+def mounted(host: Host, name: str = NAME, under: bool = False) -> bool:
+    """Whether it is open (a tmpfs there), and what is written there goes into it: not one with something else mounted
+    over it, unless `under`. From the mount table alone: cheap enough to ask every few seconds."""
     path = folder(host, name)
-    return _is_disk(host, path, _here(host, path))
+    return _is_disk(host, path, _here(host, path)) and (under or not _over(host, path))
 
 
 def status(host: Host, name: str = NAME) -> Status:
@@ -173,6 +183,7 @@ def status(host: Host, name: str = NAME) -> Status:
             return st
         opts = dict((o.split("=", 1) + [""])[:2] for o in here[0][3].split(","))
         st.open, st.size, st.noexec, st.noswap = True, opts.get("size", ""), "noexec" in opts, "noswap" in opts
+        st.over = next(iter(_over(host, path)[-1:]), "")
         try:
             v = os.statvfs(path)
             st.total, st.used = v.f_blocks * v.f_frsize, (v.f_blocks - v.f_bfree) * v.f_frsize
