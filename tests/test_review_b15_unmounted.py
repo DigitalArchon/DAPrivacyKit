@@ -113,3 +113,78 @@ def test_a_mounted_drive_is_as_before(tmp_path):
                  files={"/etc/crypttab": "vault /dev/sdc1 none header=/data/luks.img\n", "/etc/fstab": "/dev/sdb1 /data ext4 defaults 0 2\n"})
     with pytest.raises(RT.Refused, match="holds the encryption keys of vault"):
         steps(h)
+
+
+LOCAL = "/dev/sdb1 /keys ext4 noauto 0 0\n"
+OTHERS = "UUID=OTHERSTICK /keys vfat noauto 0 0\n"
+TWO = {"another stick's line first": {"/etc/fstab": OTHERS + LOCAL}, "and last": {"/etc/fstab": LOCAL + OTHERS},
+       "a unit beside it": {"/etc/fstab": OTHERS, "/etc/systemd/system/keys.mount": UNIT}}
+ON_ANOTHER = {
+    "a folder of a drive": "/dev/sdb1 /data ext4 noauto 0 0\n/data/keys /keys none bind,noauto 0 0\n",
+    "its line first": "/data/keys /keys none bind,noauto 0 0\n/dev/sdb1 /data ext4 noauto 0 0\n",
+    "an image on a drive": "/dev/sdb1 /data ext4 noauto 0 0\n/data/keys.img /keys ext4 loop,noauto 0 0\n",
+    "a folder of a folder": "/dev/sdb1 /data ext4 noauto 0 0\n/data/a /b none bind,noauto 0 0\n/b/keys /keys none bind,noauto 0 0\n"}
+
+
+@pytest.mark.parametrize("files", TWO.values(), ids=TWO)
+@pytest.mark.parametrize("table", [ROOT, AUTOMOUNT], ids=["not mounted", "mounted once it is opened"])
+def test_every_drive_named_for_one_place_counts(tmp_path, files, table):
+    """Two sticks that take turns: only the first was looked at, and the other offered for erasing without a word."""
+    h = machine(tmp_path / "header", HEADER, files, table=table)
+    with pytest.raises(RT.Refused, match="/keys, which isn't mounted now, may be on this drive"):
+        steps(h)
+    assert "/keys, which isn't mounted now, may be on this drive" in steps(machine(tmp_path / "key", KEY, files, table=table))[KEYS].text
+
+
+@pytest.mark.parametrize("fstab", ON_ANOTHER.values(), ids=ON_ANOTHER)
+def test_what_is_to_be_mounted_lies_on_a_drive_that_isnt(tmp_path, fstab):
+    """The first of them to mount is the one to name."""
+    h = machine(tmp_path / "header", HEADER, {"/etc/fstab": fstab})
+    with pytest.raises(RT.Refused, match=r"/data, which isn't mounted now, is on this drive.*Mount it \(sudo mount /data\)"):
+        steps(h)
+    assert offered(h) == {"sdc"}
+    text = steps(machine(tmp_path / "key", KEY, {"/etc/fstab": fstab}))[KEYS].text
+    assert "/data, which isn't mounted now, is on this drive. Mount it (sudo mount /data)" in text
+    (h.root / "proc/self/mountinfo").write_text(MOUNTED.replace("/keys", "/data"))
+    with pytest.raises(RT.Refused, match=r"Mount it \(sudo mount /(keys|b)\)"):
+        steps(h)
+
+
+def test_a_folder_bound_onto_itself_or_in_a_ring_ends(tmp_path):
+    h = machine(tmp_path, HEADER, {"/etc/fstab": "/keys /keys none bind 0 0\n/keys/a /b none bind 0 0\n/b/c /keys none bind 0 0\n"})
+    assert offered(h) == {"sdb", "sdc"}
+
+
+def test_the_home_folder_on_a_drive_that_isnt_mounted_is_of_the_system(tmp_path):
+    h = computer(tmp_path, THREE, [SYSTEM, SPARE], ROOT, files={"/etc/fstab": "/data/home /home none bind,noauto 0 0\n/dev/sdb1 /data ext4 noauto 0 0\n"})
+    assert RT.find(h, "sdb").system == ["/home, not mounted now"] and offered(h) == set()
+
+
+@pytest.mark.parametrize("text, says", [
+    ("keys -fstype=vfat :/dev/sdb1\n", "is on"), ("nas -rw nas:/x\nkeys  -fstype=auto,rw  :/dev/disk/by-uuid/AB-12\n", "is on"), ("* :/dev/&\n", "may be on"),
+    ("+auto.master\n", "may be on"), (None, "may be on"), ("nas -rw nas:/x\n", ""), ("keys :/dev/sda1\n", "")],
+    ids=["a drive", "by UUID", "any", "another map", "no such file", "shares alone", "the system's"])
+def test_automounts_own_maps_can_name_a_drive(tmp_path, text, says):
+    map_ = {} if text is None else {"/etc/auto.misc": text}
+    table = ROOT + "90 22 0:61 / /misc rw - autofs /etc/auto.misc rw,fd=6,indirect\n"
+    h = machine(tmp_path / "header", HEADER.replace("/keys", "/misc/keys"), map_, table=table)
+    key = steps(machine(tmp_path / "key", KEY.replace("/keys", "/misc/keys"), map_, table=table))
+    if not says:
+        assert offered(h) == {"sdb", "sdc"} and KEYS not in key
+        return
+    with pytest.raises(RT.Refused, match=rf"/misc, which isn't mounted now, {says} this drive.*Mount it \(ls /misc/keys\)"):
+        steps(h)
+    assert f"/misc, which isn't mounted now, {says} this drive. Mount it (ls /misc/keys)" in key[KEYS].text
+
+
+def test_a_home_on_automount_doesnt_stop_every_drive(tmp_path):
+    """Its map, in a directory service or a file that isn't there, is of shares."""
+    h = computer(tmp_path, THREE, [SYSTEM, SPARE], ROOT + "90 22 0:61 / /home rw - autofs auto.home rw,fd=6,indirect\n")
+    assert offered(h) == {"sdb"}
+
+
+def test_a_file_isnt_where_it_isnt(tmp_path):
+    """On the drive mounted above the place of another that isn't here: it was said to hold the keys."""
+    h = computer(tmp_path, THREE, [SYSTEM, n("sdb", "disk", ch=[n("sdb1", fs="ext4", mp="/data")]), CLOSED], ON_DATA, files={
+        "/etc/crypttab": HEADER.replace("/keys", "/data/keys"), "/etc/fstab": "/dev/sdq1 /data/keys vfat noauto 0 0\n"})
+    assert offered(h) == {"sdb", "sdc"}

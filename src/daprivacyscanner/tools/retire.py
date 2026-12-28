@@ -356,9 +356,10 @@ def _needed(d: Disk, host: Host, devices: list[blockdev.Device], where: Backing)
         if d.name in key.on:
             d.needed.append(f"{whose}key on this drive (/etc/crypttab names it: {f[2]}). Copy that key to another drive and change the line, "
                             "or make sure that its passphrase opens it.")
-        elif waiting := [p for p, drives in key.waiting.items() if drives is None or d.name in drives]:
+        elif waiting := [p for p, later in key.waiting.items() if later.may_be_on(d.name)]:
+            first = key.waiting[waiting[0]]
             d.needed.append(f"{whose}key in {f[2]} (/etc/crypttab names it), and {waiting[0]}, which isn't mounted now, "
-                            f"{'is' if key.waiting[waiting[0]] else 'may be'} on this drive. Mount it (sudo mount {shlex.quote(waiting[0])}), and if the key "
+                            f"{'is' if first.is_on(d.name) else 'may be'} on this drive. Mount it ({first.how}), and if the key "
                             "is there, copy it to another drive and change the line, or make sure that its passphrase opens the volume.")
         elif key.lost:
             d.needed.append(f"{whose}key that couldn't be found ({f[2]}, in /etc/crypttab). If it is on this drive, copy it to another one, or "
@@ -408,13 +409,13 @@ def _keys_of_another(d: Disk, host: Host, devices: list[blockdev.Device], where:
             if part and part.fstype not in (None, "", "crypto_LUKS"):
                 continue                        # there is something else there now: the line is an old one
             volume_on = where.volume(f[1])
-            for point, drives in place.waiting.items():
-                if (drives is None and (len(d.tree) > 1 or d.tree and d.tree[0].fstype) or d.name in (drives or ())) \
+            for point, later in place.waiting.items():
+                if later.may_be_on(d.name, unknown=len(d.tree) > 1 or bool(d.tree and d.tree[0].fstype)) \
                         and not (volume_on and volume_on <= {d.name}):
                     return (f"The encryption keys of {f[0]} (its LUKS header), an encrypted volume on "
                             f"{_listed(sorted(volume_on - {d.name})) if volume_on else 'another drive'}, are in {option} (/etc/crypttab says so), and "
-                            f"{point}, which isn't mounted now, {'is' if drives else 'may be'} on this drive: without them, that volume can never "
-                            f"be opened again, so the app gives no commands to erase this drive yet. Mount it (sudo mount {shlex.quote(point)}), and "
+                            f"{point}, which isn't mounted now, {'is' if later.is_on(d.name) else 'may be'} on this drive: without them, that "
+                            f"volume can never be opened again, so the app gives no commands to erase this drive yet. Mount it ({later.how}), and "
                             "choose the drive again. (If the volume isn't used any more, take its line out of /etc/crypttab instead.)")
             if part or d.name in place.on:
                 why = keeps(part.name if part else d.name, f[0], where.volume(f[1]),
