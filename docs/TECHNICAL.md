@@ -388,8 +388,8 @@ read as harmless: `systemctl_state` (its 45 callers compared "" with "active" or
 whoopsie and abrtd read as off) and `resolved_links` (an empty answer read as nothing announced); the runner makes it
 couldn't check ("something it asks didn't answer"), never a pass. The online VPN IPv6 test is couldn't tell, not a
 pass, when the IPv6 address service times out, answers with an error or can't be asked (a reset, its certificate, its name):
-only an error that says the request couldn't leave this computer (`_cant_leave`), or no route for IPv6 at all, shows that IPv6
-goes nowhere; a route into the tunnel shows neither that nor that it goes through. An answer counts as an address a website
+only an error that says IPv6 goes nowhere (`_cant_leave`), or no route for it at all, shows that: "permission denied" and "no route
+to host" are also what a router further on makes the kernel say, and count only while IPv6 has no way out beside the tunnel; a route into the tunnel shows neither that nor that it goes through. An answer counts as an address a website
 sees only when IANA's registries of special addresses call it reachable globally (`_address`; the lists are written out, as
 Python's own differ between versions): not one set aside for documentation or measuring.
 

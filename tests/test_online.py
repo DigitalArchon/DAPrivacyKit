@@ -215,7 +215,8 @@ def test_ipv6_goes_around_the_vpn(cat, tmp_path):
                          "https://api6.ipify.org": HttpResult(200, b"2a02:1234::1234:5678:abcd:ef01")})
     o = run(cat, "net.vpn_ipv6_leak", vpn_host(tmp_path), fake, vpn_active=True)
     assert o.status is Status.FAIL and val(o, "Public IPv4 address websites see") == "9.9.9.9"
-    no_v6 = FakeNet(http={"https://api.ipify.org": HttpResult(200, b"9.9.9.9")})
+    no_v6 = FakeNet(http={"https://api.ipify.org": HttpResult(200, b"9.9.9.9"),
+                          "https://api6.ipify.org": HttpResult(None, b"", "[Errno 101] Network is unreachable")})
     assert run(cat, "net.vpn_ipv6_leak", vpn_host(tmp_path), no_v6, vpn_active=True).status is Status.PASS
 
 

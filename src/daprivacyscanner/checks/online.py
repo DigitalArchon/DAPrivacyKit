@@ -473,12 +473,12 @@ class VpnIpv6Leak(OnlineCheck):
         v6_routes = links or set()
         # that IPv6 can't leave is known from the error only where it says so, or where nothing here leads out: asking can
         # fail for many other reasons (reset, the certificate, the name), and those say nothing of it
-        no_v6 = not v6.ok and v6.status is None and (_cant_leave(v6.error) or links == set() and not _no_answer(v6.error))
-        ev = [Evidence.val("Public IPv4 address websites see", seen4 or (
-                  NO_ADDRESS if v4.ok else "none" if v4.status is None and _cant_leave(v4.error) else NOT_ASKED)),
-              Evidence.val("Public IPv6 address websites see", seen or (
-                  NO_ADDRESS if v6.ok else "none (no IPv6)" if no_v6 else NOT_ASKED))]
         outside = sorted(r for r in v6_routes if r not in vpns)
+        no_v6 = not v6.ok and v6.status is None and (_cant_leave(v6.error, beyond=links is None or bool(outside))
+                                                     or links == set() and not _no_answer(v6.error))
+        ev = [Evidence.val("Public IPv4 address websites see", seen4 or (
+                  "none" if not v4.ok and v4.status is None and _cant_leave(v4.error, beyond=True) else _not_seen(v4))),
+              Evidence.val("Public IPv6 address websites see", seen or ("none (no IPv6)" if no_v6 else _not_seen(v6)))]
         ev.append(Evidence.val("IPv6 internet traffic goes via", "couldn't be read" if links is None else
                                ", ".join(sorted(v6_routes)) or "none"))
         kill = Note("info", "Testing the kill switch",
@@ -503,7 +503,7 @@ class VpnIpv6Leak(OnlineCheck):
         if not v6.ok and not no_v6:
             # refused, reset, a certificate that isn't the service's, a name that didn't resolve: a filter or a firewall
             # somewhere. The route says which way it would go, into the tunnel or not, and not that it goes nowhere
-            app = _blocking_app(scan.host) if "refused" in v6.error.lower() else None
+            app = _blocking_app(scan.host) if any(x in v6.error.lower() for x in ("refused", *_BY_A_ROUTER)) else None
             if app is None:
                 way = "which way IPv6 internet traffic goes couldn't be read" if links is None else \
                     "IPv6 internet traffic is routed outside the VPN" if outside else \
@@ -536,8 +536,10 @@ class VpnIpv6Leak(OnlineCheck):
         return passed("IPv6 traffic goes through the VPN.", *ev, notes=[kill])
 
 
-NO_ADDRESS = "the answer wasn't a public address"
-NOT_ASKED = "not known (the address service couldn't be asked)"
+def _not_seen(r) -> str:
+    """Why an address service didn't say what it sees."""
+    return "the answer wasn't a public address" if r.ok else "not known (the address service " + (
+        "answered with an error)" if r.status is not None else "didn't answer in time)" if _no_answer(r.error) else "couldn't be asked)")
 
 
 def _no_answer(error: str) -> bool:
@@ -547,14 +549,19 @@ def _no_answer(error: str) -> bool:
     return "timed out" in text or "no answer within" in text or "timeout" in text
 
 
-def _cant_leave(error: str) -> bool:
-    """Whether a request's error says the connection never left this computer: no route to the internet, or its own
-    firewall refused it, or a WireGuard tunnel that takes IPv6 has nowhere to send it (ENOKEY, EDESTADDRREQ). Refused or
-    reset by something further on says nothing of where other traffic goes."""
+# what the kernel makes of a router's "administratively prohibited" and "address unreachable", as of its own firewall's and routes'
+_BY_A_ROUTER = ("permission denied", "no route to host")
+
+
+def _cant_leave(error: str, beyond: bool) -> bool:
+    """Whether a request's error says that nothing goes to the internet that way: no route, or its own firewall refused it, or a
+    WireGuard tunnel that takes IPv6 has nowhere to send it (ENOKEY, EDESTADDRREQ). Refused or reset by something further
+    on says nothing of where other traffic goes, and nor does what a router there can have said as well (_BY_A_ROUTER) while there
+    is a way out beside the tunnel, or may be (`beyond`). "Network is unreachable" can come from a router too: one without IPv6 of its own."""
     text = (error or "").lower()
-    return any(x in text for x in ("network is unreachable", "no route to host", "cannot assign requested address",
-                                   "operation not permitted", "permission denied", "required key not available",
-                                   "destination address required"))
+    return any(x in text for x in ("network is unreachable", "cannot assign requested address", "operation not permitted",
+                                   "required key not available", "destination address required",
+                                   *(() if beyond else _BY_A_ROUTER)))
 
 
 def _blocking_app(host) -> str | None:
@@ -681,7 +688,7 @@ class VpnExit(OnlineCheck):
                     "so neither can be trusted.")
         e.address, e.answers = a or b, (a is not None) + (b is not None)
         if e.address is None:
-            if not _cant_leave(first.error):
+            if not _cant_leave(first.error, beyond=True):
                 e.silent = first.error[:100] or "its answer wasn't a public address"
             return e
         if not e.owner:
