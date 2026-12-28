@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import tarfile
 import zipfile
 from pathlib import Path
 
@@ -75,6 +76,24 @@ def test_a_position_in_a_later_subtitle_is_found(tmp_path, subtitles, says):
     for meta in (M.show(host, path), M.show_many(host, [path])[0]):
         assert (meta.telling(), meta.error) == (says, "")
         assert not any("Copy" in i.key for i in meta.items)
+
+
+@pytest.mark.parametrize("words", [
+    "HOME(W: 109.318642, N: 40.769371) 2017.05.22 12:00:01\nGPS(W: 109.339287, N: 40.768574, 2371.76m)",
+    "HOME (8.5455, 47.3977)", "GPS(E: 8.545500, N: 47.397700, 46.0m)", "GPS: N47.3977", "N:47.397700 E:8.545500", "+47.3977+008.5455/",
+    "Lat N 47.39 Lon E 8.54", "LAT: 47.3977\nLONG: 8.5455", "47.397N, 8.545E", "8,5455 E / 47,3977 N", "47.397712, 8.545512",
+    "-33.856784 151.215297", "47.39° N", "47 deg 23' 51.7\" N", "Latitude: 47.39", "F/2.8, ISO 100, GPS (8.5455, 47.3977, 15), D 24.26m",
+    "$GNRMC,081836", "https://maps.example/?q=47.3977,8.5455"])
+def test_every_way_a_position_is_written(words):
+    assert M._POSITION.search(words)
+
+
+@pytest.mark.parametrize("words", [
+    "The GPS is dead.", "GPS 4 wheels", "GPS\n- 42", "Custa e 10.000 euros", "E 10.000 pessoas?", "10.000, 20.000?", "US$ 10.000 e 20.000",
+    "Mam 5 lat. 10.30 rano", "At 10.30 we go: 3.14, 2.71", "1.250.000, 2.500.000", "Latitude forty-seven", "He ran 3.257 miles, 4.5 hours",
+    "N 5, E 7", "Home at 10.30", "It is 30 degrees, 40' of snow", "192.168.1.10, 10.0.0.1", "Track 1.2345", "+49 151 23456789"])
+def test_a_films_words_are_no_position(words):
+    assert not M._POSITION.search(words)
 
 
 def test_subtitles_too_long_to_read_arent_said_to_hold_none(tmp_path):
@@ -188,6 +207,24 @@ def test_a_video_inside_an_archive_is_to_be_looked_at_on_its_own(tmp_path):
             z.writestr(f"trip/{inside}", "x")
         assert (M.show(host, path).not_clean() == "") is clean
     assert "a.mp4, a video inside it" in M.show(host, path).not_clean()
+
+
+@pytest.mark.parametrize("name, said", [
+    ("a.tar", {"ExifTool:Warning": "Unsupported file type", "File:FileType": "TAR"}),
+    ("a.tar.bz2", {"ExifTool:Warning": "Unsupported file type", "File:FileType": "BZ2"}),
+    ("a.tar.xz", {"ExifTool:Error": "Unknown file type"}), ("a.tgz", {"File:FileType": "GZIP"})])
+def test_an_archive_exiftool_doesnt_know_is_checked_by_mat2(tmp_path, name, said):
+    """What exiftool 12.76 answers for each kind of tar: none could ever be handed on as clean."""
+    host, path = a_video(tmp_path, reads([])[0], name)  # noqa: F811
+    host.runner.handlers["exiftool"] = lambda argv: CommandResult(argv, int("ExifTool:Error" in said),
+                                                                  json.dumps([{"SourceFile": argv[-1], **said}]))
+    (tmp_path / "a.jpg").write_text("x")
+    path.unlink()
+    with tarfile.open(path, "w") as t:
+        t.add(tmp_path / "a.jpg", "a.jpg")
+    assert M.show(host, path).not_clean() == "" == M.show_many(host, [path])[0].not_clean()
+    host.runner.handlers["mat2"] = lambda argv: CommandResult(argv, 1, "", "Traceback")
+    assert "couldn't be checked" in M.show(host, path).not_clean()
 
 
 def test_a_copy_nobody_looked_at_isnt_clean():

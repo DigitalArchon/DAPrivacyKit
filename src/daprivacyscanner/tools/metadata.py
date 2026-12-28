@@ -95,12 +95,22 @@ FILM_TRACKS = {"Video Track", "Audio Track", "Subtitle", "Subpicture", "Text", "
                "Hint Track", "Clock Reference", "Object Descriptor", "Scene Description"}
 _TRACK_KIND = re.compile(r"^Track\d+:HandlerType$")
 _TRACK_TEXT = re.compile(r"^Track\d+:Text$")
-# a drone writes its position as subtitles ("GPS (8.5455, 47.3977, 20)", "[latitude: 47.39] [longtitude: 8.54]"), some
-# cameras as N47.3977 E8.5455, degrees and minutes, or a receiver's own sentences ($GPRMC). A film's words that only
-# speak of a GPS aren't one
-_POSITION = re.compile(r"\bGPS\b\W{0,4}[NSEW]?\s?\d|\b(?:lat|lon|lng|latitude|longt?itude)\b\W{0,4}\d"
-                       r"|-?\d{1,3}\.\d{3,}°?\s?[NSEW]?\s*[,;/ ]\s*-?\d{1,3}\.\d{3,}"
-                       r"|\b[NSEW]\s?\d{1,3}\.\d{3,}|\d{1,3}\s?°\s?\d{1,2}(?:\.\d+)?\s?['′]|\$G[A-Z](?:RMC|GGA|GLL)\b", re.I)
+# A drone writes its position as subtitles ("GPS (8.5455, 47.3977, 20)", "HOME(W: 109.318642, N: 40.769371)",
+# "[latitude: 47.39] [longtitude: 8.54]"), some cameras as N47.3977 E8.5455, +47.3977+008.5455/, degrees and minutes, or
+# a receiver's own sentences ($GPRMC). A film's words that only speak of a GPS, a price ("e 10.000") or two numbers
+# aren't one: a number counts with a pair to it and a word or letters that say what they are, or alone with four decimals
+_NUMBER, _EXACT = r"[-+]?\d{1,3}[.,]\d{2,}", r"[-+]?\d{1,3}\.\d{4,}"
+_NS, _EW = (rf"(?:(?<![^\W_])[{x}]\W{{0,2}}\d{{1,3}}[.,]\d{{3,}}\s?°?|\d{{1,3}}[.,]\d{{3,}}\s?°?\s?[{x}](?![^\W_]))" for x in ("NS", "EW"))
+_POSITION = re.compile(
+    rf"(?i:\b(?:GPS|HOME|geo|position|location|coord\w*)\b\W{{0,4}}(?:[NSEW]\W{{0,3}})?(?:{_EXACT}|{_NUMBER}\s?[,;/ ]\s?{_NUMBER}))"
+    rf"|(?i:\b(?:latitude|longt?itude)\b\W{{0,4}}(?:[NSEW]\W{{0,3}})?{_NUMBER})"
+    rf"|(?i:\blat\b\W{{0,4}}(?:[NS]\W{{0,3}})?{_NUMBER}.{{0,12}}?\b(?:lon|lng|long)\b\W{{0,4}}(?:[EW]\W{{0,3}})?{_NUMBER})"
+    rf"|(?i:\b(?:lat|lon|lng)\b\W{{0,4}}(?:[NSEW]\W{{0,3}})?{_EXACT})"
+    rf"|{_NS}\W{{0,4}}{_EW}|{_EW}\W{{0,4}}{_NS}"
+    rf"|(?<![\d.,]){_EXACT}°?\s*[,;/ ]\s*{_EXACT}(?![\d.])"
+    r"|(?<!\d)[-+]\d{2,6}\.\d{2,}[-+]\d{3,7}\.\d{2,}"
+    r"|\d{1,3}\s?(?:°|deg)\s?\d{1,2}(?:[.,]\d+)?\s?['′’]|\d{1,3}[.,]\d{2,}\s?°\s?[NSEW]\b"
+    r"|\$G[A-Z](?:RMC|GGA|GLL|GNS)\b", re.S)
 _COPY = re.compile(r":Copy\d+(?=:)")              # -G1:4 numbers a tag that comes again: "Track2:Copy1:Text"
 _MORE = re.compile(r"ExtractEmbedded option may find more tags in the media data")      # exiftool's, where `-ee` finds more
 # exiftool's warnings that it stopped part of the way: what comes after isn't among what it lists
@@ -110,6 +120,8 @@ _CUT_SHORT = re.compile(r"end of processing|stopped parsing|truncated|corrupt|er
 # file larger than 4 GB, and a long video's tracks, listed after it, were never seen
 EXIFTOOL = ("exiftool", "-api", "LargeFileSupport=1", "-json", "-a", "-s", "-q")
 TEXT_MOST = 32 << 20                             # of a video's subtitles, read for a position; longer ones aren't read
+# what exiftool says of an archive of a kind it doesn't read (.tar, .tar.bz2: a warning; .tar.xz: an error), and mat2 does
+_NOT_ITS_KIND = re.compile(r"^(unsupported|unknown) file type", re.I)
 _LOCKED = re.compile(r"password.protected|encrypted", re.I)
 LOCKED = "It is protected with a password, so what it carries couldn't be read."
 UNREAD_TRACK = "couldn't be read"
@@ -429,6 +441,8 @@ def _inside(host: Host, metas: list[FileMeta], stop=None) -> None:
             m.items += [it for it in items if it.member and it.value not in have
                         and not (it.key == "date_time" and not ARCHIVES.search(m.path.name))]
         if supported:
+            if ARCHIVES.search(m.path.name) and _NOT_ITS_KIND.search(m.error):
+                m.error = ""
             m.error = m.error or said or ("What is inside it couldn't be listed." if names is None else "") or (
                 f"{os.path.basename(video)}, a video inside it, may have recorded its position or a camera's readings, which "
                 "can't be read in there: look at it, and clean it, on its own." if video else "")
