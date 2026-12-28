@@ -45,6 +45,11 @@ MOUNT_ROOTS = r"(?:/run/media/[^/\s]+|/media/[^/\s]+|/mnt)/"
 _WHOLE_MOUNT = re.compile(rf"({MOUNT_ROOTS})[^/,;:()]+(/[^,;:()]*)?")    # a text that is a mount point: spaces and all
 # in a sentence: a label with spaces ("My Passport", "Taxes 2024") runs on while the next word doesn't start lower-case
 _MOUNT = re.compile(rf"({MOUNT_ROOTS})[^/\s,;:()]+(?: (?![a-z])[^/\s,;:()]+)*")
+# the folder there is named for the account that is logged in (udisks), or for the drive itself where all share it
+_MEDIA_OWNER = re.compile(r"((?<![\w.-])/(?:run/media/(?=[^/\s\[])|media/(?=[^/\s\[]+/)))[^/\s,;:()'\"]+")
+# folders with one for each account, by its login
+_ACCOUNT_FOLDERS = (r"(?<![\w.-])/(?:(?:var/)?home|(?:run/)?media|var/mail|var/spool/(?:mail|cron(?:/crontabs|/tabs)?)|"
+                    r"var/lib/AccountsService/(?:users|icons)|var/lib/systemd/linger)/")
 # a Firefox-family profile's folder: a random prefix of the install's and the profile's name, in words ("Firefox
 # profile k3j9x2ab.work-acme") and in a path (~/.mozilla/firefox/<it>/prefs.js, its cache ~/.cache/mozilla/firefox/<it>,
 # the forks' and Thunderbird's, Flatpak's and Snap's copies of them)
@@ -313,6 +318,8 @@ class Redactor:
         self._chosen += [c for c in chosen if c not in DEFAULT_NAMES]
         names = [n for n in dict.fromkeys([*self._base, *self._chosen]) if n]
         self.names = [_word(n) if len(n) >= SHORT else _quoted(n) for n in sorted(names, key=len, reverse=True)]
+        short = "|".join(re.escape(n) for n in names if len(n) < SHORT)
+        self.short = re.compile(rf"({_ACCOUNT_FOLDERS})(?:{short})(?![\w.-]*\w)") if short else None
 
     def add_names(self, report: dict | None) -> None:
         """The names evidence in `report` marks as the user's (`named`), the saved networks it lists, and the computer's
@@ -354,8 +361,10 @@ class Redactor:
 
     def _rest(self, s: str) -> str:
         s = _ALIAS_COMMAND.sub(r"\1[redacted]", _ACCOUNT_LINE.sub(r"\1[redacted]", s))
+        s = _MEDIA_OWNER.sub(r"\1[redacted]", s)
         for n in self.names:
             s = n.sub("[redacted]", s)
+        s = self.short.sub(r"\1[redacted]", s) if self.short else s
         s = MAC.sub("[mac]", s)
         s = UUID.sub("[uuid]", s)
         s = replace_addresses(s, "[ipv4]", "[ipv6]")

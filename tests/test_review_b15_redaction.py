@@ -38,3 +38,23 @@ def test_a_short_name_takes_no_words_with_it(tmp_path):
     # a key file or a wallet by such a name, where the evidence says it is one
     assert red.evidence({"label": "x", "value": "no passphrase", "named": True})["label"] == "[redacted]"
     assert red.evidence({"label": "x", "value": "yes"})["label"] == "x"
+
+
+@pytest.mark.parametrize("said, shared", [
+    ("sdb1 (exfat, at /run/media/jo/Taxes 2024)", "sdb1 (exfat, at /run/media/[redacted]/[drive])"),
+    ("/media/jo/Taxes/2024", "/media/[redacted]/[drive]/2024"), ("/run/media/jo", "/run/media/[redacted]"), ("/media/jo", "/media/[redacted]"),
+    ("/home/qz/.ssh can be read, and /var/spool/cron/crontabs/qz.", "/home/[redacted]/.ssh can be read, and /var/spool/cron/crontabs/[redacted]."),
+    ("/media/someone/Work", "/media/[redacted]/[drive]"), ("/media/cdrom", "/media/cdrom"), ("/home/qzz/x", "/home/qzz/x"),
+    ("/home/qz.old and /usr/share/qz", "/home/qz.old and /usr/share/qz"), ("~/Media/jo is", "~/[redacted] is")])
+def test_a_login_of_two_letters_goes_from_the_folders_named_for_it(tmp_path, said, shared):
+    """Where drives are mounted, and the other places with a folder or a file for each account."""
+    host = make_host(tmp_path, env={"USER": "jo"}, files={"/etc/passwd": "jo:x:1000:1000::/home/jo:/bin/bash\nqz:x:1001:1001::/home/qz:/bin/bash\n"})
+    assert Redactor(host).text(said) == shared
+
+
+def test_a_common_computer_name_is_quoted_and_goes(cat, tmp_path):
+    host = make_host(tmp_path, env={"USER": "alice"}, files={"/proc/sys/kernel/hostname": "pc\n"},
+                     commands={"systemctl is-active avahi-daemon": "active\n"})
+    report = Runner(cat, host).scan(only=["net.hostname_broadcast"])
+    assert "a common one ('pc')" in report.results["net.hostname_broadcast"].summary
+    assert "a common one ('[redacted]')" in export(report.to_dict(), cat, "text", host, True)

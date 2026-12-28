@@ -1040,7 +1040,7 @@ class HostnameBroadcast(Check):
                                       "hardware address, its DHCP identifiers and the name it sends; a random address "
                                       "hides the first only.", ("net.mac_permanent",))])
         if common:
-            return passed(f"The hostname is a common one ({hostname}), and doesn't contain your name.", *ev)
+            return passed(f"The hostname is a common one ({hostname!r}), and doesn't contain your name.", *ev)
         return passed("The hostname doesn't contain your name, and doesn't seem to be announced.", *ev)
 
 
