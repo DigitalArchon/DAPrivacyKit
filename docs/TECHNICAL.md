@@ -827,12 +827,17 @@ keeps, gives the commands for all of them, and refuses an option that would leav
   replaces the rule there is for a port, and one after a rule that keeps the port closed is never asked, so the first of ufw's
   rules that is for a port decides (`_ufw_decides`: for the port, its number alone, a list or a range with it, an app's
   profile, or everything): one that lets it in stays as it is and nothing is added, and one that keeps it closed, or may, is
-  refused, with the command that removes it. The commands for doing it by hand do the same (`ufw_by_hand`, tested beside the
+  refused, with the command that removes it. A profile's ports are those ufw keeps with the rule (user.rules and user6.rules):
+  what the profile's own file says now counts only once `ufw app update` was run, and was taken for them for a day; where they
+  can't be read, or are for IPv4 alone, the port gets its own rule beside it. The commands for doing it by hand do the same (`ufw_by_hand`, tested beside the
   helper against the same rules); they listed an `ufw allow` for each port, which replaced both (the review of 2026-12-28).
+  They stop where ufw doesn't say whether it is on, ask it in English (`Status: active` is translated), and put ufw.conf back
+  unless it is on in the end.
   Rules for one address or one network card aren't looked at. `ENABLED` in ufw.conf that couldn't be read is neither yes nor
   no (`_ufw_set_on`): no change is begun, and a revert that can't read it, before or after, stays in the journal; one failed
   read of it was taken for no, and the revert left ufw off for the next start. With ufw.service masked, ufw isn't turned on
-  (nothing would load its rules at the next start; the mask is never taken off here), and a port added while it is on says so.
+  (nothing would load its rules at the next start; the mask is never taken off here), and a port added while it is on says so;
+  a mask until the next restart (`masked-runtime`) is taken off only by `systemctl unmask --runtime` (`ufw_masked`).
   A rule gone already, or changed since, is told apart. No file is written larger than a revert reads (256 KB; a journal entry 16 MB): a browser policy is packed closely where indenting would pass that,
   else refused.
 - **Validation.** It never writes content the app sends: files are generated from validated settings or

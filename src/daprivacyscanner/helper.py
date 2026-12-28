@@ -1659,7 +1659,8 @@ def _set_unit(unit: str, enable: bool | None, start: bool | None, now: tuple[str
 # systemctl that fails part way (or does nothing and reports "already so")
 CANT_ENABLE = {
     "masked": "it is masked (switched off for good with systemctl mask): undo that first, with sudo systemctl unmask {u}",
-    "masked-runtime": "it is masked until the next restart (systemctl mask --runtime)",
+    "masked-runtime": "it is masked until the next restart (systemctl mask --runtime): undo that first, with sudo systemctl unmask "
+                      "--runtime {u}",
     "static": "it is static: it has no [Install] section, so it can't be enabled, and starts only when another unit "
               "or a socket needs it",
     "generated": "it is generated at boot from another file (such as /etc/fstab), so it can't be enabled here",
@@ -1783,7 +1784,7 @@ _PORT = re.compile(r"^[0-9]{1,5}/(tcp|udp)$")
 # a rule for everyone who comes in by any card: a port, a list or range of them, an app's profile, or everything ("to any")
 _UFW_RULE = re.compile(r"^ufw ((allow|limit|deny|reject)(?: log| log-all)? (to any(?: proto (?:tcp|udp))?|'[^'\n]+'|\S+))"
                        r"(?: comment '.*')?$", re.M)
-UFW_PROFILES = "/etc/ufw/applications.d"
+UFW_RULES = ("/etc/ufw/user.rules", "/etc/ufw/user6.rules")         # for IPv4, for IPv6
 
 
 def _ufw_list() -> list[re.Match]:
@@ -1801,34 +1802,40 @@ def _ufw_rules() -> dict[str, re.Match]:
     return {m.group(3): m for m in _ufw_list()}
 
 
-def _ufw_profile(name: str) -> list[str] | None:
-    """The ports of an app's profile (80,443/tcp), as ufw reads them: None when it can't be found."""
+def _ufw_profile(name: str, path: str) -> list[str] | None:
+    """The ports ufw keeps in `path` for its rules for an app's profile (80,443/tcp): those the profile had when the rule was made,
+    and has until `ufw app update` is run, whatever its file says by now. None when that can't be read."""
     try:
-        files = sorted(os.listdir(_p(UFW_PROFILES)))
-    except OSError:
+        text = (_read(path) or b"").decode("utf-8", "replace")
+    except (Refused, OSError):
         return None
-    found = None
-    for f in files:
-        try:
-            text = (_read(f"{UFW_PROFILES}/{f}") or b"").decode("utf-8", "replace") if not f.startswith(".") else ""
-        except (Refused, OSError):
-            continue
-        for section, body in re.findall(r"^\[([^\]\n]+)\]([^\[]*)", text, re.M):
-            ports = re.search(r"^ports\s*[=:]\s*(\S+)\s*$", body, re.M | re.I)
-            if section == name and ports:
-                found = ports.group(1).split("|")
-    return found
+    # "### tuple ### allow tcp 80,443 0.0.0.0/0 any 0.0.0.0/0 Nginx%20Full - in": action, protocol, port, to, port, from, profiles
+    every = r"(?:0\.0\.0\.0/0|::/0)"
+    kept = re.findall(rf"^### tuple ### [a-z_-]+ (\w+) (\S+) {every} any {every} {re.escape(name.replace(' ', '%20'))} -(?: in)?(?: comment=\S*)?$",
+                      text, re.M)
+    return [port if proto == "any" else f"{port}/{proto}" for proto, port in kept]
 
 
-def _ufw_covers(target: str, port: str) -> bool | None:
-    """Whether a rule for `target` is for `port` (22/tcp) too: the same, the number alone, a list or a range with it, a
-    profile, everything. None when that can't be told (a profile that can't be read)."""
-    number, proto = port.split("/")
+def _ufw_covers(rule: re.Match, port: str) -> bool | None:
+    """Whether a rule is for `port` (22/tcp) too: for the same, the number alone, a list or a range with it, a profile,
+    everything. None when that can't be told: a profile whose ports ufw doesn't say. One that lets it in has to for IPv6
+    as well, and one that keeps it closed does for either."""
+    target, closes = rule.group(3), rule.group(2) in ("deny", "reject")
     if target.startswith("to any"):
-        return target in ("to any", f"to any proto {proto}")
-    ports = [target] if re.fullmatch(r"[0-9:,]+(/[a-z]+)?", target) else _ufw_profile(target.strip("'"))
-    if ports is None:
+        return target in ("to any", f"to any proto {port.split('/')[1]}")
+    if re.fullmatch(r"[0-9:,]+(/[a-z]+)?", target):
+        return _ufw_among([target], port)
+    kept = [_ufw_profile(target.strip("'"), path) for path in UFW_RULES]
+    if not any(kept):                               # in neither, though ufw lists it
         return None
+    found = [None if ports is None else _ufw_among(ports, port) for ports in kept]
+    if closes in found:                             # one is enough: closed for either, or not let in for one
+        return closes
+    return None if None in found else not closes
+
+
+def _ufw_among(ports: list[str], port: str) -> bool:
+    number, proto = port.split("/")
     for one in ports:
         numbers, _, only = one.partition("/")
         for part in numbers.split(",") if only in ("", proto) else []:
@@ -1839,9 +1846,9 @@ def _ufw_covers(target: str, port: str) -> bool | None:
 
 
 def _ufw_decides(rules: list[re.Match], port: str) -> re.Match | None:
-    """The first rule that is for `port`, or that may be and keeps closed what it is for."""
-    return next((m for m in rules if (c := _ufw_covers(m.group(3), port)) or c is None and m.group(2) in ("deny", "reject")),
-                None)
+    """The first rule that is for `port`, or that may be and keeps closed what it is for. One that may let it in is no
+    answer: the port's own rule is added then, which takes the place of none."""
+    return next((m for m in rules if (c := _ufw_covers(m, port)) or c is None and m.group(2) in ("deny", "reject")), None)
 
 
 def _ufw_active() -> bool:
@@ -1960,6 +1967,15 @@ UFW_UNIT = "ufw.service"
 UFW_PORTS = 20                      # the most ports one request lets in (the app offers no more: checks/guides/network.py)
 
 
+def ufw_masked(state: str) -> tuple[str, str] | None:
+    """What a masked ufw.service means, in words, and the command that allows it: the one for a unit masked for good does
+    nothing for one masked until the next restart, whose mask is in /run. None when it isn't masked."""
+    if state == "masked-runtime":
+        return ("masked until the computer restarts, so it can't be set to start with the computer before that",
+                f"sudo systemctl unmask --runtime {UFW_UNIT}")
+    return ("masked, so ufw would be off again after a restart", f"sudo systemctl unmask {UFW_UNIT}") if state == "masked" else None
+
+
 def _ufw_unit_state() -> tuple[str, str] | None:
     """ufw.service's (enabled, active) state, or None when there is no such unit (no systemd, or ufw without it). NoState
     when systemctl doesn't say."""
@@ -1986,10 +2002,10 @@ def ufw_enable(args: dict) -> dict:
         raise Refused(f"{UFW_CONF_UNREAD}, so nothing was changed. Try again")
     rules = _ufw_list()
     unit_before = _ufw_unit_state()
-    masked = unit_before is not None and unit_before[0].startswith("masked")
+    masked = ufw_masked(unit_before[0]) if unit_before is not None else None
     if masked and not active:               # the mask is the user's, or the distribution's: never taken off here
-        raise Refused(f"{UFW_UNIT}, which loads ufw's rules when the computer starts, is masked, so ufw would be off again after "
-                      f"a restart, and nothing was changed. Allow it first: sudo systemctl unmask {UFW_UNIT}")
+        raise Refused(f"{UFW_UNIT}, which loads ufw's rules when the computer starts, is {masked[0]}, and nothing was changed. "
+                      f"Allow it first: {masked[1]}")
     # a unit that is masked, static or generated is left as it is: only one that can be enabled is
     unit_needed = unit_before is not None and unit_before[0] in ("enabled", "disabled") and unit_before != ("enabled", "active")
     had = _unit_dirs()
@@ -2055,7 +2071,7 @@ def ufw_enable(args: dict) -> dict:
     # its rules are loaded now; what loads them at the next start isn't known to
     warnings = [] if unit_before is None or unit_before[0] in ("enabled", "disabled") else [
         f"{UFW_UNIT}, which loads ufw's rules when the computer starts, is {unit_before[0]} and was left so: ufw may be off again "
-        "after a restart" + (f" (to allow it: sudo systemctl unmask {UFW_UNIT})" if masked else "")]
+        "after a restart" + (f" (to allow it: {masked[1]})" if masked else "")]
     return {"changed": True, "change_id": change["id"], "warnings": warnings, "dirs": made}
 
 
