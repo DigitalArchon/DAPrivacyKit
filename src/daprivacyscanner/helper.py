@@ -229,6 +229,10 @@ class Refused(Exception):
         self.data = dict(data or {})
 
 
+class TooLarge(Refused):
+    """A file larger than what is read of one."""
+
+
 def readable(path: str) -> bool:
     """On the list: each path component matches the pattern's (a * never spans a /)."""
     parts = path.split("/")
@@ -619,7 +623,7 @@ def _read(path: str, trusted: bool = False, limit: int = MAX_FILE) -> bytes | No
             raise Refused(f"{path} isn't the helper's own (it must be root's, and writable by root alone)")
         data = f.read(limit + 1)
     if len(data) > limit:
-        raise Refused(f"{path} is too large")
+        raise TooLarge(f"{path} is too large")
     return data
 
 
@@ -684,7 +688,35 @@ def _own_dir(path: str) -> str:
 
 
 # kept beside a file's contents, as the app's own writes keep them (fix.KEPT_XATTRS): its SELinux label and its ACLs
-KEPT_XATTRS = ("security.selinux", "system.posix_acl_access")
+KEPT_XATTRS = {"security.selinux": "SELinux label", "system.posix_acl_access": "access list (ACL)"}
+
+
+def _attribute(at: str | int, name: str) -> bytes | None:
+    """An extended attribute of a file; None when it has none, or its filesystem keeps none. OSError when that can't be
+    told."""
+    try:
+        return os.getxattr(at, name) if isinstance(at, int) else os.getxattr(at, name, follow_symlinks=False)
+    except OSError as e:
+        if e.errno in (errno.ENODATA, errno.ENOTSUP):
+            return None
+        raise
+
+
+def _keep_attributes(fd: int, real: str, path: str) -> None:
+    """The new copy of a file (`fd`) given the old one's (`real`) label and access list. Refused where one can't be read
+    or set (a full disk, a policy against it), before anything is replaced: passed over, a file an administrator had
+    let one more account read, or kept from one, lost that, and putting the change back didn't bring it back. An access
+    list the folder gives its new files goes, where the old file had none."""
+    for name, what in KEPT_XATTRS.items():
+        try:
+            had, has = _attribute(real, name), _attribute(fd, name)
+            if had is not None and had != has:
+                os.setxattr(fd, name, had)
+            elif had is None and has is not None and name != "security.selinux":
+                os.removexattr(fd, name)
+        except OSError as e:
+            raise Refused(f"{path}'s {what} couldn't be kept on the new copy of it ({e.strerror}), so it was left as it "
+                          "is") from None
 
 
 def _write(path: str, data: bytes | None, mode: int = 0o644) -> None:
@@ -713,14 +745,11 @@ def _write(path: str, data: bytes | None, mode: int = 0o644) -> None:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
             f.flush()
-            os.fchmod(f.fileno(), mode)
-            if owner is not None and os.geteuid() == 0:
-                os.fchown(f.fileno(), *owner)
-            for name in KEPT_XATTRS if owner is not None else ():
-                try:
-                    os.setxattr(f.fileno(), name, os.getxattr(real, name, follow_symlinks=False))
-                except OSError:                     # it has none, or the filesystem keeps none
-                    continue
+            if owner is not None:
+                if os.geteuid() == 0:
+                    os.fchown(f.fileno(), *owner)
+                _keep_attributes(f.fileno(), real, path)
+            os.fchmod(f.fileno(), mode)                 # last: an owner set clears some of it, and an ACL sets the group's
             os.fsync(f.fileno())
         os.replace(tmp, real)
     except BaseException:
@@ -792,8 +821,11 @@ def _journal_begin(change: dict) -> str:
     change_id, REQUEST_ID = REQUEST_ID or uuid.uuid4().hex, None
     change.update(id=change_id, created=time.time(), state="intent", action=ACTION, uid=_caller_uid())
     change["text"] = _change_text(change)
+    entry = json.dumps(change).encode()
+    if len(entry) > MAX_ENTRY - 65536:              # with room for what is added to it once the change is made
+        raise Refused("what was there before is too large to be kept, so this couldn't be put back: nothing was changed")
     _own_dir(CHANGES_DIR)
-    _write(f"{CHANGES_DIR}/{change_id}.json", json.dumps(change).encode(), 0o600)
+    _write(f"{CHANGES_DIR}/{change_id}.json", entry, 0o600)
     return change_id
 
 
@@ -1021,6 +1053,10 @@ def _apply_files(files: Mapping[str, bytes | None], hooks: list[str], extra: dic
     changed = {p: new for p, new in files.items() if befores[p] != new}
     if not changed:
         return {"changed": False}
+    large = [p for p, new in changed.items() if new is not None and len(new) > MAX_FILE]
+    if large:
+        raise Refused(f"{', '.join(large)} would be larger than the {MAX_FILE // 1024} KB the app reads and puts back, so "
+                      "nothing was changed: edit it by hand")
     dirs = list(dict.fromkeys(d for p, new in changed.items() if new is not None for d in _missing_dirs(p)))
     change = {"files": [_file_record(p, befores[p], new) for p, new in changed.items()], "hooks": hooks,
               **({"dirs": dirs} if dirs else {}), **(extra or {})}
@@ -1715,10 +1751,50 @@ _PORT = re.compile(r"^[0-9]{1,5}/(tcp|udp)$")
 _UFW_RULE = re.compile(r"^ufw (allow|limit|deny|reject)(?: log| log-all)? (\S+)(?: comment '.*')?$", re.M)
 
 
-def _ufw_added() -> dict[str, str]:
-    """The user's own rules for a port alone, by port, and what each does (allow, limit, deny or reject), whether or
-    not it logs or carries a comment: ufw keeps one per port, so `ufw allow` on it replaces it."""
-    return {m.group(2): m.group(1) for m in _UFW_RULE.finditer(_run(["ufw", "show", "added"]))}
+def _ufw_rules() -> dict[str, re.Match]:
+    """The rules for a port alone, by port, whether or not one logs or carries a comment: ufw keeps one per port, so
+    `ufw allow` on it replaces it."""
+    return {m.group(2): m for m in _UFW_RULE.finditer(_run(["ufw", "show", "added"]))}
+
+
+def _ufw_active() -> bool:
+    return _run(["ufw", "status"]).strip().startswith("Status: active")
+
+
+def _ufw_undo(ufw: dict) -> tuple[list[str], list[str], list[str]]:
+    """The rules a change added removed, and ufw off again where the change turned it on; ufw's own list and state are
+    read afterwards, as a removal can fail, and one of a rule that isn't there succeeds. A rule that isn't as `ufw
+    allow` made it (limited, commented on, denied) is the user's own by now, and stays. Returns what was put back, in
+    words; what couldn't be; and the ports whose rule is still there. Refused when ufw can't say."""
+    added, said, problems = ufw["added"], [], []
+    rules = _ufw_rules()
+    mine = [a for a in added if a in rules and rules[a].group(0) == f"ufw allow {a}"]
+    theirs = [a for a in added if a in rules and a not in mine]
+    why = ""
+    for a in mine:
+        code, out, err = _do_code(["ufw", "delete", "allow", a])
+        if code != 0:
+            why = why or (err or out).strip()[:120]
+    if mine:
+        rules = _ufw_rules()
+    left = [a for a in mine if a in rules]
+    gone = [a for a in added if a not in left and a not in theirs]
+    if gone:
+        said.append(f"the firewall's rules it added removed ({', '.join(gone)})")
+    if theirs:
+        said.append(f"the firewall's rules for {', '.join(theirs)} left as they are: they were changed since")
+    if left:
+        problems.append(f"ufw still has the rule it added for {', '.join(left)}, which lets others in there while ufw is on"
+                        + (f" (removing it failed: {why})" if why else ""))
+    if not ufw["was_active"]:
+        if _ufw_active():
+            code, out, err = _do_code(["ufw", "--force", "disable"])
+            if _ufw_active():
+                why = (err or out).strip()[:120] if code else ""
+                problems.append("ufw is still on" + (f" (turning it off failed: {why})" if why else ""))
+                return said, problems, left
+        said.append("the firewall turned off again")
+    return said, problems, left
 
 
 UFW_UNIT = "ufw.service"
@@ -1741,8 +1817,8 @@ def ufw_enable(args: dict) -> dict:
     allow = args.get("allow") or []
     if not isinstance(allow, list) or len(allow) > 20 or not all(isinstance(a, str) and _PORT.match(a) for a in allow):
         raise Refused("bad port list")
-    active = _run(["ufw", "status"]).strip().startswith("Status: active")
-    existing = _ufw_added()
+    active = _ufw_active()
+    existing = {a: m.group(1) for a, m in _ufw_rules().items()}
     unit_before = _ufw_unit_state()
     # a unit that is masked, static or generated is left as it is: only one that can be enabled is
     unit_needed = unit_before is not None and unit_before[0] in ("enabled", "disabled") and unit_before != ("enabled", "active")
@@ -1758,39 +1834,48 @@ def ufw_enable(args: dict) -> dict:
     to_add = [a for a in dict.fromkeys(allow) if a not in existing]
     if active and not to_add and not unit_needed:
         return {"changed": False}
-    change = {"ufw": {"was_active": active, "added": to_add},
-              **({"service": {"unit": UFW_UNIT, "before": unit_before, "after": ["enabled", "active"]}}
-                 if unit_needed else {})}
+    change: dict[str, Any] = {"ufw": {"was_active": active, "added": to_add},
+                              **({"service": {"unit": UFW_UNIT, "before": unit_before, "after": ["enabled", "active"]}}
+                                 if unit_needed else {})}
     _journal_begin(change)
-    added, turned_on = [], False
     try:
         for a in to_add:
             _do(["ufw", "allow", a])
-            added.append(a)
         if not active:
             _do(["ufw", "--force", "enable"])
-            turned_on = True
         if unit_needed and unit_before is not None:         # needed: there is a unit
             _set_unit(UFW_UNIT, True, True, unit_before)
     except Refused as e:
-        now = _ufw_unit_state()
-        if unit_needed and unit_before is not None and now is not None and now != unit_before:
-            _set_unit(UFW_UNIT, unit_before[0] == "enabled", unit_before[1] == "active", now)
-        if turned_on:
-            _do_code(["ufw", "--force", "disable"])
-        for a in added:
-            _do_code(["ufw", "delete", "allow", a])
-        _remove_dirs(sorted(_unit_dirs() - had))
+        left: list[str] = []                                # what couldn't be put back
+        try:
+            now = _ufw_unit_state()
+            if unit_needed and unit_before is not None and now is not None and now != unit_before:
+                _set_unit(UFW_UNIT, unit_before[0] == "enabled", unit_before[1] == "active", now)
+        except Refused as x:
+            left.append(str(x))
+        try:
+            left += _ufw_undo(change["ufw"])[1]
+        except Refused as x:
+            left.append(str(x))
+        made = sorted(_unit_dirs() - had)
+        _remove_dirs(made)
+        if left:
+            now = _ufw_unit_state()
+            if "service" in change and now is not None:
+                change["service"]["after"] = now
+            _journal_save(change, state="failed", failed=str(e), **({"dirs": made} if made else {}))
+            raise Refused(f"{e}; and not all of it could be put back: {'; '.join(left)}. What it changed is recorded, so "
+                          "it can be put back", {"change_id": change["id"]}) from None
         _journal_close(change, "failed", failed=str(e))
         raise
     unit_after = _ufw_unit_state() if unit_needed else unit_before
     unit_changed = unit_needed and unit_after != unit_before
-    if active and not added and not unit_changed:
+    if active and not to_add and not unit_changed:
         _journal_forget(change)
         return {"changed": False}
     made = sorted(_unit_dirs() - had)
     change.pop("service", None)
-    _journal_save(change, ufw={"was_active": active, "added": added}, state="applied",
+    _journal_save(change, state="applied",
                   **({"service": {"unit": UFW_UNIT, "before": unit_before, "after": unit_after}} if unit_changed else {}),
                   **({"dirs": made} if made else {}))
     return {"changed": True, "change_id": change["id"], "warnings": [], "dirs": made}
@@ -1873,6 +1958,22 @@ def _policy_data(browser: str) -> dict:
     return data
 
 
+def _policy_text(path: str, data: dict) -> bytes:
+    """The policies as the file will hold them, indented where that fits: a large file (a company's list of sites) grew
+    by a third with it, past what the revert reads back. Packed closely then, and refused where even that is too large."""
+    ways: tuple[dict[str, Any], ...] = ({"indent": 2}, {"separators": (",", ":")},
+                                       {"separators": (",", ":"), "ensure_ascii": False})
+    for how in ways:
+        try:
+            text = (json.dumps(data, **how) + "\n").encode()
+        except UnicodeEncodeError:                          # half a character, written as \ud800: only as it was
+            continue
+        if len(text) <= MAX_FILE:
+            return text
+    raise Refused(f"{path} would be larger than the {MAX_FILE // 1024} KB the app reads and puts back, so nothing was "
+                  "changed: edit it by hand")
+
+
 def browser_policy(args: dict) -> dict:
     _must_be_root()
     browser, settings = args.get("browser"), args.get("settings")
@@ -1890,7 +1991,7 @@ def browser_policy(args: dict) -> dict:
         pol.update(settings)
     else:
         data.update(settings)
-    return _apply_files({path: (json.dumps(data, indent=2) + "\n").encode()}, [])
+    return _apply_files({path: _policy_text(path, data)}, [])
 
 
 _EXT_IDS = {"firefox": re.compile(r"^(\{[0-9a-fA-F-]{36}\}|[A-Za-z0-9._+-]{1,80}@[A-Za-z0-9._-]{1,80})$"),
@@ -1922,7 +2023,7 @@ def block_extensions(args: dict) -> dict:
         if not isinstance(block, list):
             raise Refused(f"{path} has an ExtensionInstallBlocklist the app doesn't understand; edit it by hand")
         block += [i for i in ids if i not in block]
-    return _apply_files({path: (json.dumps(data, indent=2) + "\n").encode()}, [])
+    return _apply_files({path: _policy_text(path, data)}, [])
 
 
 # ------------------------------------------------------------------ OpenSnitch (net.outgoing_firewall)
@@ -2170,8 +2271,12 @@ def revert(args: dict) -> dict:
     conflicts = []
     for f in change.get("files", []):
         before = None if f["before"] is None else base64.b64decode(f["before"])
-        f["_back"] = _read(f["path"]) == before
-        if not f["_back"] and _sha(_read(f["path"])) != f["after_sha"]:
+        try:                            # an earlier helper could write one larger than MAX_FILE: it is put back too
+            there, larger = _read(f["path"], limit=MAX_ENTRY), False
+        except TooLarge:                # no change of the app's made it that large
+            there, larger = None, True
+        f["_back"] = there == before and not larger
+        if not f["_back"] and (larger or _sha(there) != f["after_sha"]):
             conflicts.append(f"{f['path']} has been edited since")
     # one unit (journals before protocol 28) or several turned on or off together; a unit whose package was removed
     # since is a conflict, and a forced revert puts back the rest (its own files above all)
@@ -2202,9 +2307,11 @@ def revert(args: dict) -> dict:
     _revert_consent(services, units_now)
     said: list[str] = []                # what was put back, by kind of change: the revert's message
     problems: list[str] = [f"{u} isn't installed any more, so it was left as it is" for u in gone]
+    unfinished: list[str] = []          # what couldn't be put back, and can be tried again: the entry stays
     services = [s for s in services if s["unit"] not in gone]
     if mount_unit:
-        still, problems = _remove_mount_unit(mount_unit)
+        still, left = _remove_mount_unit(mount_unit)
+        problems += left
         said.append(f"{mount_unit['path']} stays in memory until the next restart, with its mount unit removed" if still
                     else f"{mount_unit['path']} is no longer kept in memory (its mount unit removed)")
     for f in change.get("files", []):
@@ -2234,19 +2341,21 @@ def revert(args: dict) -> dict:
         _did(["sysctl", "-w", f"{sc['key']}={sc['before']}"])
         said.append(f"the kernel setting {sc['key']} back to {sc['before']}")
     ufw = change.get("ufw")
-    if ufw:
-        for a in ufw["added"]:
-            _do_code(["ufw", "delete", "allow", a])
-        if not ufw["was_active"]:
-            _do(["ufw", "--force", "disable"])
-        said.append("the firewall turned off again" if not ufw["was_active"] else
-                    f"the firewall's rules it added removed ({', '.join(ufw['added'])})")
+    if ufw and RUN(["ufw", "status"])[0] == 127:
+        problems.append("ufw isn't installed any more, so its rules were left as they are")
+    elif ufw:
+        put_back, not_yet, still_there = _ufw_undo(ufw)
+        said += put_back
+        unfinished += not_yet
+        ufw["added"] = still_there if not_yet else ufw["added"]
     if linked:
         code, out, err = _do_code(["systemctl", "disable", linked["unit"]])
-        if code != 0:
-            problems.append(f"systemctl disable {linked['unit']}: {(err or out).strip()[:120]}")
         _do_code(["systemctl", "daemon-reload"])
-        said.append(f"{linked['unit']} disabled: /tmp is no longer kept in memory from the next restart")
+        if code != 0 and RUN(["systemctl", "is-enabled", linked["unit"]])[1].strip() in ("enabled", "linked"):
+            unfinished.append(f"{linked['unit']} is still enabled (systemctl disable failed: {(err or out).strip()[:120]}), so "
+                              "/tmp stays in memory")
+        else:
+            said.append(f"{linked['unit']} disabled: /tmp is no longer kept in memory from the next restart")
     problems += _remove_dirs(change.get("dirs", []))     # last: what was in them is gone by now
     problems += _hooks(change.get("hooks", []), reverting=True)
     if mount_unit:
@@ -2255,6 +2364,14 @@ def revert(args: dict) -> dict:
         _, failed, _ = RUN(["systemctl", "is-failed", mount_unit["name"]])
         if failed.strip() == "failed":
             _do_code(["systemctl", "reset-failed", mount_unit["name"]])
+    if unfinished:
+        for f in change.get("files", []):
+            f.pop("_back", None)
+        _journal_save(change)                   # still in the journal, and in the app's History, to be reverted again
+        return {"ok": False, "conflict": False, "warnings": [*unfinished, *problems], "files": [],
+                "message": f"Not all of it could be put back: {'; '.join([*unfinished, *problems])}. "
+                           + (f"Put back: {'; '.join(said)}. " if said else "")
+                           + "It stays in History, so it can be reverted again"}
     _journal_close(change, "reverted")          # the journal's own folders go once nothing is in them
     message = "; ".join(said) or "Put back as it was"
     if message.startswith("the "):                 # a sentence; a unit's or a file's name keeps its own case

@@ -16,6 +16,7 @@ Rules (docs/TECHNICAL.md, design rules 5 to 8):
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import errno
 import hashlib
@@ -1511,29 +1512,43 @@ KEPT_XATTRS = ("security.selinux", "system.posix_acl_access")
 
 def _keep_as_it_was(fd: int, p: Path, st: os.stat_result) -> None:
     """The new copy of `p` (open as `fd`) given the old file's owner and group, where they differ and this account may
-    set them, and its SELinux label and ACLs, where it has them. Best effort: what can't be kept stays as new."""
+    set them, and its SELinux label, as far as they can be; and its ACL, or an OSError before anything is replaced:
+    without it the file's group has what the ACL's widest entry had, and who was let in or kept out no longer is."""
     try:
         now = os.fstat(fd)
         if (now.st_uid, now.st_gid) != (st.st_uid, st.st_gid):
             os.fchown(fd, st.st_uid, st.st_gid)
     except OSError:
         pass
-    for name in KEPT_XATTRS:
-        try:
-            value = os.getxattr(p, name, follow_symlinks=False)
-        except OSError:
-            continue
-        try:
-            os.setxattr(fd, name, value)
-        except OSError:
-            pass
+    label, acl = KEPT_XATTRS
+    with contextlib.suppress(OSError):
+        os.setxattr(fd, label, os.getxattr(p, label, follow_symlinks=False))
+    try:
+        had, has = _acl(p, acl), _acl(fd, acl)
+        if had is not None and had != has:
+            os.setxattr(fd, acl, had)
+        elif had is None and has is not None:           # one its folder gives new files, which the old file didn't have
+            os.removexattr(fd, acl)
+    except OSError as e:
+        raise OSError(e.errno, f"its access list (ACL) couldn't be kept on the new copy of it ({e.strerror}), so it was "
+                               "left as it is") from None
+
+
+def _acl(at: Path | int, name: str) -> bytes | None:
+    """A file's ACL; None when it has none, or its filesystem keeps none."""
+    try:
+        return os.getxattr(at, name) if isinstance(at, int) else os.getxattr(at, name, follow_symlinks=False)
+    except OSError as e:
+        if e.errno in (errno.ENODATA, errno.ENOTSUP):
+            return None
+        raise
 
 
 def _write_atomic(p: Path, data: bytes, mode: int | None = None) -> None:
     """Writes `p` whole, through a temporary file renamed over it, both on the disk before it counts (fsync of the file,
     then of its folder): after a power cut the file is the old one or the new one, never empty, as it could be on XFS
     or f2fs without. A link (a dotfiles manager's) stays a link: the file it points to is written, as an editor would.
-    An existing file keeps its mode, owner and SELinux label. The temporary file is the user's alone until it has the
+    An existing file keeps its mode, owner, SELinux label and ACL (_keep_as_it_was). The temporary file is the user's alone until it has the
     final mode (a shell history being cleaned is never readable by others on the way), and one left by an interrupted
     write is replaced, never followed."""
     if p.is_symlink():
