@@ -358,6 +358,14 @@ def read_text(host: Host, path: Path) -> str | None:
         return None
 
 
+def format_changed_note(host: Host, e: FormatChanged) -> Note:
+    where = host.display(Path(str(e.path)))
+    return Note("limitation", "A file isn't in the form this check expects",
+                f"{where}: {e.what}. The file may be damaged, or the program that keeps it may store "
+                "this differently since this version of DA Privacy Kit was made: look for a newer "
+                "version of DA Privacy Kit.")
+
+
 def read_json(host: Host, path: Path):
     """A JSON file's data; None if missing, unreadable or empty. One that doesn't parse raises FormatChanged: the
     check couldn't read it, which is never a pass."""

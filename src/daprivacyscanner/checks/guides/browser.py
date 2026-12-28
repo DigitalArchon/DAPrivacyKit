@@ -350,14 +350,22 @@ def _extension_step(check, scan, e, blocked: set) -> Step:
     return Step(f"{e.name} ({e.where})", _extension_text(e, owner), options=opts, commands=[owner] if owner else [])
 
 
+def _odd_step(odd: list) -> list[Step]:
+    """The profiles whose list of extensions couldn't be read (broad_extensions), to be looked at in the browser."""
+    return [Step("Look in the browser itself", f"The extensions of {', '.join(dict.fromkeys(label for label, _ in odd[:30]))} couldn't be "
+                 "read, so none of them is here: open its Extensions page and look through them.")] if odd else []
+
+
 @guide("br.vpn_extensions")
 def vpn_extensions(check, scan, outcome):
     from ...vpn import rate
     from ..browser import _browsers, vpn_extensions as found_vpn
     firefox, chromium = _browsers(scan)
     blocked: set = set()
+    odd: list = []
     steps = [_extension_step(check, scan, e, blocked)
-             for e, p in found_vpn(scan, firefox, chromium) if rate(p).concern]
+             for e, p in found_vpn(scan, firefox, chromium, odd=odd) if rate(p).concern]
+    steps += _odd_step(odd)
     if not steps:
         steps.append(Step("Nothing to remove", "No VPN extension from a provider rated low is installed now.",
                           done=True))
@@ -372,7 +380,8 @@ def extensions_broad(check, scan, outcome):
     from ..browser import _browsers, broad_extensions
     firefox, chromium = _browsers(scan)
     unread: list = []
-    found = broad_extensions(scan, firefox, chromium, unread=unread)
+    odd: list = []
+    found = broad_extensions(scan, firefox, chromium, unread=unread, odd=odd)
     blocked: set = set()
     steps = [_extension_step(check, scan, e, blocked) for e in found]
     if unread:
@@ -380,6 +389,7 @@ def extensions_broad(check, scan, outcome):
                           + "; ".join(f"{e.name[:60]} ({e.where})" for e in unread[:30])
                           + ". The browser says it: open its Extensions page, then the extension's details (Site access, or "
                           "Permissions). Remove one you don't know."))
+    steps += _odd_step(odd)
     if not steps:
         steps.append(Step("Nothing to go through", "No enabled extension has access to every site now.", done=True))
     return Guide(check.id, "Go through extensions that can read every site",

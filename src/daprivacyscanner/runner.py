@@ -15,7 +15,7 @@ from . import appversions
 from .catalogue import (Catalogue, CatalogueError, CheckSpec, Scope, Severity, Tier, as_warning, describe_when,
                         effective_severity, modifier_states)
 from .checks import Check, No, Scan, load_all
-from .checks._util import (ENCRYPTED_DISK_NOTE, ON_ENCRYPTED_DISK, UNREAD_LABEL, collecting_unread, isdir,
+from .checks._util import (ENCRYPTED_DISK_NOTE, ON_ENCRYPTED_DISK, UNREAD_LABEL, collecting_unread, format_changed_note, isdir,
                            on_encrypted_disk)
 from .context import Context, ContextValue, detect_context
 from .desktop import GNOME, KDE
@@ -699,10 +699,7 @@ def _format_changed(scan: Scan, e: FormatChanged) -> Outcome:
     where = scan.host.display(Path(str(e.path)))
     return Outcome(Status.UNKNOWN, f"Couldn't check: {where} isn't in the form this check expects",
                    [Evidence.path("Not in the expected form", where)],
-                   notes=[Note("limitation", "A file isn't in the form this check expects",
-                               f"{where}: {e.what}. The file may be damaged, or the program that keeps it may store "
-                               "this differently since this version of DA Privacy Kit was made: look for a newer "
-                               "version of DA Privacy Kit.")])
+                   notes=[format_changed_note(scan.host, e)])
 
 
 def _stamp(guide: Guide) -> None:

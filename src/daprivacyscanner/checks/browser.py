@@ -14,7 +14,7 @@ from ..host import FormatChanged, Unreadable
 from ..model import Evidence, Note, Outcome, Status
 from . import Check, Scan, register
 from ._util import (BrowserDir, MozProfile, Tally, absent, cant_read, children, chromium_dirs, chromium_policies,
-                    chromium_profiles, dig, failed, firefox_policies, firefox_prefs, isdir, isfile, listing, mozilla_cache,
+                    chromium_profiles, dig, failed, firefox_policies, format_changed_note, firefox_prefs, isdir, isfile, listing, mozilla_cache,
                     mozilla_profiles, passed, read_json, read_text, recent_files, recent_hrefs, strip_jsonc, tally,
                     thumbnail_uris, unknown, uri_path, warned, xdg_user_dir)
 
@@ -315,19 +315,36 @@ class ExtensionsBroad(ProfileCheck):
     def judge(self, scan: Scan, firefox, chromium) -> Outcome:
         pending: list[Extension] = []
         unread: list[Extension] = []
-        broad = broad_extensions(scan, firefox, chromium, pending=pending, unread=unread)
+        odd: list[tuple[str, FormatChanged]] = []
+        broad = broad_extensions(scan, firefox, chromium, pending=pending, unread=unread, odd=odd)
         ev = [Evidence.val(e.name[:120], e.where) for e in broad[:30]]
         ev += [Evidence.val(e.name[:120], f"{e.where}: couldn't be told") for e in unread[:30]]
-        notes = pending_note(pending)
+        ev += _odd_evidence(odd)
+        notes = pending_note(pending) + _odd_notes(scan, odd)
         if broad:
             return failed(f"{len(broad)} extension{'s' if len(broad) > 1 else ''} can read and change every site you "
-                          "visit.", *ev, notes=notes, partial=bool(unread))
-        if unread:
+                          "visit.", *ev, notes=notes, partial=bool(unread or odd))
+        if unread or odd:
             n = len(unread)
-            return unknown(f"Couldn't tell what {n} extension{'s' if n > 1 else ''} may read: what says so (its "
-                           "manifest.json, or the browser's own list) couldn't be read, or there are several versions that "
-                           "differ. No other has access to all sites.", *ev, notes=notes)
+            return unknown(" ".join([*([_odd_said(odd)] if odd else []), *([
+                f"Couldn't tell what {n} extension{'s' if n > 1 else ''} may read: what says so (its manifest.json, or the "
+                "browser's own list) couldn't be read, or there are several versions that differ."] if unread else []),
+                "No other has access to all sites."]), *ev, notes=notes)
         return passed("No extension has access to all sites.", notes=notes)
+
+
+def _odd_said(odd: list[tuple[str, FormatChanged]]) -> str:
+    labels = list(dict.fromkeys(label for label, _ in odd))
+    return (f"Couldn't read the list of extensions of {', '.join(labels[:5])}{' and more' if len(labels) > 5 else ''}: it isn't in "
+            "the form this check expects.")
+
+
+def _odd_evidence(odd: list[tuple[str, FormatChanged]]) -> list[Evidence]:
+    return [Evidence.val(label, "its list of extensions couldn't be read") for label, _ in odd[:20]]
+
+
+def _odd_notes(scan: Scan, odd: list[tuple[str, FormatChanged]]) -> list[Note]:
+    return [format_changed_note(scan.host, e) for _, e in odd[:5]]
 
 
 @dataclass(frozen=True)
@@ -344,40 +361,51 @@ class Extension:
     system: str = ""             # Firefox: installed outside the profile, for every account (where)
 
 
-def _listed(data, *keys) -> list[str] | None:
-    """The names in a list kept under those keys, [] where there is none; None for something else there (one address in
-    place of a list of them is no "nothing")."""
+def _sites(data, *keys) -> tuple[list[str], bool]:
+    """The names in a list kept under those keys, and whether that is all of it: something else there (one address in place
+    of a list of them) is no "nothing", and what else is known still counts."""
     for k in keys:
         if data is None:
-            return []
+            return [], True
         if not isinstance(data, dict):
-            return None
+            return [], False
         data = data.get(k)
-    return [] if data is None else [x for x in data if isinstance(x, str)] if isinstance(data, list) else None
+    if not isinstance(data, list):
+        return [], data is None
+    names = [x for x in data if isinstance(x, str)]
+    return names, len(names) == len(data)
 
 
-def _granted(a: dict, granted: dict | None) -> list[str] | None:
-    """The origins a Firefox add-on may read: required ones, and optional ones it was granted (MV3
-    host permissions are optional, granted at install and revocable, kept in extension-preferences.json). None where they
-    aren't written as Firefox writes them."""
-    required, optional = _listed(a, "userPermissions", "origins"), _listed(a, "optionalPermissions", "origins")
-    if required is None or optional is None:
-        return None
-    if not any(BROAD.match(o) for o in optional):
-        return required
-    # no record of grants: Firefox grants them at install
-    more = _listed(a, "requestedPermissions", "origins") if granted is None else _listed(granted, str(a.get("id", "")), "origins")
-    return None if more is None else required + more
+def _every(sites: list[str]) -> bool:
+    return any(BROAD.match(x) for x in sites)
+
+
+def _firefox_wide(a: dict, granted) -> bool | None:
+    """Whether a Firefox add-on may read every site: by its required origins, and optional ones it was granted (MV3 host
+    permissions are optional, granted at install and revocable, kept in extension-preferences.json: `granted`). None where
+    that isn't written as Firefox writes it, and what is known of it doesn't say so already."""
+    required, whole = _sites(a, "userPermissions", "origins")
+    optional, told = _sites(a, "optionalPermissions", "origins")
+    if _every(optional) or not told:
+        # no record of grants: Firefox grants them at install
+        more, known = _sites(a, "requestedPermissions", "origins") if granted is None else _sites(granted, str(a.get("id", "")), "origins")
+        required, whole = required + more, whole and told and known
+    return True if _every(required) else False if whole else None
 
 
 def _chromium_settings(scan: Scan, prof: Path) -> dict:
     """extensions.settings from Preferences and Secure Preferences, merged."""
     out: dict = {}
     for name in ("Preferences", "Secure Preferences"):
-        s = dig(read_json(scan.host, prof / name) or {}, "extensions", "settings", default={})
-        for k, v in (s.items() if isinstance(s, dict) else ()):
-            if isinstance(v, dict):
-                out.setdefault(k, {}).update(v)
+        data = read_json(scan.host, prof / name)
+        for k in ("extensions", "settings"):
+            data = data.get(k) if isinstance(data, dict) else data
+        if data is None:
+            continue
+        if not isinstance(data, dict) or not all(isinstance(v, dict) for v in data.values()):
+            raise FormatChanged(prof / name, "its extensions aren't kept as this version knows them")
+        for k, v in data.items():
+            out.setdefault(k, {}).update(v)
     return out
 
 
@@ -455,37 +483,29 @@ def _manifest_sites(m: dict) -> list[str]:
                         *(y for c in m.get("content_scripts", []) for y in c["matches"])] if isinstance(x, str)]
 
 
-def _recorded_sites(record) -> list[str] | None:
-    """The sites in a record of the browser's own of what an extension may do; None for one that isn't as it writes them."""
-    hosts, scripts = _listed(record, "explicit_host"), _listed(record, "scriptable_host")
-    return None if hosts is None or scripts is None else hosts + scripts
-
-
-def _chromium_active(st: dict) -> list[str] | None:
-    """The browser's own record of the sites an extension may read now, its manifest's with those granted since; None
-    where the settings hold none (it writes "api" and "manifest_permissions" with it, and the sites where there are
-    any)."""
-    active = st.get("active_permissions")
-    return _recorded_sites(active) if isinstance(active, dict) and any(k in active for k in (
-        "api", "manifest_permissions", "explicit_host", "scriptable_host")) else None
+def _recorded_sites(record) -> tuple[list[str], bool]:
+    """The sites in a record of the browser's own of what an extension may do, and whether that is all of it (_sites)."""
+    (hosts, a), (scripts, b) = _sites(record, "explicit_host"), _sites(record, "scriptable_host")
+    return hosts + scripts, a and b
 
 
 def _chromium_wide(st: dict, manifests: list[dict | None]) -> bool | None:
-    """Whether an extension may read every site: `manifests`, that of the folder in use, or of each it may be. None when it
-    can't be told: a manifest that can't be read, or several that don't agree, and no record of the browser's own."""
-    def every(sites: list[str]) -> bool:
-        return any(BROAD.match(x) for x in sites)
+    """Whether an extension may read every site: `manifests`, that of the folder in use, or of each it may be, and the
+    browser's own record of what it may do now, its manifest's with what was granted since. None when it can't be told: a manifest that
+    can't be read, or several that don't agree, and no such record; or a record that isn't as the browser writes it (it
+    writes "api" and "manifest_permissions" in each, and the sites where there are any)."""
     if st.get("withholding_permissions"):                 # site access set to "on click" or chosen sites
-        granted = _recorded_sites(st.get("runtime_granted_permissions"))
-        return None if granted is None else every(granted)
-    # and what it asked for later and was given (optional_host_permissions)
-    active = _chromium_active(st)
-    if active is not None and every(active):
+        granted, whole = _recorded_sites(st.get("runtime_granted_permissions"))
+        return True if _every(granted) else False if whole else None
+    record = st.get("active_permissions") or None
+    active, whole = _recorded_sites(record)
+    whole = whole and (record is None or any(k in record for k in ("api", "manifest_permissions", "explicit_host", "scriptable_host")))
+    if _every(active):                                    # and what it asked for later and was given (optional_host_permissions)
         return True
-    asked = {None if m is None else every(_manifest_sites(m)) for m in manifests} or {None}
-    if len(asked) == 1 and None not in asked:
-        return asked.pop()
-    return None if active is None else False
+    asked = {None if m is None else _every(_manifest_sites(m)) for m in manifests} or {None}
+    if asked == {True}:
+        return True
+    return False if whole and (record is not None or asked == {False}) else None
 
 
 def _chromium_disabled(st: dict) -> bool:
@@ -522,27 +542,40 @@ def _firefox_blocked(scan: Scan) -> set[str]:
 
 
 def broad_extensions(scan: Scan, firefox, chromium, every: bool = False, pending: list[Extension] | None = None,
-                     unread: list[Extension] | None = None) -> list[Extension]:
+                     unread: list[Extension] | None = None, odd: list[tuple[str, FormatChanged]] | None = None) -> list[Extension]:
     """Enabled extensions that can read and change every site (with `every`, all enabled extensions,
     whatever their site access). Those already removed, which the browser still lists until it next starts (an add-on
     deleted from a Firefox profile, one a policy blocks), aren't counted: they go in `pending`. Those that may or may not
-    (_chromium_wide, _granted) go in `unread`."""
+    (_chromium_wide, _firefox_wide) go in `unread`, and the profiles whose list of extensions isn't in the form it should be in `odd`,
+    so that one of them doesn't hide what is found in the others; without `odd`, FormatChanged."""
+    def not_read(label: str, e: FormatChanged) -> None:
+        if odd is None:
+            raise e
+        odd.append((label, e))
     out = []
     blocked_ff = _firefox_blocked(scan) if firefox else set()
     for p in firefox:
-        data = read_json(scan.host, p.path / "extensions.json")
+        try:
+            data = read_json(scan.host, p.path / "extensions.json")
+        except FormatChanged as err:
+            not_read(p.label, err)
+            continue
         addons = [] if data is None else data.get("addons") if isinstance(data, dict) else None
         if not isinstance(addons, list) or not all(isinstance(a, dict) for a in addons):
-            raise FormatChanged(p.path / "extensions.json", "its add-ons aren't a list of them")
-        granted = read_json(scan.host, p.path / "extension-preferences.json")
+            not_read(p.label, FormatChanged(p.path / "extensions.json", "its add-ons aren't a list of them"))
+            addons = [a for a in addons if isinstance(a, dict)] if isinstance(addons, list) else []
+        try:
+            granted = read_json(scan.host, p.path / "extension-preferences.json")
+        except FormatChanged:                             # asked only of the add-ons it would decide for
+            granted = "?"
         # Firefox reads the policies in /etc (native installs, and the Snap); LibreWolf has its own
         reads_policy = bool(ff_policies(scan, p))
         for a in addons:
             if a.get("type") != "extension" or not a.get("active") or a.get("location") in BUILTIN_LOCATIONS \
                     or a.get("signedState") in MOZILLA_SIGNED:
                 continue
-            origins = _granted(a, granted if isinstance(granted, dict) else None)
-            if every or origins is None or any(BROAD.match(o) for o in origins):
+            wide = every or _firefox_wide(a, granted)
+            if wide or wide is None:
                 aid = str(a.get("id", ""))
                 xpi = p.path / "extensions" / f"{aid}.xpi"
                 e = Extension(
@@ -554,7 +587,7 @@ def broad_extensions(scan: Scan, firefox, chromium, every: bool = False, pending
                     if pending is not None:
                         pending.append(e)
                     continue
-                if every or origins is not None:
+                if wide:
                     out.append(e)
                 elif unread is not None:
                     unread.append(e)
@@ -563,7 +596,11 @@ def broad_extensions(scan: Scan, firefox, chromium, every: bool = False, pending
         blocklist = policy.get("ExtensionInstallBlocklist")
         blocklist = {x for x in blocklist if isinstance(x, str)} if isinstance(blocklist, list) else set()
         for prof in profiles:
-            settings = _chromium_settings(scan, prof)
+            try:
+                settings = _chromium_settings(scan, prof)
+            except FormatChanged as err:
+                not_read(f"{d.label}, {prof.name}", err)
+                continue
             for ext_id, folders in _chromium_ext_folders(prof, settings):
                 st = settings.get(ext_id, {})
                 if st.get("location") in CHROMIUM_BUILTIN or _chromium_disabled(st):
@@ -599,14 +636,15 @@ def pending_note(pending: list[Extension]) -> list[Note]:
                  "it until it next starts, and then forgets it.")]
 
 
-def vpn_extensions(scan: Scan, firefox, chromium,
-                   pending: list[Extension] | None = None) -> list[tuple[Extension, Provider]]:
+def vpn_extensions(scan: Scan, firefox, chromium, pending: list[Extension] | None = None,
+                   odd: list[tuple[str, FormatChanged]] | None = None) -> list[tuple[Extension, Provider]]:
     """Enabled extensions of VPN providers in vpn-providers.yaml: (extension, provider). Those removed but still listed
-    until the browser starts go in `pending`."""
+    until the browser starts go in `pending`; `odd` as broad_extensions has it."""
     from ..vpn import load
     by_id = {x: p for p in load() for x in p.extensions}
     gone: list[Extension] = []
-    found = [(e, by_id[e.id]) for e in broad_extensions(scan, firefox, chromium, every=True, pending=gone) if e.id in by_id]
+    found = [(e, by_id[e.id]) for e in broad_extensions(scan, firefox, chromium, every=True, pending=gone, odd=odd)
+             if e.id in by_id]
     if pending is not None:
         pending += [e for e in gone if e.id in by_id]
     return found
@@ -622,14 +660,16 @@ class VpnExtensions(ProfileCheck):
         from ..vpn import DataError, rate
         from .network import cite
         pending: list[Extension] = []
+        odd: list[tuple[str, FormatChanged]] = []
         try:
-            found = vpn_extensions(scan, firefox, chromium, pending)
+            found = vpn_extensions(scan, firefox, chromium, pending, odd)
         except DataError as err:
             return unknown(f"The app's list of VPN providers couldn't be read: {err}")
+        ev, notes, bad, findings = _odd_evidence(odd), pending_note(pending) + _odd_notes(scan, odd), [], {
+            "vpn_avoid": False, "vpn_closed_client": False, "vpn_ownership_concerns": False}
         if not found:
-            return passed("No VPN extension from a provider the app knows of is installed.", notes=pending_note(pending))
-        ev, notes, bad, findings = [], pending_note(pending), [], {"vpn_avoid": False, "vpn_closed_client": False,
-                                                                     "vpn_ownership_concerns": False}
+            none = "No VPN extension from a provider the app knows of is installed"
+            return unknown(f"{_odd_said(odd)} {none} in the others.", *ev, notes=notes) if odd else passed(f"{none}.", notes=notes)
         for e, p in found:
             r = rate(p)
             ev.append(Evidence.val(f"{e.name[:80]} ({e.where})"[:150], f"{p.name}: {r.label}"))
@@ -640,7 +680,9 @@ class VpnExtensions(ProfileCheck):
         if bad:
             return failed(f"{len(bad)} VPN extension{'s' if len(bad) > 1 else ''} from providers with a record of harm "
                           "or that can't be checked: " + ", ".join(dict.fromkeys(e.name[:60] for e in bad)) + ".",
-                          *ev, notes=notes, findings=findings)
+                          *ev, notes=notes, findings=findings, partial=bool(odd))
+        if odd:
+            return unknown(f"{_odd_said(odd)} The VPN extensions in the others come from providers rated well.", *ev, notes=notes)
         return passed("The VPN extensions installed come from providers rated well.", *ev, findings=findings,
                       notes=notes)
 

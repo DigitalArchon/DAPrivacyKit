@@ -222,12 +222,29 @@ def test_one_version_that_cant_be_read_leaves_it_unknown(cat, tmp_path, odd, bro
     ({"active_permissions": {"api": [], "scriptable_host": {"*://*/*": 1}}}, Status.UNKNOWN),
     ({"active_permissions": ["*://*/*"]}, Status.UNKNOWN),
     ({"withholding_permissions": True, "runtime_granted_permissions": {"explicit_host": "*://*/*"}}, Status.UNKNOWN),
-    ({"withholding_permissions": True, "runtime_granted_permissions": "*://*/*"}, Status.UNKNOWN)])
+    ({"withholding_permissions": True, "runtime_granted_permissions": "*://*/*"}, Status.UNKNOWN),
+    # and what is known of it beside that still counts
+    ({"active_permissions": {"api": [], "explicit_host": ["<all_urls>"], "scriptable_host": 7}}, Status.FAIL),
+    ({"active_permissions": {"api": [], "explicit_host": [7, "<all_urls>"]}}, Status.FAIL),
+    ({"withholding_permissions": True, "runtime_granted_permissions": {"explicit_host": "x", "scriptable_host": ["*://*/*"]}}, Status.FAIL)])
 def test_the_browsers_own_record_decides_between_versions(cat, tmp_path, settings, status):
     host = make_host(tmp_path)
     installed(host.home, BROAD, version="9.0_0")
     installed(host.home, QUIET, version="10.0_0", path=None, **settings)
     assert look(cat, host).status is status
+
+
+@pytest.mark.parametrize("record, status", [
+    (None, Status.PASS), ({}, Status.PASS), ({"api": ["tabs"], "manifest_permissions": []}, Status.PASS),
+    ({"api": [], "explicit_host": "<all_urls>"}, Status.UNKNOWN), ({"api": [], "scriptable_host": {"<all_urls>": 1}}, Status.UNKNOWN),
+    ({"api": [], "explicit_host": [["<all_urls>"]]}, Status.UNKNOWN), (["<all_urls>"], Status.UNKNOWN), ("<all_urls>", Status.UNKNOWN),
+    ({"hosts": ["<all_urls>"]}, Status.UNKNOWN), ({"api": [], "explicit_host": 7, "scriptable_host": ["<all_urls>"]}, Status.FAIL)])
+@pytest.mark.parametrize("wide", [False, True])
+def test_a_record_that_isnt_as_the_browser_writes_it_isnt_none(cat, tmp_path, record, status, wide):
+    """The manifest alone was asked then, and one that asks for no site passed, whatever it was granted since."""
+    host = make_host(tmp_path)
+    installed(host.home, BROAD if wide else QUIET, active_permissions=record)
+    assert look(cat, host).status is (Status.FAIL if wide else status)
 
 
 def test_an_extension_that_may_or_may_not_is_in_the_guide(cat, tmp_path):
@@ -269,6 +286,12 @@ ALL = ["<all_urls>"]
     ({"userPermissions": "<all_urls>"}, None, Status.UNKNOWN),
     ({"userPermissions": None}, None, Status.PASS),
     ({"optionalPermissions": {"origins": "<all_urls>"}}, None, Status.UNKNOWN),
+    ({"userPermissions": {"origins": ALL}, "optionalPermissions": {"origins": "x"}}, None, Status.FAIL),
+    ({"userPermissions": {"origins": [7, *ALL]}}, None, Status.FAIL), ({"userPermissions": {"origins": [7]}}, None, Status.UNKNOWN),
+    ({"userPermissions": {"origins": "x"}, "optionalPermissions": {"origins": ALL}}, {"origins": ALL}, Status.FAIL),
+    ({"userPermissions": {"origins": ALL}}, "{", Status.FAIL), ({"optionalPermissions": {"origins": ALL}}, "{", Status.UNKNOWN),
+    ({"optionalPermissions": {"origins": ["https://example.org/*"]}}, "{", Status.PASS),
+    ({"optionalPermissions": {"origins": ALL}, "requestedPermissions": {"origins": ALL}}, "[]", Status.UNKNOWN),
     ({"optionalPermissions": {"origins": ALL}, "requestedPermissions": {"origins": "<all_urls>"}}, None, Status.UNKNOWN),
     ({"optionalPermissions": {"origins": ALL}, "requestedPermissions": {"origins": ALL}}, None, Status.FAIL),
     ({"optionalPermissions": {"origins": ALL}}, {}, Status.PASS),
@@ -280,7 +303,7 @@ def test_a_firefox_add_on_whose_sites_arent_a_list(cat, tmp_path, addon, granted
     prof = firefox(host.home, extensions=[{"id": "a@example.org", "type": "extension", "active": True,
                                            "location": "app-profile", "defaultLocale": {"name": "Bypass"}, **addon}])
     if granted is not None:
-        (prof / "extension-preferences.json").write_text(json.dumps({"a@example.org": granted}))
+        (prof / "extension-preferences.json").write_text(granted if granted in ("{", "[]") else json.dumps({"a@example.org": granted}))
     out = look(cat, host)
     assert out.status is status and ("Bypass" in ev(out)) == (status is not Status.PASS)
 
@@ -292,3 +315,55 @@ def test_a_firefox_list_of_add_ons_that_isnt_one(cat, tmp_path, kept):
     (prof / "extensions.json").write_text(json.dumps(kept))
     out = Runner(cat, host).run_check(load_all()["br.extensions_broad"](cat["br.extensions_broad"]), make_scan(host))
     assert out.status is Status.UNKNOWN
+
+
+WIDE = {"type": "extension", "active": True, "location": "app-profile", "userPermissions": {"origins": ALL}}
+ODD = {"no list": '{"addons": {}}', "no JSON": "{", "one that is none": json.dumps({"addons": ["x", {"id": "a", "defaultLocale": {"name": "Theirs"}, **WIDE}]})}
+
+
+def opened(cat, host, check_id):
+    """The guide, also of a check that couldn't tell."""
+    check, scan = load_all()[check_id](cat[check_id]), make_scan(host)
+    return check.plan_guide(scan, check.detect(scan))
+
+
+@pytest.mark.parametrize("kept", ODD.values(), ids=ODD)
+@pytest.mark.parametrize("chrome_has", ["a wide one", "a narrow one", "none"])
+def test_a_profile_whose_list_is_odd_doesnt_hide_what_others_have(cat, tmp_path, kept, chrome_has):
+    """One Firefox list the check couldn't read, and what Chrome's extension may do was no longer said (the look at the fixes of
+    2026-12-28)."""
+    host = make_host(tmp_path)
+    (firefox(host.home) / "extensions.json").write_text(kept)
+    if chrome_has != "none":
+        installed(host.home, BROAD if chrome_has == "a wide one" else QUIET)
+    out = look(cat, host)
+    found = {name for name, there in (("Bypass", chrome_has == "a wide one"), ("Theirs", "Theirs" in kept)) if there}
+    assert out.status is (Status.FAIL if found else Status.UNKNOWN) and out.partial
+    odd = [k for k, v in ev(out).items() if v == "its list of extensions couldn't be read"]
+    assert len(odd) == 1 and set(ev(out)) == found | set(odd)
+    assert any("extensions.json" in n.text for n in out.notes)
+    guide = (build if found else opened)(cat, host, "br.extensions_broad")
+    assert [s.title for s in guide.steps][-1] == "Look in the browser itself" and odd[0] in guide.steps[-1].text
+
+
+@pytest.mark.parametrize("data", ["{", "[]", '{"extensions": []}', '{"extensions": {"settings": "x"}}', '{"extensions": {"settings": {"a": 7}}}'])
+def test_a_chrome_profile_whose_settings_are_odd(cat, tmp_path, data):
+    host = make_host(tmp_path)
+    firefox(host.home, extensions=[{"id": "a@example.org", "defaultLocale": {"name": "Theirs"}, **WIDE}])
+    (chrome(host.home) / "Secure Preferences").write_text(data)
+    out = look(cat, host)
+    assert out.status is Status.FAIL and out.partial
+    assert ev(out)["Google Chrome, Default"] == "its list of extensions couldn't be read"
+
+
+@pytest.mark.parametrize("has", ["one with a record", "another"])
+def test_a_vpns_extension_is_found_beside_an_odd_profile(cat, tmp_path, has):
+    from daprivacyscanner.vpn import load, rate
+    low = next(x for p in load() if rate(p).concern for x in p.extensions if len(x) == 32)
+    host = make_host(tmp_path)
+    (firefox(host.home) / "extensions.json").write_text("{")
+    installed(host.home, QUIET, ext_id=low if has == "one with a record" else OTHER)
+    out = detect(cat, "br.vpn_extensions", make_scan(host))
+    assert out.status is (Status.FAIL if has == "one with a record" else Status.UNKNOWN) and "its list of extensions couldn't be read" in ev(out).values()
+    assert out.partial and (has == "one with a record" or "Couldn't read the list of extensions" in out.summary)
+    assert "Look in the browser itself" in [s.title for s in opened(cat, host, "br.vpn_extensions").steps]
