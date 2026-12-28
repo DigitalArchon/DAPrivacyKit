@@ -544,7 +544,9 @@ opened first through a descriptor (`trees.chmod_entry`). `trees.delete`, `trees.
 `DeleteFiles`) and `trees.empty` delete the same way, and `trees.measure` counts what a dry run shows that way too: by
 path, a file deeper than a path can be long (4,096 bytes) isn't counted. A folder of the same filesystem shown inside
 another (`mount --bind`) has the same device number, so each folder's mount is compared too (`trees.mount_id`, from
-`/proc/self/fdinfo`): what is mounted inside a folder is never deleted with it, nor listed by `files_under`. The mount
+`/proc/self/fdinfo`): what is mounted inside a folder is never deleted with it, nor listed by `files_under`. An overlay (a live system's home)
+gives its files another device number than their folders: a file is something mounted there only where its mount says so
+too (`trees.elsewhere`). The mount
 table names real paths, so the folder is looked up by its own (`trees.mounts_below`: a home reached through a link had
 none).
 
@@ -797,7 +799,8 @@ listening have changed also when the list of them has, though some still listen.
   whose unit couldn't be disabled. `ufw status` says only whether ufw's rules are loaded: whether it is set to come on
   at the next start is read from `/etc/ufw/ufw.conf`, noted before the change (`was_set`) and put back too. While it is
   set to be on and its service is stopped, ufw refuses to add or remove a rule ("problem running", 0.36.2), so it is
-  turned off first. A rule gone already, or changed since, is told apart. No file is written larger than a revert reads (256 KB; a journal entry 16 MB): a browser policy is packed closely where indenting would pass that,
+  turned off first. Putting its service back unloads its rules: whether they were loaded is kept in the journal before that
+  (`loaded`), for a revert that ended half-way to be finished by the next. A rule gone already, or changed since, is told apart. No file is written larger than a revert reads (256 KB; a journal entry 16 MB): a browser policy is packed closely where indenting would pass that,
   else refused.
 - **Validation.** It never writes content the app sends: files are generated from validated settings or
   edited by fixed rules, and only units, sysctls and policies on its own lists can be touched. The calling
@@ -2429,9 +2432,16 @@ command that erases begins with `sudo wipefs -qna DEVICE &&`. That opens the dri
 nothing, and the kernel refuses it ("Device or resource busy") while a partition is mounted, even one nobody can see
 any more, or swap, LUKS, LVM, a RAID or a btrfs uses it (measured on Fedora 45 with simulated drives); a loop device
 straight on a partition isn't counted, so what is mounted from a file or a folder on the drive is in the unmount step
-(`Backing.in_use`). A RAID or a volume group starts again by itself once a command has opened a drive for writing (udev),
+(`Backing.in_use`), with what is mounted in a folder of any of these, on whatever drive. A RAID or a volume group starts again by itself once a command has opened a drive for writing (udev),
 so a step after closing it takes its mark off the drive (`_forget`: `wipefs -a` on this drive's part of it); one that an
-encrypted volume is on is closed only after that volume's keys are destroyed. An NVMe drive divided into namespaces has
+encrypted volume is on is closed only after that volume's keys are destroyed. What is on this drive and on others too (a
+mirror, a btrfs or a volume over both: `also_on`) is said first, to be copied, and the keys of an encrypted volume among it
+are never destroyed, for they are the other drives' as well (`_keys_left`). A volume group with volumes on other drives,
+the system's for one, can't be closed (`vgchange -an` turns off nothing while one is in use): this drive is taken out of
+it, `lvremove` for its own volumes, which asks, then `vgreduce` (`_leave`); no commands where one of them is partly on
+another drive, and where the drive holds a part of a group with none of its volumes active, `pvs` says which (only root
+can ask). The commands given for an encrypted mirror, a shared volume group with a snapshot and a thin pool, an unused
+part of one and a btrfs mirror were run as they are on Fedora 45: the other drive's data was there afterwards. An NVMe drive divided into namespaces has
 all of them checked, and its own erase isn't offered while another one is in use. Commands only, run by the user, each naming the exact device, shown only after the user
 types the drive's name. The device is named by its lasting name in `/dev/disk/by-id` (`retire.by_id_names`, the
 one with the bus, model and serial first, its partitions' `-partN` for `cryptsetup`), since the user pastes the
@@ -2505,8 +2515,9 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
   than 32 MB of subtitles) isn't a clean one: `FileMeta.not_clean()` is the one verdict, what a copy still says or why
   it couldn't be checked, which the page, the Outbox, the TempOutbox and Add a file to upload… all go by. A video's
   subtitles are read whole, for a camera can write its position in any of them (exiftool's JSON holds one); a position is
-  numbers with a word or letters that say so, or a pair with four decimals each (`_POSITION`), not a price or a film
-  that speaks of a GPS. An archive of a kind exiftool doesn't read (`.tar`, `.tar.xz`) is judged by what mat2 lists of it. Stopping keeps what was
+  numbers with a word or letters that say so, a pair with four decimals each, or a line of nothing but numbers with three
+  (`_POSITION`), not a price or a film that speaks of a GPS; looked for 64 KB at a time (`_position_in`), for nothing else
+  in the app runs while Python matches. An archive of a kind exiftool doesn't read (`.tar`, `.tar.xz`) is judged by what mat2 lists of it. Stopping keeps what was
   cleaned before, and is immediate: every exiftool and mat2 run is given the job's Stop (`host.run`'s `stop`), and so
   are the runs one file at a time after a failed batch, the folder listing (`collect`, every name) and each working
   copy (every MiB); before, Stop was looked at between batches of 40 only (an exiftool batch could take 700 s, a mat2

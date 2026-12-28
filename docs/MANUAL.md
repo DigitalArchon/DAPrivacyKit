@@ -759,7 +759,9 @@ yourself. It is honest about what works:
 - **USB stick or SD card**: there is no reliable erase. Destroy it if it held secrets unencrypted.
 
 The drive the system runs from is refused, and so is any drive while the app can't tell whether the system runs from
-it. If something on the drive is in use, the first steps close it. Each command that erases also asks first whether the
+it. If something on the drive is in use, the first steps close it. If the drive is one of several that hold the same
+things (a mirror, a volume group), the guide says which others, leaves their data and encryption keys alone, and takes
+this drive out. Each command that erases also asks first whether the
 drive is in use: if it answers "Device or resource busy", nothing is erased. Close what uses the drive, then choose it
 here again. The commands name the drive by its lasting name
 (`/dev/disk/by-id/…`, with its model and serial), which stays with it when another drive is plugged in or the

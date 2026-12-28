@@ -1349,7 +1349,7 @@ checks:
       - 'firewalld: --get-active-zones doesn''t list the default zone beside one that has sources or interfaces of its
         own, yet what comes in by any other interface is judged by it: it counts too, unless every interface that
         isn''t a VPN''s, a container''s or a virtual machine''s, that has a cable or a network on it, and that isn''t part of
-        a bridge or a bond, is assigned to a listed zone. A failed query: unknown'
+        a bridge or a bond that is listed itself, is assigned to a listed zone. A failed query: unknown'
       - 'firewalld: a zone''s forward-ports open the port of this computer they lead to; one with a toaddr leads elsewhere'
       - 'firewalld 2.x marks the default zone in --get-active-zones ("FedoraWorkstation (default)"): the zone is the
         first word. A service''s ports come with those of the services it includes (--info-service includes:,
