@@ -359,6 +359,24 @@ def _chromium_settings(scan: Scan, prof: Path) -> dict:
     return out
 
 
+def _chromium_ext_folders(prof: Path, settings: dict) -> list[tuple[str, Path]]:
+    """(id, the folder with its manifest) of each extension of a profile: the ones installed into it, and those loaded
+    unpacked (developer mode, or --load-extension), which stay where they are: the settings name their folder."""
+    out = []
+    for ext in children(prof / "Extensions"):
+        versions = [v for v in children(ext) if isfile(v / "manifest.json")]
+        if versions:
+            out.append((ext.name, versions[-1]))
+    have = {i for i, _ in out}
+    for ext_id, st in settings.items():
+        path = st.get("path")
+        if ext_id not in have and isinstance(path, str) and path.startswith("/") \
+                and st.get("location") not in CHROMIUM_BUILTIN:
+            out.append((ext_id, Path(path)))
+    # an unpacked one whose folder is gone is still listed, and doesn't run
+    return [(i, f) for i, f in out if i in have or isfile(f / "manifest.json")]
+
+
 def _chromium_disabled(st: dict) -> bool:
     reasons = st.get("disable_reasons")           # a bit mask, or a list in newer versions
     return st.get("state") == 0 or bool(reasons) and reasons != [0]
@@ -427,14 +445,11 @@ def broad_extensions(scan: Scan, firefox, chromium, every: bool = False,
         blocklist = {x for x in blocklist if isinstance(x, str)} if isinstance(blocklist, list) else set()
         for prof in profiles:
             settings = _chromium_settings(scan, prof)
-            for ext in children(prof / "Extensions"):
-                versions = [v for v in children(ext) if (v / "manifest.json").is_file()]
-                if not versions:
-                    continue
-                st = settings.get(ext.name, {})
+            for ext_id, folder in _chromium_ext_folders(prof, settings):
+                st = settings.get(ext_id, {})
                 if st.get("location") in CHROMIUM_BUILTIN or _chromium_disabled(st):
                     continue
-                m = read_json_quiet(versions[-1] / "manifest.json") or {}
+                m = read_json_quiet(folder / "manifest.json") or {}
                 if st.get("withholding_permissions"):         # site access set to "on click" or chosen sites
                     patterns = [x for k in ("explicit_host", "scriptable_host")
                                 for x in dig(st, "runtime_granted_permissions", k, default=[]) or []]
@@ -442,11 +457,14 @@ def broad_extensions(scan: Scan, firefox, chromium, every: bool = False,
                     patterns = (m.get("permissions") or []) + (m.get("host_permissions") or [])
                     for cs in m.get("content_scripts") or []:
                         patterns += cs.get("matches") or []
+                    # and what it asked for later and was given (optional_host_permissions)
+                    patterns += [x for k in ("explicit_host", "scriptable_host")
+                                 for x in dig(st, "active_permissions", k, default=[]) or []]
                 if every or any(isinstance(x, str) and BROAD.match(x) for x in patterns):
-                    e = Extension(_chromium_ext_name(versions[-1], m), ext.name, f"{d.label}, {prof.name}",
+                    e = Extension(_chromium_ext_name(folder, m), ext_id, f"{d.label}, {prof.name}",
                                   d.browser, d.root.install, prof, mv3=m.get("manifest_version") == 3,
                                   managed=st.get("location") in CHROMIUM_POLICY)
-                    if ext.name in blocklist and not e.managed:     # the browser removes it as it loads the policy
+                    if ext_id in blocklist and not e.managed:     # the browser removes it as it loads the policy
                         if pending is not None:
                             pending.append(e)
                         continue
@@ -640,7 +658,12 @@ class HistoryRetention(ProfileCheck):
         ev, keeping, unsure = [], [], []
         installed = installed_ids(scan) if chromium else set()
         for p in firefox:
-            clears = _ff_clears_history(firefox_prefs(scan.host, p.path), ff_policies(scan, p), p, ff_major(scan.host, p))
+            prefs = firefox_prefs(scan.host, p.path)
+            clears = _ff_clears_history(prefs, ff_policies(scan, p), p, ff_major(scan.host, p))
+            if clears is not True and prefs.get("places.history.enabled") is False:
+                # "Remember browsing and download history" unticked: there is none to clear
+                ev.append(Evidence.val(p.label, "history not kept (turned off), cookies and site data until they expire"))
+                continue
             if clears is None:
                 ev.append(default_unknown(p.label, "whether it clears history as it closes"))
                 unsure.append(p.label)
@@ -708,11 +731,16 @@ class TrackingProtection(ProfileCheck):
             policy = chromium_policy(scan, d)
             for prof in profiles:
                 prefs = read_json(scan.host, prof / "Preferences") or {}
-                blocked = (d.browser.startswith("Brave") or policy.get("BlockThirdPartyCookies") is True
-                           or dig(prefs, "profile", "block_third_party_cookies") is True
-                           or dig(prefs, "profile", "cookie_controls_mode") == 1)
-                ev.append(Evidence.val(f"{d.label}, {prof.name}", "third-party cookies blocked" if blocked
-                                       else "third-party cookies allowed"))
+                forced, mode = policy.get("BlockThirdPartyCookies"), dig(prefs, "profile", "cookie_controls_mode")
+                if isinstance(forced, bool):            # the policy decides either way: the profile's own is not used
+                    blocked = forced
+                elif d.browser.startswith("Brave"):     # blocks them as it ships; 0 is "Allow all cookies" chosen there
+                    blocked = mode != 0
+                else:
+                    blocked = dig(prefs, "profile", "block_third_party_cookies") is True or mode == 1
+                ev.append(Evidence.val(f"{d.label}, {prof.name}", ("third-party cookies blocked" if blocked
+                                       else "third-party cookies allowed")
+                                       + (" (a policy)" if isinstance(forced, bool) else "")))
                 if not blocked:
                     weak.append(f"{d.label}, {prof.name}")
         if weak:
@@ -905,8 +933,12 @@ def firefox_https_only(prefs: dict, app: str | MozProfile, policy) -> tuple[bool
     """(asks before an unencrypted page, in words; None when this browser's default isn't known). LibreWolf ships with
     it on (its policies.json); Firefox and the other forks with it off."""
     from ..browsers import UNKNOWN, load
-    if policy in ("enabled", "force_enabled"):
+    # Policies.sys.mjs: force_enabled and disallowed lock it; enabled only changes the default, which the profile's own
+    # setting still wins over
+    if policy == "force_enabled" or (policy == "enabled" and HTTPS_ONLY_PREF not in prefs):
         return True, "HTTPS-Only Mode on (a policy)"
+    if policy == "disallowed":
+        return False, "HTTPS-Only Mode off (a policy)"
     if isinstance(app, MozProfile):
         value = ff_value(app, prefs, HTTPS_ONLY_PREF)
     else:
@@ -1527,6 +1559,12 @@ AI_NOTE = Note("info", "AI features send what you ask, and the page",
                "read their settings: to see them, type AI into the search box of the browser's settings page.")
 
 
+# policies that turn one of these on for every user, whatever the profile says (chromeenterprise.google/policies); the
+# Privacy Sandbox's, set to true, only leave the choice to the user
+FORCED_ON_BY = {"SearchSuggestEnabled": True, "UrlKeyedAnonymizedDataCollectionEnabled": True,
+                "SafeBrowsingProtectionLevel": 2}
+
+
 def _ad_settings(prefs: dict, table, policy: dict, get, default) -> tuple[list[str], list[str], list[str]]:
     """(features turned on in the profile, features on only as the browser's default, features whose default isn't
     known for this browser)."""
@@ -1537,6 +1575,9 @@ def _ad_settings(prefs: dict, table, policy: dict, get, default) -> tuple[list[s
         now = policy.get(name) if name else None
         if now is not None and type(now) is type(off) and now == off:
             continue                                        # turned off for every user
+        if name in FORCED_ON_BY and type(now) is type(FORCED_ON_BY[name]) and now == FORCED_ON_BY[name]:
+            on.append(f"{what}, by a policy")
+            continue
         v = get(prefs, key)
         if v is True:
             on.append(what)

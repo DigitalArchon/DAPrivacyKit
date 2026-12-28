@@ -122,6 +122,8 @@ browsers:
       family: chromium
       folders:
         - {name: Microsoft Edge, config: microsoft-edge, flatpak: com.microsoft.Edge}
+        - {name: Microsoft Edge Beta, config: microsoft-edge-beta}
+        - {name: Microsoft Edge Dev, config: microsoft-edge-dev}
     detect:
       desktop: [microsoft-edge.desktop, microsoft-edge-beta.desktop, microsoft-edge-dev.desktop,
                 com.microsoft.Edge.desktop]
@@ -179,6 +181,8 @@ browsers:
       family: chromium
       folders:
         - {name: Opera, config: opera, flatpak: com.opera.Opera}
+        - {name: Opera Beta, config: opera-beta}
+        - {name: Opera Developer, config: opera-developer}
     detect:
       desktop: [opera.desktop, opera-beta.desktop, opera-developer.desktop, com.opera.Opera.desktop,
                 opera_opera.desktop]

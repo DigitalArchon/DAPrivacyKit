@@ -794,7 +794,8 @@ def http_repos(check, scan, outcome):
     # setting changes there, and its default, packages.linuxmint.com, has no HTTPS: a sed there broke apt (live)
     mint = os_release(scan)[0] == "linuxmint" or isfile(scan.host.sys_path(MINT_OFFICIAL))
     by_hand = [(p, hosts) for p, hosts in files if not (mint and p == MINT_OFFICIAL)]
-    checked = sorted({h for _, hosts in by_hand for h in hosts} - NO_HTTPS)
+    lists_of_mirrors = {h for path, text in _repo_files(scan) for h in re.findall(r"(?<![\w+])mirror://([^\s/]+)", text)}
+    checked = sorted({h for _, hosts in by_hand for h in hosts} - NO_HTTPS - lists_of_mirrors)
     steps = []
     if checked:
         steps.append(Step("Check each mirror answers over HTTPS", "Most do. If one doesn't, choose another mirror in "
@@ -809,6 +810,14 @@ def http_repos(check, scan, outcome):
                           "https://; it refreshes the package lists itself."))
     for path, hosts in by_hand:
         good, none = [h for h in hosts if h not in NO_HTTPS], [h for h in hosts if h in NO_HTTPS]
+        if any(h in lists_of_mirrors for h in hosts):
+            steps.append(Step(f"Name one HTTPS mirror in {path}",
+                              "mirror:// makes apt fetch a list of mirrors over plain HTTP, and use those it names, plain "
+                              "HTTP ones among them. Put the address of one mirror there instead, starting with https:// "
+                              "(your distribution lists its mirrors, and which have HTTPS)."))
+            good = [h for h in good if h not in lists_of_mirrors]
+            if not good and not none:
+                continue
         steps.append(Step(f"Use HTTPS in {path}",
                           (f"Switch {', '.join(good)} to HTTPS in this file." if good else "")
                           + (f" {', '.join(none)} has no HTTPS: choose another mirror for it." if none else ""),

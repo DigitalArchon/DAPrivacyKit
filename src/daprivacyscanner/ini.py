@@ -38,6 +38,28 @@ def parse(text: str, kde: bool = False) -> dict[Group, dict[str, str]]:
     return out
 
 
+def kde_locks(text: str) -> tuple[bool, set[Group], set[tuple[Group, str]]]:
+    """What a KConfig file marks immutable ([$i]): the whole file (a line of its own before any group), groups, and
+    single keys. In a system file it keeps every file read after it, the user's included, from changing them."""
+    whole, groups, keys = False, set(), set()
+    group: Group = ()
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line == "[$i]":
+            whole = whole or group == ()
+        elif line.startswith("[") and line.endswith("]"):
+            flags = _KDE_FLAGS.search(line)
+            group = tuple(_KDE_FLAGS.sub("", line)[1:-1].split("]["))
+            if flags and "i" in flags.group(0):
+                groups.add(group)
+        elif "=" in line and line[0] not in "#;":
+            key = line.split("=", 1)[0].strip()
+            flags = _KDE_FLAGS.search(key)
+            if flags and "i" in flags.group(0):
+                keys.add((group, _KDE_FLAGS.sub("", key)))
+    return whole, groups, keys
+
+
 def merge(*parsed: dict[Group, dict[str, str]]) -> dict[Group, dict[str, str]]:
     """Layered config files, lowest precedence first (e.g. drop-in directories)."""
     out: dict[Group, dict[str, str]] = {}

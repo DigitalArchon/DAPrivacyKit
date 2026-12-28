@@ -119,17 +119,22 @@ class KDE:
         return next((p for p in candidates if p.is_file()), None)
 
     def read(self, filename: str) -> dict[ini.Group, dict[str, str]]:
-        layers = []
-        for d in reversed(self.paths.config_dirs()):
-            text = self.host.read_file(self.host.sys_path(d / filename))
-            if text is not None:
-                layers.append(ini.parse(text, kde=True))
+        """The file's settings as KDE's programs see them: the system's, then the user's over them, but not over what a
+        system file marks immutable ([$i])."""
+        texts = [self.host.read_file(self.host.sys_path(d / filename)) for d in reversed(self.paths.config_dirs())]
         user = self.kconfig_path(filename)
-        if user is not None:
-            text = self.host.read_file(user)
-            if text is not None:
-                layers.append(ini.parse(text, kde=True))
-        return ini.merge(*layers)
+        texts.append(self.host.read_file(user) if user is not None else None)
+        out: dict[ini.Group, dict[str, str]] = {}
+        whole, groups, locked = False, set(), set()
+        for text in texts:
+            if text is None or whole:
+                continue
+            layer = {g: {k: v for k, v in keys.items() if (g, k) not in locked}
+                     for g, keys in ini.parse(text, kde=True).items() if g not in groups}
+            out = ini.merge(out, layer)
+            file_locked, more, keys_locked = ini.kde_locks(text)
+            whole, groups, locked = file_locked, groups | more, locked | keys_locked
+        return out
 
     def get(self, filename: str, group: str | ini.Group, key: str) -> str | None:
         """A key's value, or None when it isn't set (the app's built-in default applies)."""

@@ -339,7 +339,8 @@ class MediaPlayers(Check):
         for loc in scan.paths.config("vlc", flatpak=["org.videolan.VLC"], snap=["vlc"]):
             found = True
             qt = ini.parse(read_text(host, loc.path / "vlc-qt-interface.conf") or "")
-            recent = [x for x in (ini.get(qt, "RecentsMRL", "list") or "").split(",") if x.strip()]
+            # @Invalid() is QSettings' empty list, as VLC leaves it once cleared
+            recent = [x for x in ini.qsettings_list(ini.get(qt, "RecentsMRL", "list") or "") if x and x != "@Invalid()"]
             items += len(recent)
             ev.append(Evidence.count("VLC recent media", len(recent)))
         for loc in scan.paths.config("smplayer", flatpak=["info.smplayer.SMPlayer"]):

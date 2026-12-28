@@ -445,7 +445,8 @@ def _memory_dir() -> str | None:
 def sqlite_count(path: Path, sql: str, optional: bool = False) -> int | None:
     """A count from an SQLite database. A live WAL is read from a verified, private RAM copy
     of the database and log. Without WAL records the main file is read as immutable. None if missing or
-    unreadable. A missing table or column in a populated database raises FormatChanged unless it is optional."""
+    unreadable; one that is there and couldn't be read is noted (_cant_open), so nothing found isn't a pass. A missing
+    table or column in a populated database raises FormatChanged unless it is optional."""
     return _sqlite_read(path, sql, optional, rows=False)
 
 
@@ -500,6 +501,7 @@ def _sqlite_read(path: Path, sql: str, optional: bool, rows: bool):
             # and discard it if either original changed while the pair was copied.
             mem = _memory_dir()
             if not mem or db_before[2] + wal_before[2] > MAX_SQLITE_COPY:
+                _cant_open(path)
                 return None
             with tempfile.TemporaryDirectory(prefix="daprivacyscanner-db-", dir=mem) as d:
                 copy = Path(d) / "db"
@@ -522,13 +524,19 @@ def _sqlite_read(path: Path, sql: str, optional: bool, rows: bool):
     for pause in (*SQLITE_RETRY_PAUSES, None):
         try:
             result = attempt()
-        except (OSError, sqlite3.Error):
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        except (OSError, sqlite3.Error) as e:
+            # there, and not read: its permissions, a damaged file. A table it doesn't have is an answer
+            if not isinstance(e, sqlite3.OperationalError) or cant_read(path) or cant_read(wal):
+                _cant_open(path)
             return None
         if result is not _CHANGED:
             return result
         if pause is None:
-            return None
+            break
         time.sleep(pause)
+    _cant_open(path)                            # it changed each time it was read
     return None
 
 
@@ -848,7 +856,7 @@ def chromium_dirs(paths: PathResolver, any_folder: bool = False) -> list[Browser
 def chromium_profiles(d: BrowserDir) -> list[Path]:
     """Profile directories ("Default", "Profile 1", ...) in a Chromium user data directory."""
     return [p for p in children(d.root.path) if (p.name == "Default" or p.name.startswith("Profile "))
-            and (p / "Preferences").is_file()]
+            and isfile(p / "Preferences")]
 
 
 # Firefox-family profile roots: the browsers' are browsers.yaml's; Thunderbird, no browser, is here: (name, native
@@ -931,11 +939,18 @@ def mozilla_cache(paths: PathResolver, p: MozProfile) -> Path:
 _PREF = re.compile(r'^\s*user_pref\(\s*"([^"]+)"\s*,\s*(.+?)\s*\)\s*;', re.M)
 
 
+# a string (kept: an address in it holds //), or a comment as Firefox's prefs parser reads them
+_JS_COMMENT = re.compile(r'"(?:[^"\\\n]|\\.)*"|/\*.*?(?:\*/|\Z)|//[^\n]*|(?<![^\n])[ \t]*#[^\n]*', re.S)
+
+
 def firefox_prefs(host: Host, profile: Path) -> dict:
     """prefs.js with user.js on top (user.js wins at startup)."""
     out: dict = {}
     for name in ("prefs.js", "user.js"):
-        for key, raw in _PREF.findall(read_text(host, profile / name) or ""):
+        text = read_text(host, profile / name) or ""
+        if name == "user.js":                   # written by people: settings they commented out aren't set
+            text = _JS_COMMENT.sub(lambda m: m.group(0) if m.group(0).startswith('"') else "", text)
+        for key, raw in _PREF.findall(text):
             try:
                 out[key] = json.loads(raw)
             except ValueError:
@@ -949,8 +964,12 @@ FIREFOX_POLICY_FILES = ("/etc/firefox/policies/policies.json", "/usr/lib/firefox
 
 
 def firefox_policies(host: Host) -> dict:
+    """The policies Firefox applies: those of /etc's file alone where it exists, whatever is in it, else those its
+    distribution put beside the program (EnterprisePoliciesParent.sys.mjs, _getConfigurationFile: one file, never both).
+    Merged, a policy only the distribution's file has read as in force after the app itself had made /etc's."""
     out: dict = {}
-    for p in FIREFOX_POLICY_FILES:
+    system = FIREFOX_POLICY_FILES[0]
+    for p in (system,) if os.path.lexists(host.sys_path(system)) else FIREFOX_POLICY_FILES[1:]:
         try:
             data = json.loads(host.read_sys(p) or "null")
         except (ValueError, Unreadable):

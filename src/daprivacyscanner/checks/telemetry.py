@@ -12,7 +12,7 @@ from .. import ini
 from ..host import Unreadable
 from ..model import Evidence, Note, Outcome
 from . import Check, Scan, register
-from ._util import (absent, children, chromium_dirs, chromium_policies, dig, failed, firefox_prefs,
+from ._util import (absent, children, chromium_dirs, chromium_profiles, dig, failed, firefox_prefs,
                     installed, mozilla_profiles, passed, read_json, read_jsonc, read_text, sqlite_count, systemctl_state,
                     unknown, warned)
 
@@ -69,7 +69,9 @@ class CrashReporters(Check):
         on, ev = [], []
         apport = host.read_sys("/etc/default/apport")
         if apport is not None:
-            enabled = re.search(r"^enabled\s*=\s*1", apport, re.M) and systemctl_state(host, "is-enabled", "apport") != "disabled"
+            # masked, or removed with its settings left behind, it collects nothing
+            enabled = re.search(r"^enabled\s*=\s*1", apport, re.M) and systemctl_state(host, "is-enabled", "apport") \
+                not in ("disabled", "masked", "masked-runtime", "not-found")
             ev.append(Evidence.val("apport", "on" if enabled else "off"))
             if enabled:
                 on.append("apport")
@@ -273,9 +275,13 @@ class BrowserTelemetry(Check):
     id = "tel.browser_telemetry"
 
     def detect(self, scan: Scan) -> Outcome:
-        from .browser import ff_policies
+        from .browser import chromium_policy, coverage, ff_policies
         host, ev, on, unsure = scan.host, [], [], []
-        for p in mozilla_profiles(host, scan.paths, mozilla_telemetry_apps()):
+        firefox = mozilla_profiles(host, scan.paths, mozilla_telemetry_apps())
+        chromium = [(d, chromium_profiles(d)) for d in chromium_dirs(scan.paths)]
+        # an installed browser the app doesn't know, or one not used yet, is said, as the profile checks do
+        notes, unread, _ = coverage(scan, firefox, chromium)
+        for p in firefox:
             open_question: list[str] = []
             what = list(mozilla_telemetry_on(p.app, firefox_prefs(host, p.path), ff_policies(scan, p),
                                              open_question).values())
@@ -285,10 +291,10 @@ class BrowserTelemetry(Check):
                 on.append(p.app)
             elif open_question:
                 unsure.append(p.label)
-        for d in chromium_dirs(scan.paths):
+        for d, _ in chromium:
             state = read_json(host, d.root.path / "Local State") or {}
-            policy = chromium_policies(host, d.browser)
-            what = []
+            policy = chromium_policy(scan, d)               # a Flatpak or Snap doesn't read /etc's
+            what, not_known = [], []
             if policy.get("MetricsReportingEnabled") is not False and dig(state, "user_experience_metrics", "reporting_enabled"):
                 what.append("usage statistics and crash reports")
             if d.browser.startswith("Brave"):
@@ -305,18 +311,24 @@ class BrowserTelemetry(Check):
                     elif v is None and name == "BraveP3AEnabled" and d.browser.startswith("Brave Origin"):
                         pass                                          # off by default in Brave Origin
                     elif v is None:
+                        not_known.append(label)
                         ev.append(Evidence.val(f"{d.label} {label}", "browser default (not confirmed for this edition)"))
-            ev.append(Evidence.val(d.label, ", ".join(what) + " on" if what else "off"))
+            ev.append(Evidence.val(d.label, ", ".join(what) + " on" if what else "off" if not not_known else
+                                   f"couldn't tell ({', '.join(not_known)}: its default isn't known)"))
             if what:
                 on.append(d.browser)
+            elif not_known:
+                unsure.append(d.label)
         if not ev:
-            return absent("No Firefox or Chromium-based browser profiles were found.")
+            return absent("No Firefox or Chromium-based browser profiles were found.", notes=notes) if not unread else \
+                unknown("Couldn't check the installed browser: the app doesn't know where it keeps its settings.",
+                        notes=notes)
         if on:
-            return failed(f"Browser telemetry is on: {', '.join(sorted(set(on)))}.", *ev)
+            return failed(f"Browser telemetry is on: {', '.join(sorted(set(on)))}.", *ev, notes=notes, partial=unread)
         if unsure:
             return unknown(f"Couldn't tell whether {', '.join(unsure)} send{'s' if len(unsure) == 1 else ''} "
-                           "telemetry.", *ev)
-        return passed("Browser telemetry is off.", *ev)
+                           "telemetry.", *ev, notes=notes)
+        return passed("Browser telemetry is off.", *ev, notes=notes, partial=unread)
 
 
 # ------------------------------------------------------------------ developer tools
@@ -515,7 +527,8 @@ def _pacman_includes(host, text: str) -> list[str]:
 # zypper's baseurl=, pacman's Server =
 _SOURCE_LINE = re.compile(r"^[ \t]*(?:deb(?:-src)?(?:[ \t]+\[[^\]\n]*\])?[ \t]+(?P<one>\S+)|URIs:[ \t]*(?P<many>[^\n]*)"
                           r"|baseurl[ \t]*=[ \t]*(?P<base>[^\n]*)|Server[ \t]*=[ \t]*(?P<server>\S+))", re.M | re.I)
-_HTTP_HOST = re.compile(r"\bhttp://([^\s/]+)", re.I)
+# apt's mirror:// fetches its list of mirrors over plain HTTP (apt-transport-mirror(1)); mirror+https:// doesn't
+_HTTP_HOST = re.compile(r"(?:\bhttp|(?<![\w+])mirror)://([^\s/]+)", re.I)
 # mirrors with no HTTPS at all (port 443 refused or timing out): never offered a switch to https
 NO_HTTPS = frozenset({"packages.linuxmint.com"})
 
