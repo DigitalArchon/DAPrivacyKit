@@ -56,9 +56,9 @@ def cover():
         mount("--bind", other, home)
     elif how in ("another memory disk", "another memory disk, no RAM disk", "one like it bound over"):
         mount("--bind", other, disk)
-    elif how in ("a folder of another", "after it was looked at"):
+    elif how in ("a folder of another", "after it was looked at", "as it closes"):
         mount("--bind", other / name, disk)
-(sample if how in ("the home folder", "a folder of another", "after it was looked at") else other / "sample").write_text("precious")
+(sample if how in ("the home folder", "a folder of another", "after it was looked at", "as it closes") else other / "sample").write_text("precious")
 if how == "after it was looked at":
     look = R.look
     def look_then_cover(host, path, done=[]):
@@ -75,6 +75,13 @@ if how == "after it was looked at":
     st = R.status(host, name)
     R.look = lambda host, path, found=R.look(host, disk): found
     os.open = open_then
+elif how == "as it closes":                    # while its users are looked for, which takes seconds
+    st = R.status(host, name)
+    users = B.disk_users
+    def users_then_cover(*args):
+        cover()
+        return users(*args)
+    B.disk_users = users_then_cover
 else:
     cover()
     st = R.status(host, name)
@@ -87,6 +94,7 @@ class Helper:
         self.calls.append(action)
 try:
     if how != "after it was looked at" and owned:
+        B.note_left_open = lambda host, why: got.update(left=why)
         got["quit"] = B.close_disk(host, Helper)
     users, w = B.users_or_wipe(host, disk)
     got["wiped"] = w.files
@@ -138,6 +146,74 @@ def test_one_that_looks_like_it_and_is_mounted_elsewhere_too_isnt_taken_for_it(t
 def test_what_is_mounted_there_after_the_table_was_read_isnt_emptied(tmp_path, name):
     got = in_a_namespace(SCRIPT, tmp_path, name, "after it was looked at", os.getuid())
     assert got["sample"] == "precious" and "isn't what the list of what is mounted says" in got["refused"]
+
+
+def test_what_is_mounted_over_it_as_it_closes_isnt_unmounted_in_its_place(tmp_path):
+    """The overwrite was refused, and the other disk then unmounted all the same, and its files gone with it."""
+    got = in_a_namespace(SCRIPT, tmp_path, "TempBrowser", "as it closes", os.getuid())
+    assert got["sample"] == "precious" and got["called"] == [] and got["quit"].startswith("~/TempBrowser stays open: Something else (tmpfs)")
+    assert "mounted over it as it was closed" in got["left"]
+
+
+HELPER = """
+import json, os, subprocess, sys
+from pathlib import Path
+from daprivacyscanner import helper
+top, uid = Path(sys.argv[1]), int(sys.argv[2])
+mount = lambda *args: subprocess.run(["mount", *map(str, args)], check=True)
+home, other = top / "home", top / "other"
+disk = home / "RAMDisk"
+(disk).mkdir(parents=True)
+(other / "RAMDisk").mkdir(parents=True)
+seen = {}
+look = lambda how: seen.update({how: helper._ramdisk_seen(str(disk), uid)})
+look("nothing")
+mount("-t", "tmpfs", "-o", "size=4m", "none", disk)
+look("another memory disk")
+subprocess.run(["umount", disk], check=True)
+mount("-t", "tmpfs", "-o", "size=4m,mode=0700,uid=0,gid=0", "tmpfs", disk)
+look("the RAM disk")
+seen["another user's"] = helper._ramdisk_seen(str(disk), uid + 1)
+mount("-t", "tmpfs", "-o", "size=4m", "none", disk)
+look("one over it")
+subprocess.run(["umount", disk], check=True)
+mount("--bind", other, home)
+look("one over the home folder")
+subprocess.run(["umount", home], check=True)
+look("the RAM disk again")
+print(json.dumps(seen))
+"""
+
+
+def test_the_helper_unmounts_the_ram_disk_and_nothing_else(tmp_path):
+    assert in_a_namespace(HELPER, tmp_path, os.getuid()) == {
+        "nothing": False, "another memory disk": False, "the RAM disk": True, "another user's": False, "one over it": False,
+        "one over the home folder": False, "the RAM disk again": True}
+
+
+ROOT_OVER = """
+import json, os, subprocess, sys
+from pathlib import Path
+from daprivacyscanner.host import FakeRunner, Host
+from daprivacyscanner.tools import ramdisk as R
+top, uid = Path(sys.argv[1]), int(sys.argv[2])
+mount = lambda *args: subprocess.run(["mount", *map(str, args)], check=True)
+disk = top / "home/RAMDisk"
+disk.mkdir(parents=True)
+host = Host(home=top / "home", environ={}, runner=FakeRunner(), uid=uid)
+mount("--rbind", "/", "/")
+mount("-t", "tmpfs", "-o", "size=4m,mode=0700,uid=0,gid=0", "tmpfs", disk)
+(disk / "x").write_text("x")
+st = R.status(host)
+with R.held(host, disk) as fd:
+    w = R.wipe(fd)
+print(json.dumps({"open": st.open, "blocked": st.blocked, "files": st.files, "wiped": w.files}))
+"""
+
+
+def test_what_is_mounted_over_the_root_hides_nothing(tmp_path):
+    """Every program's / is the one it had."""
+    assert in_a_namespace(ROOT_OVER, tmp_path, os.getuid()) == {"open": True, "blocked": "", "files": 1, "wiped": 1}
 
 
 @pytest.mark.parametrize("name", ["TempBrowser", "RAMDisk"])
@@ -202,8 +278,24 @@ def test_quitting_says_why_a_hidden_disk_stays_open_and_the_page_doesnt_offer_it
         (disk / owner.TOKEN).rename(host.home / "the RAM disk's")            # not seen while something is over it
         (disk / "sample").write_text("precious")
         blocked = "Something else (ext4) is mounted over /home/alice, which hides ~/TempBrowser. Unmount it first."
-        rd = c.get("/api/tools/browser", headers=H).json()["ramdisk"]
-        assert rd["open"] and rd["blocked"] == blocked and rd["files"] == 0 and not rd["other"]
+        b = B.BROWSERS["tor"]                                                # what is seen there has a browser's folder of its own
+        theirs = disk / b.folder / "Browser" / B.sandbox.UPLOADS / "theirs.txt"
+        theirs.parent.mkdir(parents=True)
+        theirs.write_text("precious")
+        (disk / b.folder / b.start).parent.mkdir(parents=True, exist_ok=True)
+        (disk / b.folder / b.start).write_text("x")
+        (disk / "Outbox for Tor Browser/Originals").mkdir(parents=True)
+        (disk / "Outbox for Tor Browser/Originals/a").write_text("precious")
+        view = c.get("/api/tools/browser", headers=H).json()
+        rd = view["ramdisk"]
+        assert rd["open"] and rd["blocked"] == blocked and rd["files"] == 0 and not rd["other"] and rd["outbox_files"] == []
+        assert not next(x for x in view["browsers"] if x["id"] == "tor")["installed"]
+        for route, body in (("upload/remove", {"name": "theirs.txt"}), ("save", {"name": "theirs.txt", "folder": str(host.home)}),
+                            ("show", {"which": "uploads"}), ("outbox", {"on": False}), ("remove", {})):
+            r = c.post(f"/api/tools/browser/{route}", headers=H, json={"browser": "tor", **body})
+            assert r.status_code >= 400, route
+        assert theirs.read_text() == "precious" and (disk / "Outbox for Tor Browser/Originals/a").exists()
+        assert [d["outbox_files"] for d in c.get("/api/tools/travel", headers=H).json()["ramdisks"]] == [[], []]
         r = c.post("/api/tools/ramdisk/close", headers=H, json={"disk": "browser"})
         assert r.status_code == 409 and r.json()["error"] == f"{blocked} Nothing was closed."
         assert [d["blocked"] for d in c.get("/api/tools/travel", headers=H).json()["ramdisks"]] == ["", blocked]
@@ -211,6 +303,23 @@ def test_quitting_says_why_a_hidden_disk_stays_open_and_the_page_doesnt_offer_it
         assert "mounted over it" in B.take_left_open(host)["why"] and (disk / "sample").read_text() == "precious"
     finally:
         owner.release(host, "TempBrowser")
+
+
+def test_a_disk_the_helper_couldnt_unmount_is_said_to_be_open(host):  # noqa: F811
+    """Something was opened in it, or mounted over it, between the overwrite and the unmount: the quit said nothing, and
+    left no note."""
+    from daprivacyscanner.privileged import HelperError
+    (host.root / f"run/user/{host.uid}").mkdir(parents=True)
+    host.environ["XDG_RUNTIME_DIR"] = f"/run/user/{host.uid}"
+    disk = open_ramdisk(host)
+    assert owner.claim(host, "TempBrowser", disk)
+
+    class Helper:
+        def call(self, action, args, timeout=None):
+            raise HelperError("something other than the RAM disk is mounted over ~/TempBrowser")
+    said = B.close_disk(host, Helper)
+    assert said.startswith("~/TempBrowser stays open: its files were overwritten and deleted, but it couldn't be unmounted (something other")
+    assert "couldn't be unmounted" in B.take_left_open(host)["why"]
 
 
 # ------------------------------------------------------------------ hard links
@@ -226,10 +335,13 @@ folder = top / "daprivacyscanner-trial/0a1b2c3d4e5f"
 (top / "mine").write_text("private")
 (top / "mine").chmod(0o400)
 os.link(top / "mine", folder / "home/linked")
+if where == "one mounted over":              # another name of the same file, which isn't in the trial's folders
+    (folder / "home/over").write_text("x")
+    subprocess.run(["mount", "--bind", top / "mine", folder / "home/over"], check=True)
 (folder / "home/a").write_text("of the trial")
 os.link(folder / "home/a", folder / "home/sub/b")
 keep = {n: os.open(folder / "home" / n, os.O_RDONLY) for n in ("a", "linked")}
-if where == "wiped":
+if where in ("wiped", "one mounted over"):
     w = ramdisk.wipe(folder)
     said = {"files": w.files, "linked": w.linked, "failed": w.failed}
 else:
@@ -242,13 +354,13 @@ print(json.dumps({"said": said, "mine": (top / "mine").read_text(), "mode": oct(
 """
 
 
-@pytest.mark.parametrize("where", ["memory", "disk", "wiped"])
+@pytest.mark.parametrize("where", ["memory", "disk", "wiped", "one mounted over"])
 def test_a_file_with_another_name_outside_the_trial_is_left_as_it_is(tmp_path, where):
     got = in_a_namespace(LINKS, tmp_path, where)
     assert (got["mine"], got["mode"], got["links"]) == ("private", "0o400", 1)          # its name in the trial is gone
-    assert not got["left"]
+    assert got["left"] == (["home"] if where == "one mounted over" else [] if where == "wiped" else False)
     assert got["a"] == ("of the trial" if where == "disk" else "\0" * 12)               # both its names were in the trial
-    if where == "wiped":
+    if where in ("wiped", "one mounted over"):
         assert got["said"] == {"files": 1, "linked": ["home/linked"], "failed": []}
     elif where == "memory":
         assert "home/linked" in got["said"] and "another name" in got["said"]

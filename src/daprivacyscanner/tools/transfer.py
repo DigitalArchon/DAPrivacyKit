@@ -81,6 +81,7 @@ def downloads_dir(host: Host, folder: str) -> Path:
 def prepare(host: Host, folder: str) -> None:
     """The two folders, made before the browser starts (the sandbox binds "To upload" read-only).
     Refuses when either is a link or not a folder: the browser could have put it there."""
+    _disk(host)
     for d in (uploads_dir(host, folder), downloads_dir(host, folder)):
         try:
             d.mkdir(mode=0o700)
@@ -92,9 +93,17 @@ def prepare(host: Host, folder: str) -> None:
                                 "and set the browser up again.")
 
 
+def _disk(host: Host) -> Path:
+    """The browser's RAM disk. TransferError while something else is mounted over it: what is seen there isn't in it."""
+    base = ramdisk.folder(host, ramdisk.BROWSER)
+    if blocked := ramdisk.look(host, base).blocked:
+        raise TransferError(blocked)
+    return base
+
+
 def _open_dir(host: Host, path: Path) -> int:
     """`path` (under the RAM disk) opened one name at a time from the RAM disk, never through a link."""
-    base = ramdisk.folder(host, ramdisk.BROWSER)
+    base = _disk(host)
     rel = path.relative_to(base)
     fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
@@ -580,7 +589,7 @@ def make_outbox(host: Host, name: str) -> Path:
     """The TempOutbox for the browser called `name`, with its two folders; every folder opened from the
     RAM disk without following links."""
     box = outbox_dir(host, name)
-    base = ramdisk.folder(host, ramdisk.BROWSER)
+    base = _disk(host)
     bfd = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
         try:

@@ -2193,9 +2193,13 @@ network isn't passed on.
    followed through the table as the kernel goes (`blockdev.visible`), and what it ends at has to be a tmpfs, whole, with
    the options the helper mounts it with (`mode=700`, `uid=` the user's), that isn't mounted at another place as well
    (`blockdev.place_of`: `/run/user/UID` has the same options; the double view above has the same place). Otherwise the
-   disk is open but `blocked`: nothing there is counted, used or closed, and the page and quitting say why; also where
-   only `/proc/mounts` can be read, which can't say. Closing opens the folder once (`ramdisk.held`), compares its mount
-   number and device with that mount (`trees.mount_id`), and gives the wipe that descriptor, never the path.
+   disk is open but `blocked`: nothing there is counted, listed, used or closed (no browser in it, no file to upload, save or
+   remove: `transfer._disk`), and the page and quitting say why; also where only `/proc/mounts` can be read, which can't say.
+   Something mounted over `/` hides nothing: every program keeps the `/` it had. Closing opens the folder once (`ramdisk.held`),
+   compares its mount number and device with that mount (`trees.mount_id`), and gives the wipe that descriptor, never the path;
+   where that is refused, nothing is unmounted. The helper looks for itself before it unmounts (`_ramdisk_seen`: a whole tmpfs
+   with the options it mounted it with, by the mount number of what it opens there), since something can have been
+   mounted over it while the password was typed.
 2. `ramdisk.wipe` walks the tree with `trees.descend` (section 4: however deep it is, never through a link), only on
    the tmpfs's own device (links and other filesystems mounted inside are skipped). Each regular file is opened `O_WRONLY |
    O_NOFOLLOW`, re-checked with `fstat`, and every data region (`SEEK_DATA` / `SEEK_HOLE`) is overwritten
@@ -2207,7 +2211,8 @@ network isn't passed on.
    descriptor, followed a link put there since it was checked (the review of 2026-11-12). A folder in memory that isn't a
    whole RAM disk (a trial's, a browser's session) can hold a file with another name outside of it (a hard link), which
    shares its content and mode: such a file is neither overwritten nor made writable unless all its names are in the folder;
-   the name in it is deleted, and discarding a trial says so (`Wipe.linked`).
+   the name in it is deleted, and discarding a trial says so (`Wipe.linked`). A name that something is mounted on in the folder
+   (a file bound over another) is that something's, and isn't counted among them.
 3. The helper unmounts it (never lazily: a lazy unmount would leave files reachable through whatever holds
    them; `EBUSY` is refused) and puts the folder back: removed if the helper made it, its old permissions
    restored otherwise (from the state in /run, or after a reboot from the folder's own attribute).

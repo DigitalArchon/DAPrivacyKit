@@ -537,7 +537,10 @@ def _wipe(root: int, dev: int, delete: bool, whole: bool) -> Wipe:
                 continue
             if not stat.S_ISREG(st.st_mode):
                 continue                                  # links, sockets, pipes: nothing to overwrite
-            if st.st_nlink > 1 and not whole:             # its names are counted first
+            if st.st_nlink > 1 and not whole:             # its names are counted first, not a file mounted over one
+                with contextlib.suppress(OSError):
+                    if trees.mounted_at(name, dfd):
+                        continue
                 links.setdefault(st.st_ino, (st.st_nlink, []))[1].append("/".join([*names, name]))
                 continue
             overwrite(dfd, name, names, st)

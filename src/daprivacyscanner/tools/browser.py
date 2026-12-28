@@ -131,6 +131,8 @@ def session_dir(host: Host, b: Browser) -> Path:
 
 
 def installed(host: Host, b: Browser) -> bool:
+    if ramdisk.look(host, root(host)).blocked:              # what is seen there is, or may be, somebody else's
+        return False
     try:
         return (root(host) / b.folder / b.start).is_file()
     except OSError:
@@ -359,7 +361,7 @@ def status(host: Host) -> dict:
             "ramdisk": {**rd.to_dict(host.home), "max_mb": ramdisk.max_mb(host), "default_mb": ramdisk.DEFAULT_MB,
                         "commands": ramdisk.commands(host, DISK),
                         # what closing deletes that may be the user's only copy: the close dialog names it
-                        "outbox_files": transfer.outbox_files(host) if rd.open else []},
+                        "outbox_files": transfer.outbox_files(host) if rd.open and not rd.blocked else []},
             # set, and not used: the download and the version checks go out directly (online.Net), as the online
             # tests do, and the page says so before either, as it does for those (review of 2026-10-17)
             "proxy_vars": proxy_vars(host.environ),
@@ -2179,6 +2181,9 @@ def close_disk(host: Host, helper: Callable[[], object]) -> str:
         if error is not None and not isinstance(error, OSError):
             raise error
         why = (error.strerror or type(error).__name__) if error is not None else ""
+        if isinstance(error, ramdisk.NotTheDisk):       # since it was looked at: never unmounted in the RAM disk's place
+            note_left_open(host, "something else was mounted over it as it was closed, so its files are still in it")
+            return f"~/{DISK} stays open: {why} Then close ~/{DISK} in the app's Tools panel, or restart the computer."
         if h is None and w is None:
             note_left_open(host, "its files couldn't all be overwritten, and it couldn't be unmounted without "
                                  "administrator access, so some are still in it")
@@ -2190,7 +2195,15 @@ def close_disk(host: Host, helper: Callable[[], object]) -> str:
                                  "administrator access")
             return (f"~/{DISK}'s files were overwritten and deleted, but it couldn't be unmounted without administrator "
                     "access.")
-        h.call("ramdisk_close", {"name": DISK})
+        from ..privileged import HelperError, HelperUnavailable
+        try:
+            h.call("ramdisk_close", {"name": DISK})
+        except (HelperError, HelperUnavailable) as e:                        # something was opened in it, or mounted over it, meanwhile
+            note_left_open(host, ("its files were overwritten and deleted" if w is not None else "its files couldn't all be "
+                                  "overwritten") + ", but it couldn't be unmounted")
+            return (f"~/{DISK} stays open: " + ("its files were overwritten and deleted" if w is not None else
+                    f"its files couldn't all be overwritten ({why})") + f", but it couldn't be unmounted ({e}). Close it in "
+                    "the app's Tools panel later, or restart the computer.")
         forget_left_open(host)
         if w is None:                                   # unmounted all the same: its files are gone with it
             return (f"~/{DISK} was closed, and its files are gone from it, but they couldn't all be overwritten first "

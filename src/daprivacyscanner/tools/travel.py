@@ -68,7 +68,7 @@ def status(host: Host) -> dict:
     view = [{"name": d.path.name, "path": "~/" + d.path.name, "open": d.open, "blocked": d.blocked, "files": d.files, "noswap": d.noswap,
              "commands": ramdisk.commands(host, d.path.name),
              # the TempOutboxes' files that may be the user's only copy, named as closing it here deletes them
-             "outbox_files": transfer.outbox_files(host) if d.open and d.path.name == ramdisk.BROWSER else []}
+             "outbox_files": transfer.outbox_files(host) if d.open and not d.blocked and d.path.name == ramdisk.BROWSER else []}
             for d in disks]
     return {"intro": INTRO, "items": [{"id": i, "why": w} for i, w in ITEMS], "advice": ADVICE,
             "ramdisk": view[0], "ramdisks": view}

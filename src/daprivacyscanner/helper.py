@@ -2795,6 +2795,33 @@ def _fstype_at(path: str) -> str | None:
     return types[-1] if types else None
 
 
+def _ramdisk_seen(path: str, uid: int) -> bool:
+    """Whether what is seen at `path` is a RAM disk as ramdisk_open mounts it for this user: a whole tmpfs, its top folder
+    theirs alone. Unmounting takes whatever is on top there, and something else can have been mounted over it, or over a
+    folder above it, since the app looked: while the password was typed, say."""
+    table = _watch_mountinfo()
+    there = [m for m in table if m["mount"] == path]
+    if table and not ROOT:                              # by the kernel's number for what is opened there
+        try:
+            fd = os.open(path, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        except OSError:
+            return False
+        try:
+            with open(f"/proc/self/fdinfo/{fd}", encoding="ascii") as f:
+                number = next((ln.split()[1] for ln in f if ln.startswith("mnt_id:")), "")
+        except (OSError, IndexError):
+            return False
+        finally:
+            os.close(fd)
+        there = [m for m in there if m["id"] == number]
+    elif not table:                                     # a fixture tree without mountinfo
+        return _fstype_at(path) == "tmpfs"
+    if not there or there[-1]["fstype"] != "tmpfs" or there[-1]["root"] != "/":
+        return False
+    options = there[-1]["options"]
+    return "mode=700" in options and next((o[4:] for o in options if o.startswith("uid=")), "0") == str(uid)     # root's isn't said
+
+
 def _memory_mb() -> int | None:
     m = re.search(rb"^MemTotal:\s+(\d+) kB", _read("/proc/meminfo") or b"", re.M)
     return int(m.group(1)) // 1024 if m else None
@@ -3292,6 +3319,8 @@ def ramdisk_close(args: dict) -> dict:
     if was_open:
         if fstype != "tmpfs":
             raise Refused(f"something other than the RAM disk is mounted on ~/{name}")
+        if not _ramdisk_seen(path, uid):
+            raise Refused(f"something other than the RAM disk is mounted over ~/{name}, or over a folder above it: unmount that first")
         err = UMOUNT(_p(path))
         if err == errno.EBUSY:
             raise Refused(f"a program still has a file or folder open in ~/{name}: close it first")
@@ -6657,8 +6686,8 @@ def _watch_mountinfo() -> list[dict]:
         left, sep, right = ln.partition(" - ")
         a, b = left.split(), right.split()
         if sep and len(a) >= 5 and len(b) >= 2:
-            out.append({"dev": a[2], "root": _unescape(a[3]), "mount": _unescape(a[4]), "fstype": b[0],
-                        "source": _unescape(b[1])})
+            out.append({"id": a[0], "dev": a[2], "root": _unescape(a[3]), "mount": _unescape(a[4]), "fstype": b[0],
+                        "source": _unescape(b[1]), "options": b[2].split(",") if len(b) > 2 else []})
     return out
 
 

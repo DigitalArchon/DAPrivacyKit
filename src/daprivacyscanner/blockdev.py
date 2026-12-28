@@ -203,7 +203,8 @@ def short_table(host: Host) -> list[Mount]:
 
 def visible(mounts: list[Mount], path: str) -> Mount | None:
     """The mount a path is in, gone to folder by folder as the kernel does. A mount stays in the table while another over
-    a folder above it hides it: the one at `path` isn't what is seen there then. None where the table doesn't say."""
+    a folder above it hides it: the one at `path` isn't what is seen there then. What is mounted over / itself is seen by
+    nobody: every program's / is the one it had. None where the table doesn't say."""
     ids = {m.id for m in mounts}
     here = next((m for m in mounts if m.point == "/" and (m.parent not in ids or m.parent == m.id)), None)
     on: dict[tuple[str, str], Mount] = {}
