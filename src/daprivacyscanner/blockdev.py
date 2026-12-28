@@ -57,6 +57,7 @@ class Device:
     uuid: str | None = None
     dm_uuid: str | None = None       # a device-mapper device's DM UUID (read_devices, from /sys/block/dm-N/dm/uuid)
     backing_file: str | None = None  # a loop device's file (read_devices, from /sys/block/loopN/loop/backing_file)
+    partly_plain: bool = False       # its btrfs is spread over several devices, some encrypted and some not (read_devices)
 
     @property
     def encrypting(self) -> bool:
@@ -66,7 +67,10 @@ class Device:
 
     @property
     def encrypted(self) -> bool:
-        """This device is, or sits on top of, a dm-crypt mapping that encrypts."""
+        """This device is, or sits on top of, a dm-crypt mapping that encrypts; not where the filesystem on it also
+        writes to a device that doesn't."""
+        if self.partly_plain:
+            return False
         d: Device | None = self
         while d is not None:
             if d.encrypting:
@@ -177,6 +181,28 @@ def add_sysfs_facts(host: Host, devices: list[Device]) -> None:
             m = next((ln[len("E:ID_PART_ENTRY_TYPE="):] for ln in udev.splitlines()
                       if ln.startswith("E:ID_PART_ENTRY_TYPE=")), None)
             d.parttype = m.lower() if m else None
+    for names in btrfs_members(host):
+        members = [d for d in devices if d.name in names]
+        if any(d.encrypted for d in members) and not all(d.encrypted for d in members):
+            for d in members:
+                d.partly_plain = True
+
+
+def btrfs_members(host: Host) -> list[set[str]]:
+    """The devices of every mounted btrfs, as lsblk names them (/sys/fs/btrfs/<uuid>/devices). lsblk shows a
+    filesystem spread over several drives as mounted on one of them only; the others hold it just as much."""
+    out = []
+    try:
+        filesystems = list(host.sys_path("/sys/fs/btrfs").iterdir())
+    except OSError:
+        return out
+    for fs in filesystems:
+        try:
+            kernel = [x.name for x in (fs / "devices").iterdir()]
+        except OSError:
+            continue                                        # /sys/fs/btrfs/features
+        out.append({(_sys_text(host, f"/sys/block/{k}/dm/name") or k) if k.startswith("dm-") else k for k in kernel})
+    return out
 
 
 def read_partitions(host: Host) -> list[Device]:
@@ -273,8 +299,8 @@ def plain_data_mounts(devices: list[Device]) -> list[str]:
 
 def assess_fde(devices: list[Device]) -> FdeAssessment:
     """'none' if / is not on dm-crypt; 'partial' if / is but another fixed, mounted data
-    filesystem isn't (boot partitions, removable drives and read-only images don't count);
-    'full' otherwise. None when / isn't a block device lsblk knows (a container, ZFS or
+    filesystem isn't (boot partitions, removable drives and read-only images don't count), or
+    / is one btrfs over several devices and only some of them are; 'full' otherwise. None when / isn't a block device lsblk knows (a container, ZFS or
     bcachefs native encryption): the app can't tell, so it doesn't guess."""
     mounts = mounted(devices)
     # ostree systems (Fedora Silverblue, Kinoite, Bazzite...) mount the real root at /sysroot; / is a composefs overlay
@@ -284,9 +310,11 @@ def assess_fde(devices: list[Device]) -> FdeAssessment:
     root = roots[0]
     if not root.encrypted and root.fstype in NATIVE_ENCRYPTION_FSTYPES:
         return FdeAssessment(None, root, reason=f"/ is {root.fstype}, whose own encryption lsblk can't see")
+    plain = plain_data_mounts(devices)
+    if root.partly_plain:
+        return FdeAssessment("partial", root, plain, "/ is spread over several devices, and not all of them are encrypted")
     if not root.encrypted:
         return FdeAssessment("none", root, ["/"], "/ is not on an encrypted (dm-crypt) device")
-    plain = plain_data_mounts(devices)
     if plain:
         return FdeAssessment("partial", root, plain, "/ is encrypted; some other mounted filesystems are not")
     return FdeAssessment("full", root, [], "/ and every other fixed data filesystem are encrypted")

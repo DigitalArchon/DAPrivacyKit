@@ -11,12 +11,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .. import ini, kwallet
-from ..host import Unreadable
+from ..host import Host, Unreadable
 from ..model import Evidence, Note, Outcome
 from ..procnames import comm
 from ..privileged import HelperError
 from . import Check, Scan, register
-from ._util import (absent, children, chromium_dirs, chromium_profiles, failed, isdir, isfile, mode_of,
+from ._util import (_cant_open, absent, children, chromium_dirs, chromium_profiles, failed, isdir, isfile, mode_of,
                     mozilla_profiles, needs_root, passed, processes, read_json, read_text, sqlite_count, unknown,
                     sys_children, warned)
 
@@ -514,6 +514,7 @@ class SshKeyNoPassphrase(Check):
             try:
                 head = host.read_head(f, 64) or b""
             except Unreadable:
+                _cant_open(f)                               # it may be a key with no passphrase
                 continue
             if head.startswith(b"-----BEGIN") and b"PRIVATE KEY" in head:
                 keys.append(f)
@@ -619,6 +620,7 @@ class GpgNoPassphrase(Check):
             try:
                 head = (host.read_head(k, 512) or b"").decode("latin-1")
             except Unreadable:
+                _cant_open(k)
                 continue
             if "shadowed-private-key" in head:
                 card += 1
@@ -1188,6 +1190,12 @@ def doas_passwordless(text: str, users: set[str], groups: set[str]) -> list[tupl
     return out
 
 
+# what `sudo -n -l` says when listing the rules itself takes a password (sudo's words, then sudo-rs'), or when there are
+# none for this account
+SUDO_ASKS = re.compile(r"password is required|interactive authentication is required|may not run sudo|"
+                       r"not allowed to run sudo|is not in the sudoers file", re.I)
+
+
 @register
 class SudoNopasswd(Check):
     id = "auth.sudo_nopasswd"
@@ -1197,6 +1205,7 @@ class SudoNopasswd(Check):
         ev: list[Evidence] = []
         broad: list[tuple[str, str]] = []              # (as shown, the command)
         narrow: list[tuple[str, str]] = []
+        sudo_silent = False
         if host.runner.which("sudo"):
             # -n never prompts. Like any sudo use it may leave a line in the auth log; it changes nothing.
             r = host.run("sudo", "-n", "-l")
@@ -1205,8 +1214,11 @@ class SudoNopasswd(Check):
                     shown = f"({runas}) NOPASSWD: {cmd}" if why == "NOPASSWD" else \
                         f"({runas}) {cmd}, with Defaults !authenticate"
                     (broad if _broad(cmd) else narrow).append((shown, cmd))
-            elif "password is required" not in (r.stderr + r.stdout):
-                ev.append(Evidence.val("sudo -n -l", (r.stderr or r.stdout).strip()[:150]))
+            elif not SUDO_ASKS.search(r.stderr + r.stdout):
+                # neither its rules nor its refusal to list them without a password (a timeout, a broken sudoers file)
+                sudo_silent = True
+                ev.append(Evidence.val("sudo -n -l", (r.stderr or r.stdout).strip()[:150] or
+                                       f"exit status {r.returncode}"))
         unreadable = False
         try:
             doas = host.read_sys("/etc/doas.conf")
@@ -1230,7 +1242,13 @@ class SudoNopasswd(Check):
                               ". Distributions ship rules like these for their own tools; they are only a risk if "
                               "the program can be made to run other commands."))
         if broad:
-            return failed("Commands can be run as root without a password.", *ev, notes=notes, partial=unreadable)
+            return failed("Commands can be run as root without a password.", *ev, notes=notes,
+                          partial=unreadable or sudo_silent)
+        if sudo_silent:
+            o = unknown("sudo didn't say which commands you may run, so whether it runs any as root without a password "
+                        "isn't known.", *ev)
+            o.notes = notes
+            return o
         if unreadable:
             o = needs_root("Reading /etc/doas.conf", *ev) if scan.privileged is None else unknown(
                 "Couldn't read /etc/doas.conf, so whether doas runs commands as root without a password isn't known.",
@@ -1931,37 +1949,39 @@ def _listen_port(address: str) -> int | None:
 
 def sshd_ports(scan: Scan) -> set[int] | None:
     """The ports the SSH server listens on: from `sshd -T` through the helper when administrator access was given (what
-    sshd itself makes of its files), else from Port and ListenAddress lines in /etc/ssh/sshd_config and
-    sshd_config.d/*.conf (22 when none is set). None when they couldn't be read: on Fedora both are root's alone (0600,
-    and the folder 0700), and without administrator access a custom port can't be known."""
+    sshd itself makes of its files), else from the Port and ListenAddress lines of /etc/ssh/sshd_config and what it
+    includes (22 when none is set); with those of systemd's ssh.socket, which listens in sshd's place where it is on.
+    None when they couldn't be read: on Fedora both are root's alone (0600, and the folder 0700), and without
+    administrator access a custom port can't be known."""
+    from .network import sshd_lines
+    host = scan.host
+    ports = ssh_socket_ports(host)
     if scan.privileged is not None:
         try:
             got = scan.privileged.sshd_settings()
         except HelperError:
             got = {}
-        ports = {int(p) for p in got.get("port", []) if p.strip().isdigit()}
+        ports |= {int(p) for p in got.get("port", []) if p.strip().isdigit()}
         ports |= {p for p in (_listen_port(a) for a in got.get("listenaddress", [])) if p is not None}
         if ports:
             return ports
-    host = scan.host
-    try:
-        texts = [host.read_sys("/etc/ssh/sshd_config") or ""]
-        folder = host.sys_path("/etc/ssh/sshd_config.d")
-        try:
-            names = sorted(p.name for p in folder.iterdir() if p.name.endswith(".conf"))
-        except (FileNotFoundError, NotADirectoryError):
-            names = []
-        except PermissionError:
-            return None                         # its drop-ins can't be listed: one may set the port
-        texts += [host.read_sys(f"/etc/ssh/sshd_config.d/{n}") or "" for n in names]
-    except Unreadable:
-        return None
-    ports = set()
-    for text in texts:
-        ports |= {int(m) for m in re.findall(r"^\s*Port\s*[=\s]\s*(\d+)\s*$", text, re.M | re.I)}
-        ports |= {p for p in (_listen_port(m) for m in re.findall(r"^\s*ListenAddress\s*[=\s]\s*(\S+)", text, re.M | re.I))
-                  if p is not None}
-    return ports or {22}
+    lines = sshd_lines(host)
+    if lines is None:
+        return ports or None
+    said = {int(v) for k, v in lines if k == "port" and v.isdigit()}
+    said |= {p for p in (_listen_port(v.split()[0]) for k, v in lines if k == "listenaddress" and v) if p is not None}
+    return ports | (said or {22})
+
+
+def ssh_socket_ports(host: Host) -> set[int]:
+    """The ports systemd's own SSH socket listens on, where it is on (Ubuntu 22.10 and later, Arch's sshd.socket): its
+    ListenStream, which a drop-in can change without sshd_config saying a word of it."""
+    r = host.run("systemctl", "show", "-p", "ActiveState,Listen", "ssh.socket", "sshd.socket")
+    ports: set[int] = set()
+    for unit in (r.stdout if r.ok else "").split("\n\n"):
+        if "ActiveState=active" in unit:
+            ports |= {int(p) for p in re.findall(r"(?:^Listen=| )(?:\S*:)?(\d+) \(Stream\)", unit, re.M)}
+    return ports
 
 
 def ssh_server_reachable(scan: Scan) -> bool | None:

@@ -7,6 +7,7 @@ and the result says what would settle it (ContextValue.needs_admin)."""
 
 from __future__ import annotations
 
+import os
 import re
 import tomllib
 from dataclasses import dataclass, field
@@ -762,6 +763,7 @@ def unattended_key_files(host: Host, devices: list[blockdev.Device], crypttab: s
     """What opens a volume with nothing typed that the system's own files say, without the LUKS headers: a key file
     on storage that isn't encrypted (anyone holding the disk reads it), one the initramfs carries on a /boot that isn't
     encrypted (rd.luks.key= or cryptkey= naming a file in it, or Debian's KEYFILE_PATTERN copying the root volume's),
+    a key systemd loads by itself for a volume with none named (/etc/cryptsetup-keys.d/NAME.key),
     an empty passphrase (try-empty-password, or /dev/null as the key file). A key file on another device
     (rd.luks.key=FILE:DEVICE, cryptkey=DEVICE:FS:FILE, crypttab's FILE:UUID=...) is that device's to keep, a random key
     (swap, /tmp) keeps nothing. Returns (unattended, couldn't tell)."""
@@ -781,8 +783,22 @@ def unattended_key_files(host: Host, devices: list[blockdev.Device], crypttab: s
             # an empty key is tried first, then a passphrase is asked for: whether the empty one opens it takes trying
             unsure.append(Evidence.val(NOT_TOLD, f"{e.name}: /etc/crypttab tries an empty passphrase first"))
             continue
-        if not e.keyfile.startswith("/") or ":" in e.keyfile:
-            continue                                    # no key file, or one on a device of its own (a USB stick)
+        keyfile = e.keyfile
+        if not keyfile:
+            # none named: systemd takes /etc/cryptsetup-keys.d/NAME.key by itself where there is one (crypttab(5)), and
+            # a passphrase is asked for only without it
+            auto = f"/etc/cryptsetup-keys.d/{e.name}.key"
+            try:
+                os.lstat(host.sys_path(auto))
+                keyfile = auto
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            except OSError:
+                unsure.append(Evidence.val(NOT_TOLD, f"{e.name}: whether systemd finds a key for it in "
+                                           "/etc/cryptsetup-keys.d couldn't be read"))
+                continue
+        if not keyfile.startswith("/") or ":" in keyfile:
+            continue                                    # one on a device of its own (a USB stick)
         if e.name in root_crypt:
             # the root volume's key can only come from the initramfs, which is kept on /boot
             if boot_plain and in_initramfs:
@@ -790,9 +806,11 @@ def unattended_key_files(host: Host, devices: list[blockdev.Device], crypttab: s
                                           "into the initramfs, on an unencrypted /boot"))
             elif boot_plain:
                 unsure.append(Evidence.val(NOT_TOLD, f"{e.name}: /etc/crypttab names a key file, which the "
-                                           "initramfs on the unencrypted /boot may carry"))
+                                           "initramfs on the unencrypted /boot may carry" if e.keyfile else
+                                           f"{e.name}: {keyfile} opens it, and the initramfs on the unencrypted /boot "
+                                           "may carry that file"))
             continue
-        plain = _on_plain_storage(devices, e.keyfile)
+        plain = _on_plain_storage(devices, keyfile)
         if plain:
             found.append(Evidence.val(KEY_FILE_READABLE, f"{e.name}: its key file is on unencrypted storage"))
         elif plain is None:

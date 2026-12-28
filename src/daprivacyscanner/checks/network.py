@@ -19,8 +19,8 @@ from ..nm import NmSaved, nm_connections, nm_saved
 from ..privileged import HelperError
 from . import Check, Scan, register
 from ._util import (absent, children, cups_not_asked, failed, installed, isdir, mentions_name, passed,
-                    proc_hides_others, processes, read_text, removed_while_running, system_program, systemctl_state,
-                    unknown, user_names, warned)
+                    proc_hides_others, processes, read_text, removed_while_running, sys_children, system_program,
+                    systemctl_state, unknown, user_names, warned)
 
 
 # ------------------------------------------------------------------ NetworkManager
@@ -111,41 +111,68 @@ def wifi_hardware(host: Host) -> bool:
 # ------------------------------------------------------------------ exposed services
 
 def sshd_config(host: Host) -> dict[str, str] | None:
-    """The first value of each keyword in sshd_config (sshd keeps the first one it reads),
-    following Include, stopping at the first Match block. None when the main file can't be
-    read without root (Fedora and RHEL keep it root-only): nothing is assumed then."""
+    """The first value of each keyword in sshd_config (sshd keeps the first one it reads); None as sshd_lines."""
+    lines = sshd_lines(host)
+    if lines is None:
+        return None
     out: dict[str, str] = {}
+    for key, value in lines:
+        out.setdefault(key, value)
+    return out
+
+
+def sshd_lines(host: Host) -> list[tuple[str, str]] | None:
+    """Every (keyword, value) in sshd_config that applies to all connections, in the order sshd reads them: following
+    Include, each file as far as its first Match block (one in an included file ends with that file:
+    sshd's servconf.c restores what was active before it). None when a file or a folder it includes can't be
+    read without root (Fedora and RHEL keep them root-only): nothing is assumed then."""
+    out: list[tuple[str, str]] = []
     unreadable = []
 
-    def read(path: str, depth: int = 0):
+    def read(path: str, depth: int = 0) -> None:
         try:
             text = host.read_sys(path) or ""
         except Unreadable:
             unreadable.append(path)
-            return False
+            return
         for line in text.splitlines():
             # sshd splits a keyword from its value at white space or one "=" ("PasswordAuthentication=no",
             # "PasswordAuthentication = no"); keywords and yes/no values are read regardless of case
             m = re.match(r"\s*([^\s=#]\S*?)(?:\s*=\s*|\s+|$)(.*)$", line)
             if not m or not m.group(1):
                 continue
-            key, value = m.group(1).lower(), m.group(2).strip()
-            if len(value) >= 2 and value[0] == value[-1] == '"':
+            # a "#" after white space starts a comment, but not inside quotes
+            key, value = m.group(1).lower(), re.sub(r'^((?:"[^"]*"|[^"#]|(?<=\S)#)*?)\s+#.*$', r"\1", m.group(2)).strip()
+            if len(value) >= 2 and value[0] == value[-1] == '"' and '"' not in value[1:-1]:
                 value = value[1:-1]
             if key == "match":
-                return True
+                return
             if key == "include" and depth < 4:
                 for pattern in value.split():
                     pattern = pattern if pattern.startswith("/") else f"/etc/ssh/{pattern}"
                     d, _, glob = pattern.rpartition("/")
-                    for f in sorted(p.name for p in children(host.sys_path(d)) if Path(p.name).match(glob)):
-                        if read(f"{d}/{f}", depth + 1):
-                            return True
+                    try:
+                        names = sorted(p.name for p in sys_children(host, d) if Path(p.name).match(glob))
+                    except Unreadable:
+                        unreadable.append(d)
+                        continue
+                    for f in names:
+                        read(f"{d}/{f}", depth + 1)
                 continue
-            out.setdefault(key, value)
-        return False
+            out.append((key, value))
 
-    read("/etc/ssh/sshd_config")
+    # openSUSE keeps the main file in /usr/etc until the administrator makes one; where neither is there, the drop-ins
+    # every distribution's main file includes are still what will count
+    main = next((f for f in ("/etc/ssh/sshd_config", "/usr/etc/ssh/sshd_config")
+                 if os.path.lexists(host.sys_path(f))), None)
+    if main is not None:
+        read(main)
+    else:
+        try:
+            for name in sorted(p.name for p in sys_children(host, "/etc/ssh/sshd_config.d") if p.suffix == ".conf"):
+                read(f"/etc/ssh/sshd_config.d/{name}")
+        except Unreadable:
+            unreadable.append("/etc/ssh/sshd_config.d")
     return None if unreadable else out
 
 
@@ -1068,7 +1095,8 @@ def resolved_links(host: Host) -> dict[str, dict]:
             m = re.search(rf"(?:^|\s){proto}=(\w+)", line) or re.search(rf"{setting} setting:\s*(\w+)", line)
             if m:
                 s[key] = m.group(1).lower()
-        if re.search(r"DNS Servers?:\s*\S", line) or re.search(r"Current DNS Server:\s*\S", line):
+        # not "Fallback DNS Servers:", which are asked only where there is no other (then one is the current server)
+        if re.match(r"\s*(Current )?DNS Servers?:\s*\S", line):
             s["servers"] = True
         if "+DefaultRoute" in line or re.search(r"Default Route:\s*yes", line) or re.search(r"DNS Domain:.*~\.", line):
             s["default_route"] = True
@@ -1281,11 +1309,26 @@ class VpnLeaks(Check):
         captured = [name for name, s in links.items() if (name in full or name == "Global") and s["route_all"]]
         leaking = [name for name, s in links.items() if name not in vpns and name != "Global" and s["servers"]
                    and (s["route_all"] if captured else s["default_route"])]
+        # the global settings' servers have no link of their own: each is reached by whatever route leads to it, and one
+        # on the local network (DNS=192.168.1.1 in resolved.conf, or a nameserver it took from resolv.conf) is outside
+        global_out, no_route = [], False
+        if "Global" in resolved_destinations(links):
+            from ..vpn import resolver_addresses
+            for a in resolver_addresses(host).get("Global", []):
+                if a.startswith("127.") or a == "::1":
+                    continue                                # a resolver on this computer
+                via = route_link(host, a.split("%")[0])
+                if via is None:
+                    no_route = True
+                elif via not in vpns and via != "lo":
+                    global_out.append(f"{a} (through {via})")
+            ev.append(Evidence.val("Global DNS servers reached outside the VPN",
+                                   ", ".join(global_out) or ("couldn't be told" if no_route else "none")))
         if captured:
             ev.append(Evidence.val("Every lookup routed to", ", ".join("the global DNS settings" if n == "Global" else n
                                                                       for n in captured) + " (~.)"))
         ev.append(Evidence.val("Other links answering any DNS query", ", ".join(leaking) or "none"))
-        return leaking
+        return None if no_route and not leaking + global_out else leaking + global_out
 
 
 # local resolvers that always encrypt what they send out (cloudflared only as a DNS proxy: `cloudflared proxy-dns`; its

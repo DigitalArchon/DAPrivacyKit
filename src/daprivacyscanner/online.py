@@ -9,6 +9,7 @@ anything runs. Requests carry no identifier of this machine or of the app."""
 from __future__ import annotations
 
 import contextlib
+import http.client
 import ipaddress
 import json
 import re
@@ -498,10 +499,10 @@ class RealNet(Net):
         except urllib.error.HTTPError as e:
             try:          # its first words, within an answer's timeout: a server trickling one held Stop
                 body = _read_body(e, MAX_ERROR_BODY, timeout) if e.fp else b""
-            except (OSError, ValueError, TimeoutError):
+            except (OSError, ValueError, TimeoutError, http.client.HTTPException):
                 body = b""
             return HttpResult(e.code, body, str(e))
-        except (urllib.error.URLError, OSError, ValueError) as e:
+        except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as e:
             if stop is not None and stop():
                 raise Stopped() from None
             return HttpResult(None, b"", str(getattr(e, "reason", e)))
@@ -582,7 +583,8 @@ class RealNet(Net):
             return HttpResult(e.code, b"", str(e))
         except Stopped:                         # before the headers came
             return HttpResult(None, b"", "stopped")
-        except (urllib.error.URLError, OSError, ValueError) as e:
+        # HTTPException: an answer cut short in its chunks, or one that isn't HTTP at all
+        except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as e:
             if stopped():
                 return HttpResult(None, b"", "stopped")
             return HttpResult(None, b"", str(getattr(e, "reason", e)))

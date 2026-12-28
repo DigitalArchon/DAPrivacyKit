@@ -435,20 +435,32 @@ class Match:
 
 def tunnel_resolvers(host: Host, tunnels: list[str]) -> dict[str, list[str]]:
     """DNS servers systemd-resolved has on each tunnel interface (resolvectl status)."""
+    return {link: a for link, a in resolver_addresses(host).items() if link in tunnels}
+
+
+def resolver_addresses(host: Host) -> dict[str, list[str]]:
+    """The DNS servers systemd-resolved has for each link, and for its global settings ("Global"): not its fallback
+    servers, which it asks only when it has no other (then one of them is the current server). A list too long for one
+    line goes on in the next ones, under the first."""
     r = host.run("resolvectl", "status")
     out: dict[str, list[str]] = {}
     if not r.ok:
         return out
-    link = None
+    link, listing = None, False
     for line in r.stdout.splitlines():
         m = re.match(r"^(Global|Link \d+ \((\S+)\))", line)
         if m:
-            link = m.group(2)
+            link, listing = m.group(2) or "Global", False
             continue
-        m = re.search(r"(?:Current )?DNS Servers?:\s*(.+)", line)
-        if link in tunnels and m:
+        m = re.match(r"\s*(?:Current )?DNS Servers?:\s*(.+)", line)
+        more = line.split() if listing and not re.match(r"\s*[A-Za-z][^:]*:\s", line + " ") else []
+        listing = bool(m or more)
+        if link is not None and listing:
             addrs = out.setdefault(link, [])
-            addrs += [a for a in (x.split("#")[0] for x in m.group(1).split()) if a not in addrs]
+            for x in m.group(1).split() if m else more:
+                a = x.split("#")[0]
+                if a not in addrs:
+                    addrs.append(a)
     return out
 
 

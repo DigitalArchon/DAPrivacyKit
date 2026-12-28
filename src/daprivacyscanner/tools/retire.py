@@ -185,19 +185,9 @@ def _swaps(host: Host) -> list[str]:
 
 def btrfs_mounts(host: Host, devices: list[blockdev.Device]) -> dict[str, list[str]]:
     """Device name (as lsblk names it) -> the mount points of the btrfs filesystem it belongs to, for
-    every device of a mounted btrfs (/sys/fs/btrfs/<uuid>/devices). lsblk shows a filesystem spread
-    over several drives as mounted on one of them only; the others hold it just as much."""
+    every device of a mounted btrfs (blockdev.btrfs_members)."""
     out: dict[str, list[str]] = {}
-    try:
-        filesystems = list(host.sys_path("/sys/fs/btrfs").iterdir())
-    except OSError:
-        return out
-    for fs in filesystems:
-        try:
-            kernel = [x.name for x in (fs / "devices").iterdir()]
-        except OSError:
-            continue
-        names = {(_sys(host, f"/sys/block/{k}/dm/name") or k) if k.startswith("dm-") else k for k in kernel}
+    for names in blockdev.btrfs_members(host):
         mps = sorted({mp for d in devices if d.name in names for mp in d.mountpoints if mp.startswith("/")})
         if mps:
             for n in names:

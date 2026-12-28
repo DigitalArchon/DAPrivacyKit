@@ -19,6 +19,7 @@ from .. import network as net
 from .. import vpn
 from ..model import Evidence, Note, Outcome, Status
 from ..online import host_of, is_lan
+from ..host import CANT_RUN, TIMED_OUT
 from ..untrusted import loads
 from ..privileged import HelperError
 from . import Check, Scan, register
@@ -166,12 +167,19 @@ class ObservedTraffic(OnlineCheck):
                 if not name.startswith("."):
                     for a in scan.net.resolve(name).addresses:
                         names_by_ip.setdefault(a, set()).add(name)
+            if not names_by_ip:
+                return unknown("None of the known phone-home host names could be looked up (is this computer online, or "
+                               "does its DNS refuse them?), so no connection could be matched to them.")
+            listed = False
             for _ in range(seconds):
                 if scan.stopped():
                     break
                 r = scan.host.run("ss", "-tunpH")
+                listed |= r.ok
                 conns += ss_connections(r.stdout) if r.ok else []
                 scan.net.sleep(1)
+            if not listed and not scan.stopped():
+                return unknown("The open connections couldn't be listed (ss failed or isn't installed).")
 
         hits: dict[str, dict] = {}            # label -> {"names", "processes", "asked", "related"}
         for name, n in asked.items():
@@ -400,6 +408,9 @@ class DnssecValidation(OnlineCheck):
         if not scan.net.resolve(good).addresses:
             return unknown(f"DNS isn't working ({good} didn't resolve), so this couldn't be tested.")
         r = scan.net.resolve(bad)
+        if not r.addresses and _no_answer(r.error):
+            return unknown(f"Couldn't tell: the lookup of {bad}, whose signature is broken on purpose, got no answer in "
+                           "time, which isn't the same as being refused.")
         ev = [Evidence.val(f"{bad} (deliberately broken signature)", "resolved" if r.addresses else "refused")]
         if r.addresses:
             return failed("DNS answers aren't validated: a name with a broken DNSSEC signature resolved.", *ev)
@@ -470,6 +481,16 @@ class VpnIpv6Leak(OnlineCheck):
                            + (f"answered with an error (HTTP {v6.status})" if v6.status is not None
                               else "didn't answer in time") + ", so where IPv6 traffic leaves wasn't seen.",
                            *ev, notes=[kill])
+        if not v6.ok and outside and not _cant_leave(v6.error):
+            # refused, reset, a certificate that isn't the service's, a name that didn't resolve: a filter or a
+            # firewall somewhere, while the route for everything else still leads around the VPN
+            app = _blocking_app(scan.host)
+            if app is None:
+                return unknown("Couldn't tell: IPv6 internet traffic is routed outside the VPN, and the IPv6 address "
+                               f"service couldn't be asked ({v6.error[:100] or 'no reason given'}), so whether it leaves "
+                               "wasn't seen.", *ev, notes=[kill])
+            return passed(f"IPv6 connections are refused, and {app} blocks traffic outside its tunnel while it is "
+                          "connected.", *ev, notes=[kill])
         if not v6.ok:
             return passed("IPv6 doesn't reach the internet, so it can't bypass the VPN.", *ev, notes=[kill])
         seen = v6.text().strip()
@@ -492,6 +513,25 @@ def _no_answer(error: str) -> bool:
     return "timed out" in text or "no answer within" in text or "timeout" in text
 
 
+def _cant_leave(error: str) -> bool:
+    """Whether a request's error says the connection never left this computer: no route to the internet, or its own
+    firewall refused it. Refused or reset by something further on says nothing of where other traffic goes."""
+    text = (error or "").lower()
+    return any(x in text for x in ("network is unreachable", "no route to host", "cannot assign requested address",
+                                   "operation not permitted", "permission denied"))
+
+
+def _blocking_app(host) -> str | None:
+    """The VPN app in use that blocks traffic outside its tunnel itself (vpn.protecting), by name."""
+    from ._util import processes
+    try:
+        match = vpn.protecting(host, vpn.load(), processes(host))
+    except vpn.DataError:
+        return None
+    tunnels = net.carrying_vpn_links(host)
+    return match.provider.name if match and any(match.provider.matches_interface(t) for t in tunnels) else None
+
+
 # the providers' own exit checks (vpn-providers.yaml `exit_check`): (IPv4 URL, IPv6 URL or None)
 # VERIFY: field names (am.i.mullvad.net: ip, organization, mullvad_exit_ip, mullvad_exit_ip_hostname;
 # api.ivpn.net: ip_address, isp, isIvpnServer)
@@ -512,6 +552,7 @@ class Exit:
     provider_says: bool | None = None   # the provider's own check: is this one of its exits?
     relay: str | None = None            # the server the provider's check names
     answers: int = 0                    # address services that answered
+    silent: str = ""                    # why none did, where that isn't the answer "it can't leave this computer"
 
     @property
     def via_vpn(self) -> bool:
@@ -568,7 +609,8 @@ class VpnExit(OnlineCheck):
     def exit(self, scan: OnlineScan, data, family: int, check: str | None) -> Exit | str:
         """One IP version's exit, or why it couldn't be told."""
         e = Exit(family)
-        a = _echo(scan, scan.online[f"ip_echo_v{family}"], family)
+        first = scan.net.http_get(scan.online[f"ip_echo_v{family}"])
+        a = _address(first.text(), family) if first.ok else None
         if check:
             info = _json(scan.net.http_get(check))
             b = _address(str(info.get("ip") or info.get("ip_address") or ""), family)
@@ -583,6 +625,8 @@ class VpnExit(OnlineCheck):
                     "so neither can be trusted.")
         e.address, e.answers = a or b, (a is not None) + (b is not None)
         if e.address is None:
+            if not _cant_leave(first.error):
+                e.silent = first.error[:100] or "its answer wasn't an address"
             return e
         if not e.owner:
             e.owner = _owner(scan, e.address)
@@ -622,7 +666,8 @@ class VpnExit(OnlineCheck):
             return unknown("No address service answered, over IPv4 or IPv6: is this computer online?")
         ev = []
         for e in (v4, v6):
-            ev.append(Evidence.val(f"Public IPv{e.family} address websites see", e.address or "none"))
+            ev.append(Evidence.val(f"Public IPv{e.family} address websites see", e.address or
+                                   ("no address service answered" if e.silent else "none")))
             if e.address:
                 ev.append(Evidence.val(f"IPv{e.family} exit network", e.network() if e.kind == "vpn" and e.provider
                                        else e.name or "couldn't be looked up"))
@@ -640,6 +685,13 @@ class VpnExit(OnlineCheck):
         if all(e.kind == "unknown" for e in present):
             return unknown("Who owns your public address couldn't be looked up, so where it exits can't be told.",
                            *ev, notes=notes)
+        # what the result can't speak for: an address whose owner couldn't be looked up, or IPv6 that has a way out beside
+        # the tunnel and whose address services gave no answer
+        unsure = [f"who owns the IPv{e.family} address websites see couldn't be looked up" for e in present
+                  if e.kind == "unknown"]
+        if v6.silent and carrying and net.internet_route(host, 6) - set(tunnels) and _blocking_app(host) is None:
+            unsure.append("IPv6 internet traffic is routed outside the VPN, and no IPv6 address service answered")
+        known = [e for e in present if e.kind != "unknown"]
         bypass = [(a, b) for a, b in ((v4, v6), (v6, v4)) if a.address and b.address and a.via_vpn and b.kind == "other"]
         if carrying:
             name = mine.provider.name if mine else "the VPN"
@@ -655,14 +707,17 @@ class VpnExit(OnlineCheck):
                 return warned(f"{name}'s app reports server {mine.relay}, but traffic leaves through "
                               f"{', '.join(sorted(relays))}: a stale connection, or traffic going another way. "
                               "Reconnect the VPN and test again.", *ev, notes=notes)
-            if all(e.kind == "other" for e in present):
-                return warned(f"A VPN is connected, but traffic leaves through {present[0].name}, which isn't a known "
+            if all(e.kind == "other" for e in known):
+                return warned(f"A VPN is connected, but traffic leaves through {known[0].name}, which isn't a known "
                               "VPN or hosting network.", *ev, notes=notes + [Note(
                                   "info", "Is that your internet provider?",
                                   "If it is, the VPN isn't carrying your traffic: reconnect it and check its settings. "
                                   "A VPN you run yourself, at home or at work, leaves through that network's provider, "
                                   "which is expected.")])
-            e = present[0]
+            e = known[0]
+            if unsure:
+                return unknown(f"IPv{e.family} leaves through {e.network()}, but " + "; ".join(unsure)
+                               + ": it could go around the VPN.", *ev, notes=notes)
             if e.kind == "datacentre":
                 # this computer's own tunnel carries the traffic (its routes say so), and it leaves in a hosting network
                 return passed(f"Traffic leaves through {name}'s tunnel: websites see an address in {e.name}, a hosting "
@@ -686,6 +741,9 @@ class VpnExit(OnlineCheck):
                 return failed(f"IPv{a.family} goes through a VPN upstream of this computer ({where}), but "
                               f"IPv{b.family} leaves through {b.name}: websites reachable over IPv{b.family} see your "
                               "real address.", *ev, notes=notes)
+            if unsure:
+                return unknown(f"IPv{upstream[0].family} goes through a VPN upstream of this computer ({where}), but "
+                               + "; ".join(unsure) + ": it could go around the VPN.", *ev, notes=notes)
             return passed(f"Traffic goes through a VPN upstream of this computer ({where}): websites see "
                           f"{upstream[0].network()}.", *ev, notes=notes)
         if hosted:
@@ -704,7 +762,7 @@ class VpnExit(OnlineCheck):
             return unknown(f"Websites see an address in {hosted[0].name}, a hosting network, and no tunnel of this "
                            f"computer's carries the traffic: a VPN upstream ({where}) is likely, but the app can't tell "
                            "it from a hosting company's own internet service.", *ev, notes=notes)
-        return passed(f"No VPN: websites see your internet provider, {present[0].name or present[0].address}.", *ev,
+        return passed(f"No VPN: websites see your internet provider, {known[0].name or known[0].address}.", *ev,
                       notes=notes)
 
 
@@ -729,12 +787,13 @@ def _same_lan_host(url: str, host: str) -> bool:
     return u.scheme == "http" and u.hostname == host and is_lan(host)
 
 
-def upnp_controls(description: str, location: str) -> list[tuple[str, str]]:
-    """(service type, control URL) of the WAN connection services in an IGD description."""
+def upnp_controls(description: str, location: str) -> list[tuple[str, str]] | None:
+    """(service type, control URL) of the WAN connection services in an IGD description; None for one that can't be
+    read (cut short, not XML)."""
     try:
         root = ET.fromstring(description)
     except ET.ParseError:
-        return []
+        return None
     base = next((e.text for e in root.iter() if e.tag.endswith("URLBase") and e.text), location)
     out = []
     for svc in (e for e in root.iter() if e.tag.endswith("}service") or e.tag == "service"):
@@ -769,10 +828,15 @@ class UpnpForwards(OnlineCheck):
                           Evidence.val("UPnP Internet Gateway Device", "none found"))
         mine = local_ipv4(scan)
         forwards, all_count = [], 0
+        unread: list[str] = []                  # why the router's list, or a part of it, wasn't read
         for loc in locations:
             host = urllib.parse.urlsplit(loc).hostname or ""       # there is one: its LOCATION was matched to it
             d = scan.net.http_get(loc, timeout=5)
-            for kind, ctrl in upnp_controls(d.text(), loc) if d.ok else []:
+            controls = upnp_controls(d.text(), loc) if d.ok else None
+            if controls is None:
+                unread.append("its description " + (f"wasn't given (HTTP {d.status})" if d.status not in (None, 200) else
+                                                    "couldn't be read"))
+            for kind, ctrl in controls or []:
                 if not _same_lan_host(ctrl, host):
                     continue
                 for i in range(MAX_MAPPINGS):
@@ -782,6 +846,13 @@ class UpnpForwards(OnlineCheck):
                         "Content-Type": 'text/xml; charset="utf-8"',
                         "SOAPAction": f'"{kind}#GetGenericPortMappingEntry"'}, timeout=5)
                     if not r.ok:
+                        # past the last entry the router answers with a fault (HTTP 500: 713 or 714 in the standard,
+                        # others in practice); a refusal, or no answer, isn't the end of the list
+                        fault = _soap_field(r.text(), "errorCode")
+                        if r.status != 500 or fault in ("401", "606"):
+                            unread.append(f"entry {i + 1} of its list " + (
+                                "got no answer" if r.status is None else
+                                f"was refused ({'fault ' + fault if fault else f'HTTP {r.status}'})"))
                         break
                     body = r.text()
                     all_count += 1
@@ -804,6 +875,11 @@ class UpnpForwards(OnlineCheck):
                 "the local network.", ("net.upnp_forwards",))]
             return failed(f"The router forwards {len(forwards)} internet port{'s' if len(forwards) > 1 else ''} to this "
                           "machine.", *ev, notes=[risk])
+        if all_count and not mine:
+            unread.append("this computer's own addresses couldn't be listed to compare with")
+        if unread:
+            return unknown("The router answers UPnP, but whether it forwards ports to this machine couldn't be told: "
+                           + "; ".join(dict.fromkeys(unread)) + ".", *ev, notes=[risk])
         return passed("The router answers UPnP, but forwards nothing to this machine.", *ev, notes=[risk])
 
 
@@ -900,14 +976,25 @@ class UpdatesRefreshed(OnlineCheck):
             for sub in ("lists/partial", "cache/archives/partial"):
                 (d / sub).mkdir(parents=True, exist_ok=True)
             opts = ["-o", f"Dir::State::Lists={d / 'lists'}", "-o", f"Dir::Cache={d / 'cache'}", "-o", "Debug::NoLocking=1"]
-            r = scan.host.run("apt-get", "update", "-q", *opts, timeout=600)
-            if not r.ok:
-                return None, 0, f"apt-get update failed: {(r.stderr or r.stdout).strip()[-150:]}"
+            # a mirror that can't be reached is only a warning to apt, which exits 0 (measured: apt 2.8.4), and with no
+            # list downloaded there is nothing to upgrade: asked to call any failure one (older versions ignore that,
+            # and say so in words)
+            r = scan.host.run("apt-get", "update", "-q", *opts, "-o", "APT::Update::Error-Mode=any", timeout=600)
+            said = (r.stderr or r.stdout).strip()
+            why = f"apt-get update failed: {said[-150:]}" if not r.ok else \
+                "some lists couldn't be downloaded" if re.search(r"Failed to fetch|index files failed to download", said) \
+                else ""
+            if r.returncode in (TIMED_OUT, CANT_RUN):
+                return None, 0, why
             r = scan.host.run("apt", "list", "--upgradable", *opts, timeout=120)
         finally:
             shutil.rmtree(d, ignore_errors=True)
+        if not r.ok:
+            return None, 0, why or f"apt list failed: {(r.stderr or r.stdout).strip()[-150:]}"
         lines = [ln for ln in r.stdout.splitlines() if "/" in ln and "[upgradable" in ln]
-        return package_names("apt", r.stdout), sum(1 for ln in lines if "-security" in ln), ""
+        names = package_names("apt", r.stdout)
+        # what the lists that did come show is worth saying; nothing in them isn't "up to date"
+        return (names or None) if why else names, sum(1 for ln in lines if "-security" in ln), why
 
     def detect_online(self, scan: OnlineScan) -> Outcome:
         host = scan.host
@@ -945,23 +1032,34 @@ class UpdatesRefreshed(OnlineCheck):
             pm, why = "zypper", "zypper can only refresh its lists as root"
         else:
             return unknown("No supported package manager (apt, dnf, pacman, zypper) was found.")
-        extra = 0
+        extra, not_asked = 0, []
+        if names is not None and why:
+            ev.append(Evidence.val("Not every package list was refreshed", why))
         if installed(host, "flatpak"):
             r = host.run_flatpak("remote-ls", "--updates", "--columns=application", timeout=300)
             if r.ok:
                 n = len([ln for ln in r.stdout.splitlines() if ln.strip()])
                 extra += n
                 ev.append(Evidence.count("Pending Flatpak updates", n))
+            else:
+                not_asked.append("Flatpak")
         if installed(host, "snap"):
             r = host.run("snap", "refresh", "--list", timeout=300)
             if r.ok:
                 n = max(0, len(r.stdout.splitlines()) - 1)
                 extra += n
                 ev.append(Evidence.count("Pending snap updates", n))
+            else:
+                not_asked.append("snap")
+        if not_asked:
+            ev.append(Evidence.val("Couldn't be asked for updates", ", ".join(not_asked)))
         if names is None:
             return unknown(f"Couldn't refresh the {pm} package lists: {why}.", *ev)
         restart, kev = kernel_restart(scan)
         o = updates_outcome(pm, names, security, ev + kev, restart, fresh=True, extra=extra)
+        if o.status is Status.PASS and not_asked:
+            return unknown(f"No {pm} package has an update, but {' and '.join(not_asked)} couldn't be asked for "
+                           f"{'theirs' if len(not_asked) > 1 else 'its'}.", *o.evidence)
         if o.status is not Status.PASS:
             o.notes.append(Note("info", "Install them", "See kern.updates for how.", ("kern.updates",)))
         return no_pass_when_unsupported(scan, o)
@@ -988,6 +1086,8 @@ class Ipv6Reachable(OnlineCheck):
         from .network import firewall_rules
         if not scan.context["ipv6_global"]:
             return absent("This machine has no public IPv6 address.")
+        if scan.context.listeners is None:
+            return unknown("Couldn't list which services listen on the network, so which of them IPv6 reaches isn't known.")
         candidates = _v6_listeners(scan)
         if not candidates:
             return passed("No service listens on IPv6 on all interfaces.")

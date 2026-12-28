@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 
 from .. import ini
-from ..host import Host
+from ..host import Host, NoAnswer
 from ..model import Evidence, Note, Outcome
 from . import Check, Scan, register
 from ._util import Tally, absent, failed, human_size, link_note, own_dir, passed, read_text, tally, unknown, warned
@@ -39,9 +39,13 @@ ESCAPE_NAMES = frozenset({"org.freedesktop.Flatpak", "org.freedesktop.systemd1"}
 
 
 def flatpak_apps(host: Host) -> list[str] | None:
+    """The Flatpak apps installed; None without Flatpak. Raises NoAnswer when it is there and couldn't list them, which
+    said "Flatpak isn't installed"."""
     r = host.run_flatpak("list", "--app", "--columns=application")
-    if r.missing or not r.ok:
+    if r.missing:
         return None
+    if not r.ok:
+        raise NoAnswer(f"flatpak list failed ({(r.stderr or '').strip()[:100] or f'exit status {r.returncode}'})")
     return [ln.strip() for ln in r.stdout.splitlines() if ln.strip() and ln.strip() != "Application ID"]
 
 
@@ -73,10 +77,13 @@ def override_files(scan: Scan, app: str) -> list[tuple[str, Path]]:
             (scan.host.display(user / "global"), user / "global"), (scan.host.display(user / app), user / app)]
 
 
-def flatpak_permissions(scan: Scan, app: str) -> dict:
-    """The app's permissions with the global and its own overrides applied, system then user."""
+def flatpak_permissions(scan: Scan, app: str, unread: list[str] | None = None) -> dict:
+    """The app's permissions with the global and its own overrides applied, system then user. An app Flatpak wouldn't
+    say its own permissions of is added to `unread`: what the overrides give is all that is known then."""
     r = scan.host.run_flatpak("info", "--show-permissions", app)
     perms = ini.parse(r.stdout) if r.ok else {}
+    if not r.ok and unread is not None:
+        unread.append(app)
     for _, f in override_files(scan, app):
         over = ini.parse(read_text(scan.host, f) or "")
         for group, keys in over.items():
@@ -128,12 +135,13 @@ class FlatpakBroadPerms(Check):
         if not apps:
             return absent("No Flatpak apps are installed.")
         ev, broad, escape = [], [], []
+        unread: list[str] = []
         for shown, f in override_files(scan, "global")[::2]:            # the system's and the user's global overrides
             what, _ = broad_permissions(ini.parse(read_text(scan.host, f) or ""))
             if what:
                 ev.append(Evidence.val(f"Every app ({shown})", ", ".join(what)[:200]))
         for app in apps:
-            what, can_escape = broad_permissions(flatpak_permissions(scan, app))
+            what, can_escape = broad_permissions(flatpak_permissions(scan, app, unread))
             if can_escape:
                 escape.append(app)
             if what:
@@ -144,13 +152,20 @@ class FlatpakBroadPerms(Check):
                       "some apps then lose features. A permission given to every app (a global override) is taken "
                       "away with `flatpak override --user --nofilesystem=host` (no app named), or `sudo flatpak "
                       "override --nofilesystem=host` for the system's.")] if broad else []
+        if unread:
+            ev.append(Evidence.val("Flatpak didn't say the permissions of", ", ".join(unread)[:200]))
         if escape:
             return failed(f"{', '.join(escape)} can get out of {'their' if len(escape) > 1 else 'its'} sandbox (run "
                           "commands outside it, or widen its own permissions); "
-                          f"{len(broad)} of {len(apps)} Flatpak apps have broad access in all.", *ev, notes=notes)
+                          f"{len(broad)} of {len(apps)} Flatpak apps have broad access in all.", *ev, notes=notes,
+                          partial=bool(unread))
         if broad:
             return failed(f"{len(broad)} of {len(apps)} Flatpak apps have broad access to your files or devices.",
-                          *ev, notes=notes)
+                          *ev, notes=notes, partial=bool(unread))
+        if unread:
+            return unknown(f"The permissions of {len(unread)} of {len(apps)} Flatpak apps couldn't be read; none of the "
+                           "others has broad ones." if len(unread) < len(apps) else
+                           "The Flatpak apps' permissions couldn't be read.", *ev)
         return passed(f"None of the {len(apps)} Flatpak apps has broad permissions.")
 
 
@@ -204,7 +219,11 @@ class LeftoverData(Check):
 
     def detect(self, scan: Scan) -> Outcome:
         host, ev = scan.host, []
-        installed_apps = flatpak_apps(host)
+        silent = ""
+        try:
+            installed_apps = flatpak_apps(host)
+        except NoAnswer as e:                       # Snap's part still counts
+            installed_apps, silent = None, str(e)
         if installed_apps is not None:
             for app in scan.paths.flatpak_apps():
                 if app not in installed_apps:
@@ -215,13 +234,17 @@ class LeftoverData(Check):
             for name in scan.paths.snaps():
                 if name not in snaps:
                     ev.append(Evidence.val(f"~/snap/{name}", tally(scan.paths.snap_root / name).describe()))
+        if silent and not ev:
+            return unknown("Couldn't list the installed Flatpak apps, so data of uninstalled ones can't be told apart: "
+                           f"{silent}.")
         if installed_apps is None and not r.ok:
             return absent("Neither Flatpak nor Snap is installed.")
         limit = Note("limitation", "Native apps aren't checked",
                      "Leftover folders of uninstalled native apps in ~/.config and ~/.local/share can't be matched to "
                      "packages reliably, so they aren't listed.")
         if ev:
-            return failed(f"{len(ev)} uninstalled app{'s' if len(ev) > 1 else ''} left data behind.", *ev[:20], notes=[limit])
+            return failed(f"{len(ev)} uninstalled app{'s' if len(ev) > 1 else ''} left data behind.", *ev[:20], notes=[limit],
+                          partial=bool(silent))
         return passed("No data left by uninstalled Flatpak or Snap apps.", notes=[limit])
 
 
