@@ -21,8 +21,8 @@ from ..fix import (COPYQ_IN_USE, ClearCommand, ClearInFile, ClearRows, Command, 
                    XfconfSet, guarded)
 from ..model import Outcome
 from . import Check, No, Scan
-from ._util import (children, chromium_in_use, files_under, holders, isdir, isfile, own_dir, processes,
-                    read_jsonc, read_text, skipped_link, through_link, thumbnail_entries, uri_path)
+from ._util import (blank_comments, children, chromium_in_use, files_under, holders, isdir, isfile, jsonc_value_at,
+                    own_dir, processes, read_jsonc, read_text, skipped_link, through_link, thumbnail_entries, uri_path)
 
 
 @dataclass
@@ -422,15 +422,18 @@ def location(check, scan, outcome):
 
 def set_jsonc_key(text: str | None, key: str, value: str) -> str:
     """Set a top-level key in a JSON-with-comments file, changing nothing else in it."""
+    new = "{\n    " + f'"{key}": {value}' + "\n}\n"
     if not text or not text.strip():
-        return "{\n    " + f'"{key}": {value}' + "\n}\n"
-    pattern = re.compile(r'("' + re.escape(key) + r'"\s*:\s*)("(?:[^"\\]|\\.)*"|true|false|null|-?\d+(?:\.\d+)?)')
-    if pattern.search(text):
-        return pattern.sub(lambda m: m.group(1) + value, text, count=1)
-    i = text.index("{") + 1
-    rest = text[i:]
-    comma = "," if rest.strip() and not rest.strip().startswith("}") else ""
-    return text[:i] + f'\n    "{key}": {value}{comma}' + rest
+        return new
+    plain = blank_comments(text)                        # a key or a brace in a comment is neither
+    if not plain.strip():
+        return text.rstrip("\n") + "\n" + new
+    at = jsonc_value_at(text, key)
+    if at is not None:
+        return text[:at[0]] + value + text[at[1]:]
+    i = plain.index("{") + 1
+    comma = "" if plain[i:].lstrip().startswith("}") else ","
+    return text[:i] + f'\n    "{key}": {value}{comma}' + text[i:]
 
 
 ENV_FILE = "60-daprivacyscanner-telemetry.conf"

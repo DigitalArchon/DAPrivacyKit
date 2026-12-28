@@ -374,13 +374,21 @@ def read_jsonc(host: Host, path: Path):
     text = read_text(host, path)
     if text is None or not text.strip():
         return None
+    plain = strip_jsonc(text)
+    if not plain.strip():
+        return None                                     # comments alone: as an empty file, nothing is set
     try:
-        return json.loads(strip_jsonc(text))
+        return json.loads(plain)
     except ValueError as e:
         raise FormatChanged(path, f"it isn't valid JSON, even allowing comments ({e})") from None
 
 
 def strip_jsonc(text: str) -> str:
+    return re.sub(r",(\s*[}\]])", r"\1", blank_comments(text))
+
+
+def blank_comments(text: str) -> str:
+    """JSON with comments, the comments turned into spaces: what is left stands where it did in `text`."""
     out, i, n, in_str = [], 0, len(text), False
     while i < n:
         c = text[i]
@@ -395,17 +403,46 @@ def strip_jsonc(text: str) -> str:
             in_str = True
             out.append(c)
         elif text.startswith("//", i):
-            while i < n and text[i] != "\n":
-                i += 1
+            end = text.find("\n", i)
+            end = n if end < 0 else end
+            out.append(" " * (end - i))
+            i = end
             continue
         elif text.startswith("/*", i):
             end = text.find("*/", i + 2)
-            i = n if end < 0 else end + 2
+            end = n if end < 0 else end + 2
+            out.append(re.sub(r"[^\n]", " ", text[i:end]))
+            i = end
             continue
         else:
             out.append(c)
         i += 1
-    return re.sub(r",(\s*[}\]])", r"\1", "".join(out))
+    return "".join(out)
+
+
+_JSON_TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|[{}\[\],]', re.S)
+_JSON_COLON = re.compile(r"\s*:\s*")
+
+
+def jsonc_value_at(text: str, key: str) -> tuple[int, int] | None:
+    """Where the value of `key`, one of a JSON-with-comments object's own keys, starts and ends in `text`: not one a
+    comment names, nor another object's inside it. The last of them, which is the one that counts."""
+    plain, depth, found = blank_comments(text), 0, None
+    for m in _JSON_TOKEN.finditer(plain):
+        t = m.group(0)
+        if found is not None and found[1] < 0 and depth == 1 and t in ",}":
+            found = (found[0], found[0] + len(plain[found[0]:m.start()].rstrip()))
+        if t in "{[":
+            depth += 1
+        elif t in "}]":
+            depth -= 1
+        elif t[0] == '"' and depth == 1 and (colon := _JSON_COLON.match(plain, m.end())):
+            try:
+                if json.loads(t, strict=False) == key:
+                    found = (colon.end(), -1)
+            except ValueError:
+                pass
+    return found if found is not None and found[1] > found[0] else None
 
 
 MAX_SQLITE_COPY = 256 * 1024 * 1024

@@ -2982,8 +2982,19 @@ class HashKnownHosts(Action):
     def __init__(self, path: Path, display: str):
         self.path, self.display = path, display
 
+    def _real(self) -> Path:
+        """The file itself where known_hosts is a link (into a folder of dotfiles): ssh-keygen puts a new file in the
+        place of the name it is given, which replaced the link and left every name in the file it pointed to."""
+        return self.path.resolve() if self.path.is_symlink() else self.path
+
     def describe(self) -> str:
-        return (f"{shell(['ssh-keygen', '-H', '-f', self.display])}, then delete the plain copy {self.display}.old; "
+        real = self._real()
+        name = self.display
+        if real != self.path:
+            home = os.path.expanduser("~")
+            name = "~" + str(real)[len(home):] if str(real).startswith(home + "/") else str(real)
+        return (f"{shell(['ssh-keygen', '-H', '-f', name])}, then delete the plain copy {name}.old; "
+                + (f"{self.display} is a link to it, and stays one; " if real != self.path else "") +
                 f"a plain copy is kept in History's backups for {self.BACKUP_DAYS} days, so this can be reverted, "
                 "then deleted")
 
@@ -2998,22 +3009,23 @@ class HashKnownHosts(Action):
         return f"{shell(['cp', record['backup'], record['path']])}   (the plain copy is kept until {until}, then deleted)"
 
     def apply(self, ctx: FixContext) -> dict:
-        old = _read_bytes(self.path)
+        real = self._real()
+        old = _read_bytes(real)
         if old is None:
             raise FixError(f"{self.display} no longer exists")
-        backup = _backup(ctx, self.path.name, old)
-        _change(ctx.host, "ssh-keygen", "-H", "-f", str(self.path))
-        plain = self.path.with_name(self.path.name + ".old")
+        backup = _backup(ctx, real.name, old)
+        _change(ctx.host, "ssh-keygen", "-H", "-f", str(real))
+        plain = real.with_name(real.name + ".old")
         try:
             plain.unlink()
             did(shell(["rm", str(plain)]))
         except FileNotFoundError:
             pass
-        after = _read_bytes(self.path)
-        kept = _backup(ctx, self.path.name + ".after", after) if after is not None else None
-        return {"kind": self.kind, "path": str(self.path), "display": self.display, "backup": str(backup),
+        after = _read_bytes(real)
+        kept = _backup(ctx, real.name + ".after", after) if after is not None else None
+        return {"kind": self.kind, "path": str(real), "display": self.display, "backup": str(backup),
                 "after_backup": str(kept) if kept else None,
-                "backup_expires": time.time() + self.BACKUP_DAYS * 86400, "mode": stat.S_IMODE(os.stat(self.path).st_mode),
+                "backup_expires": time.time() + self.BACKUP_DAYS * 86400, "mode": stat.S_IMODE(os.stat(real).st_mode),
                 "after_sha": _sha(after), "text": f"Hashed the server names in {self.display}"}
 
     resources = WriteFile.resources

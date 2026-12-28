@@ -22,10 +22,21 @@ from .host import Host
 from .model import STATUS_WORD, severity_text
 
 # evidence labels whose values name networks, accounts or devices: replaced whole when redacting
-# (saved networks' labels are history.NOT_KEPT_LABELS's: _names_network)
-NAMED_LABELS = re.compile(r"^(Accounts|Empty password|Name|"
+# (saved networks' labels are history.NOT_KEPT_LABELS's: _names_network). The second line's are automatic login's
+# (context.detect_autologin): the login of whoever is let in, which can be another account's, or too short to be
+# looked for as a name
+NAMED_LABELS = re.compile(r"^(?:(?:Accounts|Empty password|Name|"
                           r"VPN interfaces|Interfaces with a public IPv6 address|Hostname|Contains your name|"
-                          r"Paired devices|Passwordless rule)$")
+                          r"Paired devices|Passwordless rule|"
+                          r"SDDM \[Autologin\] User|Plasma Login \[Autologin\] User|LXDM autologin|"
+                          r"LightDM \[.*\] autologin-user|openSUSE DISPLAYMANAGER_AUTOLOGIN)$|"
+                          r"GDM (?:AutomaticLogin|TimedLogin)Enable \(|greetd \[initial_session\] user \(|"
+                          r"Logs in at the login screen with no password|Session started by )")
+# the same logins in a line of a login screen's settings, as History shows what a fix changed
+_ACCOUNT_LINE = re.compile(r"(?<![\w-])((?:autologin-user|autologin|AutomaticLogin|TimedLogin|DISPLAYMANAGER_AUTOLOGIN|User)"
+                           r"\s*=\s*\"?)(?!root\b)[^\s\"]+")
+# the Bluetooth name a fix replaced, or its revert put back, in the command that did
+_ALIAS_COMMAND = re.compile(r"\A(bluetoothctl system-alias )(?!OLDNAME\Z).+\Z", re.S)
 MAC = re.compile(r"\b([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\b")
 # a disk's or volume's UUID (luks-<UUID> device names, NetworkManager connections): one identifies the machine
 UUID = re.compile(r"\b[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\b")
@@ -94,6 +105,22 @@ def saved_network_names(host: Host) -> list[str]:
     return [re.sub(r"\\(.)", r"\1", n) for n in r.stdout.splitlines() if n.strip() and n != "lo"]
 
 
+def other_accounts(host: Host) -> list[str]:
+    """The logins and full names of this computer's other people (/etc/passwd: the ids given to people), which a
+    finding can name: who is logged in by itself, whose folder others can open, who is in a group."""
+    from .checks._util import GENERIC_NAMES
+    try:
+        lines = (host.read_sys("/etc/passwd") or "").splitlines()
+    except OSError:
+        return []
+    names = []
+    for f in (line.split(":") for line in lines):
+        if len(f) >= 7 and f[2].isdigit() and 1000 <= int(f[2]) < 60000 and not f[6].endswith(("/nologin", "/false")):
+            full = f[4].split(",")[0].strip()
+            names += [f[0], full, *re.split(r"\s+", full), os.path.basename(f[5].rstrip("/"))]
+    return [n for n in dict.fromkeys(names) if n and n.lower() not in GENERIC_NAMES]
+
+
 # what a check adds in brackets after a saved network's name: "Airport (Enhanced Open)", "Airport (permanent)"
 _NETWORK_DETAIL = re.compile(r" \([^()]*\)$")
 
@@ -135,7 +162,8 @@ class Redactor:
         self.hostname = (host.read_sys("/proc/sys/kernel/hostname") or "").strip()
         self.home = str(host.home)
         self._home = re.compile(re.escape(self.home.rstrip("/")) + r"(?![\w.-])")     # not /home/user in /home/username
-        self._base = [self.hostname, self.login, *self.words, *saved_network_names(host)]
+        self._base = [self.hostname, self.login, *self.words, *saved_network_names(host), *other_accounts(host)]
+        self._chosen: list[str] = []
         self.known: list[str] = []          # whole paths a report names (add_paths), replaced first, longest first
         self.profiles: re.Pattern | None = None
         self._set_names(chosen)
@@ -273,17 +301,30 @@ class Redactor:
 
     def _set_names(self, chosen: Iterable[str]) -> None:
         # longest first, so "alice-laptop" goes before "alice"
-        names = [n for n in dict.fromkeys([*self._base, *(c for c in chosen if c not in DEFAULT_NAMES)]) if len(n) >= 3]
+        self._chosen += [c for c in chosen if c not in DEFAULT_NAMES]
+        names = [n for n in dict.fromkeys([*self._base, *self._chosen]) if len(n) >= 3]
         self.names = [_word(n) for n in sorted(names, key=len, reverse=True)]
 
     def add_names(self, report: dict | None) -> None:
-        """The names evidence in `report` marks as the user's (`named`), and the saved networks it lists, redacted from
-        then on, everywhere: a network forgotten or renamed since the scan is no longer among nmcli's."""
+        """The names evidence in `report` marks as the user's (`named`), the saved networks it lists, and the computer's
+        name and Bluetooth name as they were then, redacted from then on, everywhere: a network forgotten or renamed
+        since the scan is no longer among nmcli's, nor the computer's name before a fix changed it the one it has."""
+        from .checks._util import GENERIC_NAMES
         shown = [e for r in ((report or {}).get("results") or {}).values() for e in r.get("evidence") or []]
         found = [e["label"] for e in shown if e.get("named") and isinstance(e.get("label"), str)]
         for e in shown:
             if _names_network(e) and isinstance(e.get("value"), str) and e["value"] != NOT_KEPT_VALUE:
                 found += [e["value"], _NETWORK_DETAIL.sub("", e["value"])]
+            if e.get("label") in ("Hostname", "Name") and isinstance(e.get("value"), str) \
+                    and e["value"].lower() not in GENERIC_NAMES | {"unknown"}:
+                found.append(e["value"])
+        if found:
+            self._set_names(found)
+
+    def add_aliases(self, entries: Iterable[dict]) -> None:
+        """The Bluetooth names History's changes replaced (BluetoothSet keeps the old one, to put it back)."""
+        found = [r["before"] for e in entries for r in e.get("records", [])
+                 if r.get("kind") == "bluetooth" and r.get("what") == "alias" and isinstance(r.get("before"), str)]
         if found:
             self._set_names(found)
 
@@ -303,6 +344,7 @@ class Redactor:
         return self._rest(self.path(t)) if self.whole_path(t) else self.text(s)
 
     def _rest(self, s: str) -> str:
+        s = _ALIAS_COMMAND.sub(r"\1[redacted]", _ACCOUNT_LINE.sub(r"\1[redacted]", s))
         for n in self.names:
             s = n.sub("[redacted]", s)
         s = MAC.sub("[mac]", s)
@@ -340,6 +382,7 @@ class Redactor:
 
     def report(self, report: dict, entries: Iterable[dict] = ()) -> dict:
         self.add_profiles(report, entries)
+        self.add_aliases(entries)
         self.add_names(report)
         self.add_paths(report)
         out = json.loads(json.dumps(report))
@@ -577,7 +620,11 @@ def export_all(report: dict | None, catalogue: Catalogue, entries: list[dict], a
             report = red.report(report, entries)
         else:
             red.add_profiles(None, entries)
+            red.add_aliases(entries)
         changes = _deep(changes, red.value)         # a record's path whole, a step's words and commands as prose
+        for record in (s["record"] for c in changes for s in c["steps"]):
+            if record.get("kind") == "bluetooth" and record.get("what") == "alias":
+                record["before"] = "[redacted]"     # however short, or common a word
         accepted = _deep(accepted, red.text)
     if fmt == "json":
         return json.dumps({"format": "daprivacyscanner-export", "version": 1, "exported": time.time(),

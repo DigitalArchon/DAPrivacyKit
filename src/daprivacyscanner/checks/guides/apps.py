@@ -6,8 +6,9 @@ from pathlib import Path
 
 from ...fix import DeleteFiles, InUse, RootChange, WriteFile, guarded, shell
 from ...guide import Guide, Step
+from ...host import FormatChanged
 from .. import Scan
-from .._util import children, files_under, installed, isdir, isfile, read_text
+from .._util import children, files_under, installed, isdir, isfile, read_jsonc, read_text
 from ..fixes import gset, in_use
 from . import evidence, guide, option, install, ff_prefs
 
@@ -130,8 +131,11 @@ def editor_residue(check, scan, outcome):
     from ..fixes import set_jsonc_key
     for h in editor_histories(scan):
         files = files_under(h.folder)[0]
-        settings = h.settings and (read_text(host, h.settings) or "")
-        off = h.settings is not None and '"workbench.localHistory.enabled": false' not in (settings or "")
+        odd = False                                      # settings that can't be read are left alone, and said
+        try:
+            off = h.settings is not None and (read_jsonc(host, h.settings) or {}).get("workbench.localHistory.enabled") is not False
+        except FormatChanged:
+            off, odd = False, True
         acts = ([DeleteFiles(h.folder, files, h.label, host.display(h.folder), prune=False,
                              about=_history_sources(host, h.folder))] if files else []) + (
             [WriteFile(h.settings, lambda old: set_jsonc_key(old, "workbench.localHistory.enabled", "false"),
@@ -142,7 +146,9 @@ def editor_residue(check, scan, outcome):
         users = in_use(scan, h.owner, *(VSCODE_PROCESSES if h.settings else ()))
         steps.append(Step(f"{h.label[0].upper() + h.label[1:]}",
                           "A copy of each version of a file is kept every time you save it, deleted files' included"
-                          + (": turned off in its settings, it keeps no more." if h.settings else
+                          + (f". Its settings ({host.display(h.settings)}) couldn't be read as the app knows them, so "
+                             "turn off Workbench › Local History: Enabled there yourself." if odd else
+                             ": turned off in its settings, it keeps no more." if h.settings else
                              ". The IDE's own setting (Settings → Advanced Settings → Local History) limits how long."),
                           options=[option(check, "Delete it" + (" and stop keeping it" if off else ""), acts,
                                           blockers=[f"Close {', '.join(users)} first."] if users else [],

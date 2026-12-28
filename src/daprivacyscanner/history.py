@@ -255,6 +255,8 @@ NOT_KEPT_NOTE = "Not kept between runs"
 # (NmSet.changed_back), and a connection of netplan's (netplan-<interface>-<network>)
 _OLD_CHANGED_BACK = re.compile(r"^.*(: (?:connection|802-11-wireless|ipv4|ipv6)\.[\w-]+ is .* again \(the fix set .*\))$", re.S)
 _OLD_NETPLAN = re.compile(r"\bnetplan-(\w+)-.*?(?= is set up by netplan)", re.S)
+# and its MAC address setting's rows, with the network's name as the label (0.1.0b1 to b5; the values it could have)
+_OLD_MAC_ROW = re.compile(r"default|preserve|permanent|random|stable|stable-ssid|([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}")
 # and the title of the hidden networks' guide's fix, in History and in the saved report both
 _OLD_HIDDEN_TITLE = re.compile(r"^.*: stop probing for it$", re.S)
 
@@ -325,6 +327,9 @@ def strip_for_saving(report: dict) -> dict:
             if f"the entries of {cid}" not in not_kept:
                 not_kept.append(f"the entries of {cid}")
         for e in r.get("evidence", []):
+            if cid == "net.mac_permanent" and e.get("label") not in ("Default for Wi-Fi", "Saved Wi-Fi network") \
+                    and _OLD_MAC_ROW.fullmatch(str(e.get("value"))):
+                e["label"] = "Saved Wi-Fi network"
             if e.get("label") in NOT_KEPT_LABELS and e.get("value") not in (None, "", NOT_KEPT_VALUE):
                 e["value"] = NOT_KEPT_VALUE
                 stripped = True

@@ -437,6 +437,7 @@ class Devtools(Check):
                 settings = read_jsonc(host, loc.path / "settings.json") or {}
                 ai_off.append(settings.get("chat.disableAIFeatures") is True)
                 level = settings.get("telemetry.telemetryLevel")
+                level = level if isinstance(level, str) else None       # VS Code takes no other for a level
                 if level is None and settings.get("telemetry.enableTelemetry") is False:
                     level = "off"
                 ev.append(Evidence.val(f"VS Code telemetry ({host.display(loc.path)})", level or "all (default)"))
