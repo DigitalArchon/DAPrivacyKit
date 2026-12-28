@@ -90,6 +90,9 @@ class Check:
     # modifiers name; Context.listeners counts as exposed_services. The rescan after a fix runs the check again when
     # one of them has changed (a test reads the checks' source for them).
     reads_context: ClassVar[tuple[str, ...]] = ()
+    # Lists what it finds by name (Outcome.items: what starts at login): the names are shown and never saved, nor those
+    # of the files it couldn't read (history.strip_for_saving).
+    inventory: ClassVar[bool] = False
 
     def __init__(self, spec: "CheckSpec"):
         self.spec = spec

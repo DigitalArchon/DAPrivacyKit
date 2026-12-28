@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from .catalogue import Catalogue
-from .history import NOT_KEPT_LABELS, NOT_KEPT_VALUE
+from .history import NOT_KEPT_LABELS, NOT_KEPT_VALUE, undone_kept
 from .host import Host
 from .model import STATUS_WORD, severity_text
 
@@ -349,10 +349,9 @@ class Redactor:
             c["evidence"] = [self.evidence(e) for e in c.get("evidence", [])]
             c["note"] = self.text(c.get("note", ""))
             c["notes"] = [{**n, "text": self.text(n["text"])} for n in c.get("notes", [])]
-        # what a fix changed back can name files under home and saved networks
-        out["undone"] = [{**{k: v for k, v in u.items() if k != "changed_back_kept"}, "title": self.text(u.get("title", "")),
-                          "changed_back": [self.text(t) for t in u.get("changed_back") or []]}
-                         for u in report.get("undone") or []]
+        # what a fix changed back: saved networks left out as the saved report leaves them out, files under home redacted
+        out["undone"] = [{**u, "title": self.text(u.get("title", "")), "changed_back": [self.text(t) for t in u["changed_back"]]}
+                         for u in map(undone_kept, report.get("undone") or [])]
         if isinstance(out.get("changes"), dict) and out["changes"].get("new_items"):
             out["changes"]["new_items"] = {k: [self.text(i) for i in v] for k, v in out["changes"]["new_items"].items()}
         out["redacted"] = True
@@ -567,6 +566,9 @@ def export_all(report: dict | None, catalogue: Catalogue, entries: list[dict], a
     in History. Redacted, Wi-Fi connections stay as UUIDs and the rest goes through the Redactor."""
     if redact and host is None:
         raise ValueError("redaction needs the host")
+    if redact:
+        from .undo import without_names
+        entries = [without_names(e) for e in entries]       # an older version's, where the log couldn't be rewritten
     changes = changes_of(entries, catalogue, None if redact else host)
     if redact:
         assert host is not None                     # refused above

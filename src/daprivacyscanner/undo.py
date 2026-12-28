@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 
 from .fix import ACTION_KINDS, IRREVERSIBLE_KINDS, ROOT_KINDS, fsync_dir, make_writable
-from .history import locked
+from .history import locked, title_kept
 from .host import Host
 from .paths import PathResolver
 
@@ -60,11 +60,11 @@ def owner_alive(owner: dict | None) -> bool:
 
 _NM_STEP = re.compile(r"^(nmcli connection modify \S+ \S+ (?:'[^']*'|\S+))   \(.*\)$", re.S)      # NmSet.describe()'s
 _NM_SAID = re.compile(r"(connection )'.*'", re.S)
-_HIDDEN_OPTION = re.compile(r"^.*: stop probing for it$", re.S)
 
 
-def _without_names(entry: dict) -> dict:
-    """An entry as it is kept now, from one an older version wrote (UndoLog.forget_names)."""
+def without_names(entry: dict) -> dict:
+    """An entry as it is kept now, from one an older version wrote (UndoLog.forget_names), and as a redacted export
+    gives it."""
     e = json.loads(json.dumps(entry))
     for r in e["records"]:
         if r.get("kind") == "pending" and r.get("step_kind") == "nmcli" and isinstance(r.get("text"), str):
@@ -73,11 +73,9 @@ def _without_names(entry: dict) -> dict:
         e["failed_step"] = _NM_STEP.sub(r"\1", e["failed_step"])
         if isinstance(e.get("error"), str):
             e["error"] = _NM_SAID.sub(r"\1[its name]", e["error"])
-    if e.get("check_id") == "net.hidden_ssid":
-        from .checks.guides.network import HIDDEN_KEPT
-        for holder, key in ((e, "title"), (e.get("via") or {}, "option")):
-            if isinstance(holder.get(key), str) and _HIDDEN_OPTION.match(holder[key]):
-                holder[key] = HIDDEN_KEPT
+    for holder, key in ((e, "title"), (e.get("via") or {}, "option")):
+        if key in holder:
+            holder[key] = title_kept(str(e.get("check_id")), holder[key])
     return e
 
 
@@ -433,11 +431,11 @@ class UndoLog:
         """Takes the names of saved networks out of entries written before 0.1.0b14, which kept them in an interrupted
         or failed step, in what nmcli answered, and in the title of the hidden networks' guide. Returns how many
         entries changed; nothing is locked or written when none does."""
-        if not any(_without_names(e) != e for e in self.entries()):
+        if not any(without_names(e) != e for e in self.entries()):
             return 0
         with locked(self.dir):
             before = self._load()
-            after = [_without_names(e) for e in before]
+            after = [without_names(e) for e in before]
             self._save(after)
         return sum(a != b for a, b in zip(before, after))
 

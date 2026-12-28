@@ -1183,6 +1183,7 @@ class LoginItems(Check):
         early, shadows = path_shadows(scan)
         everything = autostart + units + cron + scripts + shadows
         yours = [i for i in everything if i.yours]
+    inventory = True
         ev = [Evidence.val(i.item, i.what) for i in yours[:40]]
         if len(yours) > 40:
             ev.append(Evidence.count("More of yours", len(yours) - 40))

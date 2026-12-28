@@ -82,7 +82,10 @@ carried out.
    in a sentence is taken to its quote, to what is on the disk, or to the last word with a "/" and on through its last
    name's words up to a word a sentence goes on with; in a folder of the user's own nothing after `~/` stays, in a
    dot-folder the programs' folders stay up to the first name with a space, a character beyond letters, digits and
-   `._+@-`, or anything in a trash folder's files). What the app keeps between runs
+   `._+@-`, or anything in a trash folder's files). Where the app has words without a saved network's name (what a fix
+   changed back, a fix's title: `history.undone_kept`, `undo.without_names`), a redacted export gives those, as the
+   saved report does: a name isn't looked for in the words shown, where one of two letters, or of a network forgotten
+   since the scan, was missed. What the app keeps between runs
    is the least that does the job ([section 14](#14-what-the-app-stores)), and "Export everything" hands all of
    it over. An export is a file readable by the user alone (0600), whether `--export` writes it or the window's
    Save… does (the app writes it itself: a download the window's WebKitGTK writes has the umask's mode, 0664 on
@@ -378,7 +381,8 @@ checks take that as "nothing here"; `children`, `tally`, `files_under`, `isdir` 
 opened as empty, or not there. So
 the runner collects every file of the user's, and every folder a check asked for, that is there and couldn't be read
 while the check ran (`_util.collecting_unread`), and `_some_unread` makes a pass, or "not applicable", of such a check
-couldn't tell, naming them; what it did find stays, marked partial. A shut folder met on a walk of the whole home (for
+couldn't tell, naming them; what it did find stays, marked partial. An inventory's (`Check.inventory`: what starts at
+login) are shown and never saved, as its entries are; the saved report says how many. A shut folder met on a walk of the whole home (for
 `.env` files, for editors' backups) is said in a note and changes nothing (`children(walk=True)`): it is another
 account's, mostly, such as a container's database in a project. One deep inside a folder that is tallied isn't collected
 at all: rootless Podman's storage is full of them. A browser profile whose settings, permissions
@@ -2869,7 +2873,7 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
 
 | Where | What | Notes |
 |---|---|---|
-| `$XDG_STATE_HOME/daprivacyscanner/` (0700) | `last-report.json`, `last-scan.json` (baseline), `accepted.json`, `undo.json` and file backups (an `undo.json` or `accepted.json` that couldn't be read, kept aside under its name, `.unreadable-` and the time), and `.lock`, the folder's lock file; each written to a temporary file, synced, renamed into place, its folder synced | Never holds deleted paths or Wi-Fi network names, in a step under way, failed or in nmcli's own error either (`Action.describe_kept`); the last report is saved without the entries of what starts at login (the baseline keeps hashes of them), without the addresses and lookup names the online tests saw, wherever in the result they stand, and without the Wi-Fi networks a check, or a fix changed back, names. What versions before 0.1.0b14 left in either file is taken out at the next start (`history.py`, `UndoLog.forget_names`) |
+| `$XDG_STATE_HOME/daprivacyscanner/` (0700) | `last-report.json`, `last-scan.json` (baseline), `accepted.json`, `undo.json` and file backups (an `undo.json` or `accepted.json` that couldn't be read, kept aside under its name, `.unreadable-` and the time), and `.lock`, the folder's lock file; each written to a temporary file, synced, renamed into place, its folder synced | Never holds deleted paths or Wi-Fi network names, in a step under way, failed or in nmcli's own error either (`Action.describe_kept`); the last report is saved without the entries of what starts at login (the baseline keeps hashes of them), without the addresses and lookup names the online tests saw, wherever in the result they stand, and without the Wi-Fi networks a check, or a fix changed back, names, nor the names of what starts at login that couldn't be read. What versions before 0.1.0b15 left in either file is taken out at the next start (`history.py`, `UndoLog.forget_names`) |
 | `$XDG_CONFIG_HOME/daprivacyscanner/` (0700) | `ui.json` (welcome dismissed; written as the state files are), `online.json` (endpoints, the user's) | |
 | `/var/lib/daprivacyscanner/changes` | The helper's journal of root changes | Root-owned |
 | `/run/daprivacyscanner/` | RAM disk state, swap state | Gone at reboot |

@@ -574,10 +574,12 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
 
     async def persist(host: Host) -> None:
         """Keeps the report as it is now for the next start (after a scan, a fix, a revert or the
-        online tests)."""
+        online tests). Not while another copy of the app holds the records for longer than it ever takes: what was
+        done stands, and is what the answer says; the next change saves it."""
         snap = report_copy()
         if snap is not None:
-            await asyncio.to_thread(LastReport(paths_of(host)).save, snap)
+            with contextlib.suppress(HistoryBusy):
+                await asyncio.to_thread(LastReport(paths_of(host)).save, snap)
 
     async def recheck_undone(host: Host) -> list:
         """Fixes the user applied that have been undone since (UndoLog.undone), against the report as
@@ -685,7 +687,8 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         host = make_host()
         await restore(host)
         await asyncio.to_thread(undo_log(host).expire_backups)     # backups kept only for a while (known_hosts')
-        await asyncio.to_thread(undo_log(host).forget_names)       # saved networks' names an older version left there
+        with contextlib.suppress(OSError):          # a log that can't be rewritten now: no redacted export gives them
+            await asyncio.to_thread(undo_log(host).forget_names)   # saved networks' names an older version left there
         if not app.state.trim_cleaned and not trim_running():
             from .tools import trimtest
             app.state.trim_cleaned = True

@@ -15,7 +15,8 @@ from . import appversions
 from .catalogue import (Catalogue, CatalogueError, CheckSpec, Scope, Severity, Tier, as_warning, describe_when,
                         effective_severity, modifier_states)
 from .checks import Check, No, Scan, load_all
-from .checks._util import ENCRYPTED_DISK_NOTE, ON_ENCRYPTED_DISK, collecting_unread, isdir, on_encrypted_disk
+from .checks._util import (ENCRYPTED_DISK_NOTE, ON_ENCRYPTED_DISK, UNREAD_LABEL, collecting_unread, isdir,
+                           on_encrypted_disk)
 from .context import Context, ContextValue, detect_context
 from .desktop import GNOME, KDE
 from .fix import DeleteFiles, FixPlan
@@ -583,7 +584,7 @@ def _some_unread(scan: Scan, outcome: Outcome, files: list[Path]) -> Outcome:
                 "isn't part of this result. A command run with sudo, or a copy from a backup, can leave files in your home "
                 'that belong to another account: ls -ld shows whose, and sudo chown -R "$USER": followed by its name makes '
                 "it yours again.")
-    ev = [Evidence.path("Couldn't be read", scan.host.display(f)) for f in files[:10]]
+    ev = [Evidence.path(UNREAD_LABEL, scan.host.display(f)) for f in files[:10]]
     if outcome.status in (Status.PASS, Status.NOT_APPLICABLE):
         outcome = Outcome(Status.UNKNOWN, f"Couldn't tell: {n} {what} this looks in couldn't be read. "
                           f"In what could be: {outcome.summary}", outcome.evidence, dict.fromkeys(outcome.findings),

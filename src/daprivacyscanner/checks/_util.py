@@ -289,6 +289,9 @@ def collecting_skipped():
         _SKIPPED.reset(token)
 
 
+UNREAD_LABEL = "Couldn't be read"       # the evidence naming each (the runner's; not saved for an inventory)
+
+
 @dataclass
 class Unread:
     """What is in the user's home and couldn't be read while a check looked."""

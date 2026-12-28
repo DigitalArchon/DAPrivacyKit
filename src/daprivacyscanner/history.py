@@ -255,6 +255,29 @@ NOT_KEPT_NOTE = "Not kept between runs"
 # (NmSet.changed_back), and a connection of netplan's (netplan-<interface>-<network>)
 _OLD_CHANGED_BACK = re.compile(r"^.*(: (?:connection|802-11-wireless|ipv4|ipv6)\.[\w-]+ is .* again \(the fix set .*\))$", re.S)
 _OLD_NETPLAN = re.compile(r"\bnetplan-(\w+)-.*?(?= is set up by netplan)", re.S)
+# and the title of the hidden networks' guide's fix, in History and in the saved report both
+_OLD_HIDDEN_TITLE = re.compile(r"^.*: stop probing for it$", re.S)
+
+
+def title_kept(check_id: str, title):
+    """A fix's title as History and the saved report keep it, and a redacted export gives it: without the network's
+    name one from before 0.1.0b14 holds."""
+    if check_id == "net.hidden_ssid" and isinstance(title, str) and _OLD_HIDDEN_TITLE.match(title):
+        from .checks.guides.network import HIDDEN_KEPT
+        return HIDDEN_KEPT
+    return title
+
+
+def undone_kept(u: dict) -> dict:
+    """A fix undone since (UndoLog.undone) without the saved networks' names it is shown with: what the saved report
+    keeps and a redacted export gives. Its own nameless words when it has them, else an older version's converted:
+    never the names looked for in the shown ones, where a short one, or one of a network forgotten since, was missed."""
+    out = {k: v for k, v in u.items() if k != "changed_back_kept"}
+    if "title" in u:
+        out["title"] = title_kept(str(u.get("check_id")), u["title"])
+    out["changed_back"] = [_OLD_CHANGED_BACK.sub(r"Saved connection\1", t)
+                           for t in u.get("changed_back_kept") or u.get("changed_back") or []]
+    return out
 
 
 def _without_addresses(r: dict) -> bool:
@@ -279,20 +302,25 @@ def _without_addresses(r: dict) -> bool:
 
 def strip_for_saving(report: dict) -> dict:
     """The report as the last report keeps it: without an inventory's entries (`items`, and the evidence that
-    names them), and without the online tests' addresses and lookup names or saved Wi-Fi networks' names
+    names them, or a file of theirs that couldn't be read: how many is in the note beside them), and without the online
+    tests' addresses and lookup names or saved Wi-Fi networks' names
     (NOT_KEPT_LABELS, their values replaced; an online test's addresses wherever its words hold one). Each result
     stripped gets a note saying so; `not_kept` lists what was left out, for the page. Done again on what is saved
     already it changes nothing, unless an older version left something in."""
     from .checks import load_all
+    from .checks._util import UNREAD_LABEL
     from .checks.online import OnlineCheck
     online = {cid for cid, c in load_all().items() if isinstance(c, type) and issubclass(c, OnlineCheck)}
+    inventories = {cid for cid, c in load_all().items() if getattr(c, "inventory", False)}
     out = json.loads(json.dumps({k: v for k, v in report.items() if k != "restored"}))
     not_kept: list[str] = list(out.get("not_kept") or [])
     for cid, r in out.get("results", {}).items():
         stripped = False
         items = set(r.pop("items", None) or [])
-        if items:
-            r["evidence"] = [e for e in r.get("evidence", []) if e.get("label") not in items]
+        # by the check, not by its entries: a report saved already has none left to tell by
+        left_out = items | {UNREAD_LABEL} if cid in inventories else items
+        if items or any(e.get("label") in left_out for e in r.get("evidence", [])):
+            r["evidence"] = [e for e in r.get("evidence", []) if e.get("label") not in left_out]
             stripped = True
             if f"the entries of {cid}" not in not_kept:
                 not_kept.append(f"the entries of {cid}")
@@ -314,10 +342,8 @@ def strip_for_saving(report: dict) -> dict:
             r.setdefault("notes", []).append({"kind": "limitation", "title": NOT_KEPT_NOTE,
                                               "text": "What this listed (names and addresses) is shown while the app "
                                                       "runs and never saved: scan again to see it."})
-    for u in out.get("undone") or []:
-        # what a fix changed back, without the saved networks' names it is shown with (UndoLog.undone)
-        u["changed_back"] = [_OLD_CHANGED_BACK.sub(r"Saved connection\1", t)
-                             for t in u.pop("changed_back_kept", None) or u.get("changed_back") or []]
+    if out.get("undone"):
+        out["undone"] = [undone_kept(u) for u in out["undone"]]
     changes = out.get("changes")
     if isinstance(changes, dict) and changes.get("new_items"):
         changes["new_items"] = {}
@@ -329,29 +355,43 @@ def strip_for_saving(report: dict) -> dict:
 class LastReport:
     """The whole last report, for the next start, less what isn't kept between runs (`strip_for_saving`).
     `load` drops results of checks that are no longer in the catalogue (`known`) and marks the report as
-    restored."""
+    restored. Written and deleted under the state folder's lock, as the rest of what it holds."""
+
+    CLEAN_WAIT = 1.0            # seconds `load` waits for the lock to clean the file: what it returns is clean anyway
 
     def __init__(self, paths: PathResolver):
         self.file = state_dir(paths) / "last-report.json"
 
     def save(self, report: dict) -> None:
-        write_json(self.file, strip_for_saving(report))
+        kept = strip_for_saving(report)
+        with locked(self.file.parent):
+            write_json(self.file, kept)
 
-    def load(self, known: set[str] | None = None) -> dict | None:
+    def _read(self) -> tuple[dict, dict] | None:
+        """The report as it is on the disk, and as it is kept (strip_for_saving); None without one."""
         data = _load(self.file)
         if not isinstance(data.get("results"), dict) or not isinstance(data.get("context"), dict):
             return None
-        # a report an older version saved with names or addresses in it (before 0.1.0b14): taken out, on the disk too
         try:
-            kept = strip_for_saving(data)
+            return data, strip_for_saving(data)
         except (AttributeError, KeyError, TypeError):       # not a report as the app writes it
             return None
-        if kept != data:
+
+    def load(self, known: set[str] | None = None) -> dict | None:
+        found = self._read()
+        if found is not None and found[0] != found[1]:
+            # a report an older version saved with names or addresses in it: taken out, on the disk too. Read again
+            # under the lock: one saved meanwhile (a scheduled scan's) is the report now, and one forgotten stays gone
             try:
-                write_json(self.file, kept)
+                with locked(self.file.parent, self.CLEAN_WAIT):
+                    found = self._read()
+                    if found is not None and found[0] != found[1]:
+                        write_json(self.file, found[1])
             except OSError:
                 pass                                # shown without them all the same
-            data = kept
+        if found is None:
+            return None
+        data = found[1]
         if known is not None:
             data["results"] = {k: v for k, v in data["results"].items() if k in known}
             data["modifiers"] = {k: v for k, v in (data.get("modifiers") or {}).items() if k in known}
@@ -361,12 +401,13 @@ class LastReport:
 def forget_scans(paths: PathResolver) -> int:
     """Deletes the saved report and the baseline. Returns how many files went."""
     gone = 0
-    for f in (LastReport(paths).file, Baseline(paths).file):
-        try:
-            f.unlink()
-            gone += 1
-        except FileNotFoundError:
-            pass
+    with locked(state_dir(paths)):
+        for f in (LastReport(paths).file, Baseline(paths).file):
+            try:
+                f.unlink()
+                gone += 1
+            except FileNotFoundError:
+                pass
     return gone
 
 

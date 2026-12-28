@@ -764,9 +764,11 @@ def test_a_folder_in_the_home_that_cant_be_opened_is_never_an_empty_one(cat, tmp
     """A program run with sudo leaves ~/.cache/thumbnails root's alone: opened by nobody else, it isn't empty."""
     host = make_host(tmp_path, env={"XDG_CURRENT_DESKTOP": "GNOME"}, home_files={f"{folder}/{f}": "x" for f in files})
     if not folder:                                                  # a check that never asked for it is as it was
-        host.home.joinpath("private").mkdir(mode=0)
+        private = host.home / "private"
+        private.mkdir(mode=0)
         assert not scanned(cat, host, check_id)[check_id].partial
         return
+        private.chmod(0o700)                                        # pytest can't delete one it can't open
     shut = host.home / folder
     shut.chmod(0)
     try:
