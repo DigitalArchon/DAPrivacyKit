@@ -89,7 +89,8 @@ carried out.
    saved report does: a name isn't looked for in the words shown, where one of two letters, or of a network forgotten
    since the scan, was missed. The computer's other accounts go too (`report.other_accounts`: their login and full
    names, wherever a line is about an account), who is logged in by itself, and the host and Bluetooth names a scan or
-   a fix found before they were changed: the names now say nothing of those. What the app keeps between runs
+   a fix found before they were changed: the names now say nothing of those. One many computers have ("laptop",
+   "linux"), an ordinary word elsewhere, goes from the result that gives and quotes it. What the app keeps between runs
    is the least that does the job ([section 14](#14-what-the-app-stores)), and "Export everything" hands all of
    it over. An export is a file readable by the user alone (0600), whether `--export` writes it or the window's
    Save… does (the app writes it itself: a download the window's WebKitGTK writes has the umask's mode, 0664 on
@@ -266,7 +267,9 @@ another program in between.
   is stopped, a file chooser left open is closed, a password prompt nobody answers is withdrawn and the helper's
   long requests (a TRIM pass or fstrim, a listing, the traffic watch) are cancelled; then up to 10 seconds for the
   jobs and 120 for a fix, a revert or a set-up under way (never cut short: a change whose password prompt is
-  answered once quitting has begun is refused, `changing()`, so it is either waited for or never begun), then Remove
+  answered once quitting has begun is refused, `changing()`, so it is either waited for or never begun), the results
+  of finished online tests that aren't saved yet are saved (`save_online`, `QUIT_SAVE_WAIT`, 5 s: their job does it as it
+  ends, which a test under way can hold back after Stop now, when quitting no longer waits for it), then Remove
   metadata's working copies are removed, ~/TempBrowser is closed (asking for the password if it must, the owner's
   decision of 2026-10-17; its files overwritten while it asks), a trial discarded, administrator access dropped,
   Presentation mode turned off, each of those steps let go of after `QUIT_STEP_WAIT` (30 s), and the process ends
@@ -544,7 +547,11 @@ opened first through a descriptor (`trees.chmod_entry`). `trees.delete`, `trees.
 `DeleteFiles`) and `trees.empty` delete the same way, and `trees.measure` counts what a dry run shows that way too: by
 path, a file deeper than a path can be long (4,096 bytes) isn't counted. A folder of the same filesystem shown inside
 another (`mount --bind`) has the same device number, so each folder's mount is compared too (`trees.mount_id`, from
-`/proc/self/fdinfo`): what is mounted inside a folder is never deleted with it, nor listed by `files_under`. An overlay (a live system's home)
+`/proc/self/fdinfo`): what is mounted inside a folder is never deleted with it, nor listed by `files_under`. That is asked
+of a file too, and of the folder itself against the one it is in (`trees.open_folder`), before anything there is opened up
+to its owner, overwritten or deleted: a file mounted over one of a trial's was overwritten by `ramdisk.wipe`, and a folder
+mounted on the trial's own was emptied. Where the kernel doesn't say which mount something is on, it is left alone. Only
+the RAM disk itself, closed by the user, is wiped where it is mounted (`wipe(disk=True)`). An overlay (a live system's home)
 gives its files another device number than their folders: a file is something mounted there only where its mount says so
 too (`trees.elsewhere`). The mount
 table names real paths, so the folder is looked up by its own (`trees.mounts_below`: a home reached through a link had
@@ -800,7 +807,10 @@ listening have changed also when the list of them has, though some still listen.
   at the next start is read from `/etc/ufw/ufw.conf`, noted before the change (`was_set`) and put back too. While it is
   set to be on and its service is stopped, ufw refuses to add or remove a rule ("problem running", 0.36.2), so it is
   turned off first. Putting its service back unloads its rules: whether they were loaded is kept in the journal before that
-  (`loaded`), for a revert that ended half-way to be finished by the next. A rule gone already, or changed since, is told apart. No file is written larger than a revert reads (256 KB; a journal entry 16 MB): a browser policy is packed closely where indenting would pass that,
+  (`loaded`), for a revert that ended half-way to be finished by the next. An answer of ufw's that is neither "Status:
+active" nor "inactive", or isn't its list of rules, is no answer (`_ufw_active`, `_ufw_rules`): nothing is put back then, and
+the change stays, to be reverted again. A request lets in `UFW_PORTS` ports (20) at most: the guide names only those it
+keeps, gives the commands for all of them, and refuses an option that would leave out one remote access uses. A rule gone already, or changed since, is told apart. No file is written larger than a revert reads (256 KB; a journal entry 16 MB): a browser policy is packed closely where indenting would pass that,
   else refused.
 - **Validation.** It never writes content the app sends: files are generated from validated settings or
   edited by fixed rules, and only units, sysctls and policies on its own lists can be touched. The calling
@@ -2426,8 +2436,10 @@ can also leave a drive, a partition or a filesystem's type out and still succeed
 asked of the kernel as well (`backing.py`: `/proc/self/mountinfo`, `/proc/swaps` and `/sys`, down through partitions,
 LUKS, LVM, RAID, btrfs over several devices, ZFS, overlays, loops and a live system's medium, and through links such as
 a `/home` that is one; what is mounted only when it is opened, or that `/etc/fstab` names for the system and isn't
-mounted now, counts too); every drive is refused while that can't be told, and one with a partition or an open volume
-`lsblk` didn't list (looked for upwards as well, `left_out`) is refused by itself. None of this is the last word: every
+mounted now, counts too, and since a btrfs, a bcachefs, an f2fs or a ZFS pool can be on more drives than the one it is named
+by, which the kernel says only of a mounted one, such a `/boot` has to be mounted first); every drive is refused while that
+can't be told, `/etc/fstab` or the mount table being unreadable included, and one with a partition or an open volume
+`lsblk` didn't list (looked for upwards as well, `left_out`), or whose type it doesn't say (`_kind_missing`), is refused by itself. None of this is the last word: every
 command that erases begins with `sudo wipefs -qna DEVICE &&`. That opens the drive as its only user and changes
 nothing, and the kernel refuses it ("Device or resource busy") while a partition is mounted, even one nobody can see
 any more, or swap, LUKS, LVM, a RAID or a btrfs uses it (measured on Fedora 45 with simulated drives); a loop device
@@ -2435,7 +2447,9 @@ straight on a partition isn't counted, so what is mounted from a file or a folde
 (`Backing.in_use`), with what is mounted in a folder of any of these, on whatever drive. A RAID or a volume group starts again by itself once a command has opened a drive for writing (udev),
 so a step after closing it takes its mark off the drive (`_forget`: `wipefs -a` on this drive's part of it); one that an
 encrypted volume is on is closed only after that volume's keys are destroyed. What is on this drive and on others too (a
-mirror, a btrfs or a volume over both: `also_on`) is said first, to be copied, and the keys of an encrypted volume among it
+mirror, a partition of one, a btrfs or a volume over both: `also_on`, asked of `/sys` for each layer by itself) is said
+first, to be copied; what may be, a btrfs, a ZFS pool or a RAID that isn't in use, comes with the command that says so (`maybe_shared`);
+and the keys of an encrypted volume among it
 are never destroyed, for they are the other drives' as well (`_keys_left`). A volume group with volumes on other drives,
 the system's for one, can't be closed (`vgchange -an` turns off nothing while one is in use): this drive is taken out of
 it, `lvremove` for its own volumes, which asks, then `vgreduce` (`_leave`). No commands where one of them is partly on
@@ -2478,14 +2492,19 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
   hold more (`_exiftool`; `-ee` reads a video from end to end, so never where there is nothing of the kind), and mat2
   copies such tracks as they are: a track that is no picture, sound or words is listed as *Recorded along with the
   video*, and one that couldn't be read as that. What is inside a document or an archive exiftool doesn't open: mat2
-  lists it (`_inside`), and Python's zip reader an OpenDocument file's comments' authors, which mat2 leaves in its copy.
-  A file locked with a password says it wasn't read. Cleaned copies are written with mat2 (cleaning is mat2
+  lists it (`_inside`). Whom the comments and tracked changes in a document name neither lists, and mat2 0.13 to 0.15
+  leaves many of them in its copy (every comment of an OpenDocument file; a Word one's changes of formatting, moved text and
+  changes in footnotes, headers and footers; the folder Excel saved a workbook in): `authors.py` reads them with Python's own
+  readers, by XML namespace, never by the prefix a file happens to use, in a document by itself, in an archive (six deep at
+  most) and in another document. Each part is read up to 64 MB unpacked, 128 MB of archives inside others is held at once,
+  120 seconds in all, Stop looked at every 64 KB; what isn't read to its end is said, and its copy isn't a clean one. A file locked with a password says it wasn't read. Cleaned copies are written with mat2 (cleaning is mat2
   only, since exiftool can't clean every format). The user chooses files, folders or both (`collect`): a
   folder is walked sorted, without following links or entering another mount (`/proc/self/mounts`), hidden
   names and unfinished downloads left out (hidden ones on request), the same file once, at most 5,000
   files; what was left out is counted by reason. Both programs take many files per call, so they run in
   batches of 40 (`show_many`): exiftool's JSON names each file (`SourceFile`), mat2's `--show` too (in no
-  order, split by its `[+] Metadata for FILE:` headers); a file a batch didn't account for is read alone.
+  order, split by its `[+] Metadata for FILE:` headers); a file a batch didn't account for is read alone, and so is
+  each file of a `--show` that exited with an error, whose listing can end part of the way (one that fails alone wasn't read).
   Whether mat2 will clean a file is known beforehand: it goes by the name's type (`mimetypes.guess_type`,
   libmat2's parser_factory), and `mat2 --list` prints the types with their extensions (`cleanable`). Reading
   and cleaning are a background job (`/api/tools/metadata/read`, `/clean`, `/job`, `/stop`), one at a time;

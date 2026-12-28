@@ -447,6 +447,8 @@ Tick the files to clean (all of them are ticked at first, except those mat2 can'
 
 The result says what is still in the copies, those that still say where, who, which device or a title or
 comment, or still hold what a camera recorded along with a video (often its position), first, and **Open the folder** shows them.
+The names of whoever commented on a document, or changed it with changes tracked, often stay in its copy, for the program that
+cleans it leaves them: the app says so. Accept the changes and delete the comments in the document, then clean it again.
 A copy that couldn't be checked afterwards (the program that reads it failed or isn't installed, or it is a video
 inside an archive) is listed with the reason and not counted as clean: look at it before you share it. Hidden files and folders
 (names starting with a dot) are left out unless you tick **Include hidden files**; links aren't followed,
@@ -759,7 +761,7 @@ yourself. It is honest about what works:
 - **USB stick or SD card**: there is no reliable erase. Destroy it if it held secrets unencrypted.
 
 The drive the system runs from is refused, and so is any drive while the app can't tell whether the system runs from
-it. If something on the drive is in use, the first steps close it. If the drive is one of several that hold the same
+it (it says what to do then: a `/boot` that is only mounted when it is opened may have to be opened first). If something on the drive is in use, the first steps close it. If the drive is one of several that hold the same
 things (a mirror, a volume group), the guide says which others, leaves their data and encryption keys alone, and takes
 this drive out. Each command that erases also asks first whether the
 drive is in use: if it answers "Device or resource busy", nothing is erased. Close what uses the drive, then choose it
