@@ -444,7 +444,7 @@ class CupsSpool(Check):
 # jumped between in each, history the commands typed (":open …"); beside them, in the same file, the user's own
 # bookmarks and quickmarks. The older plain database keeps the first two in a file called history, and the commands in
 # one called input-history, a line each (its source, 0.4.9 and 0.5.0). A command is written as it is typed and a document
-# as it is closed, so either can be there without the other.
+# as it is closed, so either can be there without the other (2026.12.22: ":open" of a file that isn't there, no more).
 OKULAR_FLATPAK = "org.kde.okular"
 ZATHURA_HISTORY = ("fileinfo", "jumplist", "history")
 ZATHURA_MARKS = ("bookmarks", "quickmarks")

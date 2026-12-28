@@ -1105,7 +1105,8 @@ def firefox_site_permissions(scan: Scan, p: MozProfile) -> SitePerms:
 # switch that refuses it to every site not allowed, and the default for every site (DefaultMediaStreamSetting is the old
 # one for the camera and microphone). Its source (2026-12-28): the switch comes before anything the profile remembers
 # (media_stream_device_permissions.cc), and so does a default set by policy, whichever it is: "any user defined
-# exceptions (patterns) for this type are ignored" (content_settings_policy_provider.cc).
+# exceptions (patterns) for this type are ignored" (content_settings_policy_provider.cc). Asked of Chromium 159 for a site
+# its profile remembered, under each of them: denied, or prompt where the policy is to ask, and still remembered.
 CHROMIUM_SITE_POLICIES = {
     "camera": ("VideoCaptureAllowedUrls", "", "VideoCaptureAllowed", "DefaultMediaStreamSetting"),
     "microphone": ("AudioCaptureAllowedUrls", "", "AudioCaptureAllowed", "DefaultMediaStreamSetting"),
