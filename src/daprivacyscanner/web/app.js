@@ -2845,15 +2845,18 @@ async function openMetadata(data, paths = []) {
     if (!res) { fill(out, h("div", { class: "notebox info small" }, "Stopped before anything was cleaned.")); return; }
     const ok = res.results.filter(r => r.ok), failed = res.results.filter(r => !r.ok);
     const leaky = ok.filter(r => r.remaining?.groups.some(g => g.warn));     // a title or comment left too
-    const rest = ok.filter(r => r.remaining?.count && !leaky.includes(r));
+    const unchecked = ok.filter(r => r.not_clean && !leaky.includes(r));     // its check failed, or read only a part of it
+    const clean = ok.length - leaky.length - unchecked.length;
+    const rest = ok.filter(r => r.remaining?.count && !leaky.includes(r) && !unchecked.includes(r));
     const open = (folder) => h("button", { class: "small", onclick: async () => {
       try { await api("POST", "/api/tools/metadata/open", { folder }); } catch (e) { toast(e.message, "error"); } } }, "Open the folder");
     const singles = ok.filter(r => !r.root);
     read = null; ticked = new Set(); cleanLabel();
     fill(out,
-      h("div", { class: `notebox ${failed.length ? "risk" : "info"} small` }, job.state === "stopped" ? "Stopped. " : "",
-        `${plural(ok.length, "clean copy", "clean copies")} made`, failed.length ? `; ${failed.length} couldn't be cleaned (listed below)` : "",
-        ". The originals weren't changed."),
+      h("div", { class: `notebox ${failed.length || clean < ok.length ? "risk" : "info"} small` }, job.state === "stopped" ? "Stopped. " : "",
+        `${plural(clean, "clean copy", "clean copies")} made`,
+        clean < ok.length ? `; ${plural(ok.length - clean, "other copy", "other copies")} made that may not be clean (listed below)` : "",
+        failed.length ? `; ${failed.length} couldn't be cleaned (listed below)` : "", ". The originals weren't changed."),
       res.folders.map(f => h("div", { class: "orow small" }, f.output ? [h("code", {}, nameText(f.folder)), " → ", h("code", {}, nameText(f.output)),
         open(f.output_path)] : `Nothing in ${f.folder} could be cleaned, so no cleaned folder was made.`)),
       singles.length ? h("div", { class: "small" }, singles.length === 1 ? null : h("div", {}, "Beside the files chosen on their own:"),
@@ -2863,6 +2866,11 @@ async function openMetadata(data, paths = []) {
         + "where it was made, who made it, the device, a title, comment or description, or what a camera recorded along "
         + "with the video (its position, second by second): mat2 couldn't remove all of it. Look before you share them.",
         pagedList(leaky, r => metaRow(r.remaining, { path: r.output }))) : null,
+      unchecked.length ? h("div", { class: "warnbox small" }, `${plural(unchecked.length, "cleaned copy", "cleaned copies")} `
+        + "couldn't be checked, so the app can't say whether anything is still in there. Look before you share them, or "
+        + "make the copy again.",
+        pagedList(unchecked, r => h("div", { class: "meta-row small" }, h("code", {}, nameText(r.rel)), " ",
+          h("span", { class: "errmsg" }, `${r.not_clean}.`)))) : null,
       rest.length ? h("details", {}, h("summary", { class: "small" }, `What is still in ${plural(rest.length, "other copy", "other copies")}`
         + " (mostly what any file of its kind has: its format, size, colours)"),
         pagedList(rest, r => metaRow(r.remaining, { path: r.output }))) : null,

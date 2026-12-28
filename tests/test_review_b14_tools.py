@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import sqlite3
+import tarfile
 import zipfile
 from pathlib import Path
 
@@ -67,7 +68,9 @@ def test_what_a_cleaned_video_still_records(tmp_path, plain, deep, says):
     for meta in (M.show(host, path), M.show_many(host, [path])[0]):
         assert meta.telling() == says
         assert not any("ExtractEmbedded" in i.value or "Sample" in i.key for i in meta.items)
-    assert calls == ([False, True] * 2 if deep is not None else [False, False])
+    # a track's words that say no place are all read, not the first alone
+    again = [True, True] if deep and "Track2:Text" in deep and not says else [True]
+    assert calls == ([False, *again] * 2 if deep is not None else [False, False])
 
 
 def test_a_track_that_couldnt_be_read_is_warned_of(tmp_path):
@@ -107,6 +110,12 @@ INSIDE = """[+] Metadata for {0}:
 
 def document(tmp_path, name, plain, shown):
     host = make_host(tmp_path, home_files={name: "x"})
+    if name.endswith(".tar.gz"):
+        with tarfile.open(host.home / name, "w:gz") as t:
+            t.addfile(tarfile.TarInfo("a.txt"))
+    elif not name.endswith(".pdf"):
+        with zipfile.ZipFile(host.home / name, "w") as z:
+            z.writestr("a.txt", "x")
     host.runner.handlers["exiftool"], _ = exiftool(plain)
     if shown is not None:
         host.runner.handlers["mat2"] = lambda argv: CommandResult(argv, 0, shown.format(*argv[argv.index("--") + 1:]))
@@ -152,7 +161,8 @@ def test_who_wrote_a_documents_comments_is_said(tmp_path, tool):
     meta = M.show(host, path)
     assert [(i.value, i.group) for i in meta.items] == [("Jane & Co", "people")] and meta.telling() == ["people"]
     path.write_bytes(b"PK not really")
-    assert M.show(host, path).items == []
+    meta = M.show(host, path)
+    assert meta.items == [] and "couldn't be read" in meta.error and "couldn't be checked" in meta.not_clean()
 
 
 def test_mat2s_log_isnt_put_in_the_window():

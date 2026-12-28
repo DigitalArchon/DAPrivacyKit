@@ -876,6 +876,8 @@ def test_metadata_is_removed_on_the_way_in(host):
 
     def mat2(argv):
         p = Path(argv[-1])
+        if "--show" in argv:
+            return CommandResult(tuple(argv), 0, f"  No metadata found in {p}.\n")
         seen.append(p)
         cleaned_name(p).write_bytes(p.read_bytes().replace(b"+gps", b""))
         return CommandResult(tuple(argv), 0)
@@ -897,6 +899,8 @@ def outbox_mat2(host, seen=None):
     """mat2 that drops "+gps" from what it cleans, and doesn't know .xyz files."""
     def mat2(argv):
         p = Path(argv[-1])
+        if "--show" in argv:
+            return CommandResult(tuple(argv), 0, f"  No metadata found in {p}.\n")
         if seen is not None:
             seen.append(p)
         if p.suffix == ".xyz":

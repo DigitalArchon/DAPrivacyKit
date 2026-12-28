@@ -190,15 +190,19 @@ Object.assign(routes, {
     if (metaJob?.state === "running" && ++metaPolls > 1) metaJob = metaJob.kind === "read" ? { ...metaJob, state: "done",
       selection: { files: metaFiles().length, folders: toolBodies.read.paths.includes("/home/a/Documents") ? ["~/Documents"] : [],
                    skipped: { hidden: 2 }, truncated: false, limit: 5000 }, result: { files: metaFiles() } }
-      : { ...metaJob, state: "done", result: { cleaned: 1, failed: 1, folders: metaFiles().length > 1
+      : { ...metaJob, state: "done", result: { cleaned: 0, failed: 1, folders: metaFiles().length > 1
           ? [{ folder: "~/Documents", output: "~/Documents (cleaned)", output_path: "/home/a/Documents (cleaned)" }] : [],
         results: [{ path: "/home/a/photo.jpg", name: "photo.jpg", rel: "photo.jpg", root: null, ok: true,
           output: "~/photo.cleaned.jpg", output_name: "photo.cleaned.jpg", message: "",
+          not_clean: "Its cleaned copy still says things someone wrote in it: mat2 couldn't remove all of it",
           remaining: { path: "/home/a/photo.cleaned.jpg", name: "photo.cleaned.jpg", rel: "photo.jpg", tool: "mat2", error: "",
                        supported: true, cleanable: true, count: 1, groups: [{ id: "text", title: "Titles, comments and descriptions",
                          count: 1, warn: true, sample: [{ key: "comment", value: "call Jane", member: "" }] }] } },
+          { path: "/home/a/clip.mp4", name: "clip.mp4", rel: "clip.mp4", root: null, ok: true, output: "~/clip.cleaned.mp4",
+            output_name: "clip.cleaned.mp4", message: "", remaining: null,
+            not_clean: "What its cleaned copy still carries couldn't be checked (exiftool couldn't read it)" },
           { path: "/home/a/Documents/notes.xyz", name: "notes.xyz", rel: "notes.xyz", root: "/home/a/Documents", ok: false,
-            output: null, output_name: null, message: "notes.xyz's format (x) is not supported", remaining: null }] } };
+            output: null, output_name: null, message: "notes.xyz's format (x) is not supported", remaining: null, not_clean: "" }] } };
     return { job: metaJob };
   },
   "POST /api/tools/metadata/stop": () => ({ job: metaJob }),
@@ -1110,6 +1114,10 @@ check(text(".modal .meta-slot").includes("photo.cleaned.jpg") && text(".modal .m
       "the result names the copy, and what couldn't be cleaned");
 check(text(".modal .meta-slot .warnbox").includes("1 cleaned copy still says") && !text(".modal .meta-slot").includes("What is still in"),
       "a comment left in a cleaned copy is warned of, not folded away with what any file has");
+check($$(".modal .meta-slot .warnbox").some(b => b.textContent.includes("1 cleaned copy couldn't be checked")
+      && b.textContent.includes("exiftool couldn't read it")), "a copy whose check failed is named, with why (the review of 777a024)");
+check(text(".modal .meta-slot .notebox").startsWith("0 clean copies made; 2 other copies made that may not be clean"),
+      "and neither counts as a clean copy");
 while ($$(".modal").length) { $$(".modal .buttons button").at(-1).click(); await tick(); }
 
 // a folder too: several files, filtered, ticked, in a list

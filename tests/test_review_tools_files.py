@@ -259,6 +259,8 @@ def outbox(host, request):
 
     def mat2(argv):
         p = Path(argv[-1])
+        if "--show" in argv:
+            return CommandResult(tuple(argv), 0, f"  No metadata found in {p}.\n")
         seen.append(p)
         if p.suffix == ".xyz":
             return CommandResult(tuple(argv), 0, f"[-] {p}'s format (chemical/x-xyz) is not supported\n")

@@ -73,6 +73,8 @@ def fake_mat2(fail_on=(), calls=None):
                                           "  - application/pdf (.pdf)\n  - application/x-tar (.tar)\n")
         if argv[1] == "--show":
             shown = argv[argv.index("--") + 1:]
+            if all(f.endswith(".xyz") for f in shown):
+                return CommandResult(argv, 0, "".join(f"[-] {f}'s format (x) is not supported\n" for f in shown))
             if all(Path(f).read_bytes().startswith(b"clean:") for f in shown):
                 return CommandResult(argv, 0, "".join(f"  No metadata found in {f}.\n" for f in shown))
             return CommandResult(argv, 0, MAT2_SHOW)
@@ -214,7 +216,7 @@ def test_a_folder_is_cleaned_into_a_new_folder_beside_it(tmp_path, monkeypatch):
     calls = []
     host.runner.handlers["mat2"] = fake_mat2(fail_on=(".xyz",), calls=calls)
     sel = M.collect([d, host.home / "lone.jpg"])
-    run = M.clean_many(host, sel.files, check_after=False)
+    run = M.clean_many(host, sel.files)
     out = host.home / "Holiday (cleaned 2)"                      # never into a folder already there
     assert run.outputs == {d: out}
     assert (out / "a.jpg").read_text() == "clean:a" and (out / "Day 2/b.jpg").read_text() == "clean:b"
@@ -243,6 +245,8 @@ def runs_as_mat2_does(calls):
     read as text) leaves what it had written, 255; one it doesn't know is complained of, 255."""
     def run(argv):
         files = [Path(f) for f in argv[argv.index("--") + 1:]]
+        if argv[1] == "--show":
+            return CommandResult(tuple(argv), 0, "".join(f"  No metadata found in {f}.\n" for f in files))
         calls.append(sorted(f.name for f in files))
         said, status = [], 0
         for f in files:
@@ -273,7 +277,7 @@ def test_a_file_mat2_fails_on_gets_no_copy_however_it_fails(tmp_path):
     calls = []
     host.runner.handlers["mat2"] = runs_as_mat2_does(calls)
     sel = M.collect([host.home / "Album", host.home / "song.mp3", host.home / "e.jpg"])
-    run = M.clean_many(host, sel.files, check_after=False)
+    run = M.clean_many(host, sel.files)
     crashed = "mat2 stopped with an error: ValueError"
     assert {r.chosen.rel: (r.ok, r.message) for r in run.results} == {
         "song.mp3": (False, crashed), "e.jpg": (True, ""), "a.jpg": (True, ""), "b.mp3": (False, crashed),
@@ -383,8 +387,8 @@ def test_what_a_cleaned_copy_still_says_is_warned_of_and_kept_out_of_the_outboxs
     def mat2(argv):
         files = argv[argv.index("--") + 1:]
         if argv[1] == "--show":
-            return CommandResult(argv, 0, "".join(f"[+] Metadata for {f}:\n{left_in[Path(f).name]}" for f in files
-                                                  if Path(f).name in left_in))
+            return CommandResult(argv, 0, "".join(f"[+] Metadata for {f}:\n{left_in[Path(f).name]}" if Path(f).name in left_in
+                                                  else f"  No metadata found in {f}.\n" for f in files))
         for f in map(Path, files):
             M.cleaned_name(f).write_text("cleaned")
         return CommandResult(argv, 0)
@@ -685,7 +689,7 @@ def test_the_readers_and_the_cleaner_run_in_a_sandbox(tmp_path):
     host.runner.handlers["bwrap"] = lambda argv: seen.append(list(argv)) or CommandResult(tuple(argv), 0, "[]")
     pic = host.home / "Pictures/a.jpg"
     M.show(host, pic)
-    a = seen[-1]
+    a = next(x for x in seen if "exiftool" in x)      # after bubblewrap's own probe, before mat2's look
     assert a[0] == "bwrap" and "--unshare-all" in a and "--share-net" not in a, "no network of any kind"
     pairs = lambda flag: [(a[i + 1], a[i + 2]) for i, x in enumerate(a) if x == flag]       # noqa: E731
     assert (str(pic), str(pic)) in pairs("--ro-bind"), "the file read-only, where it is"
@@ -693,7 +697,7 @@ def test_the_readers_and_the_cleaner_run_in_a_sandbox(tmp_path):
     env = dict(pairs("--setenv"))
     assert env["HOME"] == M.TOOL_HOME and "TMPDIR" not in env and "DISPLAY" not in env
     assert a[a.index("--dir") + 1] == M.TOOL_HOME
-    assert a[a.index("--") + 1:] == ["exiftool", "-json", "-G1", "-a", "-s", "-q", "--", str(pic)]
+    assert a[a.index("--") + 1:] == [*M.EXIFTOOL, "-G1:4", "--", str(pic)]
     assert M.status(host)["sandbox"] == {"available": True, "why": ""}
     M._SANDBOX.clear()
 

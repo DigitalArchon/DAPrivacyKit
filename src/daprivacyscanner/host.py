@@ -5,8 +5,10 @@ output instead of the developer's real system."""
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
+import selectors
 import shutil
 import subprocess
 import threading
@@ -24,6 +26,7 @@ DEFAULT_TIMEOUT = 15.0
 NOT_FOUND = 127                 # the program isn't installed (as a shell says it)
 CANT_RUN = 126                  # it is there but couldn't be started: not executable, a wrong format, its input unopenable
 TIMED_OUT = 124
+TOO_LONG = 125                  # it said more than the caller would keep (`most`), and was ended: nothing of it is given
 # How long a program killed (at its timeout, or by a Stop) is waited for before it is let go: one waiting on a network
 # share that has gone (a hard NFS mount, a FUSE filesystem whose program died) can't end until the share answers, and
 # subprocess.run, or `with Popen(...)`, waited for it with no limit after the kill, so a "15 second timeout" became a
@@ -102,6 +105,10 @@ class _TimedOut(Exception):
     pass
 
 
+class _TooLong(Exception):
+    pass
+
+
 def run_process(argv: Sequence[str], timeout: float, **popen: Any) -> subprocess.CompletedProcess:
     """subprocess.run for the app's own uses beyond host.run (its stdin, stdout and stderr as given, PIPE to capture),
     except that a program killed at its timeout is waited for END_WAIT seconds at most (end_process), then
@@ -113,6 +120,39 @@ def run_process(argv: Sequence[str], timeout: float, **popen: Any) -> subprocess
         end_process(p)
         raise
     return subprocess.CompletedProcess(list(argv), p.returncode, out, err)
+
+
+def _communicate_most(p: subprocess.Popen, timeout: float | None, stop: Callable[[], bool] | None,
+                      most: int) -> tuple[str, str]:
+    """_communicate, for a program whose answer can be of any length: _TooLong once it has said more than `most` bytes,
+    which are all that is kept of it in memory."""
+    deadline = None if timeout is None else time.monotonic() + timeout
+    said: dict[int, bytearray] = {}
+    with selectors.DefaultSelector() as sel:
+        for stream in (p.stdout, p.stderr):
+            assert stream is not None
+            said[stream.fileno()] = bytearray()
+            sel.register(stream.fileno(), selectors.EVENT_READ)
+        out, err = said.values()
+        while sel.get_map() or p.poll() is None:
+            left = None if deadline is None else deadline - time.monotonic()
+            if stop is not None and stop():
+                raise Stopped()
+            if left is not None and left <= 0:
+                raise _TimedOut()
+            step = STOP_POLL if left is None else min(left, STOP_POLL)
+            if not sel.get_map():                       # it has closed them, and is ending
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    p.wait(step)
+                continue
+            for key, _ in sel.select(step):
+                piece = os.read(key.fd, 1 << 16)
+                if not piece:
+                    sel.unregister(key.fd)
+                said[key.fd] += piece
+                if len(out) + len(err) > most:
+                    raise _TooLong()
+    return out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
 
 
 def _communicate(p: subprocess.Popen, timeout: float | None, stop: Callable[[], bool] | None) -> tuple[str, str]:
@@ -161,12 +201,13 @@ class CommandRunner:
 
     def run(self, argv: Sequence[str], timeout: float = DEFAULT_TIMEOUT, stdin: Path | None = None,
             env: Mapping[str, str] | None = None, stop: Callable[[], bool] | None = None,
-            for_user: bool = False) -> CommandResult:
+            for_user: bool = False, most: int | None = None) -> CommandResult:
         """`stdin`: a file the program reads as its standard input (default: none). `env`: variables added to its
         environment (mat2's TMPDIR). `stop`: asked while the program runs; once it says so, the program is ended and
         Stopped raised (the user's Stop, quitting). `for_user`: a program the app merely opens for the user (their
         file manager on a folder): the user's own environment (hostenv.user_env), their locale too, never the app's
-        sealed one with its off switches and LC_ALL=C."""
+        sealed one with its off switches and LC_ALL=C. `most`: how many bytes of output are kept, for a program whose
+        answer can be of any length: one that says more is ended (TOO_LONG)."""
         raise NotImplementedError
 
     def which(self, name: str) -> bool:
@@ -198,7 +239,7 @@ class SystemRunner(CommandRunner):
 
     def run(self, argv: Sequence[str], timeout: float = DEFAULT_TIMEOUT, stdin: Path | None = None,
             env: Mapping[str, str] | None = None, stop: Callable[[], bool] | None = None,
-            for_user: bool = False) -> CommandResult:
+            for_user: bool = False, most: int | None = None) -> CommandResult:
         argv = tuple(argv)
         if not self.which(argv[0]):
             return CommandResult(argv, NOT_FOUND, "", f"{argv[0]}: not found")
@@ -226,7 +267,10 @@ class SystemRunner(CommandRunner):
         with _RUNNING_LOCK:
             _RUNNING.add(p)
         try:
-            out, err = _communicate(p, timeout, stop)
+            out, err = _communicate(p, timeout, stop) if most is None else _communicate_most(p, timeout, stop, most)
+        except _TooLong:
+            end_process(p)
+            return CommandResult(argv, TOO_LONG, "", f"{argv[0]} said more than {most} bytes")
         except _TimedOut:
             # a child it started, still holding the pipes, mustn't hold the scan either: the pipes are closed, unread
             end_process(p)
@@ -264,7 +308,7 @@ class FakeRunner(CommandRunner):
 
     def run(self, argv: Sequence[str], timeout: float = DEFAULT_TIMEOUT, stdin: Path | None = None,
             env: Mapping[str, str] | None = None, stop: Callable[[], bool] | None = None,
-            for_user: bool = False) -> CommandResult:
+            for_user: bool = False, most: int | None = None) -> CommandResult:
         argv = tuple(argv)
         if stop is not None and stop():         # as SystemRunner: a stopped command answers nothing
             raise Stopped()
@@ -395,12 +439,13 @@ class Host:
 
     def run(self, *argv: str, timeout: float = DEFAULT_TIMEOUT, stdin: Path | None = None,
             env: Mapping[str, str] | None = None, stop: Callable[[], bool] | None = None,
-            for_user: bool = False) -> CommandResult:
-        """`stop`: this command's Stop, else the host's (Host.stop). `for_user`: CommandRunner.run's."""
+            for_user: bool = False, most: int | None = None) -> CommandResult:
+        """`stop`: this command's Stop, else the host's (Host.stop). `for_user`, `most`: CommandRunner.run's."""
         stop = stop if stop is not None else self.stop
         # only what is given: a runner tests put in place may take none of them
         extra: dict[str, Any] = {**({"stdin": stdin} if stdin is not None else {}), **({"env": env} if env else {}),
-                                 **({"stop": stop} if stop is not None else {}), **({"for_user": True} if for_user else {})}
+                                 **({"stop": stop} if stop is not None else {}), **({"for_user": True} if for_user else {}),
+                                 **({"most": most} if most is not None else {})}
         return self.runner.run(argv, timeout=timeout, **extra)
 
     def stopped(self) -> bool:

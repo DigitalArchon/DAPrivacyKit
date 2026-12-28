@@ -532,11 +532,11 @@ def _add_fd(host: Host, folder: str, sfd: int, src_name: str, clean: bool,
             if not res.ok or res.output is None:
                 raise TransferError(f"{src_name} couldn't be cleaned: {res.message}")
             # what the cleaned copy still says, looked at as the Outbox does: a copy with where it was made, who
-            # made it, the device or a title or comment left in it went into To upload as cleaned
-            left = res.remaining.telling() if res.remaining else []
-            if left:
-                raise TransferError(f"{src_name}'s cleaned copy still says {metadata.says(left)}: mat2 couldn't remove "
-                                    "all of it, so it wasn't added.")
+            # made it, the device or a title or comment left in it went into To upload as cleaned, and so did one that
+            # couldn't be looked at
+            why = res.not_clean()
+            if why:
+                raise TransferError(f"{src_name}: {why[:1].lower()}{why[1:]}, so it wasn't added.")
             cfd = os.open(res.output, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
             try:
                 final = _copy(cfd, ufd, name, 0o600)
