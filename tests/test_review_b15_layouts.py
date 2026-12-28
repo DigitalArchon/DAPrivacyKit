@@ -558,6 +558,25 @@ def test_a_part_of_a_volume_group_nothing_is_on(tmp_path):
     assert "still in use" in found["Take it out of its volume group"].text and found["Take LVM's mark off it"].commands == ["sudo wipefs -a /dev/sdb1"]
 
 
+def test_an_unused_part_of_a_group_in_an_encrypted_volume(tmp_path):
+    """Taken out of the group before the volume is closed under it."""
+    tree = group()
+    tree[1]["children"] = [n("sdb1", fs="crypto_LUKS", ch=[n("cr2", "crypt", "LVM2_member")])]
+    h = computer(tmp_path, DISKS, tree, ON_LVM, dm=[("dm-0", "vg0-root", ["sda2"]), ("dm-1", "cr2", ["sdb1"])])
+    assert [c for c in every(steps(h))[1:] if not c.startswith(("sudo wipefs", "sudo cmp"))] == [
+        "sudo pvs -o pv_name,vg_name,pv_size,pv_used /dev/mapper/cr2",
+        "sudo vgreduce $(sudo pvs --noheadings -o vg_name /dev/mapper/cr2) /dev/mapper/cr2", "sudo cryptsetup close cr2",
+        "sudo cryptsetup luksDump /dev/sdb1"]
+
+
+def test_a_group_in_use_with_a_part_on_a_mirror(tmp_path):
+    """The system's group, with a volume on a RAID of two other drives: one of them is taken out of the RAID."""
+    raid = n("md0", "raid1", "LVM2_member", ch=[n("vg0-data", "lvm", "ext4", "/data")])
+    h = computer(tmp_path, THREE, [group()[0], *over_two("linux_raid_member", raid)[1:]], ON_LVM + "90 22 253:1 / /data rw - ext4 /dev/mapper/vg0-data rw\n",
+                 md=[("md0", ["sdb1", "sdc1"], [])], dm=[("dm-0", "vg0-root", ["sda2"]), ("dm-1", "vg0-data", ["md0"])])
+    assert "sudo mdadm /dev/md0 --fail /dev/sdb1 --remove /dev/sdb1: a mirror goes on" in RT.blocked(RT.find(h, "sdb")) and offered(h) == set()
+
+
 def test_what_is_mounted_in_a_folder_of_the_drive_goes_first(tmp_path):
     """Another drive's filesystem, and a share in that: the drive's own couldn't be unmounted, and nothing said why."""
     h = computer(tmp_path, THREE, [SYSTEM, DATA, n("sdc", "disk", ch=[n("sdc1", fs="ext4", mp="/data/photos")])],

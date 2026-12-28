@@ -2438,9 +2438,10 @@ encrypted volume is on is closed only after that volume's keys are destroyed. Wh
 mirror, a btrfs or a volume over both: `also_on`) is said first, to be copied, and the keys of an encrypted volume among it
 are never destroyed, for they are the other drives' as well (`_keys_left`). A volume group with volumes on other drives,
 the system's for one, can't be closed (`vgchange -an` turns off nothing while one is in use): this drive is taken out of
-it, `lvremove` for its own volumes, which asks, then `vgreduce` (`_leave`); no commands where one of them is partly on
-another drive, and where the drive holds a part of a group with none of its volumes active, `pvs` says which (only root
-can ask). The commands given for an encrypted mirror, a shared volume group with a snapshot and a thin pool, an unused
+it, `lvremove` for its own volumes, which asks, then `vgreduce` (`_leave`). No commands where one of them is partly on
+another drive: what to do first is said (`pvmove`, `lvconvert`, `mdadm --fail` and `--remove`). Where the drive holds a part
+of a group with none of its volumes active, also in an open encrypted volume, `pvs` says which group (only root can ask)
+and `vgreduce` takes it out, before anything is closed (`_unused_parts`). The commands given for an encrypted mirror, a shared volume group with a snapshot and a thin pool, an unused
 part of one and a btrfs mirror were run as they are on Fedora 45: the other drive's data was there afterwards. An NVMe drive divided into namespaces has
 all of them checked, and its own erase isn't offered while another one is in use. Commands only, run by the user, each naming the exact device, shown only after the user
 types the drive's name. The device is named by its lasting name in `/dev/disk/by-id` (`retire.by_id_names`, the

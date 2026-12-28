@@ -273,11 +273,14 @@ def _spread(d: Disk, host: Host, devices: list[blockdev.Device], where: Backing)
         shared = [v for v in here if v in d.also_on]
         if shared:
             v, part = logical_volume(shared[0]), d.stable(next(x for x in d.tree if x.fstype == "LVM2_member").path)
+            raid = next((x for x in d.tree if _raid(x) and any(y.name == shared[0] for y in blockdev.descendants(x))), None)
             d.unread = d.unread or (
                 f"The volume {v} is on this drive and on {_listed(d.also_on[shared[0]])}, in a volume group with others in use, "
-                f"so the app gives no commands to erase this drive yet. Move what is here to the group's other drives (sudo "
-                f"pvmove {part}), or take this drive out of a mirror (sudo lvconvert -m0 {v} {part}) or a cache (sudo lvconvert "
-                f"--uncache {v}), then choose the drive again.")
+                "so the app gives no commands to erase this drive yet. " + (
+                    f"Take this drive out of the RAID first (sudo mdadm {raid.path} --fail {raid.parent.path} --remove "
+                    f"{raid.parent.path}: a mirror goes on without it)" if raid and raid.parent else
+                    f"Move what is here to the group's other drives (sudo pvmove {part}), or take this drive out of a mirror (sudo "
+                    f"lvconvert -m0 {v} {part}) or a cache (sudo lvconvert --uncache {v})") + ", then choose the drive again.")
             continue
         visible = [v for v in reversed(here) if re.fullmatch(r"(LVM-\w{64})?(-pool)?|LVM-\w{0,63}", blockdev.sys_text(
             host, f"/sys/block/{kernel.get(v, v)}/dm/uuid"))]        # the others are LVM's own, under one of these
@@ -482,6 +485,9 @@ def guide(host: Host, name: str, typed: str, kind: str | None = None, from_start
             f"What is in {_listed(sorted(d.also_on))} is on this drive and on {_listed(on)} together. A mirror goes on without "
             f"this drive (it may have to be started by hand the first time); anything else spread over them can't be used "
             "any more, on any of them, once this drive is taken out.")))
+    alone = _unused_parts(d)
+    if alone:                                   # before what it is in is closed
+        g.steps.append(alone)
     first, later = _unmount_commands(d)
     if kind == "virtual":                       # nothing is erased from inside: all of it closed here
         first, later = first + later, []
@@ -597,6 +603,22 @@ def _leave(d: Disk, group: str) -> list[str]:
             f"sudo vgreduce {shlex.quote(group)} {' '.join(shlex.quote(p) for p in dict.fromkeys(parts))}"]
 
 
+def _unused_parts(d: Disk) -> Step | None:
+    """What of the drive is part of a volume group with none of its volumes there, or none that is active; in an open
+    encrypted volume too. Which group that is, the system's perhaps, only root can ask."""
+    parts = [d.stable(x.path) for x in d.tree if x.fstype == "LVM2_member" and not blockdev.descendants(x) and x.name not in d.also_on]
+    if not parts:
+        return None
+    return Step("Take it out of its volume group", (
+        "This drive is set up for LVM, and may be part of a volume group of this computer's. The first command says "
+        "which, if any, and how much of it is used; the next takes the drive out of it. If that says \"still in use\", stop: a "
+        "volume of the group is on this drive (sudo lvs -a -o +devices lists them); copy it, remove it with lvremove, and "
+        "choose the drive again. If it says the group has no other drive (\"final physical volume\"), or names no "
+        "group, go on."), commands=[c for p in dict.fromkeys(parts) for c in (
+            f"sudo pvs -o pv_name,vg_name,pv_size,pv_used {shlex.quote(p)}",
+            f"sudo vgreduce $(sudo pvs --noheadings -o vg_name {shlex.quote(p)}) {shlex.quote(p)}")])
+
+
 def _keys_left(d: Disk) -> list[Step]:
     """Said of an encrypted volume that is on other drives too: the commands leave its keys alone."""
     shared = {p: d.also_on[x.name] for x in d.tree for p in [x.path] if x.fstype == "crypto_LUKS" and x.name in d.also_on}
@@ -612,27 +634,16 @@ def _forget(d: Disk, later: list[str]) -> list[Step]:
     """The steps that take this drive's part of a RAID or a volume group off it, after closing what is still open."""
     members = [x for x in d.tree if (x.fstype or "").endswith("_member") and x.type in ("disk", "part")
                and x.fstype not in ("mpath_member", "zfs_member") and not (x.parent and _raid(x.parent))]
-    # a part of a volume group with none of its volumes on it, or none that is active: which group only root can ask
-    alone = [d.stable(x.path) for x in members if x.fstype == "LVM2_member" and not blockdev.descendants(x)]
-    steps = []
-    if alone:
-        steps.append(Step("Take it out of its volume group", (
-            "This drive is set up for LVM, and may be part of a volume group of this computer's. The first command says "
-            "which, if any, and how much of it is used; the next takes the drive out of it. If that says \"still in use\", stop: a "
-            "volume of the group is on this drive (sudo lvs -a -o +devices lists them); copy it, remove it with lvremove, and "
-            "choose the drive again. If it says the group has no other drive (\"final physical volume\"), or names no "
-            "group, go on."), commands=[c for p in alone for c in (
-                f"sudo pvs -o pv_name,vg_name,pv_size,pv_used {shlex.quote(p)}",
-                f"sudo vgreduce $(sudo pvs --noheadings -o vg_name {shlex.quote(p)}) {shlex.quote(p)}")]))
     if not members and not later:
-        return steps
+        return []
+    alone = all(x.fstype == "LVM2_member" and not blockdev.descendants(x) for x in members) and not later   # _unused_parts
     removes = any(c.startswith("sudo lvremove") for c in later)
-    return [*steps, Step("Take it out of its RAID or volume group" if not alone else "Take LVM's mark off it", (
+    return [Step("Take LVM's mark off it" if alone else "Take it out of its RAID or volume group", (
         "Linux starts a RAID or a volume group again by itself as soon as a command has opened the drive, and this drive "
         "would be in use again. This takes off the mark it finds them by, on this drive only."
         + (f" {_REMOVES}" if removes else "")),
         commands=[*later, *(f"sudo wipefs -a {shlex.quote(d.stable(x.path))}" for x in members)],
-        side_effects=[] if d.also_on or d.groups or len(alone) == len(members) else [
+        side_effects=[] if d.also_on or d.groups or alone else [
             "What is spread over this drive and others (a RAID without spare copies, a volume group) can't be "
             "used without this drive any more: copy what you want to keep first."])]
 
