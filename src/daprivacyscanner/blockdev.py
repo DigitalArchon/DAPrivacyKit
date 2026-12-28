@@ -90,7 +90,8 @@ class Device:
     @property
     def path(self) -> str:
         """The device node. lsblk names device-mapper devices (crypt, LVM) by their mapper name."""
-        if self.type in ("crypt", "lvm", "dm", "mpath") or self.type.startswith("dm"):
+        if self.dm_uuid or self.type in ("crypt", "lvm", "mpath") or self.type.startswith("dm"):    # (a partition of an
+            # LVM volume or of a multipath drive is one too, which lsblk calls "part")
             return f"/dev/mapper/{self.name}"
         return f"/dev/{self.name}"
 
@@ -249,6 +250,13 @@ def sys_text(host: Host, path: str) -> str:
         return ""
 
 
+def udev_property(host: Host, kernel: str, key: str) -> str:
+    """One property of a block device from udev's database (readable without root); "" when it has none."""
+    devno = sys_text(host, f"/sys/class/block/{kernel}/dev")
+    lines = sys_text(host, f"/run/udev/data/b{devno}").splitlines() if re.fullmatch(r"\d+:\d+", devno) else []
+    return next((ln.removeprefix(f"E:{key}=").strip() for ln in lines if ln.startswith(f"E:{key}=")), "")
+
+
 def sys_blocks(host: Host) -> list[Path]:
     """/sys/block's entries: every whole device, dm-0 and loop0 included."""
     try:
@@ -327,7 +335,7 @@ def add_sysfs_facts(host: Host, devices: list[Device]) -> None:
         if d.parent is not None and not d.encrypting:
             d.partly_plain |= d.parent.partly_plain
             d.unsure |= d.parent.unsure
-    groups = btrfs_members(host)
+    groups = spread_members(host)
     for fs in groups:
         members = [d for n in fs.names for d in by_name.get(n, [])]
         if any(d.encrypted for d in members) and not all(d.encrypted for d in members):
@@ -387,10 +395,25 @@ def encrypts(host: Host, kernel: str, depth: int = 0) -> bool | None:
 
 @dataclass(frozen=True)
 class Members:
-    """The devices of one mounted btrfs."""
+    """The devices of one mounted filesystem that can be spread over several (btrfs, bcachefs)."""
     kernel: frozenset[str] = frozenset()        # as the kernel names them: sda1, dm-0
     names: frozenset[str] = frozenset()         # as lsblk does: sda1, luks-root
     unread: bool = False                        # they couldn't be listed, or one of them couldn't be named
+
+
+def spread_members(host: Host) -> list[Members]:
+    """The devices of every mounted filesystem that can be on several: a btrfs's by /sys (btrfs_members), a bcachefs's by
+    the mount table, which names them all (/dev/sda1:/dev/sdb1)."""
+    out = btrfs_members(host)
+    for source in dict.fromkeys(m.source for m in mount_table(host) if m.fstype == "bcachefs"):
+        kernel = [kernel_name(host, node) for node in source.split(":")]
+        out.append(_members(host, [k for k in kernel if k], None in kernel))
+    return out
+
+
+def _members(host: Host, kernel: list[str], unread: bool = False) -> Members:
+    named = {k: sys_text(host, f"/sys/block/{k}/dm/name") if k.startswith("dm-") else k for k in kernel}
+    return Members(frozenset(kernel), frozenset(n for n in named.values() if n), unread or not all(named.values()) or not kernel)
 
 
 def btrfs_members(host: Host) -> list[Members]:
@@ -411,8 +434,7 @@ def btrfs_members(host: Host) -> list[Members]:
         except OSError:
             out.append(Members(unread=True))
             continue
-        named = {k: sys_text(host, f"/sys/block/{k}/dm/name") if k.startswith("dm-") else k for k in kernel}
-        out.append(Members(frozenset(kernel), frozenset(n for n in named.values() if n), not all(named.values()) or not kernel))
+        out.append(_members(host, kernel))
     return out
 
 

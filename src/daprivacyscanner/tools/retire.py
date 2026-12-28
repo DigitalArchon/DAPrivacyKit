@@ -86,7 +86,9 @@ class Disk:
     mounts: list[Mount] = field(default_factory=list, repr=False)    # every mount on it, as the kernel says, in order
     siblings: list["Disk"] = field(default_factory=list, repr=False)     # NVMe: the other namespaces of the same drive
     also_on: dict[str, list[str]] = field(default_factory=dict)          # what is on it and on other drives too: those drives
-    maybe_shared: dict[str, str] = field(default_factory=dict)           # what may be: the command that says so (_ASK_WHOSE)
+    maybe_shared: dict[str, list[str]] = field(default_factory=dict)     # what may be: the commands that say so (_ASK_WHOSE)
+    keys_apart: dict[str, str] = field(default_factory=dict)             # an open encrypted volume's device whose header lsblk
+    # doesn't show there: that volume (its keys are kept apart, or what is on it couldn't be read)
     groups: dict[str, "Group"] = field(default_factory=dict, repr=False)    # its volume groups that are on others too
 
     @property
@@ -198,11 +200,11 @@ def _kind(host: Host, d: Disk, vendor: str) -> str:
     return "unknown"
 
 
-def btrfs_mounts(host: Host, devices: list[blockdev.Device]) -> dict[str, list[str]]:
-    """Device name (as lsblk names it) -> the mount points of the btrfs filesystem it belongs to, for
-    every device of a mounted btrfs (blockdev.btrfs_members); [] where none of its devices is listed with one."""
+def spread_mounts(host: Host, devices: list[blockdev.Device]) -> dict[str, list[str]]:
+    """Device name (as lsblk names it) -> the mount points of the filesystem it belongs to, for every device of a
+    mounted btrfs or bcachefs (blockdev.spread_members); [] where none of its devices is listed with one."""
     out: dict[str, list[str]] = {}
-    for fs in blockdev.btrfs_members(host):
+    for fs in blockdev.spread_members(host):
         mps = sorted({mp for d in devices if d.name in fs.names for mp in d.mountpoints if mp.startswith("/")})
         for n in fs.names:
             out[n] = mps
@@ -215,7 +217,7 @@ def _system(host: Host, where: Backing) -> dict[str, set[str]]:
     def refuse(why: str) -> Refused:
         return Refused(f"Which drives this system runs from couldn't be told ({why}), so the app gives no commands to "
                        "erase any: try again.")
-    if any(fs.unread for fs in where.btrfs):
+    if any(fs.unread for fs in where.spread):
         raise refuse("the drives one of its filesystems is spread over couldn't all be read")
     on, doubts = where.system(str(host.home))
     if doubts:
@@ -223,9 +225,11 @@ def _system(host: Host, where: Backing) -> dict[str, set[str]]:
     return on
 
 
-# what can be spread over several drives, and which ones no unprivileged command says while it isn't in use
-_ASK_WHOSE = {"btrfs": "sudo btrfs filesystem show {}", "bcachefs": "sudo bcachefs show-super {}", "zfs_member": "sudo zpool import",
-              "linux_raid_member": "sudo mdadm --examine {}"}
+# what can be spread over several drives, and what says which: no unprivileged command does while it isn't in use. (A ZFS
+# pool in use is in zpool's status, one that isn't in what it could import.)
+_ASK_WHOSE = {"btrfs": ["sudo btrfs filesystem show {}"], "bcachefs": ["sudo bcachefs show-super {}"],
+              "zfs_member": ["sudo zpool status -LP", "sudo zpool import"], "linux_raid_member": ["sudo mdadm --examine {}"],
+              "bcache": ["sudo bcache-super-show {}"], "jbd": ["sudo dumpe2fs -h {}"]}
 
 
 @dataclass
@@ -240,7 +244,7 @@ def _spread(d: Disk, host: Host, devices: list[blockdev.Device], where: Backing)
     (`groups`), from /sys. One with a volume that is partly here and partly elsewhere, beside volumes that are only
     elsewhere, can't be taken apart by commands the app knows: said, and none given (`unread`)."""
     kernel = {name: k for k, name in blockdev.dm_names(host).items()}
-    listed = {top.name: {x.name for x in blockdev.descendants(top)} for top in devices if top.type == "disk"}
+    listed = {top.name: {x.name for x in blockdev.descendants(top)} for top in devices if top.type == "disk" and top.parent is None}
 
     def others(name: str) -> list[str] | None:
         """The other drives a layer is on, by /sys and by lsblk, which lists it under each; None when that can't be told."""
@@ -256,15 +260,16 @@ def _spread(d: Disk, host: Host, devices: list[blockdev.Device], where: Backing)
                                     "commands to erase it: try again.")
         elif on:
             d.also_on[x.name] = on
-    mine = {kernel.get(x.name, x.name) for x in d.tree}
-    for fs in where.btrfs:
-        if mine & fs.kernel:
-            elsewhere = sorted(set().union(*(where.device(k) or set() for k in fs.kernel)) - {d.name})
-            if elsewhere:
-                d.also_on.setdefault(next(x.name for x in d.tree if kernel.get(x.name, x.name) in fs.kernel), elsewhere)
-    known = set().union(*(fs.kernel for fs in where.btrfs))
-    d.maybe_shared = {x.name: _ASK_WHOSE[x.fstype].format(shlex.quote(d.stable(x.path))) for x in d.tree
+    known: set[str] = set()
+    for group in where.groups():
+        known |= group
+        elsewhere = sorted(set().union(*(where.device(k) or set() for k in group)) - {d.name})
+        for x in d.tree:
+            if elsewhere and kernel.get(x.name, x.name) in group:
+                d.also_on.setdefault(x.name, elsewhere)
+    d.maybe_shared = {x.name: [c.format(shlex.quote(d.stable(x.path))) for c in _ASK_WHOSE[x.fstype]] for x in d.tree
                       if x.fstype in _ASK_WHOSE and not x.children and x.name not in d.also_on and kernel.get(x.name, x.name) not in known}
+    d.unread = d.unread or _keys_of_another(d, host, devices, where)
     volumes = {x.name for x in devices if x.type == "lvm"}
     for group in sorted({volume_group(x.name) for x in d.tree if x.type == "lvm"}):
         here = [x.name for x in d.tree if x.type == "lvm" and volume_group(x.name) == group]
@@ -272,22 +277,71 @@ def _spread(d: Disk, host: Host, devices: list[blockdev.Device], where: Backing)
             continue                            # all of it is closed here, whatever it is on
         shared = [v for v in here if v in d.also_on]
         if shared:
-            v = logical_volume(shared[0])
-            part = d.stable(next(x for x in d.tree if any(y.name == shared[0] for y in x.children)).path)
-            raid = next((x for x in d.tree if _raid(x) and any(y.name == shared[0] for y in blockdev.descendants(x))), None)
+            first = next((v for v in shared if _visible(host, kernel.get(v, v))), shared[0])
+            v = logical_volume(first)
+            # (the deepest physical volume it is on: LVM's own layers, a mirror's or a cache's, are between them)
+            part = d.stable(next((x for x in reversed(d.tree) if x.fstype == "LVM2_member" and any(
+                y.name == first for y in blockdev.descendants(x))), d.tree[0]).path)
+            raid = next((x for x in d.tree if _raid(x) and any(y.name == first for y in blockdev.descendants(x))), None)
             d.unread = d.unread or (
-                f"The volume {v} is on this drive and on {_listed(d.also_on[shared[0]])}, in a volume group with others in use, "
+                f"The volume {v} is on this drive and on {_listed(d.also_on[first])}, in a volume group with others in use, "
                 "so the app gives no commands to erase this drive yet. " + (
                     f"Take this drive out of the RAID first (sudo mdadm {raid.path} --fail {raid.parent.path} --remove "
                     f"{raid.parent.path}: a mirror goes on without it)" if raid and raid.parent else
                     f"Move what is here to the group's other drives (sudo pvmove {part}), or take this drive out of a mirror (sudo "
                     f"lvconvert -m0 {v} {part}) or a cache (sudo lvconvert --uncache {v})") + ", then choose the drive again.")
             continue
-        visible = [v for v in reversed(here) if re.fullmatch(r"(LVM-\w{64})?(-pool)?|LVM-\w{0,63}", blockdev.sys_text(
-            host, f"/sys/block/{kernel.get(v, v)}/dm/uuid"))]        # the others are LVM's own, under one of these
+        visible = [v for v in reversed(here) if _visible(host, kernel.get(v, v))]       # the others are LVM's own, under one of these
         parts = [x.name for x in d.tree if x.fstype == "LVM2_member" and any(
             y.type == "lvm" and volume_group(y.name) == group for y in blockdev.descendants(x))]
         d.groups[group] = Group([logical_volume(v) for v in dict.fromkeys(visible)], list(dict.fromkeys(parts)))
+
+
+def _visible(host: Host, kernel: str) -> bool:
+    """Whether a volume of LVM's is one its commands take, not a layer of its own (a mirror's leg, a pool's data)."""
+    return bool(re.fullmatch(r"(LVM-\w{64})?(-pool)?|LVM-\w{0,63}", blockdev.sys_text(host, f"/sys/block/{kernel}/dm/uuid")))
+
+
+_OPEN_LUKS = re.compile(r"CRYPT-LUKS\d-([0-9a-f]{32})-", re.I)
+
+
+def _keys_of_another(d: Disk, host: Host, devices: list[blockdev.Device], where: Backing) -> str:
+    """Why the drive can't be erased: it holds the keys of an encrypted volume that is on another one (a detached LUKS
+    header, on a stick that starts the computer say), or may. An open volume's own number is its header's, wherever
+    that is; a closed one's header is where /etc/crypttab says."""
+    kernel = {name: k for k, name in blockdev.dm_names(host).items() if name}
+    luks = [x for x in d.tree if x.fstype == "crypto_LUKS"]
+
+    def keeps(x: str, volume: str, on: set[str] | None) -> str:
+        if on is not None and on <= {d.name}:
+            return ""                           # all of it is on this drive
+        return (f"{x}, on this drive, holds the encryption keys of {volume} (a detached LUKS header), which is on "
+                f"{_listed(sorted(on - {d.name})) if on else 'another drive'}: without them, what is there can never be opened "
+                "again, so the app gives no commands to erase this drive. Move the header to another drive first, open the volume with "
+                "it there, and delete the one here.")
+    opened = {}                                 # an open volume's number -> its name, where that isn't on what holds the number
+    for name, k in kernel.items():
+        number = _OPEN_LUKS.match(blockdev.sys_text(host, f"/sys/block/{k}/dm/uuid"))
+        if number and not any(x.fstype == "crypto_LUKS" and any(y.name == name for y in blockdev.descendants(x)) for x in devices):
+            opened[number.group(1).lower()] = name
+    for x in luks:
+        number = blockdev.udev_property(host, kernel.get(x.name, x.name), "ID_FS_UUID").replace("-", "").lower()
+        volume = opened.get(number, "") if number else ""
+        why = keeps(x.name, volume, where.device(kernel[volume])) if volume else ""
+        if not number and opened and not x.children:
+            why = (f"An encrypted volume that is open ({_listed(sorted(opened.values()))}) has its keys kept apart from it, and whether "
+                   f"{x.name}, on this drive, is where couldn't be read, so the app gives no commands to erase it: try again.")
+        if why:
+            return why
+    mine = {kernel.get(x.name, x.name): x.name for x in d.tree}
+    for f in where.crypttab():
+        for option in (o.removeprefix("header=") for o in (f[3] if len(f) > 3 else "").split(",") if o.startswith("header=")):
+            device, on = where.header_of(option)
+            if device in mine or d.name in (on or ()):
+                why = keeps(mine.get(device or "", d.name), f[0], where.volume(f[1]))
+                if why:
+                    return why
+    return ""
 
 
 def _listed(names: list[str]) -> str:
@@ -330,7 +384,7 @@ def disks(host: Host) -> list[Disk]:
     system = _system(host, where)
     in_use = where.in_use()
     swaps = {found.name for s, _ in blockdev.swap_areas(host) if (found := blockdev.find(devices, host, s))}
-    btrfs = btrfs_mounts(host, devices)
+    spread = spread_mounts(host, devices)
     ids = by_id_names(host)
     homes = where.homes(str(host.home))
     out: list[Disk] = []
@@ -339,15 +393,17 @@ def disks(host: Host) -> list[Disk]:
     except OSError:
         names = []
     for name in names:
-        # not drives: virtual and optical devices, eMMC's boot and RPMB areas (parts of the chip, listed
-        # apart), and an NVMe namespace's per-controller paths under native multipath
+        # not drives: virtual (bcache's and DRBD's too, which lsblk calls disks) and optical devices, eMMC's boot and RPMB
+        # areas (parts of the chip, listed apart), and an NVMe namespace's per-controller paths under native multipath
         if re.match(r"^(loop|ram|zram|dm-|md|sr|fd|nbd)", name) or re.match(r"^mmcblk\d+(boot\d+|rpmb)$", name) \
                 or re.match(r"^nvme\d+c\d+n\d+$", name):
             continue
         base = f"/sys/block/{name}"
+        real = str(host.sys_path(base).resolve())
+        if "/virtual/block/" in real:
+            continue
         sectors = _sys(host, f"{base}/size")
         rota = _sys(host, f"{base}/queue/rotational")
-        real = str(host.sys_path(base).resolve())
         vendor = _sys(host, f"{base}/device/vendor")
         d = Disk(name, model=_sys(host, f"{base}/device/model"), serial=_serial(host, name),
                  size=int(sectors) * 512 if sectors.isdigit() else 0,
@@ -363,7 +419,7 @@ def disks(host: Host) -> list[Disk]:
         d.by_id = f"{BY_ID}/{lasting}" if lasting else ""
         d.tree = tree = _tree(devices, name)
         d.system = sorted(system.get(name, ()))
-        d.unread = _unread(host, d, btrfs)
+        d.unread = _unread(host, d, spread)
         if lasting:
             for x in tree[1:]:
                 part = next((n for n in ids.get(x.name, []) if n.startswith(lasting + "-part")), None)
@@ -371,15 +427,17 @@ def disks(host: Host) -> list[Disk]:
                     d.parts_by_id[x.path] = f"{BY_ID}/{part}"
         for x in tree:
             # a member of a mounted btrfs is one whatever type lsblk gives it (none, where udev had no answer yet)
-            for mp in set(x.mountpoints) | set(btrfs.get(x.name, [])):
+            for mp in set(x.mountpoints) | set(spread.get(x.name, [])):
                 if system_point(mp, homes):
                     d.system.append(mp)
                 elif mp.startswith("/"):
                     d.mounted.append(mp)
             if x.name in swaps and f"swap on {x.path}" not in d.system:
                 d.system.append(f"swap on {x.path}")
-            if x.type == "crypt":
+            if x.type == "crypt" and not _integrity(x):
                 d.open_crypt.append(x.name)
+                if x.encrypting and (up := _header_side(x)) is not None and up.fstype != "crypto_LUKS":
+                    d.keys_apart[up.name] = x.name
             if x.type == "lvm":
                 d.volume_groups.append(volume_group(x.name))
             if x.fstype == "crypto_LUKS":
@@ -396,12 +454,32 @@ def disks(host: Host) -> list[Disk]:
             _spread(d, host, devices, where)
         out.append(d)
     for d in out:
+        twice = [x.name for x in out if d.wwn and d.serial and identity(x) == identity(d)]
+        if len(twice) > 1:                      # each shows only what is in use by its own name
+            on = sorted({s for x in out if x.name in twice for s in x.system})
+            d.system = on if not d.system else d.system
+            d.unread = d.unread or (f"{_listed(twice)} are the same drive, connected by more than one path (one serial number, one "
+                                    "World Wide Name), and what uses it by one name can't be seen by the other, so the app gives no "
+                                    "commands to erase it. Set up multipath, or connect it by one path, and try again.")
         if d.kind == "nvme":
             d.siblings = [x for x in out if x is not d and re.sub(r"n\d+$", "", x.name) == re.sub(r"n\d+$", "", d.name)]
     return out
 
 
-def _unread(host: Host, d: Disk, btrfs: dict[str, list[str]]) -> str:
+def _integrity(x: blockdev.Device) -> bool:
+    """The layer under LUKS2's authenticated encryption (`safe_dif` under `safe`), opened and closed with it."""
+    return (x.dm_uuid or "").startswith("CRYPT-SUBDEV")
+
+
+def _header_side(x: blockdev.Device) -> blockdev.Device | None:
+    """What an open encrypted volume is on, where its header is unless that is kept apart."""
+    up = x.parent
+    while up is not None and _integrity(up):
+        up = up.parent
+    return up
+
+
+def _unread(host: Host, d: Disk, spread: dict[str, list[str]]) -> str:
     """Why what is on the drive isn't all known, or ""."""
     if not d.tree and not d.size:
         return "There is nothing in it now: no card, disc or stick."
@@ -414,7 +492,13 @@ def _unread(host: Host, d: Disk, btrfs: dict[str, list[str]]) -> str:
     if untold:
         return (f"What kind of volume {untold}, on this drive, is couldn't be read (lsblk doesn't say), so the app gives no commands "
                 "to erase it: try again.")
-    unseen = [x.name for x in d.tree if x.name in btrfs and not btrfs[x.name]]
+    layer = next((x for x in d.tree[1:] if x.type == "disk"), None)
+    if layer:
+        return (f"What is on this drive is used through {layer.name}" + (", made by bcache" if layer.name.startswith("bcache") else "")
+                + ", a layer the app has no commands for, so it gives none to erase the drive. Take that apart first ("
+                + ("detach its cache, then stop it" if layer.name.startswith("bcache") else "what made it says how")
+                + "), then choose the drive again.")
+    unseen = [x.name for x in d.tree if x.name in spread and not spread[x.name]]
     if unseen:
         return (f"{', '.join(unseen)}, on this drive, is part of a filesystem that is in use, and where it is mounted "
                 "couldn't be read, so the app gives no commands to erase it: try again.")
@@ -422,12 +506,12 @@ def _unread(host: Host, d: Disk, btrfs: dict[str, list[str]]) -> str:
 
 
 def _kind_missing(x: blockdev.Device) -> bool:
-    """Whether lsblk shows a volume group, a RAID or an encrypted volume on a device and doesn't say that it is part of
-    one (no type, or another's, where udev had no answer yet): the commands to close it go by that."""
+    """Whether lsblk shows a volume group or a RAID on a device and doesn't say that it is part of one (no type, or
+    another's, where udev had no answer yet): the commands to take it apart go by that. (Of an encrypted volume it may
+    never say so: its header can be kept apart, Disk.keys_apart.)"""
     on_it = [c for c in x.children if c.type != "part"]
     return (x.type != "lvm" and x.fstype != "LVM2_member" and any(c.type == "lvm" for c in on_it)
-            or not (x.fstype or "").endswith("raid_member") and any(_raid(c) for c in on_it)
-            or x.fstype != "crypto_LUKS" and any((c.dm_uuid or "").startswith("CRYPT-LUKS") for c in on_it))
+            or not (x.fstype or "").endswith("raid_member") and any(_raid(c) for c in on_it))
 
 
 def find(host: Host, name: str) -> Disk:
@@ -502,9 +586,9 @@ def guide(host: Host, name: str, typed: str, kind: str | None = None, from_start
     if d.maybe_shared:
         g.steps.append(Step("See whether other drives have a part of it", (
             f"{_listed(sorted(d.maybe_shared))}, on this drive, is of a kind that can be spread over several drives, and which "
-            "ones can't be read without administrator access while it isn't in use. If this names other drives, what is on them "
-            "may not be usable once this one is erased: open it first, and copy what you want to keep."),
-            commands=list(dict.fromkeys(d.maybe_shared.values()))))
+            "ones couldn't be read. If this names other drives, or counts more than one (\"Total devices 2\", \"Raid Devices : 2\"), "
+            "what is on them may not be usable once this one is erased: open it first, and copy what you want to keep."),
+            commands=list(dict.fromkeys(c for said in d.maybe_shared.values() for c in said))))
     alone = _unused_parts(d)
     if alone:                                   # before what it is in is closed
         g.steps.append(alone)
@@ -600,6 +684,8 @@ def _unmount_commands(d: Disk) -> tuple[list[str], list[str]]:
     last = {volume_group(x.name): i for i, x in enumerate(layers) if x.type == "lvm"}
     for i, x in enumerate(layers):
         group = volume_group(x.name) if x.type == "lvm" else ""
+        if x.type == "crypt" and _integrity(x):
+            continue                            # closed with the volume on it
         if x.type == "crypt":
             (later if x.name in under_keys else cmds).append(f"sudo cryptsetup close {shlex.quote(x.name)}")
         elif group and last[group] == i:
@@ -642,7 +728,14 @@ def _unused_parts(d: Disk) -> Step | None:
 def _keys_left(d: Disk) -> list[Step]:
     """Said of an encrypted volume that is on other drives too: the commands leave its keys alone."""
     shared = {p: d.also_on[x.name] for x in d.tree for p in [x.path] if x.fstype == "crypto_LUKS" and x.name in d.also_on}
-    return [Step("Its encryption keys are left as they are", (
+    apart = {d.stable(x.path): d.keys_apart[x.name] for x in d.tree if x.name in d.keys_apart and x.name not in d.also_on}
+    return [Step("See where its encryption keys are", (
+        f"{volume} is encrypted, and nothing says that its keys (its LUKS header) are on this drive with it. If the command answers "
+        "TYPE=\"crypto_LUKS\", they are, and destroying them makes what is on the drive unreadable wherever the drive keeps it. "
+        "If it doesn't, they are kept apart, in the file or on the drive this volume is opened with: only what holds the header "
+        "can still open what is left here, so destroy that too, unless it is still used."), commands=[f"sudo blkid -p {shlex.quote(p)}"],
+        side_effects=[f"Where they are on this drive: `{_idle(p)}sudo cryptsetup erase {shlex.quote(p)}` destroys them."])
+            for p, volume in apart.items()] + [Step("Its encryption keys are left as they are", (
         f"{p} is encrypted, and is on {_listed(on)} too: destroying its keys would make what is there unreadable as well, so "
         "no command here does. What is on this drive stays encrypted, and opens with its passphrase, until it is erased "
         "below."), side_effects=[f"Only if {_listed([d.name, *on])} are all to be erased: `sudo cryptsetup erase {p}`, before "

@@ -20,7 +20,13 @@ from .remote import network_fs
 # filesystems with no drive under them: what is in them is in memory
 IN_MEMORY = frozenset({"tmpfs", "ramfs", "rootfs", "devtmpfs"})
 # folders a virtual machine's host shares with it: on none of this computer's drives
-FROM_THE_HOST = frozenset({"vboxsf", "vmhgfs", "prl_fs", "prl_tg", "9p", "virtiofs"})
+FROM_THE_HOST = frozenset({"vboxsf", "vmhgfs", "prl_fs", "prl_tg", "9p", "virtiofs", "fuse.vmhgfs-fuse"})
+# FUSE programs that show what is on another computer, or on no drive. Any other one may keep its files on this computer's
+# drives, and many don't say where (mergerfs, encfs): Backing.vague
+FUSE_ELSEWHERE = frozenset({"sshfs", "rclone", "s3fs", "gcsfuse", "goofys", "mount-s3", "davfs", "davfs2", "curlftpfs", "glusterfs",
+                            "ceph", "ceph-fuse", "smbnetfs", "juicefs", "google-drive-ocamlfuse", "onedriver", "gvfsd-fuse",
+                            "portal", "lxcfs"})
+POOLS = frozenset({"mergerfs", "mhddfs", "unionfs", "unionfs-fuse"})    # folders shown as one, their type without "fuse." in fstab
 # where live systems keep the stick or disc they started from: Ubuntu and Mint, Debian, Fedora, Arch, Manjaro, NixOS
 LIVE_MEDIA = ("/cdrom", "/run/live/medium", "/lib/live/mount/medium", "/run/initramfs/live", "/run/archiso/bootmnt",
               "/run/miso/bootmnt", "/iso")
@@ -53,8 +59,9 @@ class Backing:
         self.host, self.devices = host, devices
         self.mounts = mount_table(host)
         self.seen = blockdev.seen_mounts(self.mounts)
-        self.btrfs = blockdev.btrfs_members(host)
+        self.spread = blockdev.spread_members(host)
         self._pools: dict[str, list[str]] = {}
+        self._asking = False                    # while a vague mount is looked for (mount)
 
     # each answer: the drives' names; empty when there is no drive under it (memory, the network); None when it
     # can't be told
@@ -150,19 +157,41 @@ class Backing:
             return self._btrfs(m, depth)
         if m.fstype == "zfs":
             return self._zfs(m, depth)
-        if m.fstype == "bcachefs":
+        if m.fstype == "bcachefs":              # the mount names every device of it
             return self._all(self.node(p, depth + 1) for p in m.source.split(":"))
         if m.fstype == "overlay":
             return self._overlay(m, depth)
-        no_device = not m.device or m.device.startswith("0:")
+        no_device = (not m.device or m.device.startswith("0:")) and not self.vague(m)
         if no_device and m.source.startswith("/") and not m.source.startswith("/dev/") \
                 and (not network_fs(m.fstype) or m.fstype.startswith("fuse")):
             # another view of a folder, which is on a mount of its own: eCryptfs, gocryptfs, bindfs
             return self.path(m.source, depth + 1, without=m)
+        if self.vague(m):                       # its files are in folders of what is mounted: on any of these drives
+            if self._asking:                    # (a loop device's file in it: the drives are being gathered already)
+                return set()
+            self._asking = True
+            try:
+                return self._all(self.mount(x, depth + 1) for x in self.mounts if x.fstype in ("btrfs", "bcachefs", "zfs")
+                                 or x.device and not x.device.startswith("0:"))
+            finally:
+                self._asking = False
         if network_fs(m.fstype):
             return set()
         kernel = blockdev.device_of(self.host, m)
         return self._all([self.device(kernel, depth + 1) if kernel else None, *self._further(m, depth)])
+
+    @staticmethod
+    def program(m: Mount) -> str:
+        """The FUSE program a mount is by: fuse.sshfs, sshfs#me@nas: (an fstab of old), mergerfs. "" for any other mount."""
+        kind, _, name = m.fstype.partition(".")
+        return m.fstype if m.fstype in POOLS else "" if kind != "fuse" else name or m.source.partition("#")[0] or kind
+
+    def vague(self, m: Mount) -> bool:
+        """Whether it is a FUSE program's that may keep its files on this computer's drives and doesn't say where, or in
+        more folders than one: a pool of them (mergerfs), an encrypted view (encfs, cryfs)."""
+        program = self.program(m)
+        return bool(program) and program not in FUSE_ELSEWHERE and m.fstype not in FROM_THE_HOST \
+            and not (m.source.startswith("/") and program not in POOLS)
 
     def _further(self, m: Mount, depth: int = 0) -> list[set[str] | None]:
         """Of the devices its mount options name beside its own (XFS's log and realtime ones)."""
@@ -172,10 +201,17 @@ class Backing:
     def _btrfs(self, m: Mount, depth: int) -> set[str] | None:
         """Of every device the filesystem is spread over: a mount names one of them."""
         kernel = blockdev.kernel_name(self.host, m.source)
-        fs = next((b for b in self.btrfs if kernel in b.kernel), None)
+        fs = next((b for b in self.spread if kernel in b.kernel), None)
         if fs is None or fs.unread:
             return None
         return self._all(self.device(k, depth + 1) for k in fs.kernel)
+
+    def groups(self) -> list[set[str]]:
+        """The devices, by their kernel names, of each mounted filesystem that is on several of them, or may be: all it is
+        on. (A ZFS pool's where zpool names them.)"""
+        pools = [{k for node in self._pool(p) if (k := blockdev.kernel_name(self.host, node))}
+                 for p in dict.fromkeys(m.source.split("/")[0] for m in self.mounts if m.fstype == "zfs")]
+        return [g for g in (*(set(fs.kernel) for fs in self.spread), *pools) if g]
 
     def _pool(self, dataset: str) -> list[str]:
         """The devices of a ZFS pool, as zpool lists them; [] where it can't say. VERIFY: on a real ZFS install, zpool
@@ -270,7 +306,8 @@ class Backing:
                 add(self._waiting(point, m), f"{point}, not mounted now",
                     f"{point}, which is mounted only when it is opened (open it, or run ls {point}, and try again)")
             else:
-                add(self.mount(m), point, f"what is under {point} couldn't be read")
+                add(self.mount(m), f"{point}, perhaps: {self.program(m)} doesn't say which drives it uses" if self.vague(m)
+                    else point, f"what is under {point} couldn't be read")
         if known:                               # a live system's stick, or ostree's own root: / is made of it
             doubts = [d for d in doubts if d != "what is under / couldn't be read"]
         fstab = self._fstab()
@@ -279,7 +316,8 @@ class Backing:
         for line in fstab or ():
             if line.point not in self.seen and system_point(line.point, homes):
                 add(self._spec(line), f"{line.point}, not mounted now",
-                    f"{line.point}, which /etc/fstab names and isn't mounted now (mount it, and try again)")
+                    f"{line.point}, which /etc/fstab names and isn't mounted now (mount it and try again; if it isn't used any "
+                    "more, take its line out of /etc/fstab)")
         for name, kind in blockdev.swap_areas(self.host):
             add(self.path(name) if kind == "file" else self.node(name), f"swap on {name}",
                 f"what the swap on {name} is on couldn't be read")
@@ -295,8 +333,8 @@ class Backing:
         drive or share they are: all have to be unmounted first."""
         out: dict[str, list[Mount]] = {}
         for m in self.mounts:
-            if m.fstype == "zfs" and not self._pool(m.source):
-                continue                        # _zfs only says which drives it may be on
+            if m.fstype == "zfs" and not self._pool(m.source) or self.vague(m):
+                continue                        # which drives it may be on is all that is known
             for d in self.mount(m) or ():
                 out.setdefault(d, []).append(m)
         inside: dict[str, list[Mount]] = {}
@@ -354,13 +392,7 @@ class Backing:
     def _spec(self, m: Mount) -> set[str] | None:
         """Of a filesystem named as fstab does (UUID=…, a device, a share), and not mounted now. None for one that may be on
         more drives than the one it is named by (SPREAD), or whose type isn't known: once it is mounted the kernel says."""
-        source = m.source
-        key, _, value = source.partition("=")
-        folder = {"UUID": "by-uuid", "LABEL": "by-label", "PARTUUID": "by-partuuid", "PARTLABEL": "by-partlabel",
-                  "ID": "by-id"}.get(key)
-        if folder:
-            source = f"/dev/disk/{folder}/" + "".join(c if c.isalnum() or c in "#+-.:=@_" else f"\\x{ord(c):02x}"
-                                                      if ord(c) < 128 else c for c in value)
+        key, source = m.source.partition("=")[0], self._as_node(m.source)
         if not source.startswith("/dev/"):      # a share, memory, another folder, a ZFS dataset
             return self.mount(Mount(m.point, "", m.fstype, source)) if m.fstype != "none" else self.path(source)
         kernel = blockdev.kernel_name(self.host, source)
@@ -369,13 +401,14 @@ class Backing:
         if kernel is None and source.startswith("/dev/disk/"):
             # udev names every drive there is: one it has no such name for isn't connected
             # (or is on something closed)
-            return set() if self._listed(os.path.dirname(source)) and not self._any_closed() else None
+            # (no folder at all for a kind of name none of them has: /dev/disk/by-label)
+            return set() if self._listed(os.path.dirname(source), "/dev/disk") and not self._any_closed() else None
         if kernel is None:
             name = source.removeprefix("/dev/")
             if name.startswith(("sd", "nvme", "mmcblk", "vd", "xvd")):
                 return set() if self._listed("/sys/class/block") else None
-            return self._closed(name.removeprefix("mapper/"))
-        fs = next((b for b in self.btrfs if kernel in b.kernel and not b.unread), None)
+            return self._closed(name.removeprefix("mapper/")) if m.fstype not in ("", "auto", "none") else None
+        fs = next((b for b in self.spread if kernel in b.kernel and not b.unread), None)
         if fs:                                  # mounted elsewhere
             return self._all(self.device(k) for k in fs.kernel)
         kind = self._kind(kernel)
@@ -383,14 +416,26 @@ class Backing:
             return None
         return self._all([self.device(kernel), *self._further(m)])
 
+    @staticmethod
+    def _as_node(source: str) -> str:
+        """UUID=… and the like as udev's link in /dev/disk; anything else as it is."""
+        key, _, value = source.partition("=")
+        folder = {"UUID": "by-uuid", "LABEL": "by-label", "PARTUUID": "by-partuuid", "PARTLABEL": "by-partlabel",
+                  "ID": "by-id"}.get(key)
+        return source if not folder else f"/dev/disk/{folder}/" + "".join(
+            c if c.isalnum() or c in "#+-.:=@_" else f"\\x{ord(c):02x}" if ord(c) < 128 else c for c in value)
+
     def _kind(self, kernel: str) -> str:
         """The type of the filesystem on a device, as lsblk says; "" when it doesn't."""
         name = self._text(f"/sys/block/{kernel}/dm/name") if kernel.startswith("dm-") else kernel
         return next((d.fstype for d in self.devices if d.name == name and d.fstype), "")
 
-    def _listed(self, folder: str) -> bool:
+    def _listed(self, folder: str, otherwise: str = "") -> bool:
+        """Whether a folder is there with something in it; or, where there is none of that name, the one it would be in."""
         try:
             return bool(os.listdir(self.host.sys_path(folder)))
+        except FileNotFoundError:
+            return bool(otherwise) and self._listed(otherwise)
         except OSError:
             return False
 
@@ -399,11 +444,28 @@ class Backing:
         return any((d.fstype == "crypto_LUKS" or (d.fstype or "").endswith("_member")) and not d.children
                    for d in self.devices)
 
+    def header_of(self, option: str) -> tuple[str | None, set[str] | None]:
+        """(the device by its kernel name, the drives) that crypttab's header= names: a device, a file, or a file on a
+        device that isn't mounted (/luks.img:UUID=…)."""
+        path, _, device = option.partition(":")
+        if device or path.startswith("/dev/"):
+            node = self._as_node(device or path)
+            return (None if device else blockdev.kernel_name(self.host, node)), self.node(node)
+        return None, self.path(path) if path.startswith("/") else None
+
+    def crypttab(self) -> list[list[str]]:
+        """The fields of each line: the volume's name, its device, its key file, its options."""
+        return [f for f in (ln.split() for ln in self._lines("/etc/crypttab") or ()) if len(f) >= 2]
+
+    def volume(self, device: str) -> set[str] | None:
+        """Of the device crypttab names for a volume, whatever is said to be on it."""
+        return self.node(self._as_node(device))
+
     def _closed(self, name: str) -> set[str] | None:
-        """Of an encrypted volume that isn't open now, by /etc/crypttab."""
-        for line in self._lines("/etc/crypttab") or ():
-            f = line.split()
-            if len(f) >= 2 and f[0] == name and not f[1].startswith("/dev/mapper/" + name):
+        """Of an encrypted volume that isn't open now, by /etc/crypttab. For a filesystem known to be on one device: what
+        is in the volume isn't known, and it may be one of several (_spec)."""
+        for f in self.crypttab():
+            if f[0] == name and not f[1].startswith("/dev/mapper/" + name):
                 return self._spec(Mount("", "", "", f[1]))
         return None
 
