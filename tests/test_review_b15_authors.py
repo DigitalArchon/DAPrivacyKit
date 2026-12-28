@@ -210,7 +210,8 @@ def test_a_label_isnt_a_name(tmp_path):
     ("ms-excel:ofe|u|https://acme-my.sharepoint.com/personal/jane/a.xlsx", "https://acme-my.sharepoint.com/personal/jane"),
     (r"see https://example.org/home/x and C:\Users\jane\a", r"C:\Users\jane"),
     ("x" * (authors.PIECE - 9) + r" C:\Users\jane\a", r"C:\Users\jane"), ("x" * (authors.PIECE + 2037) + r" C:\Users\Public\a", None),
-    (r"C:\Users\Public", None), ("https://example.org/a?b=C:/x", None), ("mailto:jane@example.org", None), ("ftp://ftp.example.org/users.txt", None)], ids=lambda v: str(v)[-40:])
+    ("file:///srv/www/home/index.html", None), ("file:///data/homes/jane/a", "file:///data/homes/jane"),
+    ("file://server/share/home/jane/a", "file://server/share/home/jane"), (r"C:\Users\Public", None), ("https://example.org/a?b=C:/x", None), ("mailto:jane@example.org", None), ("ftp://ftp.example.org/users.txt", None)], ids=lambda v: str(v)[-40:])
 def test_how_a_users_folder_is_written(tmp_path, path, found):
     value = path.replace("&", "&amp;").replace("|", "&#124;")
     got = look(tmp_path, "a.docx", ooxml("word/_rels/document.xml.rels", f"<R Target='{value}'/>"))
@@ -327,6 +328,13 @@ def test_a_long_value_is_looked_through_in_pieces(tmp_path):
         asked += 1
     got = look(tmp_path, "a.docx", part_of(b"<a b='" + b"x" * (4 << 20) + b" /home/jane/a'/>"), check=check)
     assert [who for _, who, _ in got.people] == ["/home/jane"] and asked > 100
+
+
+def test_a_formula_too_long_to_read_is_said_to_be(tmp_path):
+    long = b"<f>" + b"A1+" * 600_000 + b"'/home/jane/[a.xlsx]b'!A1</f>"
+    assert look(tmp_path, "a.xlsx", part_of(long)).unread == "word/document.xml"
+    math = b"<m:f xmlns:m='http://schemas.openxmlformats.org/officeDocument/2006/math'><m:t>" + b"1 " * 600_000 + b"</m:t></m:f>"
+    assert look(tmp_path, "a.docx", part_of(math)).unread == ""
 
 
 def test_an_archive_of_very_many_files_is_read_only_so_far(tmp_path, monkeypatch):

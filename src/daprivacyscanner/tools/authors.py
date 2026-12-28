@@ -62,8 +62,9 @@ USERS_FOLDER = re.compile(rf"""(?:(?<![\w/\\:.])|file:/{{0,4}}|\\\\\?\\)(?:[a-z]
     |^(?:\.\.{_IN}){{1,40}}(?:[a-z]:{_IN}|var{_IN})?(?:Users|home|Documents\ and\ Settings|DOCUME~\d){_IN}{_NOBODYS}{_NAME}
     |(?:(?<![\w/\\:.])|file:/{{0,4}}){_IN}(?:run{_IN})?media{_IN}{_NAME}{_IN}{_NAME}{_IN}
     |^(?:\.\.{_IN}){{2,40}}(?:run{_IN})?media{_IN}{_NAME}{_IN}{_NAME}{_IN}
-    |(?:(?<![\w/\\:.])\\{{2,4}}|file:[/\\]{{2,7}}|(?:smb|sftp|ssh|nfs|afp|fish|davs?|ftps?)://)[^/\\\s"']{{1,255}}{_IN}
+    |(?:(?<![\w/\\:.])\\{{2,4}}|file:(?://|/{{4,5}}|/{{0,3}}\\{{2,4}})(?![/\\])|(?:smb|sftp|ssh|nfs|afp|fish|davs?|ftps?)://)[^/\\\s"']{{1,255}}{_IN}
             (?:[^/\\"'|<>]{{1,255}}{_IN})?(?:Users|homes?|profiles?)\$?{_IN}{_NOBODYS}{_NAME}
+    |file:///[^/\\\s"']{{1,255}}/(?:Users|homes?|profiles?)/{_NOBODYS}{_NAME}
     |(?:smb|sftp|ssh|afp|fish|davs?|ftps?)://[^/@\s"'|<>]{{1,255}}@[^/\s"'|<>]+|/gvfs/[a-z-]{{1,20}}:[^/"'|<>]+
     |:Users:(?!Shared:)[^:/\\"'|<>]+""", re.I | re.X)
 # a person's own part of Microsoft's cloud, where Office saves too; and any other address of the web
@@ -330,6 +331,7 @@ class _Reader:
         named = True                            # whether the last creator had a name: the initials of nobody are nobody's
         said: list[str] = []
         until, done, most = "", None, 0         # the tag whose text is being read, what to do with it, and how much of it is
+        whole = False                           # whether more than that is a part that couldn't be read, or is no name anyway
         code: list[str] = []                    # of a Word field: it can be in several pieces
         deep = 0
         properties = "docProps/" in part or part.endswith(("meta.xml", ".psmdcp"))
@@ -340,10 +342,12 @@ class _Reader:
             if most > 0:
                 said.append(data)
                 most -= len(data)
+            elif whole:
+                raise _Cut()
 
         def read(tag: str, then: Callable[[str], object], at_most: int = 5000) -> None:
-            nonlocal until, done, most
-            until, done, most = tag, then, at_most
+            nonlocal until, done, most, whole
+            until, done, most, whole = tag, then, at_most, at_most == MOST_TEXT
             said.clear()
             p.CharacterDataHandler = text
 
@@ -374,7 +378,7 @@ class _Reader:
                 read(tag, field, MOST_TEXT)
             elif name == "fldChar" and code:
                 field_ends()
-            elif office and name in FORMULAS or name in ("title", "desc") and space == SVG:
+            elif office and name in FORMULAS and "/math" not in space or name in ("title", "desc") and space == SVG:
                 read(tag, lambda said: self.place(said, part), MOST_TEXT)
             elif name == "docAuthor" or name == "DisplayName" and "customXml/" in part or properties and name in PROPERTIES:
                 read(tag, lambda who: self.person(USER, who, part))
