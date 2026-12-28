@@ -6,7 +6,7 @@ from ...fix import RootChange
 from ...guide import Guide, Step
 from .._util import mozilla_profiles
 from ..fixes import gset
-from . import guide, option, service_off, ff_prefs, chromium_policy_options, chromium_step
+from . import guide, option, service_off, ff_prefs, firefox_policy_start, chromium_policy_options, chromium_step
 
 
 @guide("tel.crash_reporters", keys=("turn_off",))
@@ -71,7 +71,8 @@ def browser_telemetry(check, scan, outcome):
         ff.append(option(check, "Firefox, for every user (policy)", [RootChange(
             "browser_policy", {"browser": "firefox", "settings": settings},
             f"Set {' and '.join(settings)} in /etc/firefox/policies/policies.json"
-            + (" (DisableTelemetry also turns off the daily usage ping)" if "DisableTelemetry" in settings else ""))],
+            + (" (DisableTelemetry also turns off the daily usage ping)" if "DisableTelemetry" in settings else "")
+            + firefox_policy_start(scan))],
             side_effects=["Firefox shows \"Your browser is being managed by your organization\"."]))
     if ff:
         steps.append(Step("Firefox", options=ff))

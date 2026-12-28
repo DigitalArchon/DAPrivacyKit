@@ -322,7 +322,7 @@ def _extension_step(check, scan, e, blocked: set) -> Step:
     """Limit or remove one extension: from the profile (Firefox), or by policy for every account."""
     from ...fix import RootChange
     from ...helper import POLICY_FILES
-    from . import POLICY_KEYS
+    from . import POLICY_KEYS, firefox_policy_start
     owner = _package_owner(scan, e.system) if e.system else None
     opts = []
     if e.file is not None:
@@ -341,7 +341,8 @@ def _extension_step(check, scan, e, blocked: set) -> Step:
         blocked.add((key, e.id))
         opts.append(option(check, "Remove it and keep it off, for every account on this computer (policy)",
                            [RootChange("block_extensions", {"browser": key, "ids": [e.id]},
-                                       f"Block {e.id} in {POLICY_FILES[key]}")],
+                                       f"Block {e.id} in {POLICY_FILES[key]}"
+                                       + (firefox_policy_start(scan) if key == "firefox" else ""))],
                            recommended=e.file is None, side_effects=[
                                f"{e.browser} removes it from every profile and won't let it be installed again; "
                                "its page says it is managed by your organization. Revert from History to lift the "

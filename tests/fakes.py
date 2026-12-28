@@ -235,7 +235,10 @@ class FakeSystem:
                 self.ufw_active = False
                 return 0, "", ""
         if a[0] == "journalctl":
-            return 0, "Vacuuming done, freed 120.0M of archived journals from /var/log/journal.\n", ""
+            # on stderr, a line for each folder, as journalctl writes them
+            return 0, "", ("Vacuuming done, freed 0B of archived journals from /var/log/journal.\n"
+                           "Vacuuming done, freed 120.0M of archived journals from /var/log/journal/0123456789abcdef.\n"
+                           "Vacuuming done, freed 0B of archived journals from /run/log/journal.\n")
         if a[0] == "sshd":
             return (0, "", "") if self.sshd_ok else (255, "", "line 3: Bad configuration option")
         return 127, "", f"{a[0]}: not found"

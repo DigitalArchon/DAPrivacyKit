@@ -10,6 +10,7 @@ blocked until it is ("Close Firefox first")."""
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable
@@ -19,7 +20,7 @@ from ...fix import FIREFOX_PROCESSES, FirefoxPref, FixPlan, RootChange
 from ...guide import Guide, Option, Step
 from ...model import Outcome
 from .. import Check, No, Scan
-from .._util import chromium_dirs, mozilla_profiles, processes, read_text, systemctl_state
+from .._util import chromium_dirs, isfile, mozilla_profiles, processes, read_text, systemctl_state
 
 if TYPE_CHECKING:
     from ...blockdev import Device
@@ -70,9 +71,15 @@ def service_off(scan: Scan, *units: str, mask: bool = False) -> list[RootChange]
     stopped one at a time, a socket's service could be started again on demand in between (Avahi on Mint, by
     cups-browsed over D-Bus, cancelled the socket's stop), and disabling the service too removes the name it is
     started by. `mask`: masked too, for a unit another one wants (cups-browsed's Wants=avahi-daemon.service started a
-    disabled Avahi at every boot). One unit without masking keeps the request's earlier form."""
-    on = [u for u in units if unit_exists(scan, u) and (systemctl_state(scan.host, "is-enabled", u) == "enabled"
-                                                       or systemctl_state(scan.host, "is-active", u) == "active")]
+    disabled Avahi at every boot). One unit without masking keeps the request's earlier form. Another name of one of
+    them (sshd.service, on Debian and Ubuntu, of ssh.service while that is enabled) is left out: it goes with it, and
+    stopping it by that name then failed, with SSH turned off and nothing of it in History."""
+    on = []
+    for u in units:
+        if unit_exists(scan, u):
+            enabled = systemctl_state(scan.host, "is-enabled", u)
+            if enabled != "alias" and (enabled == "enabled" or systemctl_state(scan.host, "is-active", u) == "active"):
+                on.append(u)
     if not on:
         return []
     args = {**({"unit": on[0]} if len(on) == 1 and not mask else {"units": on}), "enable": False, "start": False,
@@ -81,6 +88,17 @@ def service_off(scan: Scan, *units: str, mask: bool = False) -> list[RootChange]
                        f"Stop and disable {' and '.join(on)} (systemctl disable --now {' '.join(on)})"
                        + (f", and mask {'them' if len(on) > 1 else 'it'} so that nothing starts "
                           f"{'them' if len(on) > 1 else 'it'} again (systemctl mask {' '.join(on)})" if mask else ""))]
+
+
+def firefox_policy_start(scan: Scan) -> str:
+    """What the helper adds to Firefox's policy file when it makes one: the policies the distribution gave Firefox,
+    which it stops reading once there is one in /etc (helper._distribution_policies). "" when there is nothing to add."""
+    from .._util import FIREFOX_POLICY_FILES
+    system, *distribution = FIREFOX_POLICY_FILES
+    if os.path.lexists(scan.host.sys_path(system)):
+        return ""
+    where = next((p for p in distribution if isfile(scan.host.sys_path(p))), None)
+    return f", beginning with your distribution's policies ({where}): Firefox reads only one of the two" if where else ""
 
 
 def dropin(name: str, settings: dict[str, str], path: str) -> RootChange:

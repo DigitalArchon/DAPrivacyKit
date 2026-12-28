@@ -156,7 +156,7 @@ if TYPE_CHECKING:                   # annotations only: nothing more is imported
 # Bumped whenever the actions or their arguments change: an installed (root-owned) copy from an
 # older version is then refused with a clear message instead of failing on an unknown action. Also
 # bumped when an action's answer is corrected, so an installed copy is named out of date and replaced.
-PROTOCOL = 33
+PROTOCOL = 34
 # Prefix for every path the helper writes or journals. Empty in use; tests point it at a fixture
 # tree (and replace RUN), so nothing in the test suite touches the real system.
 ROOT = ""
@@ -171,6 +171,7 @@ DONE_KEEP = 7 * 86400
 OWN_DIRS = {STATE_DIR: 0o700, CHANGES_DIR: 0o700, RUN_DIR: 0o755, DONE_DIR: 0o700,
             "/run/daprivacyscanner/ramdisk": 0o700}
 MAX_FILE = 256 * 1024
+MAX_ENTRY = 16 << 20                           # a journal entry: it holds the files as they were, in base64
 COMMAND_TIMEOUT = 20
 # How long a program killed (at its timeout, or by the app's cancel) is waited for before it is let go of: one stuck in
 # the kernel (a drive or a share that no longer answers) can't end until it answers, and subprocess.run waited for it
@@ -315,7 +316,11 @@ RUN = _system       # (argv) -> (returncode, stdout, stderr); tests replace it
 
 
 def _run(argv: list[str]) -> str:
-    code, out, err = RUN(argv)
+    return _answer(argv, *RUN(argv))
+
+
+def _answer(argv: list[str], code: int, out: str, err: str) -> str:
+    """What a command wrote; Refused when it failed."""
     if code == 127:
         raise Refused(f"{argv[0]} is not installed")
     if code != 0:
@@ -520,9 +525,22 @@ def empty_password_accounts(args: dict) -> list[str]:
     return out
 
 
+def _sshd(argv: list[str], run: Callable[[list[str]], tuple[int, str, str]]) -> tuple[int, str, str]:
+    """sshd asked to check or print its settings (-t, -T), through `run`. It wants /run/sshd, the empty folder its
+    unprivileged half is shut in, which on Debian and Ubuntu ssh.service makes as it starts: with ssh.socket
+    listening for it and nobody connected since the computer started, it isn't there, and sshd says that and nothing
+    else. Then it is asked again with a /run of its own that has the folder (a mount namespace, gone as it ends):
+    the system's /run stays as it is, so an ssh.service starting in between can't lose the folder it made."""
+    code, out, err = run(argv)
+    if code != 0 and "separation directory" in out + err and "/run/sshd" in out + err:
+        code, out, err = run(["unshare", "--mount", "sh", "-c", "mount -t tmpfs -o mode=755 tmpfs /run && "
+                              'mkdir -m 755 /run/sshd && exec "$@"', "sh", *argv])
+    return code, out, err
+
+
 def sshd_settings(args: dict) -> dict:
     out: dict[str, list[str]] = {}
-    for line in _run(["sshd", "-T"]).splitlines():
+    for line in _answer(["sshd", "-T"], *_sshd(["sshd", "-T"], RUN)).splitlines():
         key, _, value = line.partition(" ")
         if key in SSHD_KEYS:
             out.setdefault(key, []).append(value.strip()[:100])
@@ -583,8 +601,8 @@ def _owner() -> int:
     return os.geteuid() if ROOT else 0
 
 
-def _read(path: str, trusted: bool = False) -> bytes | None:
-    """A file's content (None when it isn't there), never through a link. `trusted`: one of the helper's own state
+def _read(path: str, trusted: bool = False, limit: int = MAX_FILE) -> bytes | None:
+    """A file's content (None when it isn't there), never through a link, up to `limit` bytes. `trusted`: one of the helper's own state
     files (its journal, what it turned off), which must be root's, writable by no one else and have one name: an
     older helper started under a user's umask 000 left its folders writable by every account, and an entry planted
     there would have been put back as root."""
@@ -599,8 +617,8 @@ def _read(path: str, trusted: bool = False) -> bytes | None:
             raise Refused(f"{path} is not a regular file")
         if trusted and (st.st_uid != _owner() or st.st_mode & 0o022 or st.st_nlink != 1):
             raise Refused(f"{path} isn't the helper's own (it must be root's, and writable by root alone)")
-        data = f.read(MAX_FILE + 1)
-    if len(data) > MAX_FILE:
+        data = f.read(limit + 1)
+    if len(data) > limit:
         raise Refused(f"{path} is too large")
     return data
 
@@ -665,9 +683,13 @@ def _own_dir(path: str) -> str:
     return _check_path(path)
 
 
+# kept beside a file's contents, as the app's own writes keep them (fix.KEPT_XATTRS): its SELinux label and its ACLs
+KEPT_XATTRS = ("security.selinux", "system.posix_acl_access")
+
+
 def _write(path: str, data: bytes | None, mode: int = 0o644) -> None:
-    """Atomically replace (or with None, remove) a file, keeping an existing file's mode and owner. What is written
-    is on the disk when this returns (the file and its folder fsynced): a change journalled first must find its
+    """Atomically replace (or with None, remove) a file, keeping an existing file's mode, owner, SELinux label and
+    ACLs (a group an administrator let read the file keeps that). What is written is on the disk when this returns (the file and its folder fsynced): a change journalled first must find its
     record there after a crash."""
     real = _check_path(path)
     parent = os.path.dirname(real)
@@ -694,6 +716,11 @@ def _write(path: str, data: bytes | None, mode: int = 0o644) -> None:
             os.fchmod(f.fileno(), mode)
             if owner is not None and os.geteuid() == 0:
                 os.fchown(f.fileno(), *owner)
+            for name in KEPT_XATTRS if owner is not None else ():
+                try:
+                    os.setxattr(f.fileno(), name, os.getxattr(real, name, follow_symlinks=False))
+                except OSError:                     # it has none, or the filesystem keeps none
+                    continue
             os.fsync(f.fileno())
         os.replace(tmp, real)
     except BaseException:
@@ -811,7 +838,7 @@ def _journal_close(change: dict, state: str, **fields: object) -> None:
 def _load_change(change_id: object) -> dict:
     if not isinstance(change_id, str) or not _CHANGE_ID.match(change_id):
         raise Refused("bad change id")
-    data = _read(f"{CHANGES_DIR}/{change_id}.json", trusted=True)
+    data = _read(f"{CHANGES_DIR}/{change_id}.json", trusted=True, limit=MAX_ENTRY)
     if data is None:
         raise Refused("that change isn't in the helper's journal (already reverted?)")
     _own_dir(CHANGES_DIR)                          # and its folders are root's alone
@@ -837,7 +864,7 @@ def list_changes(args: dict) -> dict:
             if not m:
                 continue
             try:
-                c = json.loads(_read(f"{d}/{name}", trusted=True) or b"{}")
+                c = json.loads(_read(f"{d}/{name}", trusted=True, limit=MAX_ENTRY) or b"{}")
             except (Refused, OSError, ValueError):
                 continue
             if not isinstance(c, dict) or c.get("uid") != uid:
@@ -893,7 +920,7 @@ def _validate(names: list[str]) -> str | None:
     for name in names:
         argv = HOOKS[name].get("validate")
         if argv:
-            code, out, err = _do_code(argv)
+            code, out, err = _sshd(argv, _do_code) if argv[0] == "sshd" else _do_code(argv)
             if code != 0:
                 return (err or out).strip()[:200] or f"{argv[0]} failed"
     return None
@@ -1529,6 +1556,12 @@ def _unit_state(unit: str) -> tuple[str, str]:
     return enabled.strip().splitlines()[0] if enabled.strip() else "unknown", active.strip() or "unknown"
 
 
+def _unit_id(unit: str) -> str:
+    """The name systemd knows a unit by: of an alias, the unit it stands for ("" when it doesn't say)."""
+    code, out, _ = RUN(["systemctl", "show", "--property=Id", "--value", unit])
+    return out.strip() if code == 0 else ""
+
+
 def _set_units(want: dict[str, tuple[bool | None, bool | None]], now: dict[str, tuple[str, str]]) -> None:
     """Each unit to (enabled?, running?), None for leave as it is, in as few systemctl calls as it takes: units turned
     off together are disabled and stopped in one call (`disable --now`), and turned on together in one (`enable
@@ -1586,6 +1619,14 @@ def set_service(args: dict) -> dict:
         if (enable, start, mask) not in SERVICES[u]:
             raise Refused(f"the helper doesn't turn {u} {'on' if enable or start else 'off'} that way")
     before = {u: _unit_state(u) for u in units}
+    # another name of a unit in the same request (sshd.service, Debian's and Ubuntu's Alias= of ssh.service while that is
+    # enabled): turning that one off takes the name away with it, and a systemctl call naming it then fails
+    aliases = {u for u in units if before[u][0] == "alias"}
+    for u in sorted(aliases):
+        real = _unit_id(u)
+        if real not in units or real == u:
+            raise Refused(f"{u} is another name of {real or 'another unit'}: turn that one {'on' if enable or start else 'off'}")
+    units = [u for u in units if u not in aliases]
     for u in units:
         why = CANT_ENABLE.get(before[u][0]) if enable is True or (start is True and before[u][0].startswith("masked")) \
             else None
@@ -1613,11 +1654,9 @@ def set_service(args: dict) -> dict:
             if enable is not None and (before[u][0] in ("enabled", "disabled") or mask) and now[u][0] != want:
                 raise Refused(f"{u} is {now[u][0]} now, not {want}")
     except Refused as e:
-        try:
-            after = {u: _unit_state(u) for u in units}
-        except Refused:
-            after = before
-        if after == before:
+        # a unit whose state can't be read now had one before: it changed, and is recorded so
+        after = {u: _unit_state_or_none(u) or ("not-found", "inactive") for u in units}
+        if all(after[u] == before[u] for u in units):
             _journal_close(change, "failed", failed=str(e))
             raise
         made = sorted(_unit_dirs() - had)
@@ -1625,8 +1664,8 @@ def set_service(args: dict) -> dict:
                       state="failed", failed=str(e), **({"dirs": made} if made else {}))
         raise Refused(f"{e} (what it had changed by then is recorded, so it can be put back)",
                       {"change_id": change["id"]}) from None
-    after = {u: _unit_state(u) for u in units}
-    if after == before:
+    after = {u: _unit_state_or_none(u) or now[u] for u in units}
+    if all(after[u] == before[u] for u in units):
         _journal_forget(change)
         return {"changed": False}
     made = sorted(_unit_dirs() - had)
@@ -1673,9 +1712,13 @@ def set_sysctl(args: dict) -> dict:
 _PORT = re.compile(r"^[0-9]{1,5}/(tcp|udp)$")
 
 
-def _ufw_added() -> set[str]:
-    out = _run(["ufw", "show", "added"])
-    return {m.group(1) for m in re.finditer(r"^ufw allow (\S+)$", out, re.M)}
+_UFW_RULE = re.compile(r"^ufw (allow|limit|deny|reject)(?: log| log-all)? (\S+)(?: comment '.*')?$", re.M)
+
+
+def _ufw_added() -> dict[str, str]:
+    """The user's own rules for a port alone, by port, and what each does (allow, limit, deny or reject), whether or
+    not it logs or carries a comment: ufw keeps one per port, so `ufw allow` on it replaces it."""
+    return {m.group(2): m.group(1) for m in _UFW_RULE.finditer(_run(["ufw", "show", "added"]))}
 
 
 UFW_UNIT = "ufw.service"
@@ -1704,6 +1747,14 @@ def ufw_enable(args: dict) -> dict:
     # a unit that is masked, static or generated is left as it is: only one that can be enabled is
     unit_needed = unit_before is not None and unit_before[0] in ("enabled", "disabled") and unit_before != ("enabled", "active")
     had = _unit_dirs()
+    # a port let in already stays as its rule has it (limit: against password guessing; its comment, its logging): an
+    # `ufw allow` would replace the rule, and putting the change back would then leave neither
+    refused = [a for a in dict.fromkeys(allow) if existing.get(a) in ("deny", "reject")]
+    if refused:
+        raise Refused(f"ufw has a rule of yours that keeps {', '.join(refused)} closed, and letting "
+                      f"{'it' if len(refused) == 1 else 'them'} in would replace it, so nothing was changed. To let "
+                      f"{'it' if len(refused) == 1 else 'them'} in, remove the rule first: "
+                      + "; ".join(f"sudo ufw delete {existing[a]} {a}" for a in refused))
     to_add = [a for a in dict.fromkeys(allow) if a not in existing]
     if active and not to_add and not unit_needed:
         return {"changed": False}
@@ -1776,6 +1827,52 @@ POLICIES: dict[str, dict[str, tuple]] = {
 }
 
 
+# where a Firefox keeps the policies its distribution gave it, beside the program (checks/_util.py's list)
+FIREFOX_DISTRIBUTION = tuple(f"{d}/distribution/policies.json" for d in (
+    "/usr/lib/firefox", "/usr/lib64/firefox", "/opt/firefox", "/usr/lib/firefox-esr"))
+
+
+def _distribution_policies() -> dict:
+    """The policies Firefox's distribution gave it, to start /etc's file from: once that is there Firefox reads it
+    alone, and one with only the app's settings turned the distribution's off (updates left to the package manager,
+    telemetry off). Only from a file no other account can write; {} where there is none."""
+    for path in FIREFOX_DISTRIBUTION:
+        real = os.path.realpath(_p(path))               # Debian's is a link into /usr/share
+        try:
+            fd = os.open(real, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except OSError:
+            continue
+        with os.fdopen(fd, "rb") as f:
+            st, text = os.fstat(f.fileno()), f.read(MAX_FILE + 1)
+        if not stat.S_ISREG(st.st_mode):
+            continue
+        if st.st_uid != _owner() or st.st_mode & 0o022 or len(text) > MAX_FILE:
+            raise Refused(f"Firefox has policies of its own in {path}, which it would stop reading, and they can't be "
+                          "taken over: " + ("the file is too large" if len(text) > MAX_FILE else
+                                            "accounts other than root can change the file"))
+        try:
+            data = json.loads(text)
+        except ValueError:
+            return {}                                       # as Firefox takes it: none
+        return data if isinstance(data, dict) and isinstance(data.get("policies"), dict) else {}
+    return {}
+
+
+def _policy_data(browser: str) -> dict:
+    """What a browser's policy file holds now; for Firefox with none in /etc, its distribution's policies."""
+    path = POLICY_FILES[browser]
+    old = _read(path)
+    if old is None and browser == "firefox":
+        return _distribution_policies()
+    try:
+        data = json.loads(old) if old else {}
+    except ValueError:
+        raise Refused(f"{path} isn't valid JSON; edit it by hand") from None
+    if not isinstance(data, dict):
+        raise Refused(f"{path} isn't a JSON object")
+    return data
+
+
 def browser_policy(args: dict) -> dict:
     _must_be_root()
     browser, settings = args.get("browser"), args.get("settings")
@@ -1785,14 +1882,7 @@ def browser_policy(args: dict) -> dict:
     if not isinstance(settings, dict) or not settings or any(k not in allowed or v not in allowed[k] or type(v) is not type(allowed[k][0])
                                                               for k, v in settings.items()):
         raise Refused("those policies aren't allowed")
-    path = POLICY_FILES[browser]
-    old = _read(path)
-    try:
-        data = json.loads(old) if old else {}
-    except ValueError:
-        raise Refused(f"{path} isn't valid JSON; edit it by hand") from None
-    if not isinstance(data, dict):
-        raise Refused(f"{path} isn't a JSON object")
+    path, data = POLICY_FILES[browser], _policy_data(browser)
     if browser == "firefox":
         pol = data.setdefault("policies", {})
         if not isinstance(pol, dict):
@@ -1819,14 +1909,7 @@ def block_extensions(args: dict) -> dict:
     if not isinstance(ids, list) or not ids or len(ids) > 50 or not all(isinstance(i, str) and _EXT_IDS[kind].match(i)
                                                                          for i in ids):
         raise Refused("those aren't extension ids")
-    path = POLICY_FILES[browser]
-    old = _read(path)
-    try:
-        data = json.loads(old) if old else {}
-    except ValueError:
-        raise Refused(f"{path} isn't valid JSON; edit it by hand") from None
-    if not isinstance(data, dict):
-        raise Refused(f"{path} isn't a JSON object")
+    path, data = POLICY_FILES[browser], _policy_data(browser)
     if kind == "firefox":
         pol = data.setdefault("policies", {})
         ext = pol.setdefault("ExtensionSettings", {}) if isinstance(pol, dict) else None
@@ -5684,9 +5767,24 @@ def vacuum_journal(args: dict) -> dict:
     t = args.get("time")
     if not isinstance(t, str) or not _VACUUM.match(t):
         raise Refused("bad time")
-    out = _do(["journalctl", f"--vacuum-time={t}"])
-    m = re.search(r"freed ([0-9.]+\s*\S+)", out)
-    return {"freed": m.group(1) if m else "0B"}
+    argv = ["journalctl", f"--vacuum-time={t}"]
+    code, out, err = _do_code(argv)
+    _answer(argv, code, out, err)
+    # a line for each folder of journals (this machine's, a runtime one), on stderr
+    freed = sum(float(n) * 1024 ** _UNITS.index(u) for n, u in _FREED.findall(out + err))
+    return {"freed": _size(freed)}
+
+
+_UNITS = "BKMGTPE"
+_FREED = re.compile(r"freed ([0-9.]+)([BKMGTPE])\b")         # systemd's FORMAT_BYTES
+
+
+def _size(n: float) -> str:
+    """As systemd writes a size: 0B, 512B, 1.5K, 120.0M."""
+    i = 0
+    while n >= 1024 and i < len(_UNITS) - 1:
+        n, i = n / 1024, i + 1
+    return f"{n:.0f}B" if i == 0 else f"{n:.1f}{_UNITS[i]}"
 
 
 class _Monitor:

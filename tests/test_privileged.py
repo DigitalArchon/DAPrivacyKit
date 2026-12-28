@@ -199,7 +199,8 @@ SURFACES = {4: "afe8f5a5be1c5b48", 5: "87c08bf809a1a000", 6: "f74cc3bd8d4bdd5f",
             30: "eeefe6d32bd215ed",                             # 30: the watch's child runs the code read at start, its folders its own, its words numbered, network shares not watched, its tallies bounded; deleted folders named only when the caller could have opened them, btrfs entries older than their folder left out, a crafted journal map refused; mount points' escapes all undone; the traffic monitor writes to a file; snapper/Timeshift limits only lowered; set_service's unit names checked as text
             31: "69c71130e06756e4",                                  # 31: a socket pair, bounded lines, idle end, keepalive, cancel; consent for what can't be undone or reaches others' data; install-only fallback; units only their directions; intent journal with the app's change ids, list_changes; mounts through the folder opened; btrfs blocks tied to their chunks; the dnf-countme drop-in (DNF5's repository overrides)
             32: "69c71130e06756e4",                                  # 32: the same actions; the helper undumpable and its JSON read to 200 levels, so an installed 31 is replaced
-            33: "69c71130e06756e4"}                                  # 33: the same actions; no command waited for without a limit after its kill, a request's "until" (nothing begun, no change's command started, once the app has stopped waiting), fstrim and the password prompt ended at the app's cancel, cancels looked for between a failing drive's pieces and in the folder walk, a watch's end within a minute: so an installed 32, which could wedge for good, is replaced; the quit's own prompt (an action of its own, --closing-ram-disk, a helper that only closes ~/TempBrowser)
+            33: "69c71130e06756e4",                                  # 33: the same actions; no command waited for without a limit after its kill, a request's "until" (nothing begun, no change's command started, once the app has stopped waiting), fstrim and the password prompt ended at the app's cancel, cancels looked for between a failing drive's pieces and in the folder walk, a watch's end within a minute: so an installed 32, which could wedge for good, is replaced; the quit's own prompt (an action of its own, --closing-ram-disk, a helper that only closes ~/TempBrowser)
+            34: "69c71130e06756e4"}                                  # 34: the same actions, their answers corrected: SSH turned off where sshd.service is its second name (it was recorded as failed), the user's own ufw rules kept, sshd asked without its /run/sshd, a large file's change listed and put back, Firefox's policies begun from its distribution's, ACLs kept, what journalctl freed
 
 
 def test_changing_what_the_helper_does_bumps_its_protocol():
@@ -211,7 +212,7 @@ def test_changing_what_the_helper_does_bumps_its_protocol():
 
 # the polkit actions each protocol version installs (install_self writes POLICY): changed, the protocol is bumped, or an
 # installed helper of the same protocol keeps the old actions (33: the quit's own prompt, each action's argument)
-POLICIES = {33: "b293e6b5cbe49a1c"}
+POLICIES = {33: "b293e6b5cbe49a1c", 34: "b293e6b5cbe49a1c"}
 
 
 def test_changing_the_polkit_actions_bumps_the_protocol():
