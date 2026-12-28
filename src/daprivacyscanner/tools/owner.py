@@ -119,10 +119,17 @@ def release(host: Host, name: str) -> None:
         _drop(host, name)
 
 
-def unmark(path: Path) -> None:
-    """The disk at `path` is being closed: its mark goes, so no copy owns it (nor a disk opened there later)."""
+def has(name: str) -> bool:
+    """Whether this copy opened a disk of that name, or took it over, and hasn't closed it (owns: whether that is the one
+    seen there)."""
+    with _LOCK:
+        return name in _HELD
+
+
+def unmark(disk: int) -> None:
+    """The disk open as `disk` is being closed: its mark goes, so no copy owns it (nor a disk opened there later)."""
     try:
-        os.unlink(path / TOKEN)
+        os.unlink(TOKEN, dir_fd=disk)
     except OSError:
         pass
 

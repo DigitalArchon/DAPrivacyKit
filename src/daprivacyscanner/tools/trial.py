@@ -287,18 +287,29 @@ def leftovers(host: Host) -> list[str]:
     return out
 
 
-def _remove(folder: Path, in_memory: bool) -> bool:
-    """A trial's folder removed with everything in it, however the program left it; whether nothing of it is left."""
+def _some(names: list[str]) -> str:
+    return ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+
+
+def _remove(folder: Path, in_memory: bool) -> tuple[bool, str]:
+    """A trial's folder removed with everything in it, however the program left it: whether nothing of it is left, and
+    what of a trial in memory was deleted without being overwritten, in words ("" when nothing was)."""
     if not folder.is_dir() or folder.is_symlink():
-        return True
+        return True, ""
+    kept = []
     if in_memory:
         try:
-            ramdisk.wipe(folder)                      # overwritten in place: its pages are memory (rule 8)
-        except OSError:
-            pass
+            w = ramdisk.wipe(folder)                  # overwritten in place: its pages are memory (rule 8)
+            if w.linked:
+                kept.append(f"{_some(w.linked)} {'has' if len(w.linked) == 1 else 'have'} another name outside the trial (a "
+                            "hard link), so what is in it was left as it is, and only the name in the trial was removed.")
+            if w.failed:
+                kept.append(f"{_some(w.failed)} couldn't be overwritten before it was deleted.")
+        except OSError as e:
+            kept.append(f"Its files weren't overwritten before they were deleted ({e.strerror or type(e).__name__}).")
     gone = trees.delete(folder)
     _remove_base(folder.parent)
-    return gone
+    return gone, " ".join(kept)
 
 
 def _remove_base(base: Path) -> None:
@@ -1926,11 +1937,13 @@ def ended_words(code: int | None, stopped: bool, sig: str | None, capped: dict |
 
 def discard(host: Host, t: Trial) -> str:
     """Ends the trial if it runs and removes everything of it: overwritten first when it is in memory. Answers what to
-    say when something of it couldn't be removed, else ""."""
+    say when something of it couldn't be removed or overwritten, else ""."""
     if t.state == "running":
         stop(host, t)
-    gone = _remove(t.folder, t.where == "memory")
+    gone, kept = _remove(t.folder, t.where == "memory")
     _let_go(t.folder)
     t.state = "discarded"
-    return "" if gone else (f"Not everything of the trial could be removed: some of {host.display(t.folder)} is still there. "
+    if gone:
+        return f"The trial was removed. {kept}" if kept else ""
+    return (f"Not everything of the trial could be removed: some of {host.display(t.folder)} is still there. "
                             "The app tries again when it next starts, or you can delete that folder yourself.")

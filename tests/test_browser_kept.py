@@ -15,6 +15,7 @@ from daprivacyscanner.online import FakeNet, HttpResult
 from daprivacyscanner.tools import browser as B
 from daprivacyscanner.tools import kept as K
 
+from fakes import mountinfo
 from test_browser_tool import (ARCHIVE, INDEX, MULLVAD_INDEX, TOR, client, good, index, mullvad, mullvad_index,
                                open_ramdisk, signature, tarball, wait)
 from test_server_tools import H, host  # noqa: F401 - the fixture
@@ -49,6 +50,7 @@ def close_disk(host):
     import shutil
     shutil.rmtree(host.home / "TempBrowser")
     host.root.joinpath("proc/self/mounts").write_text("/dev/sda2 / ext4 rw 0 0\n")
+    mountinfo(host.root)
 
 
 # ------------------------------------------------------------------ keeping

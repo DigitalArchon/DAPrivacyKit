@@ -6,6 +6,7 @@ from __future__ import annotations
 from fastapi.testclient import TestClient
 
 from conftest import make_host
+from fakes import mountinfo
 from daprivacyscanner.checks import load_all
 from daprivacyscanner.server import create_app
 from daprivacyscanner.tools import travel
@@ -38,6 +39,7 @@ def test_closing_a_ram_disk_from_the_checklist_says_what_the_tool_s_own_close_sa
     folder = tmp_path / "home/alice/RAMDisk"
     host = make_host(tmp_path, files={"/proc/mounts": f"tmpfs {folder} tmpfs rw,nosuid,nodev,noexec,size=1048576k,noswap 0 0\n"})
     folder.mkdir()
+    mountinfo(host.root, host.uid)
     d = TestClient(create_app("t0ken", cat, make_host=lambda: host)).get("/api/tools/travel", headers=H).json()
     rd, browser = d["ramdisks"]
     assert rd["open"] and rd["noswap"] and rd["commands"] == ramdisk.commands(host, "RAMDisk")

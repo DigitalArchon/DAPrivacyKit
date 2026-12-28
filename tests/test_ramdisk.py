@@ -14,7 +14,7 @@ from daprivacyscanner import helper
 from daprivacyscanner.tools import ramdisk as R
 
 from conftest import make_host
-from fakes import FakeSystem
+from fakes import FakeSystem, mountinfo
 
 ME = (os.geteuid(), os.getegid())
 
@@ -57,6 +57,7 @@ def root(tmp_path, monkeypatch):
         mounts.append((real, flags, options))
         with open(r / "proc/self/mounts", "a") as f:
             f.write(f"tmpfs {real[len(str(r)):]} tmpfs rw,{options}{',noexec' if flags & 8 else ''} 0 0\n")
+        mountinfo(r)
         return 0
     mount.no_noswap = False
 
@@ -65,6 +66,7 @@ def root(tmp_path, monkeypatch):
             return errno.EBUSY
         lines = (r / "proc/self/mounts").read_text().splitlines()
         (r / "proc/self/mounts").write_text("".join(ln + "\n" for ln in lines if f" {target[len(str(r)):]} " not in ln))
+        mountinfo(r)
         return 0
     umount.busy = False
     monkeypatch.setattr(helper, "MOUNT", mount)
@@ -140,6 +142,7 @@ def test_after_a_reboot_the_folder_itself_says_what_to_put_back(root):
     assert stat.S_IMODE(folder.stat().st_mode) == 0o500
     state.unlink()
     (r / "proc/self/mounts").write_text("/dev/sda2 / ext4 rw 0 0\n")        # as after a reboot
+    mountinfo(r)
     res = call("ramdisk_close")
     assert res["was_open"] is False and res["ran"] == ["chmod 750 /home/alice/RAMDisk"]
     assert folder.is_dir() and stat.S_IMODE(folder.stat().st_mode) == 0o750
@@ -150,6 +153,7 @@ def test_after_a_reboot_the_folder_itself_says_what_to_put_back(root):
     call("ramdisk_open", size_mb=100, noexec=True)
     state.unlink()
     (r / "proc/self/mounts").write_text("/dev/sda2 / ext4 rw 0 0\n")
+    mountinfo(r)
     assert call("ramdisk_close")["ran"] == ["rmdir /home/alice/RAMDisk"] and not folder.exists()
     # an attribute that isn't the helper's (the user can write one) is ignored, and with nothing else recording an open,
     # the folder is the user's own: left as it is (before, the guess removed an empty folder of theirs)
@@ -263,8 +267,10 @@ disk = home / "RAMDisk"
 (disk / "vault/sub").mkdir()
 (disk / "vault/sub/precious.txt").write_text("the user's, on another filesystem")
 (disk / "vault/notes.txt").write_text("the user's too")
-st = R.status(Host(home=home, environ={"HOME": str(home)}, runner=FakeRunner()))
-w = R.wipe(disk, disk=True)
+host = Host(home=home, environ={"HOME": str(home)}, runner=FakeRunner(), uid=int(sys.argv[3]))
+st = R.status(host)
+with R.held(host, disk) as own:
+    w = R.wipe(own)
 notes = disk / "vault/notes.txt"
 print(json.dumps({"open": st.open, "files": st.files, "overwritten": w.files,
                   "notes": notes.read_text() if notes.exists() else None,
@@ -283,8 +289,8 @@ def test_a_filesystem_mounted_inside_is_neither_counted_nor_deleted(tmp_path):
     disk = tmp_path / "RAMDisk"
     disk.mkdir()
     src = str(Path(__file__).resolve().parents[1] / "src")
-    r = subprocess.run(["bwrap", "--dev-bind", "/", "/", "--tmpfs", str(disk), "--tmpfs", str(disk / "vault"), "--",
-                        sys.executable, "-I", "-c", INSIDE, src, str(tmp_path)], capture_output=True, text=True,
+    r = subprocess.run(["bwrap", "--dev-bind", "/", "/", "--perms", "0700", "--tmpfs", str(disk), "--tmpfs", str(disk / "vault"), "--",
+                        sys.executable, "-I", "-c", INSIDE, src, str(tmp_path), str(os.getuid())], capture_output=True, text=True,
                        timeout=60)
     got = json.loads(r.stdout)
     assert got["open"] and got["files"] == 2 and got["overwritten"] == 2         # the RAM disk's own, not the vault's
@@ -301,8 +307,10 @@ def test_what_is_mounted_inside_it_is_named(tmp_path):
                                                f"gocryptfs {folder}/My\\040Vault fuse.gocryptfs rw,nosuid,nodev 0 0\n"
                                                f"/dev/sdb1 {folder}/usb/stick vfat rw 0 0\n"
                                                f"/dev/sdc1 {folder}Other ext4 rw 0 0\n")       # beside it, not inside
+    mountinfo(host.root, host.uid)
     assert R.mounts_inside(host, folder) == ["~/RAMDisk/My Vault", "~/RAMDisk/usb/stick"]
     (tmp_path / "root/proc/mounts").write_text(f"tmpfs {folder} tmpfs rw,size=1048576k,mode=700 0 0\n")
+    mountinfo(host.root, host.uid)
     assert R.mounts_inside(host, folder) == []
 
 
@@ -319,6 +327,7 @@ def test_mount_points_are_read_with_every_escape_the_kernel_writes(tmp_path, mon
     host = Host(home=home, environ={"HOME": str(home)}, runner=FakeRunner({}), root=tmp_path / "root", uid=1000)
     escaped = str(home / "RAMDisk").replace(" ", "\\040")
     (tmp_path / "root/proc/mounts").write_text(f"tmpfs {escaped} tmpfs rw,size=1048576k,mode=700 0 0\n")
+    mountinfo(host.root, 1000)
     assert R.status(host).open and R.mounted(host)
     cache = tmp_path / "cache"
     (cache / "a\tdisk").mkdir(parents=True)
@@ -340,10 +349,12 @@ def test_status_reads_the_mount_and_says_what_it_cant_protect(tmp_path):
     folder = host.home / "RAMDisk"
     folder.mkdir()
     (tmp_path / "root/proc/mounts").write_text(f"tmpfs {folder} tmpfs rw,nosuid,nodev,noexec,size=1048576k,mode=700 0 0\n")
+    mountinfo(host.root, host.uid)
     st = R.status(host)
     assert st.open and st.noexec and not st.noswap and st.size == "1048576k"
     assert any("swap on disk (/swapfile)" in n for n in st.notes)
     (tmp_path / "root/proc/mounts").write_text(f"/dev/sdb1 {folder} ext4 rw 0 0\n")
+    mountinfo(host.root, host.uid)
     assert R.status(host).other == "ext4"
 
 

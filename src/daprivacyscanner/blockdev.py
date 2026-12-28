@@ -169,6 +169,7 @@ class Mount:
     id: str = ""
     parent: str = ""                            # the mount it is on
     root: str = "/"                             # the folder of the filesystem that is seen there (another one: a bind mount)
+    flags: str = ""                             # the mount's own options (noexec)
 
 
 def mount_table(host: Host) -> list[Mount]:
@@ -185,7 +186,7 @@ def mount_table(host: Host) -> list[Mount]:
         rest = f[f.index("-", 6) + 1:]
         if len(rest) >= 2:
             out.append(Mount(unescape_mount(f[4]), f[2], rest[0], unescape_mount(rest[1]),
-                             rest[2] if len(rest) > 2 else "", f[0], f[1], unescape_mount(f[3])))
+                             rest[2] if len(rest) > 2 else "", f[0], f[1], unescape_mount(f[3]), f[5]))
     return out
 
 
@@ -215,6 +216,16 @@ def visible(mounts: list[Mount], path: str) -> Mount | None:
             been.add(up.id)
             here = up
     return here
+
+
+def place_of(mounts: list[Mount], m: Mount) -> tuple[str, str] | None:
+    """Where `m` is mounted: the filesystem it is on, and the folder of that filesystem. One mount that the kernel lists
+    again under every view of the folders above it (a /home bound onto itself) has one place. None for the first of all."""
+    above = next((p for p in mounts if p.id == m.parent and p.id != m.id), None)
+    base = above.point.rstrip("/") if above is not None else ""
+    if above is None or not (m.point + "/").startswith(base + "/"):
+        return None
+    return above.device, above.root.rstrip("/") + m.point[len(base):] or "/"
 
 
 def seen_mounts(mounts: list[Mount]) -> dict[str, Mount]:

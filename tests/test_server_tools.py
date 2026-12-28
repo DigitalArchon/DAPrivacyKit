@@ -16,7 +16,7 @@ from daprivacyscanner.privileged import FakePrivileged
 from daprivacyscanner.server import create_app
 from daprivacyscanner.tools import ramdisk as R
 
-from fakes import FakeSystem
+from fakes import FakeSystem, mountinfo
 
 H = {"X-Token": "t0ken"}
 SAMPLES = Path(__file__).parent / "samples" / "verify"
@@ -238,12 +238,14 @@ def mounting(host, monkeypatch):
     def mount(target, flags, options):
         real = os.path.realpath(target)
         with open(root / "proc/self/mounts", "a") as f:
-            f.write(f"tmpfs {real[len(str(root)):]} tmpfs rw,{options} 0 0\n")
+            f.write(f"tmpfs {real[len(str(root)):]} tmpfs rw,{options}{',noexec' if flags & 8 else ''} 0 0\n")
+        mountinfo(root)
         return 0
 
     def umount(target):
         lines = (root / "proc/self/mounts").read_text().splitlines()
         (root / "proc/self/mounts").write_text("".join(ln + "\n" for ln in lines if " /home/alice/RAMDisk " not in ln))
+        mountinfo(root)
         return 0
     monkeypatch.setattr(helper, "MOUNT", mount)
     monkeypatch.setattr(helper, "UMOUNT", umount)
@@ -265,7 +267,7 @@ def test_ramdisk_open_and_close_overwrites_first(cat, host, mounting, monkeypatc
     monkeypatch.setattr(R, "users_of", lambda host, path: [])
     wiped = []
     real_wipe = R.wipe
-    monkeypatch.setattr(R, "wipe", lambda path, **kw: wiped.append((path / "secret.txt").read_text()) or real_wipe(path, **kw))
+    monkeypatch.setattr(R, "wipe", lambda own, **kw: wiped.append((disk / "secret.txt").read_text()) or real_wipe(own, **kw))
     r = c.post("/api/tools/ramdisk/close", headers=H).json()
     assert r["wiped"]["files"] == 1 and not r["ramdisk"]["open"] and wiped == ["secret"]
     assert [a for a, _ in mounting.calls] == ["ramdisk_open", "ramdisk_close"]

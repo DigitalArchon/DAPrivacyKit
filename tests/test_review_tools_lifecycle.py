@@ -19,6 +19,7 @@ from daprivacyscanner.tools import browser as B
 from daprivacyscanner.tools import owner
 from daprivacyscanner.tools import ramdisk as R
 
+from fakes import mountinfo
 from test_browser_tool import open_ramdisk
 from test_review_tools_owner import other  # noqa: F401 - another copy of the app, a real process
 from test_server_tools import H, host  # noqa: F401 - the fixture
@@ -692,6 +693,7 @@ def test_a_quit_that_left_tempbrowser_open_says_why_at_the_next_start(cat, host,
     assert c.get("/api/tools/browser", headers=H).json()["left_open"] is None
     B.note_left_open(host, "x was still using it")      # left open again, then gone (a logout's unmount, here)
     (host.root / "proc/self/mounts").write_text("/dev/sda2 / ext4 rw 0 0\n")
+    mountinfo(host.root)
     assert c.get("/api/tools/browser", headers=H).json()["left_open"] is None and not note.exists()
 
 

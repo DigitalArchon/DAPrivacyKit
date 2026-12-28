@@ -18,15 +18,17 @@ says so."""
 from __future__ import annotations
 
 import contextlib
+import errno
 import os
 import re
 import stat
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from .. import blockdev, trees
-from ..host import Host, unescape_mount
+from ..host import Host
 from ..procnames import comm
 
 NAME = "RAMDisk"
@@ -53,6 +55,7 @@ class Status:
     files: int = 0
     other: str = ""                 # something else is mounted there
     over: str = ""                  # it is open, and something else is mounted over it: what that is
+    blocked: str = ""               # it is open, and can't be used or closed as it is (that, or it can't be told apart): why
     leftover: bool = False          # closed, and its empty folder is still there (after a reboot, or a logout)
     notes: list[str] = field(default_factory=list)
     init_on_free: bool = False      # the kernel clears freed memory: what the overwrite can't reach is cleared too
@@ -60,18 +63,8 @@ class Status:
     def to_dict(self, home: Path) -> dict:
         return {"path": "~/" + self.path.name, "name": self.path.name, "full_path": str(self.path), "open": self.open, "size": self.size,
                 "noexec": self.noexec, "noswap": self.noswap, "used": self.used, "total": self.total,
-                "files": self.files, "other": self.other, "leftover": self.leftover, "notes": self.notes,
+                "files": self.files, "other": self.other, "blocked": self.blocked, "leftover": self.leftover, "notes": self.notes,
                 "init_on_free": self.init_on_free}
-
-
-def _mounts(host: Host) -> list[list[str]]:
-    try:
-        text = host.read_sys("/proc/mounts") or ""
-    except Exception:  # noqa: BLE001 - no mount table: nothing is open
-        text = ""
-    # the source and the mount point as they are (a home folder's path with a space in it: never open otherwise)
-    return [[unescape_mount(f[0]), unescape_mount(f[1]), *f[2:]] for f in (ln.split() for ln in text.splitlines())
-            if len(f) > 3]
 
 
 def _memory_mb(host: Host) -> int | None:
@@ -135,9 +128,64 @@ def _seen(host: Host, path: Path) -> str:
     return real
 
 
-def _here(host: Host, path: Path) -> list[list[str]]:
-    real = _seen(host, path)
-    return [f for f in _mounts(host) if f[1] in (real, str(path))]
+class NotTheDisk(OSError):
+    """What is seen at a RAM disk's folder isn't that RAM disk, or can't be told to be: nothing there is touched."""
+
+    def __init__(self, why: str) -> None:
+        super().__init__(errno.EBUSY, why)
+
+
+@dataclass
+class Look:
+    """What the kernel's mount table says of a RAM disk's folder."""
+    disk: blockdev.Mount | None = None      # the RAM disk, seen there or not
+    other: str = ""                         # no RAM disk, and something else mounted there: what
+    over: str = ""                          # what hides the RAM disk: its type
+    blocked: str = ""                       # why what is seen there can't be used or closed as the RAM disk, in words
+
+
+def _is_ours(host: Host, m: blockdev.Mount) -> bool:
+    """Whether a mount is as the helper mounts a RAM disk: a tmpfs, whole, its top folder this user's alone (which few
+    others are: /run/user/UID is). A folder of another tmpfs, or /dev/shm, bound there is somebody else's files."""
+    options = m.options.split(",")
+    uid = next((o[4:] for o in options if o.startswith("uid=")), "0")       # root's isn't said
+    return m.fstype == "tmpfs" and m.root == "/" and "mode=700" in options and uid == str(host.uid)
+
+
+def look(host: Host, path: Path) -> Look:
+    """What is mounted at `path`, and whether it is what is seen there. The RAM disk stays in the table while something
+    mounted over it, or over a folder above it, hides it: what is at `path` then is somebody else's, and closing emptied
+    it (reviews of 2026-12-28)."""
+    name = f"~/{path.name}"
+    table = blockdev.mount_table(host)
+    points = (_seen(host, path), str(path))
+    if not table:                                         # /proc/mounts doesn't say which one is seen, nor how much of it
+        there = {m.fstype: m for m in blockdev.short_table(host) if m.point in points}
+        if there and "tmpfs" not in there:
+            return Look(other=[*there][-1])
+        return Look(there["tmpfs"], blocked="The list of what is mounted couldn't be read in full, so whether "
+                    f"{name} is the RAM disk can't be told.") if there else Look()
+    point = next((p for p in points if any(m.point == p for m in table)), points[0])
+    at = [m for m in table if m.point == point]
+    ours = [m for m in at if _is_ours(host, m)]
+    if not ours:
+        return Look(other="" if not at else "another folder" if at[-1].root != "/" else at[-1].fstype)
+    top = blockdev.visible(table, point)
+    disk = next((m for m in ours if top is not None and m.id == top.id), ours[0])
+    if top is None:
+        return Look(disk, blocked=f"The list of what is mounted doesn't say what is seen at {name}, so whether it is the RAM "
+                    "disk can't be told.")
+    if top.id != disk.id:
+        where = f"~/{path.name}" if top.point == point else f"{top.point}, which hides ~/{path.name}"
+        return Look(disk, over=top.fstype, blocked=f"Something else ({top.fstype}) is mounted over {where}. Unmount it first.")
+    # one of this user's own that is mounted somewhere else as well (/run/user/UID bound there): whose files are they?
+    place = blockdev.place_of(table, disk)
+    twice = next((m for m in table if m.device == disk.device and m.root == "/" and m.id != disk.id
+                  and (place is None or blockdev.place_of(table, m) != place)), None)
+    if twice is not None:
+        return Look(disk, blocked=f"What is mounted on {name} is mounted on {twice.point} too, so whether it is the RAM disk "
+                    f"can't be told. Unmount {name} or {twice.point} first.")
+    return Look(disk)
 
 
 def mounts_inside(host: Host, path: Path) -> list[str]:
@@ -145,51 +193,53 @@ def mounts_inside(host: Host, path: Path) -> list[str]:
     as ~/NAME/…, and what is mounted over it, from the mount table. Closing waits until it is unmounted: its files aren't
     the RAM disk's to overwrite and delete, and the RAM disk can't be unmounted around it."""
     real = _seen(host, path)
-    inside = sorted({f[1] for f in _mounts(host) if f[1].startswith(real + "/")})
+    inside = sorted({m.point for m in blockdev.mount_table(host) + blockdev.short_table(host) if m.point.startswith(real + "/")})
     return [f"~/{Path(path).name}/{m[len(real) + 1:]}" for m in inside] + (
-        [f"what is over ~/{Path(path).name}"] if _over(host, path) else [])
-
-
-def _over(host: Host, path: Path) -> list[str]:
-    """The types of what is mounted over what was first mounted at `path`: on it, by the kernel's own parents. (Where /home
-    is bound onto itself and shared, one RAM disk is in the table twice, neither on the other.)"""
-    at = [m for m in blockdev.mount_table(host) if m.point in (_seen(host, path), str(path))]
-    ids = {m.id for m in at}
-    return [m.fstype for m in at if m.parent in ids] if at else [f[2] for f in _here(host, path)[1:]]
-
-
-def _is_disk(host: Host, path: Path, here: list[list[str]]) -> bool:
-    """Whether a RAM disk is mounted at `path`, under something else perhaps (mounts_inside): a tmpfs there, whole. A
-    folder of another one bound there is somebody else's files, in memory too (/tmp's, say)."""
-    seen = _seen(host, path)
-    roots = [m.root for m in blockdev.mount_table(host) if m.point in (seen, str(path))]
-    return bool(here) and here[0][2] == "tmpfs" and (not roots or roots[0] == "/")
+        [f"what is over ~/{Path(path).name}"] if look(host, path).over else [])
 
 
 def mounted(host: Host, name: str = NAME, under: bool = False) -> bool:
-    """Whether it is open (a tmpfs there), and what is written there goes into it: not one with something else mounted
-    over it, unless `under`. From the mount table alone: cheap enough to ask every few seconds."""
-    path = folder(host, name)
-    return _is_disk(host, path, _here(host, path)) and (under or not _over(host, path))
+    """Whether it is open, and what is written there goes into it: not one that something else hides, unless `under`.
+    From the mount table alone: cheap enough to ask every few seconds."""
+    found = look(host, folder(host, name))
+    return found.disk is not None and (under or not found.blocked)
+
+
+@contextlib.contextmanager
+def held(host: Host, path: Path) -> Iterator[int]:
+    """The RAM disk at `path`, opened, for looking for its users and then wiping what was looked at (wipe takes the
+    descriptor): what is opened is the mount the table says is the RAM disk, by the kernel's own number for it. Raises
+    NotTheDisk where that can't be told, and OSError. Let go of before it is unmounted: it holds it."""
+    fd = os.open(path, trees.O_DIR)
+    try:
+        found = look(host, path)
+        if found.blocked or found.disk is None:
+            raise NotTheDisk(found.blocked or f"~/{path.name} isn't open.")
+        if host.root == Path("/"):                        # a fixture's folder is on the disk of the tests
+            dev = os.fstat(fd).st_dev
+            if str(trees.mount_id(fd)) != found.disk.id or f"{os.major(dev)}:{os.minor(dev)}" != found.disk.device:
+                raise NotTheDisk(f"What is at ~/{path.name} isn't what the list of what is mounted says is there. Try again.")
+        yield fd
+    finally:
+        os.close(fd)
 
 
 def status(host: Host, name: str = NAME) -> Status:
     path = folder(host, name)
-    here = _here(host, path)
-    st = Status(path, False)
-    if here:
-        if not _is_disk(host, path, here):
-            st.other = here[-1][2] if here[-1][2] != "tmpfs" else "another folder"
-            return st
-        opts = dict((o.split("=", 1) + [""])[:2] for o in here[0][3].split(","))
+    found = look(host, path)
+    st = Status(path, False, other=found.other, over=found.over, blocked=found.blocked)
+    if found.other:
+        return st
+    if found.disk is not None:
+        opts = dict((o.split("=", 1) + [""])[:2] for o in f"{found.disk.flags},{found.disk.options}".split(","))
         st.open, st.size, st.noexec, st.noswap = True, opts.get("size", ""), "noexec" in opts, "noswap" in opts
-        st.over = next(iter(_over(host, path)[-1:]), "")
-        try:
-            v = os.statvfs(path)
-            st.total, st.used = v.f_blocks * v.f_frsize, (v.f_blocks - v.f_bfree) * v.f_frsize
-        except OSError:
-            pass
-        st.files = _count(path)
+        if not st.blocked:                                # what is seen there would be somebody else's
+            try:
+                v = os.statvfs(path)
+                st.total, st.used = v.f_blocks * v.f_frsize, (v.f_blocks - v.f_bfree) * v.f_frsize
+            except OSError:
+                pass
+            st.files = _count(path)
     else:
         try:
             st.leftover = path.is_dir() and not path.is_symlink() and not any(path.iterdir()) and left_by_app(path)
@@ -269,10 +319,9 @@ def put_back(host: Host, name: str = NAME) -> str:
     was before that open, as the user (it is their folder, in their home: no administrator access): removed when the
     open made it, its mode back otherwise (0700 when nothing says what it was: a filesystem without extended
     attributes). Only an empty folder, never through a link. Returns what was done, in words; raises OSError."""
-    import errno
     from ..helper import RAMDISK_XATTR
     path = folder(host, name)
-    if mounted(host, name):
+    if mounted(host, name, under=True):
         raise OSError(errno.EBUSY, f"~/{name} is open")
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
@@ -407,6 +456,7 @@ class Wipe:
     files: int = 0
     bytes: int = 0
     failed: list[str] = field(default_factory=list)      # names that couldn't be overwritten
+    linked: list[str] = field(default_factory=list)      # names of files left as they are: they have another name elsewhere
 
 
 def _overwrite(fd: int, size: int) -> int:
@@ -429,23 +479,48 @@ def _overwrite(fd: int, size: int) -> int:
     return written
 
 
-def wipe(path: Path, device: int | None = None, delete: bool = True, disk: bool = False) -> Wipe:
-    """Overwrite the contents of every regular file under `path` with zeros, then delete everything
+def wipe(folder: Path | int, device: int | None = None, delete: bool = True) -> Wipe:
+    """Overwrite the contents of every regular file under `folder` with zeros, then delete everything
     in it. Only on the folder's own device (the RAM disk), never through a link, never in anything
     mounted inside it, nor a file mounted over one of its own, and however deep it goes (trees.descend); folders and
-    files the user made unreadable or read-only are made writable first (they are the user's). `disk`: `path` is a whole
-    RAM disk, where it is mounted; any other folder that something is mounted on is left as it is (OSError)."""
-    root = os.open(path, trees.O_DIR) if disk else trees.open_folder(path)
+    files the user made unreadable or read-only are made writable first (they are the user's). A whole RAM disk is given
+    as its descriptor (held), and a folder in one by its path: one that something is mounted on is left as it is
+    (OSError), and so are the contents of a file that has another name outside of it (Wipe.linked: a hard link; only the
+    name in the folder goes)."""
+    if isinstance(folder, int):
+        return _wipe(folder, os.fstat(folder).st_dev, delete, True)
+    root = trees.open_folder(folder)
     try:
-        return _wipe(root, os.fstat(root).st_dev if device is None else device, delete)
+        return _wipe(root, os.fstat(root).st_dev if device is None else device, delete, False)
     finally:
         os.close(root)
 
 
-def _wipe(root: int, dev: int, delete: bool) -> Wipe:
+def _wipe(root: int, dev: int, delete: bool, whole: bool) -> Wipe:
     w = Wipe()
+    # files with more than one name, by inode: how many names in all, and those met here
+    links: dict[int, tuple[int, list[str]]] = {}
+    inside: set[int] = set()                              # those with every name in here (the second time through)
 
-    def overwrite(dfd: int, names: list[str]) -> list[str]:
+    def overwrite(dfd: int, name: str, names: list[str], st: os.stat_result) -> None:
+        try:
+            if not st.st_mode & stat.S_IWUSR:
+                trees.chmod_entry(name, dfd, stat.S_IMODE(st.st_mode) | stat.S_IWUSR, False, dev)
+            fd = os.open(name, os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
+        except OSError:
+            w.failed.append("/".join([*names, name]))
+            return
+        try:
+            now = os.fstat(fd)
+            if now.st_dev == dev and stat.S_ISREG(now.st_mode) and now.st_ino == st.st_ino and trees.same_mount(fd, dfd):
+                w.bytes += _overwrite(fd, now.st_size)
+                w.files += 1
+        except OSError:
+            w.failed.append("/".join([*names, name]))
+        finally:
+            os.close(fd)
+
+    def enter(dfd: int, names: list[str]) -> list[str]:
         below = []
         for name in os.listdir(dfd):                      # every one: a cap left the rest deleted, not overwritten
             try:
@@ -462,23 +537,34 @@ def _wipe(root: int, dev: int, delete: bool) -> Wipe:
                 continue
             if not stat.S_ISREG(st.st_mode):
                 continue                                  # links, sockets, pipes: nothing to overwrite
-            try:
-                if not st.st_mode & stat.S_IWUSR:
-                    trees.chmod_entry(name, dfd, stat.S_IMODE(st.st_mode) | stat.S_IWUSR, False, dev)
-                fd = os.open(name, os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
-            except OSError:
-                w.failed.append("/".join([*names, name]))
+            if st.st_nlink > 1 and not whole:             # its names are counted first
+                links.setdefault(st.st_ino, (st.st_nlink, []))[1].append("/".join([*names, name]))
                 continue
-            try:
-                if os.fstat(fd).st_dev == dev and stat.S_ISREG(os.fstat(fd).st_mode) and trees.same_mount(fd, dfd):
-                    w.bytes += _overwrite(fd, os.fstat(fd).st_size)
-                    w.files += 1
-            except OSError:
-                w.failed.append("/".join([*names, name]))
-            finally:
-                os.close(fd)
+            overwrite(dfd, name, names, st)
         return below
-    w.failed += trees.descend(".", overwrite, dev=dev, dir_fd=root)
+
+    def again(dfd: int, names: list[str]) -> list[str]:
+        below = []
+        for name in os.listdir(dfd):
+            try:
+                st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+            except OSError:
+                continue
+            if st.st_dev == dev and stat.S_ISDIR(st.st_mode):
+                below.append(name)
+            elif st.st_dev == dev and st.st_ino in inside and st.st_nlink == links[st.st_ino][0]:
+                inside.discard(st.st_ino)                 # one of its names is enough
+                overwrite(dfd, name, names, st)
+        return below
+    w.failed += trees.descend(".", enter, dev=dev, dir_fd=root)
+    for ino, (count, there) in links.items():
+        if len(there) == count:
+            inside.add(ino)
+        else:
+            w.linked += there
+    if inside:
+        trees.descend(".", again, dev=dev, dir_fd=root)
+        w.linked += [name for ino in inside for name in links[ino][1]]      # it got another name meanwhile
     if delete:                                            # once all is overwritten
         trees.empty(root, dev)
     return w

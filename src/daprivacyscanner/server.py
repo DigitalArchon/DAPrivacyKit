@@ -1830,6 +1830,8 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         if not st.open:
             # nothing to close: a folder of that name that isn't the RAM disk is the user's own, and is left alone
             return JSONResponse({"error": f"~/{name} isn't open, so there is nothing to close."}, status_code=409)
+        if st.blocked:                                  # what is seen there is, or may be, somebody else's
+            return JSONResponse({"error": f"{st.blocked} Nothing was closed."}, status_code=409)
         if scan_lock.locked():
             return busy()
         from .tools import browser as B, owner
@@ -1851,15 +1853,16 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
                                          f"overwrite, and ~/{name} can't be unmounted around {'it' if one else 'them'}.",
                                          "mounted": inside}, status_code=409)
                 with changing():                        # the overwrite isn't cut short by quitting
-                    if name == ramdisk.BROWSER:         # its TempOutboxes stopped meanwhile: their mat2 isn't a user
-                        try:
-                            users, w = await in_thread(B.users_or_wipe, host, st.path, name="ramdisk-wipe")
-                        except B.OutboxBusy:
-                            return JSONResponse({"error": "The TempOutbox is still cleaning a file: try again in a "
-                                                          "few seconds. Nothing was closed."}, status_code=409)
-                    else:
-                        users = await asyncio.to_thread(B.disk_users, host, st.path)
-                        w = None if users else await in_thread(ramdisk.wipe, st.path, disk=True, name="ramdisk-wipe")
+                    try:                                # the TempOutboxes stopped meanwhile: their mat2 isn't a user
+                        users, w = await in_thread(B.users_or_wipe, host, st.path, name="ramdisk-wipe")
+                    except B.OutboxBusy:
+                        return JSONResponse({"error": "The TempOutbox is still cleaning a file: try again in a "
+                                                      "few seconds. Nothing was closed."}, status_code=409)
+                    except ramdisk.NotTheDisk as e:     # changed since it was looked at above
+                        return JSONResponse({"error": f"{e.strerror} Nothing was closed."}, status_code=409)
+                    except OSError as e:
+                        return JSONResponse({"error": f"~/{name} stays open: its files couldn't all be overwritten "
+                                                      f"({e.strerror or type(e).__name__})."}, status_code=409)
                 if users:
                     return JSONResponse({"error": f"Close {', '.join(users)} first: "
                                          f"{'it is' if len(users) == 1 else 'they are'} using files in ~/{name}.",
@@ -3036,7 +3039,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         return {"trial": trial_view()}
 
     def discard_trial() -> str:
-        """What to say when something of it couldn't be removed, else ""."""
+        """What to say when something of it couldn't be removed or overwritten, else ""."""
         from .tools import trial
         if app.state.trial_preparing is not None:      # one being prepared goes too (its folder removed as it stops)
             app.state.trial_preparing.set()

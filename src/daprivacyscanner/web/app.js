@@ -2456,6 +2456,7 @@ function toolStatus(t, data) {
   }
   if (t.id === "ramdisk") {
     if (rd.other) return { text: "Unavailable", kind: "warn", title: `Something else (${rd.other}) is mounted on ~/RAMDisk` };
+    if (rd.blocked) return { text: "Open, but hidden", kind: "warn", title: rd.blocked };
     if (rd.open) return { text: rd.size ? `Open · ${rd.size}` : "Open", kind: "on" };
   }
   if (t.id === "browser" && data.browser_disk) return { text: "~/TempBrowser open", kind: "on" };
@@ -2966,6 +2967,12 @@ function ramdiskCommandsBlock(rd, mb, noexec) {
 // ticked, and Open while it waits, are in RAMDISK_UI, which outlives a drawing.
 const RAMDISK_UI = { size: null, noexec: true, busy: false };
 
+// Open, and what is seen at its folder isn't it, or may not be: nothing there is used, counted or closed
+function blockedNote(rd) {
+  return h("div", { class: "warnbox", key: "ramdisk" }, h("b", {}, `~/${rd.name} is open, but it can't be used or closed as it is. `),
+    rd.blocked);
+}
+
 function ramdiskPanel(rd, reload, redraw = () => {}) {
   const ui = RAMDISK_UI;
   const notes = rd.notes.map((n, i) => h("div", { class: "notebox risk small", key: `note-${i}` }, n));
@@ -2973,6 +2980,7 @@ function ramdiskPanel(rd, reload, redraw = () => {}) {
     return h("div", { class: "ramdisk" }, h("div", { class: "warnbox" }, `Something else (${rd.other}) is mounted on ~/RAMDisk, `
       + "so the RAM disk can't be used there."));
   }
+  if (rd.blocked) return h("div", { class: "ramdisk", key: "blocked" }, blockedNote(rd));
   if (rd.open) {
     const pct = rd.total ? Math.round(rd.used / rd.total * 100) : 0;
     return h("div", { class: "ramdisk", key: "open" },
@@ -3339,8 +3347,9 @@ async function openTravel() {
         disks.filter(rd => rd.name !== "TempBrowser" || rd.open).map(rd => h("div", { class: `trow ${rd.open ? "todo" : "done"}` },
           h("span", { class: `badge ${rd.open ? "st-fail" : "st-pass"}` }, rd.open ? "to do" : "done"),
           h("div", { class: "titles" }, h("b", {}, rd.name === "TempBrowser" ? "The browser's RAM disk is closed" : "The RAM disk is closed"),
-            h("div", { class: "small" }, `What is in ${rd.path || "~/RAMDisk"} stays in memory while the laptop is on or asleep: close it before you go.`)),
-          h("div", { class: "orow" }, rd.open ? h("button", { class: "small danger", onclick: () => closeRamdisk(rd, reload) }, "Close and overwrite…") : null)))),
+            h("div", { class: "small" }, `What is in ${rd.path || "~/RAMDisk"} stays in memory while the laptop is on or asleep: close it before you go.`),
+            rd.blocked ? h("div", { class: "small errmsg" }, rd.blocked) : null),
+          h("div", { class: "orow" }, rd.open && !rd.blocked ? h("button", { class: "small danger", onclick: () => closeRamdisk(rd, reload) }, "Close and overwrite…") : null)))),
       h("h4", {}, "Also"),
       h("ul", { class: "small" }, data.advice.map(a => h("li", {}, a))));
   };
@@ -3620,6 +3629,7 @@ function browserLeftOpen(data, reload) {
 function browserRamdisk(data, reload, ui = BROWSER_UI) {
   const rd = data.ramdisk;
   if (rd.other) return h("div", { class: "warnbox", key: "ramdisk" }, `Something else (${rd.other}) is mounted on ~/TempBrowser.`);
+  if (rd.blocked) return blockedNote(rd);
   // not while a browser is being set up in it: closing would wipe the download or the unpacking under it
   const closeBtn = () => data.job?.state === "running"
     ? h("span", { class: "muted" }, "It can be closed once the set-up has finished or been stopped.")
@@ -4405,7 +4415,7 @@ function mullvadVpnNote(vpn) {
 function browserCards(data, reload, opts = { sandbox: true, sound: false, nested: false, gpu: false, real_display: false },
                       ui = BROWSER_UI) {
   const rd = data.ramdisk;
-  const usable = rd.open && !rd.noexec && !rd.other;
+  const usable = rd.open && !rd.noexec && !rd.other && !rd.blocked;
   const cards = data.browsers.map(b => {
     let action;
     const starting = ui.pending.has(`start:${b.id}`);
@@ -4723,7 +4733,7 @@ async function openTrial(reloadTools) {
   const take = (r) => {
     data = { ...data, trial: r.trial };
     if (r.stopped) toast("Stopped. Nothing of it was kept.", "info");
-    if (r.left) toast(r.left, "error", 15000);          // discarded, but not all of it could be removed
+    if (r.left) toast(r.left, "error", 15000);          // discarded, but not all of it could be removed or overwritten
     render();
   };
   const call = async (path, payload, btn, busy) => {

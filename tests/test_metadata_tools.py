@@ -18,7 +18,7 @@ from daprivacyscanner.tools import integration as I
 from daprivacyscanner.tools import metadata as M
 
 from conftest import detect, ev, make_host, make_scan
-from fakes import FakeUserSystemctl
+from fakes import FakeUserSystemctl, mountinfo
 from test_guides import apply, build, options, revert
 
 # what `mat2 --show` prints (mat2 0.15, mat2.py __print_meta): a file, then a member of a document
@@ -114,6 +114,7 @@ def test_files_on_the_browsers_ram_disk_are_cleaned_from_copies_out_of_its_reach
     disk = host.home / "TempBrowser"
     (host.root / "proc").mkdir(parents=True, exist_ok=True)
     (host.root / "proc/mounts").write_text(f"tmpfs {disk} tmpfs rw,nosuid,nodev,size=1048576k,mode=700 0 0\n")
+    mountinfo(host.root, host.uid)
     calls = []
     host.runner.handlers["mat2"] = fake_mat2(calls=calls)
     downloads = disk / "tor-browser/Browser/Downloads"

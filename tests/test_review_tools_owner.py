@@ -18,6 +18,7 @@ from daprivacyscanner import app as app_module
 from daprivacyscanner.host import Host
 from daprivacyscanner.tools import browser as B
 from daprivacyscanner.tools import owner, trial
+from daprivacyscanner.tools import ramdisk as R
 
 from test_browser_tool import open_ramdisk
 from test_server_tools import host  # noqa: F401 - the fixture
@@ -117,7 +118,8 @@ def test_a_disk_closed_and_opened_again_by_another_copy_isnt_the_first_ones(host
     disk = open_ramdisk(host)
     quiet(monkeypatch)
     assert owner.claim(host, "TempBrowser", disk)
-    B.wipe_disk(disk)                                   # another copy closed it (Close and overwrite…)…
+    with R.held(host, disk) as own:
+        B.wipe_disk(own)                                # another copy closed it (Close and overwrite…)…
     assert other("claim", path=disk)                    # …and opened it again
     assert not owner.owns(host, "TempBrowser", disk)
     h = Helper()

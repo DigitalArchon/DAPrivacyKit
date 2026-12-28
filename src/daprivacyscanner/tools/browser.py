@@ -45,6 +45,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from .. import blockdev
 from ..host import Host
 from ..procnames import comm
 from ..hostenv import host_env
@@ -403,7 +404,7 @@ def risks(host: Host) -> dict:
     real, base = os.path.realpath(cache), os.path.realpath(host.root)
     if base != "/" and real.startswith(base + "/"):                # a fixture tree: the path as the system sees it
         real = real[len(base):]
-    mounted = any(m[1] == real and m[2] == "tmpfs" for m in ramdisk._mounts(host))
+    mounted = any(m.point == real and m.fstype == "tmpfs" for m in blockdev.short_table(host))
     from ..checks.encryption import crash_dumps
     try:
         dumps_kept = crash_dumps(host)[0]
@@ -538,8 +539,10 @@ CRASH_COMMANDS = ["echo 0 > /proc/self/coredump_filter", "prlimit --pid $$ --cor
 def ready(host: Host) -> str | None:
     """Why the browser can't go into the RAM disk now, or None."""
     rd = ramdisk.status(host, DISK)
-    if rd.other or rd.over:
-        return f"Something else ({rd.other or rd.over}) is mounted {'on' if rd.other else 'over'} ~/{DISK}. Unmount it first."
+    if rd.other:
+        return f"Something else ({rd.other}) is mounted on ~/{DISK}. Unmount it first."
+    if rd.blocked:
+        return rd.blocked
     if not rd.open:
         return (f"Open the browser's RAM disk (~/{DISK}) first, with programs allowed to run from it (at least "
                 f"{MIN_MB} MB).")
@@ -1191,7 +1194,7 @@ def remove_copy(host: Host, b: Browser, setting_up: bool = False) -> int:
     and deleted as closing ~/TempBrowser does, the other browser left as it is. Only such a copy, never one that
     runs or is being set up or started (`setting_up`: by the set-up itself, stopped after unpacking, which holds that
     lock). Returns how many files were overwritten."""
-    if not installed(host, b):
+    if not ramdisk.mounted(host, DISK) or not installed(host, b):
         raise BrowserError(f"{b.name} isn't in ~/{DISK}.")
     if release_info(host, b) is not None:
         raise BrowserError(f"This copy of {b.name} was set up in full: close ~/{DISK} to remove it.")
@@ -2070,24 +2073,29 @@ def outboxes_stopped():
         transfer.STOP.clear()
 
 
-def wipe_disk(path: Path) -> "ramdisk.Wipe":
+def wipe_disk(disk: int) -> "ramdisk.Wipe":
     """~/TempBrowser's files overwritten and deleted, inside outboxes_stopped() (the TempOutboxes aren't being
-    emptied). Whoever owned it owns nothing from here on (its mark goes first, so it isn't counted among the user's
-    files)."""
-    owner.unmark(path)
-    w = ramdisk.wipe(path, disk=True)
+    emptied): `disk`, its descriptor (ramdisk.held). Whoever owned it owns nothing from here on (its mark goes first, so it
+    isn't counted among the user's files)."""
+    owner.unmark(disk)
+    w = ramdisk.wipe(disk)
     transfer.forget_recent()
     forget_problem()                                    # the browsers whose start failed are gone with it
     return w
 
 
 def users_or_wipe(host: Host, path: Path) -> tuple[list[str], "ramdisk.Wipe | None"]:
-    """"Close and overwrite…" on ~/TempBrowser, the TempOutboxes stopped meanwhile: a display of its own the browser
-    left ended (end_display), then (the programs still using it, None), or ([], its files overwritten and deleted)."""
-    with outboxes_stopped():
+    """"Close and overwrite…" on a RAM disk, opened as itself first (ramdisk.held; NotTheDisk): (the programs still
+    using it, None), or ([], its files overwritten and deleted). For ~/TempBrowser the TempOutboxes are stopped meanwhile,
+    and a display of its own the browser left is ended (end_display)."""
+    if path.name != DISK:
+        with ramdisk.held(host, path) as disk:
+            users = disk_users(host, path)
+            return (users, None) if users else ([], ramdisk.wipe(disk))
+    with outboxes_stopped(), ramdisk.held(host, path) as disk:
         end_display(host, path)                         # the browser has quit, and its own display not yet
         users = disk_users(host, path)
-        return (users, None) if users else ([], wipe_disk(path))
+        return (users, None) if users else ([], wipe_disk(disk))
 
 
 def hold_all(host: Host, quitting: bool = False) -> tuple[list[int], str]:
@@ -2119,6 +2127,10 @@ def close_disk(host: Host, helper: Callable[[], object]) -> str:
     quitting. Left open, it says why to the panel at the next start too (note_left_open, in the runtime folder).
     Returns what happened, for the terminal: "" when it wasn't open or isn't this copy's."""
     rd = ramdisk.status(host, DISK)
+    if rd.open and rd.blocked and owner.has(DISK):      # its mark can't be read there: somebody else's files are seen
+        note_left_open(host, "something else was mounted over it, or it couldn't be told apart from something else, so its "
+                             "files are still in it")
+        return f"~/{DISK} stays open: {rd.blocked} Then close ~/{DISK} in the app's Tools panel, or restart the computer."
     if not rd.open or not owner.owns(host, DISK, rd.path):
         return ""
     held, why = hold_all(host, quitting=True)
@@ -2152,7 +2164,8 @@ def close_disk(host: Host, helper: Callable[[], object]) -> str:
 
             def overwrite() -> None:
                 try:
-                    wiped["w"] = wipe_disk(rd.path)
+                    with ramdisk.held(host, rd.path) as disk:
+                        wiped["w"] = wipe_disk(disk)
                 except BaseException as e:  # noqa: BLE001 - raised again below, in the caller's thread
                     wiped["error"] = e
             t = threading.Thread(target=overwrite, name="tempbrowser-wipe")

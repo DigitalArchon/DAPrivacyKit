@@ -19,6 +19,7 @@ from daprivacyscanner.server import create_app
 from daprivacyscanner.tools import browser as B
 from daprivacyscanner.tools import ramdisk as R
 
+from fakes import mountinfo
 from test_server_tools import H, app_for, host  # noqa: F401 - the fixture
 
 INDEX = "https://aus1.torproject.org/torbrowser/update_3/release/download-linux-x86_64.json"
@@ -66,6 +67,7 @@ def open_ramdisk(host, noexec=False, name="TempBrowser"):
         f.seek(0)
         if f" /home/alice/{name} tmpfs " not in f.read():       # (a second one would be mounted over the first)
             f.write(f"tmpfs /home/alice/{name} tmpfs rw,nosuid,nodev,{'noexec,' if noexec else ''}size=1536M,noswap 0 0\n")
+    mountinfo(host.root, host.uid)
     return disk
 
 
@@ -480,6 +482,7 @@ def test_where_the_index_is_blocked_a_recent_release_still_starts(host, x86):  #
     B._LAUNCHED.clear()
     shutil.rmtree(host.home / "TempBrowser")
     host.root.joinpath("proc/self/mounts").write_text("")
+    mountinfo(host.root)
     b = set_up_tor(host, hours_ago=25, signed_days=40)
     with pytest.raises(B.BrowserError, match="couldn't be checked.*more than 30 days old.*doesn't start"):
         B.start(host, b, spawn=lambda *a, **k: pytest.fail("started"), sandboxed=False, net=lambda: FakeNet())

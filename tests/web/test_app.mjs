@@ -1077,6 +1077,14 @@ check(!$$(".modal .toolstate").length, "nothing open or missing: no tile shows a
   check(state("metadata")?.textContent === "Needs mat2 to clean", "Remove metadata says it can show but not clean without mat2");
   check(state("ramdisk")?.textContent === "Open · 512m" && state("browser")?.textContent === "~/TempBrowser open",
         "the RAM disks say when they are open");
+  // open, and hidden by something mounted over it: said, and neither closed nor used there
+  const hidden = "Something else (ext4) is mounted over /home/a, which hides ~/RAMDisk. Unmount it first.";
+  routes["GET /api/tools"] = () => ({ ...r(), ramdisk: { ...ramdisk(), name: "RAMDisk", open: true, blocked: hidden } });
+  while ($$(".modal").length) { $$(".modal .buttons button").at(-1).click(); await tick(); }
+  await window.openTools(); await tick(); await tick();
+  check(state("ramdisk")?.textContent === "Open, but hidden", "a RAM disk something hides says so on its tile");
+  check($(".modal .ramdisk .warnbox")?.textContent === `~/RAMDisk is open, but it can't be used or closed as it is. ${hidden}`
+        && !$$(".modal .ramdisk button").length, "and what hides it, with nothing to close or show");
   routes["GET /api/tools"] = r;
   while ($$(".modal").length) { $$(".modal .buttons button").at(-1).click(); await tick(); }
   $("#tools-btn").click(); await tick(); await tick(); }

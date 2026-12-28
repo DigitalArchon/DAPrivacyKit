@@ -14,11 +14,13 @@ import pytest
 
 from daprivacyscanner.host import CommandResult, FakeRunner, Host
 from daprivacyscanner.tools import browser as B
+from daprivacyscanner.tools import ramdisk as R
 from daprivacyscanner.tools import sandbox as S
 from daprivacyscanner.tools import transfer as T
 from daprivacyscanner.tools import seccomp
 from daprivacyscanner.tools.metadata import cleaned_name
 
+from fakes import mountinfo
 from test_browser_tool import open_ramdisk
 from test_server_tools import H, app_for
 
@@ -963,7 +965,8 @@ def test_the_tempoutbox_cleans_into_to_upload_and_keeps_the_originals(host, requ
     T.remove_outbox(host, "Tor Browser")
     assert not box.exists() and not T.outbox_view(host, "tor-browser", "Tor Browser")["on"]
     # closing ~/TempBrowser forgets what it did
-    B.wipe_disk(host.home / "TempBrowser")
+    with R.held(host, host.home / "TempBrowser") as own:
+        B.wipe_disk(own)
     assert T.recent("tor-browser") == []
 
 
@@ -984,6 +987,7 @@ def test_no_tempoutbox_with_the_permanent_outbox_or_a_closed_disk(host):
     old(box / "photo.jpg")
     mounts = host.root / "proc/self/mounts"
     mounts.write_text("".join(ln + "\n" for ln in mounts.read_text().splitlines() if "TempBrowser" not in ln))
+    mountinfo(host.root)
     B.run_outboxes(host)
     assert (box / "photo.jpg").exists() and not list(T.uploads_dir(host, "tor-browser").iterdir())
 

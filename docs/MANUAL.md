@@ -482,7 +482,8 @@ A folder in memory, `~/RAMDisk`, for work that shouldn't touch the disk.
 
 If a program still has a file open there, closing is refused and names the program ("Close X first"). If
 something is mounted inside it (a vault, a network share, a drive), closing waits until you unmount it: its files
-are never overwritten or deleted. Copies that other programs made (thumbnails, recent-file lists) are outside it;
+are never overwritten or deleted. The same if something is mounted over it, or over your home folder: the RAM disk is
+then hidden, and what you see at `~/RAMDisk` isn't what is in it. Copies that other programs made (thumbnails, recent-file lists) are outside it;
 the tool says so.
 
 The system's log doesn't note the RAM disk being opened or closed (the app keeps systemd from logging it), but it
@@ -666,7 +667,8 @@ You see:
   read.
 - **What it wrote in its home**: on your computer these files would be in your home folder.
 
-**Discard the trial** removes everything of it. A trial shows what a program does while you watch, not what
+**Discard the trial** removes everything of it. If a file in it has another name outside the trial (a hard link), only
+the name in the trial goes, and the app says so. A trial shows what a program does while you watch, not what
 it would do next week. The program can still read what the system tells any program about the computer: the
 kernel's command line (which often names your disks' ids), an id that stays the same until a restart, the
 processor, and the names of the servers whose shares are mounted. Hiding them would stop programs that start
@@ -919,8 +921,8 @@ from one address; try again later.
 
 **Something is wrong on GNOME, Xfce or KDE Plasma 5.** Those desktops aren't supported; see section 1.
 
-**Closing a RAM disk is refused.** A program still uses a file in it. The message names the program;
-close it first.
+**Closing a RAM disk is refused.** A program still uses a file in it: the message names the program;
+close it first. Or something is mounted inside it or over it: the message names that too; unmount it first.
 
 ---
 

@@ -119,7 +119,8 @@ def test_what_is_mounted_over_the_ram_disk_isnt_the_ram_disk(tmp_path, name):
         text = {"/proc/mounts": "", "/proc/self/mountinfo": "22 1 8:2 / / rw - ext4 /dev/sda2 rw\n"}
         for i, (root, fs) in enumerate(mounted):
             text["/proc/mounts"] += f"none {folder} {fs} rw,noexec,size=1024k 0 0\n"
-            text["/proc/self/mountinfo"] += f"{90 + i} {89 + i if i else 22} 0:{60 + i} {root} {folder} rw - {fs} none rw\n"
+            own = f"rw,mode=700,uid={host.uid}" if i == 0 else "rw"
+            text["/proc/self/mountinfo"] += f"{90 + i} {89 + i if i else 22} 0:{60 + i} {root} {folder} rw - {fs} none {own}\n"
         for path, content in text.items():
             (host.root / path[1:]).parent.mkdir(parents=True, exist_ok=True)
             (host.root / path[1:]).write_text(content)
@@ -135,12 +136,13 @@ def test_what_is_mounted_over_the_ram_disk_isnt_the_ram_disk(tmp_path, name):
 
 
 def ram_disk(host, name, *lines):
-    folder = host.home / name
+    folder, homes = host.home / name, host.home.parent
     folder.mkdir(exist_ok=True)
-    texts = {"proc/mounts": "", "proc/self/mountinfo": "22 1 8:2 / / rw - ext4 /dev/sda2 rw\n23 22 8:2 /home /home rw - ext4 /dev/sda2 rw\n"}
+    texts = {"proc/mounts": "", "proc/self/mountinfo": "22 1 8:2 / / rw - ext4 /dev/sda2 rw\n"
+             f"23 22 8:2 {homes} {homes} rw - ext4 /dev/sda2 rw\n"}
     for own, parent, root, fs in lines:
         texts["proc/mounts"] += f"none {folder} {fs} rw,size=2048000k 0 0\n"
-        texts["proc/self/mountinfo"] += f"{own} {parent} 0:60 {root} {folder} rw - {fs} none rw\n"
+        texts["proc/self/mountinfo"] += f"{own} {parent} 0:60 {root} {folder} rw - {fs} none rw,mode=700,uid={host.uid}\n"
     for path, content in texts.items():
         (host.root / path).parent.mkdir(parents=True, exist_ok=True)
         (host.root / path).write_text(content)
@@ -152,9 +154,9 @@ def test_no_browser_is_set_up_on_a_disk_that_is_over_its_ram_disk(tmp_path):
     from conftest import make_host
     from daprivacyscanner.tools import browser as B, ramdisk as R
     host = make_host(tmp_path)
-    ram_disk(host, "TempBrowser", (90, 22, "/", "tmpfs"))
+    ram_disk(host, "TempBrowser", (90, 23, "/", "tmpfs"))
     assert "is mounted" not in (B.ready(host) or "")
-    ram_disk(host, "TempBrowser", (90, 22, "/", "tmpfs"), (91, 90, "/home/alice/disk", "ext4"))
+    ram_disk(host, "TempBrowser", (90, 23, "/", "tmpfs"), (91, 90, "/home/alice/disk", "ext4"))
     assert B.ready(host) == "Something else (ext4) is mounted over ~/TempBrowser. Unmount it first."
     st = R.status(host, "TempBrowser")
     assert st.open and st.over == "ext4" and not R.mounted(host, "TempBrowser")

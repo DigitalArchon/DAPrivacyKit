@@ -551,7 +551,7 @@ another (`mount --bind`) has the same device number, so each folder's mount is c
 of a file too, and of the folder itself against the one it is in (`trees.open_folder`), before anything there is opened up
 to its owner, overwritten or deleted: a file mounted over one of a trial's was overwritten by `ramdisk.wipe`, and a folder
 mounted on the trial's own was emptied. Where the kernel doesn't say which mount something is on, it is left alone. Only
-the RAM disk itself, closed by the user, is wiped where it is mounted (`wipe(disk=True)`). An overlay (a live system's home)
+the RAM disk itself, closed by the user, is wiped where it is mounted (by its descriptor, `ramdisk.held`: section 8). An overlay (a live system's home)
 gives its files another device number than their folders: a file is something mounted there only where its mount says so
 too (`trees.elsewhere`). The mount
 table names real paths, so the folder is looked up by its own (`trees.mounts_below`: a home reached through a link had
@@ -2166,8 +2166,18 @@ network isn't passed on.
 1. Refused while a process of the user's holds anything in it ("Close X first"), and while another filesystem
    is mounted inside it, or over it, a vault, a share or a drive ("Unmount X first": its files aren't the RAM disk's, and
    the RAM disk can't be unmounted around it; one over it would be emptied in its place). What is over it is told by the
-   kernel's own parents in mountinfo (`_over`), never by the folder being in the table twice: with `/home` bound onto itself and
+   kernel's own parents in mountinfo, never by the folder being in the table twice: with `/home` bound onto itself and
    shared it is, and is one RAM disk. No browser is set up or started while something is over `~/TempBrowser`: its files would go there.
+
+   Which mount is the RAM disk, and whether it is the one seen there (`ramdisk.look`): a mount stays in the table while
+   another, on its folder or on a folder above it (another home bound over the home), hides it, and what was seen at the
+   path was counted, used and emptied in its place (found in the review of 2026-12-28). So the way to the folder is
+   followed through the table as the kernel goes (`blockdev.visible`), and what it ends at has to be a tmpfs, whole, with
+   the options the helper mounts it with (`mode=700`, `uid=` the user's), that isn't mounted at another place as well
+   (`blockdev.place_of`: `/run/user/UID` has the same options; the double view above has the same place). Otherwise the
+   disk is open but `blocked`: nothing there is counted, used or closed, and the page and quitting say why; also where
+   only `/proc/mounts` can be read, which can't say. Closing opens the folder once (`ramdisk.held`), compares its mount
+   number and device with that mount (`trees.mount_id`), and gives the wipe that descriptor, never the path.
 2. `ramdisk.wipe` walks the tree with `trees.descend` (section 4: however deep it is, never through a link), only on
    the tmpfs's own device (links and other filesystems mounted inside are skipped). Each regular file is opened `O_WRONLY |
    O_NOFOLLOW`, re-checked with `fstat`, and every data region (`SEEK_DATA` / `SEEK_HOLE`) is overwritten
@@ -2176,7 +2186,10 @@ network isn't passed on.
    is opened first, without following links, and changed by its own descriptor (`fchmod`; one it can't read is
    opened `O_PATH` and changed through `/proc/self/fd`, its own inode, no name looked up again), only while it is
    still a folder or regular file on that device (`trees.chmod_entry`): `chmod` by name, with the folder's
-   descriptor, followed a link put there since it was checked (the review of 2026-11-12).
+   descriptor, followed a link put there since it was checked (the review of 2026-11-12). A folder in memory that isn't a
+   whole RAM disk (a trial's, a browser's session) can hold a file with another name outside of it (a hard link), which
+   shares its content and mode: such a file is neither overwritten nor made writable unless all its names are in the folder;
+   the name in it is deleted, and discarding a trial says so (`Wipe.linked`).
 3. The helper unmounts it (never lazily: a lazy unmount would leave files reachable through whatever holds
    them; `EBUSY` is refused) and puts the folder back: removed if the helper made it, its old permissions
    restored otherwise (from the state in /run, or after a reboot from the folder's own attribute).

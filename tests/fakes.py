@@ -291,6 +291,30 @@ class FakeSystem:
         return self
 
 
+def mountinfo(root, uid=None):
+    """/proc/self/mountinfo beside the fixture's /proc/mounts, as the kernel has both: each mount with its number, the one it
+    is on (the last at its folder or above it) and a device of its own. The app's RAM disks (~/RAMDisk, ~/TempBrowser)
+    with what the helper mounts them with. Again after each change to /proc/mounts."""
+    import os
+    from pathlib import Path
+    root, uid = Path(root), os.getuid() if uid is None else uid
+    lines, table = [ln.split() for ln in (root / "proc/mounts").read_text().splitlines()], []
+    if not any(f[1] == "/" for f in lines):
+        lines.insert(0, "/dev/sda2 / ext4 rw 0 0".split())
+    out = []
+    for n, (source, point, fstype, options, *_) in enumerate(lines, 30):
+        above = [i for i, p in table if p == point or p == "/" or point.startswith(p + "/")]
+        own = [o for o in options.split(",") if o in ("rw", "ro", "nosuid", "nodev", "noexec")]
+        rest = [o for o in options.split(",") if o not in own or o == "rw"]
+        if fstype == "tmpfs" and point.rsplit("/", 1)[-1] in ("RAMDisk", "TempBrowser"):
+            rest = [o for o in rest if not o.startswith(("mode=", "uid="))] + ["mode=700", f"uid={uid}"]
+        out.append(f"{n} {above[-1] if above else 1} 0:{n} / {point} {','.join(own) or 'rw'} shared:{n} - {fstype} {source} "
+                   f"{','.join(rest)}\n")
+        table.append((n, point))
+    (root / "proc/self").mkdir(exist_ok=True)
+    (root / "proc/self/mountinfo").write_text("".join(out))
+
+
 class FakeUserSystemctl:
     """`systemctl --user` for the units of the user's own session: show, is-enabled, enable/disable --now."""
 
