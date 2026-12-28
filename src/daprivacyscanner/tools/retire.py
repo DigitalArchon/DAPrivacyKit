@@ -206,12 +206,20 @@ def _tree(devices: list[blockdev.Device], name: str) -> list[blockdev.Device]:
     return [top, *blockdev.descendants(top)] if top else []
 
 
-def disks(host: Host) -> list[Disk]:
-    """Every whole drive (not loop, RAM, zram or optical devices), with what is on it."""
+def _devices(host: Host) -> list[blockdev.Device]:
+    """What is on every drive, as lsblk says. Refused when it doesn't: with no answer taken for empty drives, the one
+    this system runs from was listed as any other, and the commands to erase it were given."""
     try:
-        devices = blockdev.read_devices(host)
-    except blockdev.LsblkError:
-        devices = []
+        return blockdev.read_devices(host)
+    except blockdev.LsblkError as e:
+        raise Refused("What is on each drive couldn't be read (lsblk gave no answer), so the app can't tell which one "
+                      f"this system runs from, and gives no commands to erase any: try again. {e}".rstrip()) from None
+
+
+def disks(host: Host) -> list[Disk]:
+    """Every whole drive (not loop, RAM, zram or optical devices), with what is on it. Refused when that can't be
+    read (_devices)."""
+    devices = _devices(host)
     swaps = {(found.name if (found := blockdev.find(devices, host, s)) else s) for s in _swaps(host)}
     btrfs = btrfs_mounts(host, devices)
     ids = by_id_names(host)
@@ -381,11 +389,7 @@ def _unmount_commands(host: Host, d: Disk) -> list[str]:
     another drive is mounted on, then the layers under them, the deepest first: the volume group
     before the encrypted volume it is on (LVM on LUKS), the encrypted volume before the volume group
     it is on (LUKS on LVM: vgchange refuses while it is open)."""
-    try:
-        devices = blockdev.read_devices(host)
-    except blockdev.LsblkError:
-        devices = []
-    tree = _tree(devices, d.name)
+    tree = _tree(_devices(host), d.name)
     cmds = [f"udisksctl unmount -b {x.path}" for x in reversed(tree) if any(m.startswith("/") for m in x.mountpoints)]
     shown = {m for x in tree for m in x.mountpoints}
     cmds += [f"sudo umount {shlex.quote(mp)}" for mp in d.mounted if mp not in shown]

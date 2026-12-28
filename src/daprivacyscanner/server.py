@@ -3141,7 +3141,10 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
     @app.get("/api/tools/retire", dependencies=[Depends(auth)])
     async def tools_retire():
         from .tools import retire
-        drives = await asyncio.to_thread(retire.disks, make_host())
+        try:
+            drives = await asyncio.to_thread(retire.disks, make_host())
+        except retire.Refused as e:
+            return JSONResponse({"error": str(e)}, status_code=503)
         now = {d.name: retire.identity(d) for d in drives}
         for name, f in list(app.state.erase_facts.items()):        # its drive gone, or another one under its name
             if f.get("drive") != now.get(name):

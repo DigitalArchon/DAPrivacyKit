@@ -3,7 +3,10 @@ was taken, who wrote a document, which camera or computer made it, with what sof
 cleaned copy made with mat2 beside it. The original is never changed.
 
 Reading uses exiftool when it is installed (`-json`: every tag, grouped), else mat2's own list
-(`mat2 --show`). Cleaning is mat2 only: exiftool can't clean every format (in a PDF its edits can be
+(`mat2 --show`). exiftool alone misses two things. What a video records second by second in a track of its own (a
+GoPro's or a drone's position) it only reads when asked again, with `-ee` (`_exiftool`), and mat2 copies those tracks
+as they are: without it a cleaned copy that still held the whole route looked clean. And what is inside a document or
+an archive (a photo in a .docx, with where it was taken) it doesn't open at all: mat2 lists that (`_inside`). Cleaning is mat2 only: exiftool can't clean every format (in a PDF its edits can be
 undone), mat2 can. Both are the host's programs; neither is bundled.
 
 mat2 (0.15, read from its source): `--show` prints "[+] Metadata for FILE:" then "    key: value"
@@ -45,6 +48,7 @@ import stat
 import tempfile
 import threading
 import time
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
@@ -66,6 +70,8 @@ GROUPS = [
     ("software", "Software that made or edited it", re.compile(r"software|producer|creatortool|creator-?tool|"
                                                               r"application|app-?version|generator|history|"
                                                               r"template|encoder|writing-?app", re.I)),
+    # tracks of a video that are neither picture, sound nor words (_tracks): no tag's name tells them
+    ("readings", "Recorded along with the video", re.compile(r"(?!)")),
     ("dates", "Dates and times", re.compile(r"date|time|created|modified|printed", re.I)),
     ("text", "Titles, comments and descriptions", re.compile(r"comment|description|title|subject|keyword|"
                                                             r"caption|headline|notes?$|label|instructions", re.I)),
@@ -73,13 +79,30 @@ GROUPS = [
 GROUP_TITLES = {g: t for g, t, _ in GROUPS} | {"other": "Other"}
 # exiftool groups that describe the file on disk or exiftool itself, not what the file carries
 EXIFTOOL_SKIP_GROUPS = {"System", "ExifTool", "Composite"}
-WARN_GROUPS = ("location", "people", "device")
+WARN_GROUPS = ("location", "people", "device", "readings")
 # a format's own names for its parts, which every file of its kind carries (a video track's "VideoHandler", a codec's
 # name; mat2 fills them in as standard data): text, but nobody's title or comment
 FORMAT_TEXT = re.compile(r"(handler|codec)-?description$", re.I)
 SAYS = {"location": "where it was made", "people": "who made it", "device": "the device",
-        "text": "a title, comment or description"}
-EXIFTOOL_SKIP_TAGS = {"SourceFile", "FileType", "FileTypeExtension", "MIMEType", "ExifByteOrder", "ImageWidth",
+        "text": "a title, comment or description", "readings": "readings recorded along with the video"}
+# what a video is made of, as exiftool names a track's kind (QuickTime.pm, HandlerType); any other holds data recorded
+# along with it: a camera's or drone's position, speed and direction, a phone's motion
+FILM_TRACKS = {"Video Track", "Audio Track", "Subtitle", "Subpicture", "Text", "Closed Caption", "Time Code", "Picture",
+               "Hint Track", "Clock Reference", "Object Descriptor", "Scene Description"}
+_TRACK_KIND = re.compile(r"^Track\d+:HandlerType$")
+_TRACK_TEXT = re.compile(r"^Track\d+:Text$")
+# a drone writes its position as subtitles ("GPS (8.5455, 47.3977, 20)", "[latitude: 47.39] [longtitude: 8.54]")
+_POSITION = re.compile(r"\bGPS\b|\blatitude|\blong(?:t)?itude|-?\d{1,3}\.\d{3,}\s*[,;]\s*-?\d{1,3}\.\d{3,}", re.I)
+_MORE = re.compile(r"ExtractEmbedded option may find more tags in the media data")      # exiftool's, where `-ee` finds more
+_LOCKED = re.compile(r"password.protected|encrypted", re.I)
+LOCKED = "It is protected with a password, so what it carries couldn't be read."
+UNREAD_TRACK = "couldn't be read"
+# the kinds of file that hold others, which mat2 opens (libmat2/office.py, epub.py, archive.py)
+CONTAINERS = re.compile(r"\.(docx|xlsx|pptx|od[cfgipst]|epub|zip|tar|t[gbx]z2?|tar\.(gz|bz2|xz))$", re.I)
+ARCHIVES = re.compile(r"\.(zip|tar|t[gbx]z2?|tar\.(gz|bz2|xz))$", re.I)
+ODF = re.compile(r"\.od[cfgipst]$", re.I)
+ODF_MAX = 64 << 20                               # of a document's content.xml, unpacked, read for its comments
+EXIFTOOL_SKIP_TAGS = {"SampleTime", "SampleDuration", "SourceFile", "FileType", "FileTypeExtension", "MIMEType", "ExifByteOrder", "ImageWidth",
                       "ImageHeight", "EncodingProcess", "BitsPerSample", "ColorComponents", "YCbCrSubSampling",
                       "CurrentIPTCDigest"}
 SKIP_NAMES = re.compile(r"(^\.|\.part$|\.crdownload$|\.download$|\.tmp$|~$|\.swp$)", re.I)
@@ -112,8 +135,8 @@ class FileMeta:
                 "groups": [{"id": g, "title": GROUP_TITLES[g], "items": groups[g]} for g in order if g in groups]}
 
     def telling(self) -> list[str]:
-        """The groups worth a look before it is shared, in GROUPS' order: where it was made, who made it, the device
-        (WARN_GROUPS), and a title, comment or description with something in it. What the check after cleaning warns
+        """The groups worth a look before it is shared, in GROUPS' order: where it was made, who made it, the device,
+        what a camera recorded along with the video (WARN_GROUPS), and a title, comment or description with something in it. What the check after cleaning warns
         of: the page above the rest, and the Outbox, where nobody looks, by not counting the copy as cleaned."""
         found = {it.group for it in self.items if it.group in WARN_GROUPS or (
             it.group == "text" and it.value.strip() and not FORMAT_TEXT.search(it.key.split(":")[-1]))}
@@ -174,10 +197,101 @@ def parse_exiftool_files(out: str) -> dict[str, tuple[list[Item], str]]:
             if grp in EXIFTOOL_SKIP_GROUPS or tag in EXIFTOOL_SKIP_TAGS or (grp == "File" and tag.startswith("File")):
                 continue
             key = f"{grp}:{tag}" if grp else tag
-            items.append(Item(key, _short(v), group_of(key)))
+            if tag == "Warning" and _MORE.search(str(v)):
+                continue                                                    # _exiftool reads it again
+            group = group_of(key)
+            if _TRACK_KIND.match(key) and v not in FILM_TRACKS:
+                group = "readings"
+            elif _TRACK_TEXT.match(key) and _POSITION.search(str(v)):
+                group = "location"
+            items.append(Item(key, _short(v), group))
         error = obj.get("ExifTool:Error") or obj.get("Error") or ""
-        files[str(obj.get("SourceFile", ""))] = (items, "" if items else _short(error))
+        warning = str(obj.get("ExifTool:Warning") or obj.get("Warning") or "")
+        if _LOCKED.search(warning):
+            files[str(obj.get("SourceFile", ""))] = ([], LOCKED)              # its version and its limits are all it shows
+            continue
+        files[str(obj.get("SourceFile", ""))] = (items, "" if items else _short(error or warning))
     return files
+
+
+def _tracks_unread(out: str) -> dict[str, list[str]]:
+    """The files exiftool says it would find more in when asked with `-ee`: {SourceFile: the tracks it means}."""
+    try:
+        data = json.loads(out)
+    except ValueError:
+        return {}
+    found = {str(o.get("SourceFile", "")): [k.rpartition(":")[0] for k, v in o.items() if k.endswith("Warning")
+                                            and _MORE.search(str(v))] for o in data if isinstance(o, dict)} \
+        if isinstance(data, list) else {}
+    return {f: tracks for f, tracks in found.items() if tracks}
+
+
+def _exiftool(host: Host, paths: list[Path], timeout: float = TIMEOUT,
+              stop=None) -> tuple[CommandResult, dict[str, tuple[list[Item], str]]]:
+    """exiftool on `paths`, in one run, and again with `-ee` on those of them with a track it says holds more (a
+    camera's readings, a drone's subtitles): a second run, since `-ee` reads a video of gigabytes from one end to the
+    other where there is nothing of the kind. One value of each tag comes back however many there are (thousands, in a
+    long video). A track that couldn't be read then either is listed as that, among what `telling` warns of."""
+    args = ["exiftool", "-json", "-G1", "-a", "-s", "-q"]
+    r = run_tool(host, [*args, "--", *map(str, paths)], read=list(paths), timeout=timeout, stop=stop)
+    got = parse_exiftool_files(r.stdout)
+    unread = _tracks_unread(r.stdout)
+    again = [p for p in paths if str(p) in unread and str(p) in got]
+    if again:
+        deep = run_tool(host, [args[0], "-ee", *args[1:], "--", *map(str, again)], read=again, timeout=timeout, stop=stop)
+        found, left = parse_exiftool_files(deep.stdout), _tracks_unread(deep.stdout)
+        for p in map(str, again):
+            if p in found and p not in left:
+                got[p] = found[p]
+            else:
+                items, error = got[p]
+                got[p] = (items + [Item(t or "Track", UNREAD_TRACK, "readings") for t in unread[p]], error)
+    return r, got
+
+
+def _odf_comments(path: Path) -> list[Item]:
+    """Who wrote the comments in an OpenDocument file: mat2 (0.13 to 0.15) leaves them in its cleaned copy, names and
+    all, and lists nothing of them. Read here, with Python's own zip reader, a bounded piece."""
+    import html
+    import zipfile
+    try:
+        with zipfile.ZipFile(path) as z, z.open("content.xml") as f:
+            text = f.read(ODF_MAX).decode("utf-8", errors="replace")
+    except (OSError, KeyError, ValueError, RuntimeError, EOFError, NotImplementedError, zipfile.BadZipFile, zlib.error):
+        return []
+    names = []
+    for block in text.split("<office:annotation")[1:]:
+        m = re.search(r"<dc:creator>([^<]*)</dc:creator>", block.split("</office:annotation>", 1)[0])
+        if m and m[1].strip():
+            names.append(html.unescape(m[1]).strip())
+    return [Item("comment by", _short(n), "people", "content.xml") for n in dict.fromkeys(names)]
+
+
+def _inside(host: Host, metas: list[FileMeta], stop=None) -> None:
+    """What exiftool doesn't open: the files in a document or an archive, as mat2 lists them, added to what it read of
+    each (`metas`); and who wrote an OpenDocument file's comments, which neither lists."""
+    for m in metas:
+        if ODF.search(m.path.name):
+            m.items += _odf_comments(m.path)
+    todo = [m for m in metas if m.tool == "exiftool" and CONTAINERS.search(m.path.name) and m.error != LOCKED]
+    if not todo:
+        return
+    if not host.runner.which("mat2"):
+        for m in todo:
+            m.error = m.error or ("What is inside it (a document's pictures, an archive's files) wasn't read: that needs "
+                                  "mat2, which isn't installed.")
+        return
+    paths = [m.path for m in todo]
+    r = run_tool(host, ["mat2", "--show", "--", *map(str, paths)], read=paths, timeout=TIMEOUT + 10 * len(paths), stop=stop)
+    shown = parse_mat2_show_files(r.stdout + r.stderr, [str(p) for p in paths])
+    for m in todo:
+        items, supported, said = shown.get(str(m.path), ([], True, "What is inside it couldn't be read."))
+        have = {it.value for it in m.items}
+        # the dates of a document's own parts say nothing its own date doesn't
+        m.items += [it for it in items if it.member and it.value not in have
+                    and not (it.key == "date_time" and not ARCHIVES.search(m.path.name))]
+        if supported and said:
+            m.error = m.error or said
 
 
 _SHOW_HEAD = re.compile(r"^\[(\++)\] Metadata for (.*):$")
@@ -248,14 +362,19 @@ def show(host: Host, path: Path, stop=None) -> FileMeta:
     whatever the file holds. `stop()`: as run_tool's."""
     path = Path(path)
     if host.runner.which("exiftool"):
-        r = run_tool(host, ["exiftool", "-json", "-G1", "-a", "-s", "-q", "--", str(path)], read=[path], stop=stop)
+        r, got = _exiftool(host, [path], stop=stop)
         if r.ok or r.stdout.strip().startswith("["):
-            return FileMeta(path, parse_exiftool(r.stdout), "exiftool")
+            items, error = next(iter(got.values()), ([], ""))
+            meta = FileMeta(path, items, "exiftool", error=error)
+            _inside(host, [meta], stop)
+            return meta
         return FileMeta(path, [], "exiftool", error=(r.stderr or r.stdout).strip()[:300] or "exiftool couldn't read it")
     if host.runner.which("mat2"):
         r = run_tool(host, ["mat2", "--show", "--", str(path)], read=[path], stop=stop)
         items, supported, error = parse_mat2_show(r.stdout + r.stderr, str(path))
-        return FileMeta(path, items, "mat2", error=error, supported=supported)
+        meta = FileMeta(path, items, "mat2", error=error, supported=supported)
+        _inside(host, [meta], stop)
+        return meta
     return FileMeta(path, [], "", error="Reading metadata needs exiftool or mat2, and neither is installed.")
 
 
@@ -630,25 +749,18 @@ def show_many(host: Host, paths: list[Path], progress=None, stop=None) -> list[F
         batch = [Path(p) for p in paths[i:i + BATCH]]
         if exiftool:
             # one sandbox for the batch, with the batch's files read-only in it (run_tool)
-            r = run_tool(host, ["exiftool", "-json", "-G1", "-a", "-s", "-q", "--", *map(str, batch)],
-                         read=list(batch), timeout=TIMEOUT + 10 * len(batch), stop=stop)
-            got = parse_exiftool_files(r.stdout)
-            for p in batch:
-                if str(p) in got:
-                    items, error = got[str(p)]
-                    out.append(FileMeta(p, items, "exiftool", error=error))
-                else:
-                    out.append(show(host, p, stop))
+            r, got = _exiftool(host, batch, TIMEOUT + 10 * len(batch), stop)
+            read = {p: FileMeta(p, got[str(p)][0], "exiftool", error=got[str(p)][1]) for p in batch if str(p) in got}
+            _inside(host, list(read.values()), stop)
+            out += [read[p] if p in read else show(host, p, stop) for p in batch]
         elif mat2:
             r = run_tool(host, ["mat2", "--show", "--", *map(str, batch)], read=list(batch),
                          timeout=TIMEOUT + 10 * len(batch), stop=stop)
             shown = parse_mat2_show_files(r.stdout + r.stderr, [str(p) for p in batch])
-            for p in batch:
-                if str(p) in shown:
-                    items, supported, error = shown[str(p)]
-                    out.append(FileMeta(p, items, "mat2", error=error, supported=supported))
-                else:
-                    out.append(show(host, p, stop))
+            read = {p: FileMeta(p, shown[str(p)][0], "mat2", error=shown[str(p)][2], supported=shown[str(p)][1])
+                    for p in batch if str(p) in shown}
+            _inside(host, list(read.values()), stop)
+            out += [read[p] if p in read else show(host, p, stop) for p in batch]
         else:
             out += [show(host, p, stop) for p in batch]
         if progress is not None:
@@ -757,8 +869,13 @@ def _mat2(host: Host, lightweight: bool, files: list[Path], stop=None):
 
 
 def _failure(r) -> str:
-    """Why a run of mat2 on one file failed, when it didn't complain of it ("[-] …")."""
+    """Why a run of mat2 on one file failed, when it didn't complain of it ("[-] …"). Its own log lines name the
+    working copy's path and the whole ffmpeg command: the reason is said without them."""
     said = (r.stderr or r.stdout).strip()
+    if re.search(r"^ERROR: .*ffmpeg", said, re.M):
+        return ("mat2 couldn't clean it: ffmpeg, which it uses for videos, couldn't copy one of the file's tracks (a camera's "
+                "time code or its recorded data, often).")
+    said = "\n".join(ln for ln in said.splitlines() if not ln.startswith("WARNING: ")) or said
     if "Traceback (most recent call last)" in said:                 # mat2 itself failed: its last line says how
         said = "mat2 stopped with an error: " + said.splitlines()[-1].strip()
     return said[:300]

@@ -1798,6 +1798,23 @@ await window.openTravel(); await tick(); await tick();
     await window.openTravel(); await tick(); await tick();
     check($$(".modal .travel .trow")[0].classList.contains("todo"), "until its severity rises above the one it was accepted at");
     S.state.accepted = acc0; S.report.results[travelIds[0]] = r1;
+    // what the scan couldn't check, or didn't look at, isn't "nothing to do": the headline was green all the same
+    const was = Object.fromEntries(travelIds.map(id => [id, S.report.results[id]])), open0 = travelDisks.map(d => d.open);
+    travelDisks.forEach(d => { d.open = false; });
+    const say = async (results) => {
+      for (const id of travelIds) { if (results[id]) S.report.results[id] = { ...was[id], ...results[id] }; else delete S.report.results[id]; }
+      while ($$(".modal").length) { $$(".modal .buttons button").at(-1).click(); await tick(); }
+      await window.openTravel(); await tick(); await tick();
+      return [text(".modal .travel .vtitle"), $$(".modal .travel .verdict")[0].classList.contains("ok")];
+    };
+    const good = { status: "pass", effective_severity: 0 }, [a, b, c] = travelIds;
+    const [t1, ok1] = await say({ [a]: good, [b]: good, [c]: good });
+    check(t1 === "Nothing on the list needs doing" && ok1, "all checked and well: " + t1);
+    const [t2, ok2] = await say({ [a]: { status: "unknown", effective_severity: 5 }, [b]: good, [c]: good });
+    check(t2.includes("1 thing on the list wasn't checked") && !ok2, "one that couldn't be checked is said: " + t2);
+    const [t3, ok3] = await say({ [a]: { status: "fail", effective_severity: 5 }, [b]: good });
+    check(t3.startsWith("1 thing to deal with") && t3.includes("1 not checked") && !ok3, "and one not scanned, beside what is to do: " + t3);
+    Object.assign(S.report.results, was); travelDisks.forEach((d, i) => { d.open = open0[i]; });
     while ($$(".modal").length) { $$(".modal .buttons button").at(-1).click(); await tick(); }
     await window.openTravel(); await tick(); await tick();
   }

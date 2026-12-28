@@ -366,9 +366,11 @@ class KeySet:
             except (OSError, K.PacketError) as e:
                 self.problems.append(f"{p.name} isn't a public key the app can read ({e}).")
         self.user_keyrings: list[Path] = []
+        self.key_database: Path | None = None    # where GnuPG keeps the keyring with use-keyboxd
         if use_keyring:
             gh = Path(host.environ.get("GNUPGHOME") or host.home / ".gnupg")
             self.user_keyrings = [gh / n for n in ("pubring.kbx", "pubring.gpg") if (gh / n).is_file()]
+            self.key_database = gh / "public-keys.d" / "pubring.db"
         self._dir: tempfile.TemporaryDirectory | None = None
         self.revoked: set[str] = set()           # every key and subkey a copy anywhere says is revoked
 
@@ -378,6 +380,7 @@ class KeySet:
                                                 dir=base if base and os.path.isdir(base) else None)
         d = Path(self._dir.name)
         (d / "home").mkdir(mode=0o700)
+        self._read_key_database(d)
         listed = K.keyring(self.projects)
         (d / "listed.gpg").write_bytes(listed)
         sources = [listed]
@@ -411,6 +414,26 @@ class KeySet:
 
     def chosen_rings(self) -> list[Path]:
         return [self.dir / f"chosen-{i}.gpg" for i, (_, infos) in enumerate(self.key_files) if infos]
+
+    def _read_key_database(self, d: Path) -> None:
+        """The user's keyring where GnuPG keeps it in a database (use-keyboxd in ~/.gnupg/common.conf, a new keyring's
+        default on some distributions), written to `d` as the keyring file gpgv reads: it can't open the database, and
+        the app said the key isn't in the keyring. Read here, never through gpg, which would start its key daemon."""
+        from ..host import FormatChanged
+        from ..checks._util import sqlite_rows
+        if self.key_database is None or not self.key_database.is_file():
+            return
+        try:
+            rows = sqlite_rows(self.key_database, "SELECT keyblob FROM pubkey WHERE type = 1")      # 1: OpenPGP
+        except FormatChanged:
+            rows = None
+        if rows is None:
+            self.problems.append("Your GnuPG keyring (its key database) couldn't be read, so its keys weren't used.")
+            return
+        keys = b"".join(k for (k,) in rows if isinstance(k, bytes))
+        if keys:
+            (d / "keyring.gpg").write_bytes(keys)
+            self.user_keyrings.append(d / "keyring.gpg")
 
     def runs(self) -> list[tuple[str, list[Path]]]:
         """The keyrings each signature is checked against, apart: the app's listed keys alone, then the user's own

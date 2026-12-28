@@ -2627,11 +2627,11 @@ function verdictBox(v) {
       v.pasted ? h("div", { class: "small" }, `Pasted ${v.pasted.algo_title} checksum: `, v.pasted.matches ? "matches" : h("b", { class: "errmsg" }, "doesn't match")) : null));
 }
 
-const META_WARN = new Set(["location", "people", "device"]);
+const META_WARN = new Set(["location", "people", "device", "readings"]);
 const META_SHORT = { location: "where", people: "who", device: "device", software: "software", dates: "dates",
-                     text: "text", other: "other" };
+                     text: "text", readings: "recorded data", other: "other" };
 const META_FILTERS = [["all", "All"], ["location", "Where it was made"], ["people", "Who made it"], ["device", "The device"],
-                      ["none", "Nothing found"], ["uncleanable", "Can't be cleaned"], ["unread", "Couldn't be read"]];
+                      ["readings", "Recorded along with the video"], ["none", "Nothing found"], ["uncleanable", "Can't be cleaned"], ["unread", "Couldn't be read"]];
 const META_SKIPPED = { hidden: ["hidden", "hidden"], links: ["link (not followed)", "links (not followed)"],
                        unfinished: ["unfinished download", "unfinished downloads"],
                        other_disks: ["folder on another disk", "folders on another disk"],
@@ -2796,13 +2796,14 @@ async function openMetadata(data, paths = []) {
     const files = read.files, sel = read.selection;
     const has = (f, g) => f.groups.some(x => x.id === g);
     const match = { all: () => true, location: f => has(f, "location"), people: f => has(f, "people"),
-      device: f => has(f, "device"), none: f => !f.count && !f.error, uncleanable: f => f.cleanable === false,
+      device: f => has(f, "device"), readings: f => has(f, "readings"), none: f => !f.count && !f.error, uncleanable: f => f.cleanable === false,
       unread: f => !!f.error && !f.count };
     const counts = Object.fromEntries(META_FILTERS.map(([k]) => [k, files.filter(match[k]).length]));
     const q = query.toLowerCase();
     const visible = files.filter(f => match[filter](f) && (!q || f.rel.toLowerCase().includes(q)));
     const said = [counts.location && `${counts.location} say where they were made`, counts.people && `${counts.people} who made them`,
-      counts.device && `${counts.device} the device`, counts.none && `${counts.none} carry nothing the app can see`]
+      counts.device && `${counts.device} the device`,
+      counts.readings && `${counts.readings} hold what a camera recorded along with the video`, counts.none && `${counts.none} carry nothing the app can see`]
       .filter(Boolean);
     const skipped = Object.entries(sel.skipped || {}).map(([k, n]) => plural(n, ...(META_SKIPPED[k] || [k, k])));
     const count = h("span", { class: "small muted" }, `${ticked.size} of ${files.length} ticked`);
@@ -2858,8 +2859,8 @@ async function openMetadata(data, paths = []) {
         singles.slice(0, 50).map(r => h("div", { class: "orow" }, h("code", {}, nameText(r.name)), " → ", h("code", {}, nameText(r.output_name)),
           open(r.path.slice(0, r.path.lastIndexOf("/")) || "/")))) : null,
       leaky.length ? h("div", { class: "warnbox small" }, `${plural(leaky.length, "cleaned copy still says", "cleaned copies still say")} `
-        + "where it was made, who made it, the device, or a title, comment or description: mat2 couldn't remove all of "
-        + "it. Look before you share them.",
+        + "where it was made, who made it, the device, a title, comment or description, or what a camera recorded along "
+        + "with the video (its position, second by second): mat2 couldn't remove all of it. Look before you share them.",
         pagedList(leaky, r => metaRow(r.remaining, { path: r.output }))) : null,
       rest.length ? h("details", {}, h("summary", { class: "small" }, `What is still in ${plural(rest.length, "other copy", "other copies")}`
         + " (mostly what any file of its kind has: its format, size, colours)"),
@@ -3298,12 +3299,17 @@ async function openTravel() {
     const counted = data.items.map(it => travelState(S.report?.results?.[it.id], it.id));
     const disks = data.ramdisks || [data.ramdisk];
     const todo = counted.filter(x => x === "todo").length + disks.filter(d => d.open).length;
+    // what the scan couldn't check, or didn't look at, isn't "nothing to do"
+    const unsure = counted.filter((x, i) => ["unknown", "unscanned"].includes(x)
+      && S.state.catalogue.some(s => s.id === data.items[i].id)).length;
     fill(body,
       h("p", {}, data.intro),
       !S.report ? h("div", { class: "warnbox" }, "Scan first: the checklist shows what the scan found on this machine.",
         h("div", { class: "orow" }, h("button", { class: "small primary", onclick: async () => { await scan(); render(); } }, "Scan"))) :
-        h("div", { class: `verdict ${todo ? "warn" : "ok"}` }, h("div", { class: "vtitle" },
-          todo ? `${plural(todo, "thing")} to deal with before you go` : "Nothing on the list needs doing"),
+        h("div", { class: `verdict ${todo || unsure ? "warn" : "ok"}` }, h("div", { class: "vtitle" },
+          todo ? `${plural(todo, "thing")} to deal with before you go${unsure ? `, and ${unsure} not checked` : ""}`
+            : unsure ? `Nothing found that needs doing, but ${plural(unsure, "thing")} on the list ${unsure === 1 ? "wasn't" : "weren't"} checked`
+              : "Nothing on the list needs doing"),
           h("p", { class: "small" }, `From the scan of ${new Date(S.report.started * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}. `
             + "Scan again after changing something yourself.")),
       h("div", { class: "tlist" }, rows,
