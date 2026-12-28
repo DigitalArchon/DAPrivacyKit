@@ -46,12 +46,26 @@ NAMED = {
     "a drawing's": page("", f'<svg xmlns="http://www.w3.org/2000/svg"><metadata><c:Work xmlns:c="http://creativecommons.org/ns#" xmlns:d="{DC}">'
                             f"<d:creator><c:Agent><d:title>{WHO}</d:title></c:Agent></d:creator></c:Work></metadata></svg>"),
     "a space HTML declares": page(META, "<p>&nbsp;x&mdash;</p>"), "and before it": page(f'<meta name="x" content="&copy;"/>{META}'),
+    "a contributor": page(f'<metadata><d:contributor xmlns:d="{DC}">{WHO}</d:contributor></metadata>'),
+    "a contributor in its terms": page(f'<metadata><d:contributor xmlns:d="http://purl.org/dc/terms/">{WHO}</d:contributor></metadata>'),
+    "a link to their page": page(f'<link rel="author" href="https://example.org/{WHO}"/>'), "without the scheme": page(f'<link rel="author" href="//example.org/{WHO}"/>'),
+    "standing alone": page(META, "<p>&nbsp;x&mdash;</p>", decl="<?xml version='1.0' encoding='utf-8' standalone='yes'?>"),
+    "standing alone, with a mark": b"\xef\xbb\xbf" + page(META, "<p>&nbsp;</p>", decl='<?xml version="1.0" standalone="yes"?>').encode(),
+    "with spaces of its own": page(META, "<p>&nbsp;&dash;</p>", kind='<!DOCTYPE html [<!ENTITY nbsp "&#160;"><!ENTITY dash " \u2013 ">]>'),
+    "a name of its own": page('<meta name="author" content="&me;"/>', kind=f'<!DOCTYPE html [<!ENTITY me "{WHO}">]>'),
     "XHTML 1.1": page(META, "<p>&nbsp;</p>", kind='<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd">')}
 NOBODYS = {
     "no author": page('<meta name="viewport" content="width=600, user-scalable=no"/><meta charset="utf-8"/><link rel="stylesheet" title="By hand" href="a.css"/>'),
     "a program": page('<meta name="generator" content="Sigil 2.0"/><meta name="author" content=""/><meta name="author" content="Unknown"/>'),
     "a page about the author": page('<link rel="author" href="about.xhtml"/>', f"<p>by {WHO}</p>"),
+    "what it is about": page('<meta itemprop="name" content="The Long Road"/><meta name="authoring-tool" content="Pages"/>'
+                             '<meta name="calibre:user_metadata:#genre" content="{}"/>'),
+    "a program that contributed": page(f'<metadata><d:contributor xmlns:d="{DC}">calibre (8.1.0) [https://calibre-ebook.com]</d:contributor></metadata>'),
     "only the opf's": page("<style>author</style>")}
+LINKS = ["/home/news", "/home/news/2026/a.html", "../home/chapter2.xhtml", "../../home/a/b.xhtml", "/Users/list", "../Users/a.xhtml", "/media/a/b/c.jpg",
+         "chapter2.xhtml#home/a/b", "https://example.org/home/jane/", "?next=/home/news", "url(/home/theme/a.png)", "../media/set/a/b.png"]
+FOLDERS = ["file:///home/jane/a.png", r"C:\Users\jane\a.png", "C:/Users/jane/a.png", "file:///C:/Users/jane/a.png", r"\\server\homes\jane\a.png", "smb://jane@server/a",
+           "/home/jane/Pictures/a.png", "../../home/jane/Documents/a.png", "/Users/jane/Library/Fonts/a.ttf", "/home/jane/.cache/a.png", "file:///home/j%C3%A4ne/a.png"]
 
 
 @pytest.mark.parametrize("ext", ["xml", "xhtml", "html", "htm", "xht"])
@@ -69,9 +83,23 @@ def test_a_page_that_names_nobody(tmp_path, name):
 
 @pytest.mark.parametrize("bad", [
     "<html><head>" + META + "<p></html>", "<html>", "not one", b"\xff\xfe<", page(META).encode("utf-16")[:-9],
-    page(META, kind="<!DOCTYPE html [<!ENTITY a 'b'>]>"), "<a>" * 5000], ids=range(7))
+    "<a>" * 5000,
+    *(page(META, kind=f"<!DOCTYPE html [{x}]>") for x in (
+        "<!ENTITY a 'a longer one than any space'>", "<!ENTITY a 'b'><!ENTITY c '&a;&a;'>", "<!ENTITY a '&#38;b;'>", "<!ENTITY a '<b/>'>",
+        "<!ENTITY a SYSTEM 'file:///etc/passwd'>", "<!ENTITY % a 'b'>", "<!ATTLIST p a CDATA 'b'>", "".join(f"<!ENTITY a{n} 'b'>" for n in range(2001))))], ids=range(14))
 def test_a_page_that_couldnt_be_read_to_its_end_is_said(tmp_path, bad):
     assert look(tmp_path, "a.epub", book(bad)).unread == "OPS/pages/intro.xml"
+
+
+@pytest.mark.parametrize("ext", ["xhtml", "ncx"])
+@pytest.mark.parametrize("attribute", ["href", "src", "data-next", "style", "alt", "title"])
+@pytest.mark.parametrize("to", [*LINKS, *FOLDERS])
+def test_a_link_in_a_page_isnt_a_folder_of_somebodys(tmp_path, to, attribute, ext):
+    """Any link to a part of a site called home was, and the book's cleaned copy was held back for it."""
+    if to in LINKS and attribute in ("alt", "title"):
+        return                                                              # no link there: a path is one
+    got = look(tmp_path, "a.epub", book(page("", f'<p><a {attribute}="{to}">x</a></p>'), f"OPS/a.{ext}"))
+    assert ([what for what, _, _ in got.people], got.unread) == ([authors.PLACE] if to in FOLDERS else [], "")
 
 
 @pytest.mark.parametrize("name, data", [

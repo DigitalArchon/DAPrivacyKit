@@ -11,7 +11,7 @@ document, however it is named there. What a tag is called goes by its XML namesp
 (a `dcterm:creator` is a `dc:creator` where the file says so: the review of e5c0dfc). All of it is bounded (the MOST_…
 below, DEEPEST, the time given), for a file of 100 KB can unpack to a tag of 500 MB or a million of them in one another: what couldn't be read to its end, for whatever reason, is said of that
 file, and its cleaned copy isn't called clean then. What it doesn't look for: names in a document's own text, in
-its macros and variables, in the comments of a book's code, in a picture or an object of another kind of program."""
+its macros and variables, in the comments of a book's code, in its links to what may be a part of a site (/home/jane/x.png), in a picture or an object of another kind of program."""
 
 from __future__ import annotations
 
@@ -85,8 +85,16 @@ PROPERTIES = frozenset({"lastModifiedBy", "Manager", "Company", "initial-creator
 WHOSE = re.compile(r"author|user|mail|owner|manager|company|\bby\b|^name$|(?:full|first|last|sur|nick|display|client|customer|person)[ _-]?name", re.I)
 FORMULAS = frozenset({"f", "definedName", "formula", "formula1", "formula2"})     # Excel's, in a tag's text
 SVG = "urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"        # an OpenDocument picture's title and description
-# who made a page, in its head: what a <meta> there is called (author, DC.creator, dcterms:creator, citation_author, web_author)
-MADE = re.compile(rf"creator|contributor|{WHOSE.pattern}", re.I)
+# who made a page, in its head: what a <meta> there is called (author, DC.creator, dcterms:creator, citation_author, web_author);
+# not a program (authoring-tool), nor the name of what the page is about (itemprop="name")
+MADE = re.compile(r"creator|contributor|author(?!i)|mail|owner|manager|company|\bby\b|(?:user|full|first|last|sur|nick|display)[ _-]?name", re.I)
+# a page links to its book's other parts, and to parts of a site (/home/news, ../home/chapter2.xhtml): only what can't be such a link is
+# a folder there, but in a description. One of this computer's all the same: /home/jane/Pictures/…
+DESCRIBES = frozenset({"alt", "title"})
+NO_SITES = re.compile(r"file:|\\|(?<![a-z])[a-z]:/|(?:smb|sftp|ssh|nfs|afp|fish|davs?|ftps?)://"
+                      r"|/(?:home|Users)/[^/]+/(?:Desktop|Documents|Downloads|Pictures|Music|Videos|Movies|Library|Dropbox|OneDrive|\.\w+)/", re.I)
+MOST_ENTITIES, LONGEST_ENTITY = 2000, 20        # that a page declares itself: a space or a dash, by a name (HTML has 253)
+_STANDALONE = re.compile(rb"""^((?:\xef\xbb\xbf)?<\?xml[^>]{1,200}?standalone\s*=\s*)(["'])yes\2""")
 # what programs write where nobody's name is set, or Office where names were removed: nobody
 NOBODY = frozenset({"author", "unknown author", "unknown", "unbekannter autor", "auteur inconnu", "autor desconocido", "autore sconosciuto",
                     "onbekende auteur", "autor desconhecido", "microsoft office user", "microsoft office", "openpyxl", "xlsxwriter",
@@ -189,7 +197,8 @@ class _Reader:
 
     def person(self, what: str, who: str, part: str) -> bool:
         """Lists a name; whether it is one."""
-        real = bool(who.strip()) and who.strip().casefold() not in NOBODY and not _THREAD.match(who.strip())
+        real = bool(who.strip()) and who.strip().casefold() not in NOBODY and not _THREAD.match(who.strip()) \
+            and not who.lstrip().startswith("calibre (")            # the program a book was made with, as its contributor
         if real:
             self.add(what, who, part)
         return real
@@ -374,6 +383,8 @@ class _Reader:
             elif name == "creator" and space in (DC, TERMS):
                 what = around
                 read(tag, lambda who: creator(what, who))
+            elif name == "contributor" and space in (DC, TERMS):
+                read(tag, lambda who: self.person(whom, who, part))
             elif name in ("creator-initials", "sender-initials"):
                 if named:
                     what = around
@@ -400,8 +411,9 @@ class _Reader:
             """A <meta> or a <link> of a book's page, or of its contents and properties (<meta property="…">WHO</meta>)."""
             if name == "link":
                 if {"author", "made"} & {*said.get("rel", "").lower().split(), *said.get("rev", "").lower().split()}:
-                    to = said.get("href", "")
-                    self.person(PAGE, said.get("title", "").strip() or (to if "@" in to else ""), part)
+                    to = said.get("href", "")           # their own page or address; not a page of the book or the site
+                    self.person(PAGE, said.get("title", "").strip() or (
+                        to if "@" in to or re.match(r"\s*(?:https?:)?//", to, re.I) else ""), part)
             elif any(MADE.search(said.get(k, "")) for k in ("name", "property", "itemprop", "http-equiv")):
                 self.person(PAGE, said.get("content", ""), part)
                 read(tag, lambda who: self.person(PAGE, who, part))
@@ -434,7 +446,8 @@ class _Reader:
                 if name == "absPath" and a == "url":
                     self.add(FOLDER, value, part)
                     continue
-                self.place(value, part)
+                if not page or a.lower() in DESCRIBES or NO_SITES.search(unquote(value) if "%" in value else value):
+                    self.place(value, part)
                 if name == "scenario" and a == "comment" and (made := _MADE_BY.match(value)):
                     self.add(SCENARIO, made.group(1), part)
                 elif not office:
@@ -462,8 +475,17 @@ class _Reader:
                 until = ""
                 done("".join(said))
 
-        def entity(*_args) -> None:
-            raise _Cut()                        # no document of these kinds declares any: not read any further
+        entities = 0
+
+        def entity(name: str, parameter: int, value: str | None, *_elsewhere) -> None:
+            nonlocal entities
+            entities += 1
+            # no document of these kinds declares any, but a page of a book its spaces and dashes: not read any further
+            if not page or parameter or value is None or len(value) > LONGEST_ENTITY or set("&<%") & set(value) or entities > MOST_ENTITIES:
+                raise _Cut()
+
+        def attlist(*_args) -> None:
+            raise _Cut()                        # (an attribute's default is there again in each tag)
 
         def prefix(name: str | None, _uri: str | None) -> None:
             prefixes.add(name or "")
@@ -471,13 +493,15 @@ class _Reader:
                 raise _Cut()
         prefixes: set[str] = set()
         p.StartElementHandler, p.EndElementHandler, p.StartNamespaceDeclHandler = start, end, prefix
-        p.EntityDeclHandler = p.AttlistDeclHandler = entity     # (an attribute's default is there again in each tag)
+        p.EntityDeclHandler, p.AttlistDeclHandler = entity, attlist
         size = 0
         while True:
             self.go_on()
             piece = f.read(PIECE)
             if not piece and not size:
                 return                          # an empty part, as LibreOffice writes some
+            if page and not size:               # one that says it stands alone has to declare its &nbsp; itself
+                piece = _STANDALONE.sub(rb"\1\2no\2", piece)
             size += len(piece)
             if size > MOST_XML:
                 raise _Cut()
