@@ -58,3 +58,25 @@ def test_a_common_computer_name_is_quoted_and_goes(cat, tmp_path):
     report = Runner(cat, host).scan(only=["net.hostname_broadcast"])
     assert "a common one ('pc')" in report.results["net.hostname_broadcast"].summary
     assert "a common one ('[redacted]')" in export(report.to_dict(), cat, "text", host, True)
+
+
+@pytest.mark.parametrize("name", ["laptop", "desktop", "linux", "Mint"])
+def test_a_former_name_goes_from_the_sentence_that_quotes_it_however_common(cat, tmp_path, name):
+    """A word many computers are called by isn't looked for everywhere, and so it stayed in this sentence once the
+    computer had another name (the review of e5c0dfc). The word stays where it is one."""
+    host = make_host(tmp_path, env={"USER": "alice"}, files={"/proc/sys/kernel/hostname": name + "\n"},
+                     commands={"systemctl is-active avahi-daemon": "active\n"})
+    report = Runner(cat, host).scan(only=["net.hostname_broadcast"])
+    was = report.results["net.hostname_broadcast"].summary
+    assert repr(name) in was
+    last = LastReport(PathResolver(host.home, host.environ))
+    last.save(report.to_dict())
+    (host.root / "proc/sys/kernel/hostname").write_text("computer\n")
+    for rep in (report.to_dict(), last.load()):
+        rep["results"]["net.hidden_ssid"] = {"status": "pass", "effective_severity": 0, "kind": "finding", "evidence": [],
+                                             "notes": [], "summary": f"Any {name} does, as '{name}' or not."}
+        for fmt in ("text", "json"):
+            for out in (export(rep, cat, fmt, host, True), export_all(rep, cat, [], {}, fmt, host, True)):
+                assert was.replace(repr(name), "'[redacted]'") in out
+                assert f"Hostname: {name}" not in out and f'"value": "{name}"' not in out
+                assert f"Any {name} does, as '{name}' or not." in out

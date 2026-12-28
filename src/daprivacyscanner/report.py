@@ -139,6 +139,9 @@ def other_accounts(host: Host) -> list[str]:
 _NETWORK_DETAIL = re.compile(r" \([^()]*\)$")
 
 
+_COMPUTERS_NAME = ("Hostname", "Name")      # the evidence that gives it: on networks, and over Bluetooth
+
+
 def _names_network(e: dict) -> bool:
     """Evidence whose value is a saved network's name, by its label: the same labels the saved report leaves out
     (history.NOT_KEPT_LABELS), so that one can't be kept from the disk and left in an export, or the other way round."""
@@ -331,7 +334,7 @@ class Redactor:
         for e in shown:
             if _names_network(e) and isinstance(e.get("value"), str) and e["value"] != NOT_KEPT_VALUE:
                 found += [e["value"], _NETWORK_DETAIL.sub("", e["value"])]
-            if e.get("label") in ("Hostname", "Name") and isinstance(e.get("value"), str) \
+            if e.get("label") in _COMPUTERS_NAME and isinstance(e.get("value"), str) \
                     and e["value"].lower() not in GENERIC_NAMES | {"unknown"}:
                 found.append(e["value"])
         if found:
@@ -385,16 +388,26 @@ class Redactor:
         return out
 
     def result(self, r: dict) -> dict:
+        # the computer's name this result quotes, however common: "laptop" or "linux" is looked for nowhere else, being
+        # an ordinary word there, and so it stayed in the sentence once the computer had another (the review of e5c0dfc)
+        named = {e["value"] for e in r.get("evidence", []) if e.get("label") in _COMPUTERS_NAME
+                 and isinstance(e.get("value"), str) and e["value"] not in ("", "unknown", NOT_KEPT_VALUE)}
+        quoted = [_quoted(n) for v in named for n in {v, repr(v)[1:-1]}]
+
+        def said(s: str) -> str:
+            for q in quoted if isinstance(s, str) else ():
+                s = q.sub("[redacted]", s)
+            return self.text(s)
         out = dict(r)
-        out["summary"] = self.text(r.get("summary", ""))
+        out["summary"] = said(r.get("summary", ""))
         out["evidence"] = [self.evidence(e) for e in r.get("evidence", [])]
-        out["notes"] = [{**n, "text": self.text(n["text"]), "title": self.text(n["title"])} for n in r.get("notes", [])]
-        out["error"] = self.text(r.get("error", ""))
+        out["notes"] = [{**n, "text": said(n["text"]), "title": said(n["title"])} for n in r.get("notes", [])]
+        out["error"] = said(r.get("error", ""))
         # why the app can't fix it here, and what decided the severity: either can name a connection
         # (netplan-<interface>-<network>, net.ipv6_privacy's) or a file
         for key in ("no_fix", "severity_reason"):
             if key in r:
-                out[key] = self.text(r[key])
+                out[key] = said(r[key])
         if "items" in r:
             out["items"] = [self.value(i) for i in r["items"]]
         return out
