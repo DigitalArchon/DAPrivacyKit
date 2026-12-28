@@ -144,9 +144,11 @@ def test_metadata_show_read_and_clean_files_and_folders(cat, host):
         if argv[1] == "--list":
             return CommandResult(argv, 0, "  - image/jpeg (.jpeg, .jpg)\n")
         if argv[1] == "--show":
-            return CommandResult(argv, 0, "".join(f"[+] Metadata for {x}:\n    GPSLatitude: 47 N\n" for x in files))
-        for x in files:
-            Path(x).with_name(Path(x).stem + ".cleaned.jpg").write_bytes(b"clean")
+            return CommandResult(argv, 0, "".join(
+                f"  No metadata found in {x}.\n" if Path(x).read_bytes() == b"clean" else
+                f"[+] Metadata for {x}:\n    GPSLatitude: 47 N\n" for x in files))
+        for x in files:                             # b.jpg's copy keeps its position
+            Path(x).with_name(Path(x).stem + ".cleaned.jpg").write_bytes(b"clean" if Path(x).read_bytes() != b"b" else b"left")
         return CommandResult(argv, 0, "")
     host.runner.handlers["mat2"] = mat2
     with TestClient(create_app("t0ken", cat, make_host=lambda: host)) as c:
@@ -166,12 +168,13 @@ def test_metadata_show_read_and_clean_files_and_folders(cat, host):
                                                              "files": [str(f), str(host.home / "Trip/Day 2/b.jpg")]})
         job = follow(c)
         res = job["result"]
-        assert job["state"] == "done" and res["cleaned"] == 2 and res["failed"] == 0
+        assert job["state"] == "done" and res["cleaned"] == 1 and res["failed"] == 0
+        assert {x["name"]: (x["ok"], "where" in x["not_clean"], x["remaining"]["count"]) for x in res["results"]} == {
+            "photo.jpg": (True, False, 0), "b.jpg": (True, True, 1)}
         assert (host.home / "photo.cleaned.jpg").exists() and f.read_bytes() == b"img"
         assert (host.home / "Trip (cleaned)/Day 2/b.jpg").exists() and not (host.home / "Trip (cleaned)/a.jpg").exists()
         assert res["folders"] == [{"folder": "~/Trip", "output": "~/Trip (cleaned)",
                                    "output_path": str(host.home / "Trip (cleaned)")}]
-        assert all(r["remaining"]["count"] == 1 for r in res["results"])
         opened = []
         host.runner.handlers["xdg-open"] = lambda argv: opened.append(argv[1]) or CommandResult(argv, 0, "")
         assert c.post("/api/tools/metadata/open", headers=H, json={"folder": str(host.home)}).json() == {"ok": True}
@@ -195,7 +198,9 @@ def test_a_file_name_that_isnt_utf8_goes_to_the_page_and_back(cat, host):
         if argv[1] == "--list":
             return CommandResult(argv, 0, "  - image/jpeg (.jpeg, .jpg)\n")
         if argv[1] == "--show":
-            return CommandResult(argv, 0, "".join(f"[+] Metadata for {x}:\n    Artist: Al\n" for x in files))
+            return CommandResult(argv, 0, "".join(
+                f"  No metadata found in {x}.\n" if Path(x).read_bytes() == b"clean" else
+                f"[+] Metadata for {x}:\n    Artist: Al\n" for x in files))
         for x in files:
             Path(x).with_name(Path(x).stem + ".cleaned.jpg").write_bytes(b"clean")
         return CommandResult(argv, 0, "")
