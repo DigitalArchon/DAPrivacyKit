@@ -336,10 +336,13 @@ def add_sysfs_facts(host: Host, devices: list[Device]) -> None:
         elif fs.unread or any(n not in by_name for n in fs.names):
             for d in members:
                 d.unsure = True
-    if any(fs.unread for fs in groups):         # one whose devices couldn't all be listed or named: any not found above
-        known = {n for fs in groups for n in fs.names}
+    # a mounted btrfs the kernel's list has none of (it couldn't be read, or isn't there): on which others it is, isn't known
+    known = {n for fs in groups for n in fs.names}
+    if any(d.mountpoints and d.name not in known for d in devices):
+        kinds = {point: m.fstype for point, m in seen_mounts(mount_table(host)).items()}
         for d in devices:
-            if d.mountpoints and (d.fstype or "btrfs") == "btrfs" and d.name not in known:
+            if d.name not in known and any("btrfs" in (d.fstype or "", kinds.get(p, "" if d.fstype else "btrfs"))
+                                           for p in d.mountpoints if p.startswith("/")):
                 d.unsure = True
 
 
@@ -397,7 +400,7 @@ def btrfs_members(host: Host) -> list[Members]:
     try:
         filesystems = list(host.sys_path("/sys/fs/btrfs").iterdir())
     except FileNotFoundError:
-        return out                                          # the kernel's btrfs isn't loaded: none is mounted
+        return out                                          # its btrfs isn't loaded, if none is mounted (add_sysfs_facts)
     except OSError:
         return [Members(unread=True)]
     for fs in filesystems:

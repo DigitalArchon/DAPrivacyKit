@@ -86,6 +86,7 @@ class Disk:
     mounts: list[Mount] = field(default_factory=list, repr=False)    # every mount on it, as the kernel says, in order
     siblings: list["Disk"] = field(default_factory=list, repr=False)     # NVMe: the other namespaces of the same drive
     also_on: dict[str, list[str]] = field(default_factory=dict)          # what is on it and on other drives too: those drives
+    maybe_shared: dict[str, str] = field(default_factory=dict)           # what may be: the command that says so (_ASK_WHOSE)
     groups: dict[str, "Group"] = field(default_factory=dict, repr=False)    # its volume groups that are on others too
 
     @property
@@ -208,26 +209,23 @@ def btrfs_mounts(host: Host, devices: list[blockdev.Device]) -> dict[str, list[s
     return out
 
 
-def _system(host: Host, devices: list[blockdev.Device], where: Backing) -> dict[str, set[str]]:
+def _system(host: Host, where: Backing) -> dict[str, set[str]]:
     """{drive: what of the running system is on it}, from the kernel's mount table and /sys. Refused when which
     drives those are can't be told: the commands could then be for one of them."""
     def refuse(why: str) -> Refused:
         return Refused(f"Which drives this system runs from couldn't be told ({why}), so the app gives no commands to "
                        "erase any: try again.")
-    listed = {d.name for d in devices}
-    for fs in where.btrfs:
-        if fs.unread:
-            raise refuse("the drives one of its filesystems is spread over couldn't all be read")
-        gone = sorted(n for n in fs.names if n not in listed)
-        if gone and not where.mounts:           # else the kernel says which filesystem that is, and what it is on
-            raise refuse(f"lsblk didn't list {', '.join(gone)}, which one of its filesystems is on")
+    if any(fs.unread for fs in where.btrfs):
+        raise refuse("the drives one of its filesystems is spread over couldn't all be read")
     on, doubts = where.system(str(host.home))
-    shown = {mp for d in devices for mp in d.mountpoints}
-    if not where.mounts and not shown & {"/", "/sysroot"}:
-        raise refuse("lsblk didn't say which drive / is on")
     if doubts:
         raise refuse("; ".join(doubts))
     return on
+
+
+# what can be spread over several drives, and which ones no unprivileged command says while it isn't in use
+_ASK_WHOSE = {"btrfs": "sudo btrfs filesystem show {}", "bcachefs": "sudo bcachefs show-super {}", "zfs_member": "sudo zpool import",
+              "linux_raid_member": "sudo mdadm --examine {}"}
 
 
 @dataclass
@@ -251,20 +249,22 @@ def _spread(d: Disk, host: Host, devices: list[blockdev.Device], where: Backing)
         if on is None and blockdev.sys_block(host, k) is not None:
             return None                         # (one /sys has no more was closed a moment ago)
         return sorted(((on or set()) | {top for top, layers in listed.items() if name in layers}) - {d.name})
-    for x in d.tree:
-        if _raid(x) or x.type in ("crypt", "lvm"):
-            on = others(x.name)
-            if on is None:
-                d.unread = d.unread or (f"Which drives {x.name}, on this drive, is on couldn't be read, so the app gives no "
-                                        "commands to erase it: try again.")
-            elif on:
-                d.also_on[x.name] = on
+    for x in d.tree[1:]:                        # each by itself: a partition of a RAID is on all its drives as the RAID is
+        on = others(x.name)
+        if on is None or x.fstype == "crypto_LUKS" and blockdev.sys_block(host, kernel.get(x.name, x.name)) is None:
+            d.unread = d.unread or (f"Which drives {x.name}, on this drive, is on couldn't be read, so the app gives no "
+                                    "commands to erase it: try again.")
+        elif on:
+            d.also_on[x.name] = on
     mine = {kernel.get(x.name, x.name) for x in d.tree}
     for fs in where.btrfs:
         if mine & fs.kernel:
             elsewhere = sorted(set().union(*(where.device(k) or set() for k in fs.kernel)) - {d.name})
             if elsewhere:
                 d.also_on.setdefault(next(x.name for x in d.tree if kernel.get(x.name, x.name) in fs.kernel), elsewhere)
+    known = set().union(*(fs.kernel for fs in where.btrfs))
+    d.maybe_shared = {x.name: _ASK_WHOSE[x.fstype].format(shlex.quote(d.stable(x.path))) for x in d.tree
+                      if x.fstype in _ASK_WHOSE and not x.children and x.name not in d.also_on and kernel.get(x.name, x.name) not in known}
     volumes = {x.name for x in devices if x.type == "lvm"}
     for group in sorted({volume_group(x.name) for x in d.tree if x.type == "lvm"}):
         here = [x.name for x in d.tree if x.type == "lvm" and volume_group(x.name) == group]
@@ -272,7 +272,8 @@ def _spread(d: Disk, host: Host, devices: list[blockdev.Device], where: Backing)
             continue                            # all of it is closed here, whatever it is on
         shared = [v for v in here if v in d.also_on]
         if shared:
-            v, part = logical_volume(shared[0]), d.stable(next(x for x in d.tree if x.fstype == "LVM2_member").path)
+            v = logical_volume(shared[0])
+            part = d.stable(next(x for x in d.tree if any(y.name == shared[0] for y in x.children)).path)
             raid = next((x for x in d.tree if _raid(x) and any(y.name == shared[0] for y in blockdev.descendants(x))), None)
             d.unread = d.unread or (
                 f"The volume {v} is on this drive and on {_listed(d.also_on[shared[0]])}, in a volume group with others in use, "
@@ -326,7 +327,7 @@ def disks(host: Host) -> list[Disk]:
     read (_devices)."""
     devices = _devices(host)
     where = Backing(host, devices)
-    system = _system(host, devices, where)
+    system = _system(host, where)
     in_use = where.in_use()
     swaps = {found.name for s, _ in blockdev.swap_areas(host) if (found := blockdev.find(devices, host, s))}
     btrfs = btrfs_mounts(host, devices)
@@ -409,11 +410,24 @@ def _unread(host: Host, d: Disk, btrfs: dict[str, list[str]]) -> str:
         what = "it" if missing == [d.name] else f"{', '.join(missing)}, which {'is' if len(missing) == 1 else 'are'} on it"
         return (f"What is on this drive couldn't all be read (lsblk didn't list {what}), so the app gives no commands to "
                 "erase it: try again.")
+    untold = next((x.name for x in d.tree if _kind_missing(x)), "")
+    if untold:
+        return (f"What kind of volume {untold}, on this drive, is couldn't be read (lsblk doesn't say), so the app gives no commands "
+                "to erase it: try again.")
     unseen = [x.name for x in d.tree if x.name in btrfs and not btrfs[x.name]]
     if unseen:
         return (f"{', '.join(unseen)}, on this drive, is part of a filesystem that is in use, and where it is mounted "
                 "couldn't be read, so the app gives no commands to erase it: try again.")
     return ""
+
+
+def _kind_missing(x: blockdev.Device) -> bool:
+    """Whether lsblk shows a volume group, a RAID or an encrypted volume on a device and doesn't say that it is part of
+    one (no type, or another's, where udev had no answer yet): the commands to close it go by that."""
+    on_it = [c for c in x.children if c.type != "part"]
+    return (x.type != "lvm" and x.fstype != "LVM2_member" and any(c.type == "lvm" for c in on_it)
+            or not (x.fstype or "").endswith("raid_member") and any(_raid(c) for c in on_it)
+            or x.fstype != "crypto_LUKS" and any((c.dm_uuid or "").startswith("CRYPT-LUKS") for c in on_it))
 
 
 def find(host: Host, name: str) -> Disk:
@@ -485,6 +499,12 @@ def guide(host: Host, name: str, typed: str, kind: str | None = None, from_start
             f"What is in {_listed(sorted(d.also_on))} is on this drive and on {_listed(on)} together. A mirror goes on without "
             f"this drive (it may have to be started by hand the first time); anything else spread over them can't be used "
             "any more, on any of them, once this drive is taken out.")))
+    if d.maybe_shared:
+        g.steps.append(Step("See whether other drives have a part of it", (
+            f"{_listed(sorted(d.maybe_shared))}, on this drive, is of a kind that can be spread over several drives, and which "
+            "ones can't be read without administrator access while it isn't in use. If this names other drives, what is on them "
+            "may not be usable once this one is erased: open it first, and copy what you want to keep."),
+            commands=list(dict.fromkeys(d.maybe_shared.values()))))
     alone = _unused_parts(d)
     if alone:                                   # before what it is in is closed
         g.steps.append(alone)

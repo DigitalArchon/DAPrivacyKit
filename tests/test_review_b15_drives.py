@@ -15,7 +15,7 @@ from daprivacyscanner.host import CommandResult
 from daprivacyscanner.model import Status
 from daprivacyscanner.runner import Runner
 from daprivacyscanner.tools import retire as RT
-from test_retire import LSBLK, TREE
+from test_retire import LSBLK, TREE, kernel
 from test_retire import host as drives  # noqa: F401 - the fixture
 from test_review_b14_system import part, two_drives
 
@@ -42,10 +42,12 @@ def test_a_drive_lsblk_left_out_is_never_offered(drives, answer):  # noqa: F811
     and typing its name gave the commands that erase it."""
     known = RT.identity(RT.find(drives, "nvme0n1"))
     lsblk(drives, answer)
-    with pytest.raises(RT.Refused, match="couldn't be told|gave no answer"):
-        RT.guide(drives, "nvme0n1", "nvme0n1", known)
-    with pytest.raises(RT.Refused):
-        RT.guide(drives, "sda", "sda")                       # no other either: it may be the one
+    with pytest.raises(RT.Refused, match="holds the running system|gave no answer"):
+        RT.guide(drives, "nvme0n1", "nvme0n1", known)        # by the kernel's own mount table
+    drives.sys_path("/proc/self/mountinfo").unlink()
+    for name in ("nvme0n1", "sda"):                          # with neither, no other drive has any: it may be the one
+        with pytest.raises(RT.Refused, match="couldn't be told|gave no answer"):
+            RT.guide(drives, name, name)
 
 
 def test_another_drive_lsblk_left_out_has_no_commands(drives):  # noqa: F811
@@ -57,32 +59,8 @@ def test_another_drive_lsblk_left_out_has_no_commands(drives):  # noqa: F811
         RT.guide(drives, "sda", "sda")
 
 
-def sysfs(host, *parts, dm=()):
-    """The partitions of the drives in /sys/block (as the kernel shows them), and what is open on them."""
-    for name in parts:
-        disk = name.rstrip("0123456789").rstrip("p") if name.startswith("nvme") else name.rstrip("0123456789")
-        real = (host.root / "sys/block" / disk).resolve() / name
-        real.mkdir()
-        (real / "partition").write_text("1\n")
-        (real / "holders").mkdir()
-        base = host.root / "sys/class/block"
-        base.mkdir(parents=True, exist_ok=True)
-        (base / name).symlink_to(real)
-    for kernel, name, under in dm:
-        real = host.root / "sys/devices/virtual/block" / kernel
-        (real / "slaves").mkdir(parents=True)
-        (real / "dm").mkdir()
-        (real / "dm/name").write_text(name + "\n")
-        (host.root / "sys/block" / kernel).symlink_to(real)
-        (host.root / "sys/class/block" / kernel).symlink_to(real)
-        for u in under:
-            (real / "slaves" / u).symlink_to(host.root / "sys/class/block" / u)
-            (host.root / "sys/class/block" / u / "holders" / kernel).symlink_to(real)
-
-
 @pytest.mark.parametrize("gone, says", [("sda1", "sda1, which is on it"), ("backup", "backup, which is on it")])
 def test_a_partition_or_a_volume_lsblk_left_out_has_no_commands(drives, gone, says):  # noqa: F811
-    sysfs(drives, "sda1", "sdb1", "sdb2", dm=[("dm-1", "backup", ["sdb1"])])
     assert not any(d.unread for d in RT.disks(drives))
     tree = json.loads(json.dumps(TREE))
     for d in tree["blockdevices"]:
@@ -98,8 +76,6 @@ def test_a_partition_or_a_volume_lsblk_left_out_has_no_commands(drives, gone, sa
 def test_the_kernels_own_mount_table_says_where_the_system_is(drives):  # noqa: F811
     """/proc/self/mountinfo and /sys name the drive under / whatever lsblk says is mounted on it: LUKS on a partition
     here, whose mount lsblk doesn't show (mount points of null, as where udev had no answer)."""
-    sysfs(drives, "nvme0n1p1", "nvme0n1p2", "nvme1n1p1", "sde1", dm=[("dm-0", "luks-root", ["nvme0n1p2"])])
-    drives.sys_path("/proc/self").mkdir(parents=True, exist_ok=True)
     drives.sys_path("/proc/self/mountinfo").write_text(MOUNTINFO.format(root="/dev/mapper/luks-root"))
     tree = json.loads(json.dumps(TREE))
     tree["blockdevices"][0]["children"][1]["children"][0]["mountpoints"] = [None]
@@ -118,6 +94,7 @@ def spread(tmp_path):
     """/ on an encrypted partition of one hard disk and a plain one of another: test_review_b14_system.two_drives."""
     host = two_drives(tmp_path)
     tree = json.loads(host.runner.outputs[FDE].stdout)
+    kernel(host, tree)
     for name in ("nvme0n1", "sda"):
         (host.sys_path("/sys/block") / name / "queue").mkdir(parents=True)
         (host.sys_path("/sys/block") / name / "queue/rotational").write_text("1\n")
@@ -158,7 +135,7 @@ def test_members_that_cant_be_read_leave_no_commands(spread):
 def test_a_member_lsblk_didnt_list_leaves_no_commands(spread):
     spread.tree["blockdevices"][1]["children"] = []
     lsblk(spread, spread.tree)
-    with pytest.raises(RT.Refused, match="didn't list sda1"):
+    with pytest.raises(RT.Refused, match="holds the running system"):         # as the kernel says, by itself
         RT.guide(spread, "sda", "sda")
 
 

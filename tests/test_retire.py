@@ -49,6 +49,46 @@ DISKS = {   # name: (rotational, removable, model, vendor, transport path part)
 }
 
 
+def kernel(h, tree) -> None:
+    """The same computer as the kernel has it: in /sys each partition and what is open on it, and the mount table."""
+    base, dm, table = h.root / "sys/class/block", {}, ["24 22 0:5 / /proc rw - proc proc rw\n"]
+    base.mkdir(parents=True, exist_ok=True)
+
+    def walk(x, parent):
+        name = x["name"]
+        if x["type"] == "disk":
+            real = (h.root / "sys/block" / name).resolve()
+            real.mkdir(parents=True, exist_ok=True)
+        elif x["type"] == "part":
+            real = (base / parent).resolve() / name
+            real.mkdir(exist_ok=True)
+            (real / "partition").write_text("1\n")
+        else:
+            known = dm.setdefault(name, f"dm-{len(dm)}")
+            real = (h.root / "sys/block" / known).resolve()
+            for folder in ("dm", "slaves"):
+                (real / folder).mkdir(parents=True, exist_ok=True)
+            (real / "dm/name").write_text(name + "\n")
+            (real / "dm/uuid").write_text("LVM-x\n" if x["type"] == "lvm" else "CRYPT-LUKS2-x\n")
+            for link, to in ((real / "slaves" / parent, base / parent), (base / parent / "holders" / known, real)):
+                if not link.is_symlink():
+                    link.symlink_to(to)
+            name = known
+        (real / "holders").mkdir(exist_ok=True)
+        if not (base / name).is_symlink():
+            (base / name).symlink_to(real)
+        for point in filter(None, x["mountpoints"]):
+            node_ = f"/dev/{name}" if not name.startswith("dm-") else f"/dev/mapper/{x['name']}"
+            table.append(f"{30 + len(table)} {1 if point == '/' else 22} 0:{40 + len(table)} / {point} rw - {x['fstype']} {node_} rw\n")
+        for child in x["children"]:
+            walk(child, name)
+    for top in tree["blockdevices"]:
+        walk(top, "")
+    proc = h.root / "proc/self"
+    proc.mkdir(parents=True, exist_ok=True)
+    (proc / "mountinfo").write_text("".join(table))
+
+
 @pytest.fixture
 def host(tmp_path):
     files = {"/proc/swaps": "Filename Type Size Used Priority\n/dev/sde1 partition 8388604 0 -2\n",
@@ -69,6 +109,7 @@ def host(tmp_path):
         os.symlink(real, h.root / "sys/block" / name)
     (devices / "mmc0/block/mmcblk0/device/type").write_text("SD\n")
     (devices / "usb1/block/sdc/queue/zoned").write_text("none\n")
+    kernel(h, TREE)
     return h
 
 
@@ -184,6 +225,7 @@ def test_an_encrypted_external_drive_is_unmounted_inside_out(tmp_path):
         (real / "removable").write_text("0\n")
         (h.root / "sys/block").mkdir(parents=True, exist_ok=True)
         os.symlink(real, h.root / "sys/block" / name)
+    kernel(h, tree)
     assert RT.guide(h, "sdf", "sdf").steps[1].commands == ["udisksctl unmount -b /dev/mapper/luks-ab12",
                                                            "sudo cryptsetup close luks-ab12"]
     d = RT.find(h, "sdg")
@@ -215,6 +257,7 @@ def test_the_second_drive_of_a_btrfs_root_holds_the_running_system(host):
     tree["blockdevices"][0]["children"][1] = node("nvme0n1p2", fstype="btrfs", mp="/")
     tree["blockdevices"][2]["children"][0] = node("sda1", fstype="btrfs")
     host.runner.outputs[LSBLK] = CommandResult(LSBLK, 0, json.dumps(tree))
+    kernel(host, tree)
     d = {x.name: x for x in RT.disks(host)}
     assert d["sda"].system == ["/"] and RT.blocked(d["sda"])
 

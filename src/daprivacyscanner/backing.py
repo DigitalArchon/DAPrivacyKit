@@ -27,6 +27,10 @@ LIVE_MEDIA = ("/cdrom", "/run/live/medium", "/lib/live/mount/medium", "/run/init
 # the running system's own mount points: these, and everything below those of the second list
 SYSTEM_MOUNTS = frozenset({"/", "/home", "/var", "/opt", "/root", "/tmp"})
 SYSTEM_TREES = ("/boot", "/efi", "/usr", "/etc", "/nix", "/gnu", "/sysroot", "/bin", "/sbin", "/lib", "/lib64")
+# filesystems that can be spread over several drives and are named by one of them: which, only the kernel says, and only
+# while they are mounted (lsblk and udev can miss one)
+SPREAD = frozenset({"btrfs", "bcachefs", "f2fs", "zfs_member"})
+OWN_DEVICES = ("logdev", "rtdev")               # mount options naming further devices of the filesystem's (XFS)
 DEEPEST = 12                                    # layers followed (a loop on a file on a loop…) before giving up
 MOST_LINKS = 40                                 # as the kernel follows in one path
 UNITS = ("/etc/systemd/system", "/run/systemd/system", "/run/systemd/generator.early", "/run/systemd/generator",
@@ -158,7 +162,12 @@ class Backing:
         if network_fs(m.fstype):
             return set()
         kernel = blockdev.device_of(self.host, m)
-        return self.device(kernel, depth + 1) if kernel else None
+        return self._all([self.device(kernel, depth + 1) if kernel else None, *self._further(m, depth)])
+
+    def _further(self, m: Mount, depth: int = 0) -> list[set[str] | None]:
+        """Of the devices its mount options name beside its own (XFS's log and realtime ones)."""
+        named = (o.partition("=") for o in m.options.split(","))
+        return [self.node(v, depth + 1) for k, _, v in named if k in OWN_DEVICES and v.startswith("/")]
 
     def _btrfs(self, m: Mount, depth: int) -> set[str] | None:
         """Of every device the filesystem is spread over: a mount names one of them."""
@@ -238,7 +247,7 @@ class Backing:
     def system(self, home: str) -> tuple[dict[str, set[str]], list[str]]:
         """({drive: what of the running system is on it}, what couldn't be told of): its mount points, those the home
         folder is on, a live system's stick, the swap in use, and what is only mounted when it is asked for (/boot, on
-        an automount or not mounted now). Empty, and nothing couldn't be told, where there is no mount table to read."""
+        an automount or not mounted now)."""
         on: dict[str, set[str]] = {}
         doubts: list[str] = []
 
@@ -249,6 +258,8 @@ class Backing:
                 on.setdefault(d, set()).add(what)
 
         homes = self.homes(home)
+        if "/" not in self.seen:
+            doubts.append("what is mounted couldn't be read")
         known = False
         for point, m in self.seen.items():
             if point in (*LIVE_MEDIA, "/sysroot"):
@@ -262,15 +273,16 @@ class Backing:
                 add(self.mount(m), point, f"what is under {point} couldn't be read")
         if known:                               # a live system's stick, or ostree's own root: / is made of it
             doubts = [d for d in doubts if d != "what is under / couldn't be read"]
-        if self.mounts:
-            for line in self._fstab():
-                if line.point not in self.seen and system_point(line.point, homes):
-                    add(self._spec(line), f"{line.point}, not mounted now",
-                        f"{line.point}, which /etc/fstab names and isn't mounted now (mount it, and try again)")
+        fstab = self._fstab()
+        if fstab is None:
+            doubts.append("/etc/fstab, which names what isn't mounted now too, couldn't be read")
+        for line in fstab or ():
+            if line.point not in self.seen and system_point(line.point, homes):
+                add(self._spec(line), f"{line.point}, not mounted now",
+                    f"{line.point}, which /etc/fstab names and isn't mounted now (mount it, and try again)")
         for name, kind in blockdev.swap_areas(self.host):
-            got = self.path(name) if kind == "file" else self.node(name)
-            if got is not None or self.mounts:
-                add(got, f"swap on {name}", f"what the swap on {name} is on couldn't be read")
+            add(self.path(name) if kind == "file" else self.node(name), f"swap on {name}",
+                f"what the swap on {name} is on couldn't be read")
         return on, doubts
 
     def homes(self, home: str) -> tuple[str, ...]:
@@ -302,19 +314,25 @@ class Backing:
 
     # ------------------------------------------------------------------ what isn't mounted now
 
-    def _fstab(self) -> list[Mount]:
+    def _fstab(self) -> list[Mount] | None:
+        """What /etc/fstab names; None when it is there and can't be read."""
+        lines = self._lines("/etc/fstab")
+        if lines is None:
+            return None
         out = []
-        for line in self._lines("/etc/fstab"):
+        for line in lines:
             f = line.split()
             if len(f) >= 3 and f[1].startswith("/"):
-                out.append(Mount(os.path.normpath(unescape_mount(f[1])), "", f[2], unescape_mount(f[0]).replace('"', "")))
+                out.append(Mount(os.path.normpath(unescape_mount(f[1])), "", f[2], unescape_mount(f[0]).replace('"', ""),
+                                 unescape_mount(f[3]) if len(f) > 3 else ""))
         return out
 
-    def _lines(self, path: str) -> list[str]:
+    def _lines(self, path: str) -> list[str] | None:
+        """A file's lines but its comments: none when there is no such file, None when it can't be read."""
         try:
             text = self.host.read_sys(path) or ""
         except (Unreadable, OSError):
-            return []
+            return None
         return [ln for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith(("#", ";"))]
 
     def _waiting(self, point: str, m: Mount) -> set[str] | None:
@@ -324,14 +342,18 @@ class Backing:
         unit = "".join(c if c.isascii() and (c.isalnum() or c in ":_.") else "-" if c == "/"
                        else "".join(f"\\x{b:02x}" for b in c.encode()) for c in point.strip("/")) + ".mount"
         for folder in UNITS:
-            f = dict(ln.partition("=")[::2] for ln in self._lines(f"{folder}/{unit}"))
+            lines = self._lines(f"{folder}/{unit}")
+            if lines is None:
+                return None
+            f = {k.strip(): v.strip() for k, _, v in (ln.partition("=") for ln in lines)}
             if f.get("What"):
-                return self._spec(Mount(point, "", f.get("Type", ""), f["What"].strip().strip('"').replace("%%", "%")))
-        line = next((x for x in self._fstab() if x.point == point), None)
+                return self._spec(Mount(point, "", f.get("Type", ""), f["What"].strip('"').replace("%%", "%"), f.get("Options", "")))
+        line = next((x for x in self._fstab() or () if x.point == point), None)
         return self._spec(line) if line else None
 
     def _spec(self, m: Mount) -> set[str] | None:
-        """Of a filesystem named as fstab does (UUID=…, a device, a share), and not mounted now."""
+        """Of a filesystem named as fstab does (UUID=…, a device, a share), and not mounted now. None for one that may be on
+        more drives than the one it is named by (SPREAD), or whose type isn't known: once it is mounted the kernel says."""
         source = m.source
         key, _, value = source.partition("=")
         folder = {"UUID": "by-uuid", "LABEL": "by-label", "PARTUUID": "by-partuuid", "PARTLABEL": "by-partlabel",
@@ -342,6 +364,8 @@ class Backing:
         if not source.startswith("/dev/"):      # a share, memory, another folder, a ZFS dataset
             return self.mount(Mount(m.point, "", m.fstype, source)) if m.fstype != "none" else self.path(source)
         kernel = blockdev.kernel_name(self.host, source)
+        if kernel is None and m.fstype in SPREAD and key not in ("UUID", "LABEL"):
+            return None                         # that one device isn't there: others of its filesystem may be
         if kernel is None and source.startswith("/dev/disk/"):
             # udev names every drive there is: one it has no such name for isn't connected
             # (or is on something closed)
@@ -352,7 +376,17 @@ class Backing:
                 return set() if self._listed("/sys/class/block") else None
             return self._closed(name.removeprefix("mapper/"))
         fs = next((b for b in self.btrfs if kernel in b.kernel and not b.unread), None)
-        return self._all(self.device(k) for k in fs.kernel) if fs else self.device(kernel)
+        if fs:                                  # mounted elsewhere
+            return self._all(self.device(k) for k in fs.kernel)
+        kind = self._kind(kernel)
+        if not kind or {kind, m.fstype} & SPREAD:
+            return None
+        return self._all([self.device(kernel), *self._further(m)])
+
+    def _kind(self, kernel: str) -> str:
+        """The type of the filesystem on a device, as lsblk says; "" when it doesn't."""
+        name = self._text(f"/sys/block/{kernel}/dm/name") if kernel.startswith("dm-") else kernel
+        return next((d.fstype for d in self.devices if d.name == name and d.fstype), "")
 
     def _listed(self, folder: str) -> bool:
         try:
@@ -367,7 +401,7 @@ class Backing:
 
     def _closed(self, name: str) -> set[str] | None:
         """Of an encrypted volume that isn't open now, by /etc/crypttab."""
-        for line in self._lines("/etc/crypttab"):
+        for line in self._lines("/etc/crypttab") or ():
             f = line.split()
             if len(f) >= 2 and f[0] == name and not f[1].startswith("/dev/mapper/" + name):
                 return self._spec(Mount("", "", "", f[1]))

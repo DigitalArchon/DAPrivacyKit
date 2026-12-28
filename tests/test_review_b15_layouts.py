@@ -609,3 +609,122 @@ def test_a_system_extension_doesnt_keep_every_drive_from_being_retired(tmp_path)
     for i, bad in enumerate((line.format("overlay", "sysext", "sysext", "/usr"), line.format("sysext", "sysext", "sysext", "/run/systemd/sysext/usr"))):
         with pytest.raises(RT.Refused, match="under /usr"):
             RT.disks(computer(tmp_path / str(i), DISKS, [SYSTEM, SPARE], ROOT + run + bad))
+
+
+# ------------------------------------------------------------------ the review of e5c0dfc
+
+@pytest.mark.parametrize("kind", ["hdd", "ssd"])
+@pytest.mark.parametrize("table, by", [("", ""), ("90 22 253:0 / /data rw - ext4 /dev/mapper/safe rw\n", "open")], ids=["closed", "in use"])
+def test_the_keys_on_a_partition_of_a_mirror_are_left_alone(tmp_path, kind, table, by):
+    """Only the RAID itself was looked up: the encrypted partition on it counted as this drive's own, and the first drive's
+    commands destroyed the keys of both copies."""
+    inner = n("md0p1", "part", "crypto_LUKS", ch=[n("safe", "crypt", "ext4", "/data")] if by else ())
+    h = computer(tmp_path, THREE, over_two("linux_raid_member", n("md0", "raid1", ch=[inner])), ROOT + table,
+                 md=[("md0", ["sdb1", "sdc1"], ["md0p1"])], dm=[("dm-0", "safe", ["md0p1"])] if by else ())
+    for name, other in (("sdb", "sdc"), ("sdc", "sdb")):
+        found = steps(h, name, kind=kind, from_start=True)
+        assert not any("cryptsetup erase" in c for c in every(found)) and not any("Destroy the keys" in t for t in found)
+        said = found["Its encryption keys are left as they are"]
+        assert "/dev/md0p1 is encrypted" in said.text and f"is on {other} too" in said.text
+        assert f"What is in {'md0, md0p1 and safe' if by else 'md0 and md0p1'} is on this drive and on {other} together" in \
+            found["Copy what you want to keep: part of it is on other drives"].text
+
+
+def test_the_keys_on_a_partition_of_a_mirror_that_cant_be_read(tmp_path):
+    raid = n("md0", "raid1", ch=[n("md0p1", "part", "crypto_LUKS")])
+    h = computer(tmp_path, THREE, over_two("linux_raid_member", raid), ROOT, md=[("md0", ["sdb1", "sdc1"], [])])
+    assert offered(h) == set() and "Which drives md0p1, on this drive, is on couldn't be read" in RT.blocked(RT.find(h, "sdb"))
+
+
+PAIR = [SYSTEM, *(n(d, "disk", ch=[n(f"{d}1", fs="btrfs")]) for d in ("sdb", "sdc"))]
+AUTO = "UUID=5b1e /boot btrfs noauto,x-systemd.automount 0 0\n"
+
+
+@pytest.mark.parametrize("files", [
+    {"/etc/fstab": AUTO}, {"/etc/fstab": AUTO.replace("UUID=5b1e", "/dev/sdb1")}, {"/etc/fstab": AUTO.replace("UUID=5b1e", "/dev/sdq1")},
+    {UNIT: "[Mount]\nWhat=/dev/disk/by-uuid/5b1e\nWhere=/boot\nType=btrfs\n", "/etc/fstab": AUTO},
+    {"/etc/fstab": AUTO.replace("btrfs", "auto")}], ids=["by UUID", "by device", "by one that is gone", "its unit", "no type given"])
+@pytest.mark.parametrize("table", [IDLE, IDLE[:IDLE.index("30 22")]], ids=["an automount", "not mounted"])
+def test_boot_on_two_drives_that_isnt_mounted_now(tmp_path, files, table):
+    """udev's name for it is on one of its drives: the other had commands. Which others there are, the kernel only says
+    of a mounted one."""
+    h = computer(tmp_path, THREE, PAIR, table, files=files)
+    (h.root / "dev/disk/by-uuid").mkdir(parents=True)
+    os.symlink("../../sdb1", h.root / "dev/disk/by-uuid/5b1e")
+    with pytest.raises(RT.Refused, match="/boot, which .*try again"):
+        RT.disks(h)
+    # opened, as it says to: both are the system's
+    (h.root / "proc/self/mountinfo").write_text(table + "31 22 0:50 / /boot rw - btrfs /dev/sdb1 rw\n")
+    devices = h.root / "sys/fs/btrfs/5b1e7a52-0000-4000-8000-000000000000/devices"
+    devices.mkdir(parents=True)
+    for part in ("sdb1", "sdc1"):
+        os.symlink(h.root / "sys/class/block" / part, devices / part)
+    assert {d.name for d in RT.disks(h) if "/boot" in d.system} == {"sdb", "sdc"} and offered(h) == set()
+
+
+@skip_if_root
+def test_a_table_that_cant_be_read_isnt_an_empty_one(tmp_path):
+    files = {"/etc/fstab": "/dev/sdb1 /boot ext4 noauto 0 2\n"}
+    h = computer(tmp_path, DISKS, [SYSTEM, SPARE], ROOT, files=files)
+    assert offered(h) == set() and RT.find(h, "sdb").system == ["/boot, not mounted now"]
+    (h.root / "etc/fstab").chmod(0)
+    try:
+        with pytest.raises(RT.Refused, match="/etc/fstab.*couldn't be read"):
+            RT.disks(h)
+    finally:
+        (h.root / "etc/fstab").chmod(0o644)
+    for i, table in enumerate(("", "24 22 0:5 / /proc rw - proc proc rw\n")):
+        with pytest.raises(RT.Refused, match="what is mounted couldn't be read"):
+            RT.disks(computer(tmp_path / str(i), DISKS, [SYSTEM, SPARE], table, files=files))
+
+
+@pytest.mark.parametrize("fs, asks", [("btrfs", "sudo btrfs filesystem show /dev/sdb1"), ("linux_raid_member", "sudo mdadm --examine /dev/sdb1"),
+                                      ("zfs_member", "sudo zpool import"), ("ext4", "")])
+def test_what_may_be_on_other_drives_too_is_said(tmp_path, fs, asks):
+    found = steps(computer(tmp_path, DISKS, [SYSTEM, n("sdb", "disk", ch=[n("sdb1", fs=fs)])], ROOT))
+    step = found.get("See whether other drives have a part of it")
+    assert (step.commands if step else []) == ([asks] if asks else [])
+
+
+@pytest.mark.parametrize("fs", [None, "", "ext4"])
+def test_a_volume_groups_part_lsblk_gives_no_type_for(tmp_path, fs):
+    """udev had no answer yet: the whole list failed (StopIteration), drives with nothing of the group on them too."""
+    both = n("vg0-big", "lvm", "ext4", "/big")
+    tree = [SYSTEM, n("sdb", "disk", ch=[n("sdb1", fs=fs, ch=[both])]),
+            n("sdc", "disk", ch=[n("sdc1", fs="LVM2_member", ch=[both, n("vg0-c", "lvm", "ext4")])]), n("sdd", "disk", ch=[n("sdd1", fs="ext4")])]
+    h = computer(tmp_path, {**THREE, "sdd": ["sdd1"]}, tree, ROOT + "90 22 253:0 / /big rw - ext4 /dev/mapper/vg0-big rw\n",
+                 dm=[("dm-0", "vg0-big", ["sdb1", "sdc1"]), ("dm-1", "vg0-c", ["sdc1"])])
+    assert offered(h) == {"sdc", "sdd"}                      # all of the group in use is on sdc: closed there
+    assert "What kind of volume sdb1, on this drive, is couldn't be read" in RT.blocked(RT.find(h, "sdb"))
+
+
+@pytest.mark.parametrize("gone", ["its devices", "its folder", "all of them", "shut"])
+def test_a_mounted_btrfs_the_kernel_lists_no_drives_of(cat, tmp_path, gone):
+    """The mount table says there is one: an encrypted drive and a plain one of the same filesystem passed both checks."""
+    crypt = n("sdb", "disk", ch=[n("sdb1", fs="crypto_LUKS", ch=[n("safe", "crypt", "btrfs", "/")])])
+    h = computer(tmp_path, THREE, [n("sda", "disk", ch=[n("sda1", fs="vfat", mp="/boot/efi")]), crypt, n("sdc", "disk", ch=[n("sdc1", fs="btrfs")])],
+                 "22 1 0:40 / / rw shared:1 - btrfs /dev/mapper/safe rw\n23 22 8:1 / /boot/efi rw - vfat /dev/sda1 rw\n",
+                 dm=[("dm-0", "safe", ["sdb1"])])
+    fs = h.root / "sys/fs/btrfs/5b1e7a52-0000-4000-8000-000000000000"
+    devices = fs / "devices"
+    devices.mkdir(parents=True)
+    os.symlink(h.root / "sys/class/block/dm-0", devices / "dm-0")
+    os.symlink(h.root / "sys/class/block/sdc1", devices / "sdc1")
+    assert Status.PASS not in checks(cat, h)
+    if gone == "shut":
+        if os.geteuid() == 0:
+            pytest.skip("root can read every folder")
+        devices.chmod(0)
+    else:
+        os.unlink(devices / "dm-0")
+        os.unlink(devices / "sdc1")
+        devices.rmdir()
+        if gone != "its devices":
+            fs.rmdir()
+        if gone == "all of them":
+            fs.parent.rmdir()
+    try:
+        assert set(checks(cat, h)) == {Status.UNKNOWN}
+    finally:
+        if gone == "shut":
+            devices.chmod(0o755)

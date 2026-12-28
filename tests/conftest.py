@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from daprivacyscanner import catalogue
+from daprivacyscanner import blockdev, catalogue
 from daprivacyscanner.host import FakeRunner, Host
 
 SAMPLES = Path(__file__).parent / "samples"
@@ -213,6 +213,22 @@ def _write(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
+def _mounted_btrfs(root: Path, listing) -> None:
+    """The kernel's own entry for a btrfs lsblk lists on one device and shows mounted: every running system has one."""
+    if not isinstance(listing, str) or '"btrfs"' not in listing or (root / "sys/fs/btrfs").exists():
+        return
+    try:
+        there = [d for d in blockdev.parse_lsblk(listing) if d.fstype == "btrfs"]
+    except (ValueError, AttributeError):
+        return
+    if len(there) == 1 and there[0].mountpoints:
+        kernel = "dm-0" if there[0].type == "crypt" else there[0].name
+        (root / "sys/fs/btrfs/0f0f-0f0f/devices" / kernel).mkdir(parents=True)
+        if kernel == "dm-0" and not (root / "sys/block/dm-0").exists():
+            _write(root / "sys/block/dm-0/dm/name", there[0].name + "\n")
+            _write(root / "sys/block/dm-0/dm/uuid", "CRYPT-LUKS2-0\n")
+
+
 def make_host(tmp_path: Path, *, files: dict[str, str] | None = None, home_files: dict[str, str] | None = None,
               links: dict[str, str] | None = None, commands: dict | None = None, installed=(),
               env: dict[str, str] | None = None) -> Host:
@@ -230,6 +246,8 @@ def make_host(tmp_path: Path, *, files: dict[str, str] | None = None, home_files
         link = root / p.lstrip("/")
         link.parent.mkdir(parents=True, exist_ok=True)
         os.symlink(target, link)
+    for listing in (commands or {}).values():
+        _mounted_btrfs(root, listing)
     environ = {"HOME": str(home), **(env or {})}
     return Host(home=home, environ=environ, runner=FakeRunner(commands or {}, installed), root=root, uid=1000)
 
@@ -266,7 +284,7 @@ def detect(cat, check_id: str, scan):
 
 
 def lsblk(name: str):
-    from daprivacyscanner import blockdev
+
 
     return blockdev.parse_lsblk(sample(f"lsblk/{name}"))
 
