@@ -196,6 +196,9 @@ class Backing:
             if key.rstrip("+") not in ("lowerdir", "upperdir", "datadir"):
                 continue
             for p in filter(None, folders.split(":")):
+                if m.source in ("sysext", "confext") and p.startswith(f"/run/systemd/{m.source}/"):
+                    continue                    # a system extension (systemd-sysext): seen by the command that merged it
+                    # only; the drive it is a file or a folder on is mounted where all see it, and is in use by that
                 named = True
                 if not p.startswith("/"):       # ostree's writable /usr: from the folder the overlay is in
                     p = os.path.join(os.path.dirname(m.point), p)
@@ -276,13 +279,25 @@ class Backing:
 
     def in_use(self) -> dict[str, list[Mount]]:
         """{drive: every mount that is on it, in the order they were mounted}: also those on a file on it, or on a
-        folder of it (a loop device, an encrypted folder), which have to be unmounted first."""
+        folder of it (a loop device, an encrypted folder), and those mounted in a folder of one of these, on whatever
+        drive or share they are: all have to be unmounted first."""
         out: dict[str, list[Mount]] = {}
         for m in self.mounts:
             if m.fstype == "zfs" and not self._pool(m.source):
                 continue                        # _zfs only says which drives it may be on
             for d in self.mount(m) or ():
                 out.setdefault(d, []).append(m)
+        inside: dict[str, list[Mount]] = {}
+        for m in self.mounts:
+            if m.parent != m.id:
+                inside.setdefault(m.parent, []).append(m)
+        for d, found in out.items():
+            have, todo = {m.id for m in found}, list(found)
+            while todo:
+                more = [m for m in inside.get(todo.pop().id, []) if m.id not in have]
+                have |= {m.id for m in more}
+                todo += more
+            out[d] = [m for m in self.mounts if m.id in have]
         return out
 
     # ------------------------------------------------------------------ what isn't mounted now

@@ -330,6 +330,7 @@ def test_a_raid_and_a_volume_group_are_closed_and_stay_closed(tmp_path):
         n("sdc", "disk", ch=[n("sdc1", fs="linux_raid_member", ch=[n("md0", "raid1", "LVM2_member", ch=[lv])])])],
         ROOT + "90 22 253:0 / /data rw - ext4 /dev/mapper/vg-data rw\n", md=[("md0", ["sdb1", "sdc1"], [])], dm=[("dm-0", "vg-data", ["md0"])])
     steps = RT.guide(h, "sdb", "sdb", kind="hdd").steps
+    assert steps.pop(1).text.startswith("What is in md0 and vg-data is on this drive and on sdc together. A mirror goes on")
     assert steps[1].commands == ["udisksctl unmount -b /dev/mapper/vg-data", "sudo vgchange -an vg", "sudo mdadm --stop /dev/md0"]
     assert steps[2].title == "Take it out of its RAID or volume group" and steps[2].commands == ["sudo wipefs -a /dev/sdb1"]
     assert steps[3].commands[0].startswith("sudo wipefs -qna /dev/sdb && sudo dd ")
@@ -337,7 +338,8 @@ def test_a_raid_and_a_volume_group_are_closed_and_stay_closed(tmp_path):
 
 def test_every_command_that_erases_asks_first(tmp_path):
     """Whatever kind of drive, and whatever it says it can do: nothing that erases runs unless the drive is out of use."""
-    d = RT.Disk("sdb", kind="ssd", luks=["/dev/sdb1"], tree=[blockdev.Device("sdb", "disk", None, [], False)])
+    d = RT.Disk("sdb", kind="ssd", luks=["/dev/sdb1"], tree=[blockdev.Device("sdb", "disk", None, [], False),
+                                                             blockdev.Device("sdb1", "part", "crypto_LUKS", [], False)])
     ata = {"supported": True, "enhanced": True, "sanitize": {"crypto": True, "block": True}}
     nvme = {"format": True, "format_crypto": True, "sanitize": {"crypto": True, "block": True}}
     commands = [c for s in [RT._crypto_erase(d, True), *RT._hdd_steps(d, {"ata": ata}), *RT._flash_firmware_steps(d, "ssd", {"ata": ata}),
@@ -423,3 +425,167 @@ def test_the_mount_seen_is_the_one_on_top():
     auto, boot = M("/boot", "0:33", "autofs", "systemd-1", "", "30", "22"), M("/boot", "8:17", "vfat", "/dev/sdb1", "", "40", "30")
     for order in ([auto, boot], [boot, auto]):              # newer kernels list them by another number than the order
         assert blockdev.seen_mounts(order) == {"/boot": boot}
+
+
+# ------------------------------------------------------------------ what is on this drive and on others too
+
+THREE = {**DISKS, "sdc": ["sdc1"]}
+
+
+def steps(h, name="sdb", **kw):
+    return {s.title: s for s in RT.guide(h, name, name, **{"kind": "hdd", **kw}).steps}
+
+
+def every(found) -> list[str]:
+    return [c for s in found.values() for c in s.commands]
+
+
+def over_two(of, layer):
+    """sdb1 and sdc1, each part of `layer`."""
+    return [SYSTEM, *(n(d, "disk", ch=[n(f"{d}1", fs=of, ch=[layer])]) for d in ("sdb", "sdc"))]
+
+
+@pytest.mark.parametrize("layout", ["a mirror", "a volume over both"])
+def test_the_keys_of_what_another_drive_holds_too_are_left_alone(tmp_path, layout):
+    """Retiring one disk of an encrypted mirror destroyed the keys, and with them everything on the other."""
+    safe = n("safe", "crypt", "ext4", "/data")
+    if layout == "a mirror":
+        h = computer(tmp_path, THREE, over_two("linux_raid_member", n("md0", "raid1", "crypto_LUKS", ch=[safe])),
+                     ROOT + "90 22 253:0 / /data rw - ext4 /dev/mapper/safe rw\n", md=[("md0", ["sdb1", "sdc1"], [])], dm=[("dm-0", "safe", ["md0"])])
+    else:
+        h = computer(tmp_path, THREE, over_two("LVM2_member", n("vgd-secret", "lvm", "crypto_LUKS", ch=[safe])),
+                     ROOT + "90 22 253:1 / /data rw - ext4 /dev/mapper/safe rw\n",
+                     dm=[("dm-0", "vgd-secret", ["sdb1", "sdc1"]), ("dm-1", "safe", ["dm-0"])])
+    for kind in ("hdd", "ssd"):
+        found = steps(h, kind=kind, from_start=True)
+        assert not any("cryptsetup erase" in c for c in every(found)) and not any("Destroy the keys" in t for t in found)
+        said = found["Its encryption keys are left as they are"]
+        assert "is on sdc too" in said.text and "Only if sdb and sdc are all to be erased" in said.side_effects[0]
+        titles = list(found)
+        assert titles.index("Copy what you want to keep: part of it is on other drives") < titles.index("Unmount it")
+        assert every(found)[1:5] == ["udisksctl unmount -b /dev/mapper/safe", "sudo cryptsetup close safe",
+                                     "sudo mdadm --stop /dev/md0" if layout == "a mirror" else "sudo vgchange -an vgd", "sudo wipefs -a /dev/sdb1"]
+
+
+def test_an_encrypted_part_of_a_mirrored_group_keeps_its_own_keys_step(tmp_path):
+    """What is on this drive alone is crypto-erased as before, though something else on it is on another drive too."""
+    h = computer(tmp_path, {**DISKS, "sdb": ["sdb1", "sdb2"], "sdc": ["sdc1"]}, [
+        SYSTEM, n("sdb", "disk", ch=[n("sdb1", fs="linux_raid_member", ch=[n("md0", "raid1", "crypto_LUKS")]), n("sdb2", fs="crypto_LUKS")]),
+        n("sdc", "disk", ch=[n("sdc1", fs="linux_raid_member", ch=[n("md0", "raid1", "crypto_LUKS")])])], ROOT, md=[("md0", ["sdb1", "sdc1"], [])])
+    found = steps(h)
+    assert [c for c in every(found) if "cryptsetup" in c] == ["sudo wipefs -qna /dev/sdb2 && sudo cryptsetup erase /dev/sdb2", "sudo cryptsetup luksDump /dev/sdb2"]
+    assert "/dev/md0 is encrypted" in found["Its encryption keys are left as they are"].text
+
+
+ON_LVM = ROOT.replace("8:2 / / ", "253:0 / / ").replace("/dev/sda2", "/dev/mapper/vg0-root")
+
+
+def group(*here, other=("sda", n("vg0-root", "lvm", "ext4", "/"))):
+    """The volume group vg0 on sda2, or on `other`, and on sdb1, which holds `here`."""
+    first = SYSTEM if other[0] != "sda" else n("sda", "disk", ch=[n("sda1", fs="vfat", mp="/boot/efi"), n("sda2", fs="LVM2_member", ch=[other[1]])])
+    more = [] if other[0] == "sda" else [n(other[0], "disk", ch=[n(other[0] + "1", fs="LVM2_member", ch=[other[1]])])]
+    return [first, n("sdb", "disk", ch=[n("sdb1", fs="LVM2_member", ch=here)]), *more]
+
+
+def test_a_drive_of_the_systems_volume_group_is_taken_out_of_it(tmp_path):
+    """vgchange -an turns off nothing while the system uses the group: no command after it could ever run."""
+    h = computer(tmp_path, DISKS, group(n("vg0-my--data", "lvm", "ext4", "/data"), n("vg0-old", "lvm", "ext4")),
+                 ON_LVM + "90 22 253:1 / /data rw - ext4 /dev/mapper/vg0-my--data rw\n",
+                 dm=[("dm-0", "vg0-root", ["sda2"]), ("dm-1", "vg0-my--data", ["sdb1"]), ("dm-2", "vg0-old", ["sdb1"])])
+    assert offered(h) == {"sdb"}
+    found = steps(h)
+    assert found["Unmount it"].commands == ["udisksctl unmount -b /dev/mapper/vg0-my--data", "sudo lvremove vg0/old vg0/my-data",
+                                            "sudo vgreduce vg0 /dev/sdb1"]
+    assert "asks before it deletes" in found["Unmount it"].text and not any("vgchange" in c for c in every(found))
+    assert found["Take it out of its RAID or volume group"].commands == ["sudo wipefs -a /dev/sdb1"]
+
+
+def test_a_volume_group_with_a_volume_in_use_on_another_drive(tmp_path):
+    """Not the system's: the other drive's volume, mounted, was named nowhere, and kept the group in use."""
+    h = computer(tmp_path, THREE, group(n("vg0-a", "lvm", "ext4", "/a"), other=("sdc", n("vg0-b", "lvm", "ext4", "/b"))),
+                 ROOT + "90 22 253:0 / /a rw - ext4 /dev/mapper/vg0-a rw\n91 22 253:1 / /b rw - ext4 /dev/mapper/vg0-b rw\n",
+                 dm=[("dm-0", "vg0-a", ["sdb1"]), ("dm-1", "vg0-b", ["sdc1"])])
+    assert steps(h)["Unmount it"].commands == ["udisksctl unmount -b /dev/mapper/vg0-a", "sudo lvremove vg0/a", "sudo vgreduce vg0 /dev/sdb1"]
+    assert steps(h, "sdc")["Unmount it"].commands == ["udisksctl unmount -b /dev/mapper/vg0-b", "sudo lvremove vg0/b", "sudo vgreduce vg0 /dev/sdc1"]
+
+
+def test_an_encrypted_volume_of_a_shared_group_loses_its_keys_before_it_is_removed(tmp_path):
+    h = computer(tmp_path, DISKS, group(n("vg0-secret", "lvm", "crypto_LUKS", ch=[n("safe", "crypt", "ext4", "/data")])),
+                 ON_LVM + "90 22 253:2 / /data rw - ext4 /dev/mapper/safe rw\n",
+                 dm=[("dm-0", "vg0-root", ["sda2"]), ("dm-1", "vg0-secret", ["sdb1"]), ("dm-2", "safe", ["dm-1"])])
+    assert every(steps(h))[1:8] == [
+        "udisksctl unmount -b /dev/mapper/safe", "sudo cryptsetup close safe",
+        "sudo wipefs -qna /dev/mapper/vg0-secret && sudo cryptsetup erase /dev/mapper/vg0-secret", "sudo cryptsetup luksDump /dev/mapper/vg0-secret",
+        "sudo lvremove vg0/secret", "sudo vgreduce vg0 /dev/sdb1", "sudo wipefs -a /dev/sdb1"]
+
+
+def test_lvms_own_layers_arent_named_as_volumes(tmp_path):
+    """A pool of thin volumes and a snapshot: what lsblk lists between them and the drive is LVM's, by its uuid."""
+    ident = "x" * 32
+    layers = {"vg0-pool_tdata": "-tdata", "vg0-pool-tpool": "-tpool", "vg0-pool": "-pool", "vg0-thin": "", "vg0-old-real": "-real", "vg0-old": "",
+              "vg0-snap-cow": "-cow", "vg0-snap": ""}
+    snap = n("vg0-snap", "lvm", "ext4")
+    h = computer(tmp_path, DISKS, group(
+        n("vg0-pool_tdata", "lvm", ch=[n("vg0-pool-tpool", "lvm", ch=[n("vg0-pool", "lvm"), n("vg0-thin", "lvm", "ext4")])]),
+        n("vg0-old-real", "lvm", ch=[n("vg0-old", "lvm", "ext4"), snap]), n("vg0-snap-cow", "lvm", ch=[snap])), ON_LVM,
+        dm=[("dm-0", "vg0-root", ["sda2"]), *((f"dm-{i}", name, ["sdb1"]) for i, name in enumerate(layers, 1))])
+    for i, (name, suffix) in enumerate(layers.items(), 1):
+        (h.root / f"sys/block/dm-{i}/dm/uuid").write_text(f"LVM-{ident}{name.replace('-', '_'):y<32}{suffix}\n")
+    assert steps(h)["Unmount it"].commands[0] == "sudo lvremove vg0/snap vg0/old vg0/thin vg0/pool"
+
+
+def test_a_volume_on_this_drive_and_another_of_a_group_in_use(tmp_path):
+    """A mirror, a cache or a volume that goes on on the next drive: which it is, and what to do, isn't the app's to say."""
+    both = n("vg0-big", "lvm", "ext4", "/big")
+    h = computer(tmp_path, THREE, [*group(both, other=("sdc", both)), ], ROOT + "90 22 253:0 / /big rw - ext4 /dev/mapper/vg0-big rw\n",
+                 dm=[("dm-0", "vg0-big", ["sdb1", "sdc1"])])
+    assert steps(h)["Unmount it"].commands == ["udisksctl unmount -b /dev/mapper/vg0-big", "sudo vgchange -an vg0"]     # all of the group
+    two = group(both, other=("sdc", both))
+    two[-1]["children"][0]["children"].append(n("vg0-c", "lvm", "ext4", "/c"))
+    h = computer(tmp_path / "c", THREE, two, ROOT + "90 22 253:0 / /big rw - ext4 /dev/mapper/vg0-big rw\n",
+                 dm=[("dm-0", "vg0-big", ["sdb1", "sdc1"]), ("dm-1", "vg0-c", ["sdc1"])])
+    said = RT.blocked(RT.find(h, "sdb"))
+    assert "vg0/big is on this drive and on sdc" in said and "sudo pvmove /dev/sdb1" in said and "lvconvert -m0 vg0/big /dev/sdb1" in said
+    assert offered(h) == {"sdc"}                      # which every volume of the group is on: closed whole
+
+
+def test_a_part_of_a_volume_group_nothing_is_on(tmp_path):
+    """Which group, only root can ask: wiped without a word, the system's own was left with a drive missing."""
+    found = steps(computer(tmp_path, DISKS, group(), ON_LVM, dm=[("dm-0", "vg0-root", ["sda2"])]))
+    assert found["Take it out of its volume group"].commands == [
+        "sudo pvs -o pv_name,vg_name,pv_size,pv_used /dev/sdb1", "sudo vgreduce $(sudo pvs --noheadings -o vg_name /dev/sdb1) /dev/sdb1"]
+    assert "still in use" in found["Take it out of its volume group"].text and found["Take LVM's mark off it"].commands == ["sudo wipefs -a /dev/sdb1"]
+
+
+def test_what_is_mounted_in_a_folder_of_the_drive_goes_first(tmp_path):
+    """Another drive's filesystem, and a share in that: the drive's own couldn't be unmounted, and nothing said why."""
+    h = computer(tmp_path, THREE, [SYSTEM, DATA, n("sdc", "disk", ch=[n("sdc1", fs="ext4", mp="/data/photos")])],
+                 ON_DATA + "91 90 8:33 / /data/photos rw - ext4 /dev/sdc1 rw\n92 91 0:62 / /data/photos/nas rw - nfs4 srv:/x rw\n")
+    assert steps(h)["Unmount it"].commands == ["sudo umount /data/photos/nas", "sudo umount /data/photos", "udisksctl unmount -b /dev/sdb1"]
+    assert offered(h) == {"sdb", "sdc"}
+
+
+def test_a_btrfs_over_two_drives_says_so(tmp_path):
+    h = computer(tmp_path, THREE, [SYSTEM, n("sdb", "disk", ch=[n("sdb1", fs="btrfs", mp="/data")]), n("sdc", "disk", ch=[n("sdc1", fs="btrfs")])],
+                 ROOT + "90 22 0:50 / /data rw - btrfs /dev/sdb1 rw\n")
+    devices = h.root / "sys/fs/btrfs/5b1e7a52-0000-4000-8000-000000000000/devices"
+    devices.mkdir(parents=True)
+    for part in ("sdb1", "sdc1"):
+        os.symlink(h.root / "sys/class/block" / part, devices / part)
+    for name, other in (("sdb", "sdc"), ("sdc", "sdb")):
+        found = steps(h, name)
+        assert f"is on this drive and on {other} together" in found["Copy what you want to keep: part of it is on other drives"].text
+        assert len(found["Unmount it"].commands) == 1
+
+
+def test_a_system_extension_doesnt_keep_every_drive_from_being_retired(tmp_path):
+    """systemd-sysext's overlay on /usr, as Fedora 45 writes it: its extensions' folders are seen by the command that
+    merged them alone, and every drive was refused for as long as one was."""
+    line = ("60 22 0:99 / /usr ro,nodev,relatime shared:1447 - overlay {} ro,seclabel,lowerdir=/run/systemd/{}/meta/usr:"
+            "/run/systemd/{}/extensions/tools/usr:{},redirect_dir=on\n")
+    run = "26 22 0:20 / /run rw - tmpfs tmpfs rw\n"
+    assert offered(computer(tmp_path, DISKS, [SYSTEM, SPARE], ROOT + run + line.format("sysext", "sysext", "sysext", "/usr"))) == {"sdb"}
+    # any other overlay whose folders can't be found, or one with nothing else to go by
+    for i, bad in enumerate((line.format("overlay", "sysext", "sysext", "/usr"), line.format("sysext", "sysext", "sysext", "/run/systemd/sysext/usr"))):
+        with pytest.raises(RT.Refused, match="under /usr"):
+            RT.disks(computer(tmp_path / str(i), DISKS, [SYSTEM, SPARE], ROOT + run + bad))
