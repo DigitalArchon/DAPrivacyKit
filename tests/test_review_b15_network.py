@@ -238,3 +238,73 @@ def test_a_card_in_a_containers_bridge_lets_the_network_in(tmp_path, port_of, ou
     """It was left out as a part of the bridge, and the bridge as a container's: the network came in by neither."""
     host = links(make_host(tmp_path), "lo", f"enp3s0:up>{port_of}", f"{port_of}:up", "vnet0:unknown>virbr0")
     assert network.outside_links(host) == outside
+
+
+@pytest.mark.parametrize("body", [b"", b"203.0.113.9", b"<!doctype html><title>Sign in</title>", b"\xff\xfe", b"2001:db8::5 "
+                                  b"2001:db8::6"], ids=["empty", "an IPv4 address", "a page", "not text", "two"])
+@pytest.mark.parametrize("way, said", [(V6_TUNNEL, "sends IPv6 traffic into the VPN"), (V6_LAN, "outside the VPN"),
+                                       (NO_ANSWER, "couldn't be read"), ("unreachable 2606:4700:4700::1111 dev lo\n", "no way out")])
+def test_an_answer_that_isnt_an_ipv6_address_says_nothing_of_the_vpn(cat, tmp_path, body, way, said):
+    """Whatever answered in the address service's place (the review of e5c0dfc): "IPv6 traffic goes through the VPN", or
+    "websites see your real address", was said from the route alone."""
+    host = silent_routes(tmp_path, **{GET4: V4_TUNNEL, GET6: way})
+    net = FakeNet(http={"https://api.ipify.org": HttpResult(200, b"<html>"), "https://api6.ipify.org": HttpResult(200, body)})
+    out = T.run(cat, "net.vpn_ipv6_leak", host, net)
+    assert out.status is Status.UNKNOWN and "other than an IPv6 address" in out.summary and said in out.summary
+    assert "real address" not in out.summary
+    assert T.val(out, "Public IPv4 address websites see") == T.val(out, "Public IPv6 address websites see") == "the answer wasn't an address"
+
+
+def test_an_ipv6_address_seen_says_where_it_leaves(cat, tmp_path):
+    def run(way, body):
+        host = silent_routes(tmp_path / str(abs(hash((way, body)))), **{GET4: V4_TUNNEL, GET6: way})
+        return T.run(cat, "net.vpn_ipv6_leak", host, FakeNet(http={"https://api6.ipify.org": HttpResult(200, body)})).status
+    assert run(V6_TUNNEL, b" 2001:DB8:1::7\n") is Status.PASS and run(V6_LAN, b"2001:db8:9::1") is Status.FAIL
+    assert run(V6_TUNNEL, b"2001:0db8:0:0::5") is Status.FAIL           # this computer's own, however it is written
+    assert run("unreachable 2606:4700:4700::1111 dev lo\n", b"2001:db8:9::1") is Status.UNKNOWN     # the two disagree
+
+
+# ------------------------------------------------------------------ more ports than the helper lets in
+
+def listening(ports, **kw):
+    return [Listener("tcp", "0.0.0.0", p, **kw) for p in ports]
+
+
+def turn_on(cat, tmp_path, monkeypatch, listeners, env=None):
+    from fakes import FakeSystem
+    from test_guides import build, rooted
+    system = FakeSystem({"ufw.service": ["enabled", "active"]})
+    host = rooted(make_host(tmp_path, files={"/etc/ufw/ufw.conf": "ENABLED=no\n"}, env=env or {}), system, monkeypatch)
+    from daprivacyscanner import helper
+    monkeypatch.setattr(helper, "RUN", system)
+    g = build(cat, host, "net.firewall_off", listeners=listeners)
+    return system, host, next(s for s in g.steps if s.title == "Turn on ufw")
+
+
+@pytest.mark.parametrize("many", [19, 20, 21, 40])
+def test_the_firewall_option_names_only_the_ports_it_keeps(cat, tmp_path, monkeypatch, many):
+    """Of 21 ports it named all, said they stay reachable, and let in 20 (the review of e5c0dfc)."""
+    from test_guides import apply
+    ports = range(8000, 8000 + many)
+    system, host, step = turn_on(cat, tmp_path, monkeypatch, listening(ports))
+    keeps = step.options[1]
+    apply(host, keeps.plan)
+    kept, lost = [f"{p}/tcp" for p in ports[:20]], [f"{p}/tcp" for p in ports[20:]]
+    assert system.ufw_active and system.ufw_rules == kept
+    said = " ".join(keeps.plan.side_effects)
+    assert all(p in keeps.label for p in kept) and not any(p in keeps.label for p in lost) and all(p in said for p in lost)
+    assert keeps.recommended is not bool(lost) and ("20 ports in at most" in said) is bool(lost)
+    assert step.commands == ([*(f"sudo ufw allow {p}" for p in kept + lost), "sudo ufw enable"] if lost else [])
+
+
+def test_remote_access_over_more_ports_than_that_isnt_cut(cat, tmp_path, monkeypatch):
+    from daprivacyscanner.checks import guides
+    from daprivacyscanner.checks.guides import network as guide
+    for many, blocked in ((20, False), (21, True)):
+        monkeypatch.setattr(guide, "remote_access", lambda scan, many=many: [
+            guides.RemoteAccess("x", "Some program", tuple(f"{p}/tcp" for p in range(8000, 8000 + many)))])
+        _, _, step = turn_on(cat, tmp_path / str(many), monkeypatch, listening([22, *range(8000, 8000 + many)]))
+        for o in step.options:
+            assert any("uses 21 ports, and the app can let 20 in at most" in b for b in o.plan.blockers) is blocked
+            assert any("isn't cut" in e for e in o.plan.side_effects) is not blocked
+        assert ("sudo ufw allow 8020/tcp" in step.commands) is blocked

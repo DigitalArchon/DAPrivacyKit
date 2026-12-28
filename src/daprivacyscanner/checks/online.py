@@ -468,8 +468,9 @@ class VpnIpv6Leak(OnlineCheck):
         vpns = set(net.carrying_vpn_links(scan.host))
         v4 = scan.net.http_get(scan.online["ip_echo_v4"])
         v6 = scan.net.http_get(scan.online["ip_echo_v6"])
-        ev = [Evidence.val("Public IPv4 address websites see", v4.text().strip()[:45] if v4.ok else "none"),
-              Evidence.val("Public IPv6 address websites see", v6.text().strip()[:45] if v6.ok else "none (no IPv6)")]
+        seen4, seen = (_address(r.text(), family) if r.ok else None for r, family in ((v4, 4), (v6, 6)))
+        ev = [Evidence.val("Public IPv4 address websites see", seen4 or (NO_ADDRESS if v4.ok else "none")),
+              Evidence.val("Public IPv6 address websites see", seen or (NO_ADDRESS if v6.ok else "none (no IPv6)"))]
         links = net.route_links(scan.host, 6)
         v6_routes = links or set()
         outside = sorted(r for r in v6_routes if r not in vpns)
@@ -508,20 +509,27 @@ class VpnIpv6Leak(OnlineCheck):
                           "connected.", *ev, notes=[kill])
         if not v6.ok:
             return passed("IPv6 doesn't reach the internet, so it can't bypass the VPN.", *ev, notes=[kill])
-        seen = v6.text().strip()
+        if seen is None:
+            # an empty page, an IPv4 address, a sign-in page: whatever answered didn't say where IPv6 leaves. The route
+            # says which way it is meant to go, not what websites see (the review of e5c0dfc)
+            way = "which way this computer sends IPv6 traffic couldn't be read either" if links is None else \
+                "this computer sends IPv6 traffic outside the VPN, so it may well go around it" if outside else \
+                "this computer sends IPv6 traffic into the VPN" if v6_routes else \
+                "this computer has no way out for IPv6 traffic"
+            return unknown("Couldn't tell: the IPv6 address service answered with something other than an IPv6 address, "
+                           f"so where IPv6 traffic leaves wasn't seen ({way}).", *ev, notes=[kill])
         local = {a for iface, addrs in net.global_ipv6(scan.host).items() if iface not in vpns for a in addrs}
-        try:
-            seen_ip = ipaddress.ip_address(seen)
-            leaked = any(ipaddress.ip_address(a) == seen_ip for a in local)
-        except ValueError:
-            leaked = False
+        leaked = any(_address(a, 6) == seen for a in local)
         if leaked or (outside and not any(r in vpns for r in v6_routes)):
             return failed("IPv6 traffic goes around the VPN: websites reachable over IPv6 see your real address.",
                           *ev, notes=[kill])
-        if links is None:
+        if not v6_routes:                      # couldn't be read, or none, which the answer contradicts
             return unknown("Couldn't tell: websites see an IPv6 address that isn't one of this computer's, but which way its "
                            "IPv6 traffic goes couldn't be read.", *ev, notes=[kill])
         return passed("IPv6 traffic goes through the VPN.", *ev, notes=[kill])
+
+
+NO_ADDRESS = "the answer wasn't an address"
 
 
 def _no_answer(error: str) -> bool:
@@ -588,6 +596,7 @@ class Exit:
 
 
 def _address(text: str, family: int) -> str | None:
+    """The address of that IP version a service answered with, as the standard writes it; None for anything else."""
     try:
         a = ipaddress.ip_address(text.strip())
     except ValueError:
