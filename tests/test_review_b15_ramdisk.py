@@ -366,3 +366,29 @@ def test_a_file_with_another_name_outside_the_trial_is_left_as_it_is(tmp_path, w
         assert "home/linked" in got["said"] and "another name" in got["said"]
     else:
         assert got["said"] == ""
+
+
+OVER = """
+import json, os, subprocess, sys
+from pathlib import Path
+from daprivacyscanner.tools import ramdisk
+top = Path(sys.argv[1])
+subprocess.run(["mount", "-t", "tmpfs", "-o", "size=4m", "none", top], check=True)
+top = top / "trial"
+top.mkdir()
+for name in sys.argv[2]:
+    if name == "b":
+        os.link(top / "a", top / "b")
+    else:
+        (top / name).write_text("of the user" if name == "a" else "x")
+keep = os.open(top / "a", os.O_RDONLY)
+subprocess.run(["mount", "--bind", top / "a", top / "c"], check=True)
+w = ramdisk.wipe(top)
+print(json.dumps({"files": w.files, "linked": w.linked, "failed": w.failed, "left": sorted(os.listdir(top)), "a": os.read(keep, 100).decode()}))
+"""
+
+
+@pytest.mark.parametrize("order", ["cab", "abc"])
+def test_a_file_mounted_over_another_is_overwritten_by_its_own_names(tmp_path, order):
+    """The name it was mounted at counted as one of its own: nothing was written, and nothing said."""
+    assert in_a_namespace(OVER, tmp_path, order) == {"files": 1, "linked": [], "failed": [], "left": ["c"], "a": "\0" * 11}

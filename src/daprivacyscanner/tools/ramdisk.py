@@ -556,6 +556,11 @@ def _wipe(root: int, dev: int, delete: bool, whole: bool) -> Wipe:
             if st.st_dev == dev and stat.S_ISDIR(st.st_mode):
                 below.append(name)
             elif st.st_dev == dev and st.st_ino in inside and st.st_nlink == links[st.st_ino][0]:
+                try:
+                    if trees.mounted_at(name, dfd):       # it is mounted over another file, which this name is
+                        continue
+                except OSError:
+                    continue
                 inside.discard(st.st_ino)                 # one of its names is enough
                 overwrite(dfd, name, names, st)
         return below
