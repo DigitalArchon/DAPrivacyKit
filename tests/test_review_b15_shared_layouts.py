@@ -163,7 +163,8 @@ def test_bcache_is_no_drive_and_is_taken_apart_first(tmp_path):
     h = bcache(tmp_path / "idle", "sdb", "sdc")
     assert offered(h) == set() and "through bcache0, made by bcache" in RT.blocked(RT.find(h, "sdc"))
     h = bcache(tmp_path / "stopped")
-    assert steps(h)["See whether other drives have a part of it"].commands == ["sudo bcache-super-show /dev/sdb1"]
+    step = steps(h)["See what it is a cache for"]
+    assert step.commands == ["sudo bcache-super-show /dev/sdb1"] and "detach it from each" in step.text
 
 
 # ------------------------------------------------------------------ filesystems over two drives

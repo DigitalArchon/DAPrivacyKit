@@ -680,11 +680,13 @@ def test_a_table_that_cant_be_read_isnt_an_empty_one(tmp_path):
 
 @pytest.mark.parametrize("fs, asks", [("btrfs", "sudo btrfs filesystem show /dev/sdb1"), ("linux_raid_member", "sudo mdadm --examine /dev/sdb1"),
                                       ("zfs_member", "sudo zpool status -LP; sudo zpool import"),
-                                      ("bcache", "sudo bcache-super-show /dev/sdb1"), ("jbd", "sudo dumpe2fs -h /dev/sdb1"), ("ext4", "")])
+                                      ("bcache", "sudo bcache-super-show /dev/sdb1"), ("jbd", "sudo dumpe2fs -h /dev/sdb1; lsblk -o PATH,UUID,MOUNTPOINTS"), ("ext4", "")])
 def test_what_may_be_on_other_drives_too_is_said(tmp_path, fs, asks):
     found = steps(computer(tmp_path, DISKS, [SYSTEM, n("sdb", "disk", ch=[n("sdb1", fs=fs)])], ROOT))
-    step = found.get("See whether other drives have a part of it")
+    title = {"jbd": "See whose journal it holds", "bcache": "See what it is a cache for"}
+    step = found.pop(title.get(fs, "See whether other drives have a part of it"), None)
     assert (step.commands if step else []) == (asks.split("; ") if asks else [])
+    assert not any(t.startswith("See wh") for t in found)
 
 
 @pytest.mark.parametrize("fs", [None, "", "ext4"])

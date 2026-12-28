@@ -36,6 +36,7 @@ SYSTEM_TREES = ("/boot", "/efi", "/usr", "/etc", "/nix", "/gnu", "/sysroot", "/b
 # filesystems that can be spread over several drives and are named by one of them: which, only the kernel says, and only
 # while they are mounted (lsblk and udev can miss one)
 SPREAD = frozenset({"btrfs", "bcachefs", "f2fs", "zfs_member"})
+PERHAPS = ", perhaps: "                         # of what of the system may be on a drive (Backing.system), and why it isn't known
 OWN_DEVICES = ("logdev", "rtdev")               # mount options naming further devices of the filesystem's (XFS)
 DEEPEST = 12                                    # layers followed (a loop on a file on a loop…) before giving up
 MOST_LINKS = 40                                 # as the kernel follows in one path
@@ -306,7 +307,7 @@ class Backing:
                 add(self._waiting(point, m), f"{point}, not mounted now",
                     f"{point}, which is mounted only when it is opened (open it, or run ls {point}, and try again)")
             else:
-                add(self.mount(m), f"{point}, perhaps: {self.program(m)} doesn't say which drives it uses" if self.vague(m)
+                add(self.mount(m), f"{point}{PERHAPS}{self.program(m)} doesn't say which drives it uses" if self.vague(m)
                     else point, f"what is under {point} couldn't be read")
         if known:                               # a live system's stick, or ostree's own root: / is made of it
             doubts = [d for d in doubts if d != "what is under / couldn't be read"]
@@ -446,16 +447,35 @@ class Backing:
 
     def header_of(self, option: str) -> tuple[str | None, set[str] | None]:
         """(the device by its kernel name, the drives) that crypttab's header= names: a device, a file, or a file on a
-        device that isn't mounted (/luks.img:UUID=…)."""
-        path, _, device = option.partition(":")
-        if device or path.startswith("/dev/"):
-            node = self._as_node(device or path)
-            return (None if device else blockdev.kernel_name(self.host, node)), self.node(node)
+        device that isn't mounted."""
+        device, path = self._named(option)
+        if device:
+            node = self._as_node(device)
+            return (None if path else blockdev.kernel_name(self.host, node)), self.node(node)
         return None, self.path(path) if path.startswith("/") else None
 
-    def crypttab(self) -> list[list[str]]:
-        """The fields of each line: the volume's name, its device, its key file, its options."""
-        return [f for f in (ln.split() for ln in self._lines("/etc/crypttab") or ()) if len(f) >= 2]
+    def key_on(self, field: str) -> set[str]:
+        """The drives crypttab's third field, a key file, is on, as far as it says."""
+        device, path = self._named(field)
+        if device in ("/dev/urandom", "/dev/random", "/dev/hwrng") or not device and not path.startswith("/"):
+            return set()                        # another key at each start (swap), or none
+        return (self.node(self._as_node(device)) if device else self.path(path)) or set()
+
+    @staticmethod
+    def _named(text: str) -> tuple[str, str]:
+        """(the device, the file) crypttab names for a key or a header: /root/key, /dev/sdb1, /key:UUID=… (systemd's: a file on
+        a device it mounts for that) or /dev/disk/by-id/usb-X-0:0-part1:/key (Debian's passdev)."""
+        if text.startswith("/dev/"):
+            device, _, path = text.partition(":/")
+            return device, path and "/" + path
+        m = re.fullmatch(r"(/.*?):((?:UUID|LABEL|PARTUUID|PARTLABEL|ID)=.+|/dev/.+)", text)
+        return (m.group(2), m.group(1)) if m else ("", text)
+
+    def crypttab(self) -> list[list[str]] | None:
+        """The fields of each line: the volume's name, its device, its key file, its options. None when it is there and
+        can't be read (root's alone on some systems)."""
+        lines = self._lines("/etc/crypttab")
+        return None if lines is None else [f for f in (ln.split() for ln in lines) if len(f) >= 2]
 
     def volume(self, device: str) -> set[str] | None:
         """Of the device crypttab names for a volume, whatever is said to be on it."""
@@ -464,7 +484,7 @@ class Backing:
     def _closed(self, name: str) -> set[str] | None:
         """Of an encrypted volume that isn't open now, by /etc/crypttab. For a filesystem known to be on one device: what
         is in the volume isn't known, and it may be one of several (_spec)."""
-        for f in self.crypttab():
+        for f in self.crypttab() or ():
             if f[0] == name and not f[1].startswith("/dev/mapper/" + name):
                 return self._spec(Mount("", "", "", f[1]))
         return None

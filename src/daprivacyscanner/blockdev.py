@@ -407,7 +407,9 @@ def spread_members(host: Host) -> list[Members]:
     the mount table, which names them all (/dev/sda1:/dev/sdb1)."""
     out = btrfs_members(host)
     for source in dict.fromkeys(m.source for m in mount_table(host) if m.fstype == "bcachefs"):
-        kernel = [kernel_name(host, node) for node in source.split(":")]
+        # (a stick that was pulled out while it was mounted is still named: by the name it had, as a btrfs's is in /sys)
+        kernel = [kernel_name(host, node) or (gone.group(1) if (gone := re.fullmatch(r"/dev/([^/]+)", node)) else None)
+                  for node in source.split(":")]
         out.append(_members(host, [k for k in kernel if k], None in kernel))
     return out
 

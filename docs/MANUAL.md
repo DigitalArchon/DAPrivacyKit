@@ -767,7 +767,8 @@ The drive the system runs from is refused, and so is any drive while the app can
 it (it says what to do then: a `/boot` that is only mounted when it is opened may have to be opened first). If something on the drive is in use, the first steps close it. If the drive is one of several that hold the same
 things (a mirror, a volume group), the guide says which others, leaves their data and encryption keys alone, and takes
 this drive out. A drive that holds the encryption keys of another one (a separate LUKS header) is refused, for without them
-the other could never be opened again. Each command that erases also asks first whether the
+the other could never be opened again. If a key file of another encrypted volume is on it, or the app can't tell because only the
+administrator may read `/etc/crypttab`, a step says what to look for and copy first. Each command that erases also asks first whether the
 drive is in use: if it answers "Device or resource busy", nothing is erased. Close what uses the drive, then choose it
 here again. The commands name the drive by its lasting name
 (`/dev/disk/by-id/…`, with its model and serial), which stays with it when another drive is plugged in or the

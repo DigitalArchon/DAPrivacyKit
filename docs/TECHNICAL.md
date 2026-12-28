@@ -2454,14 +2454,20 @@ so a step after closing it takes its mark off the drive (`_forget`: `wipefs -a` 
 encrypted volume is on is closed only after that volume's keys are destroyed. What is on this drive and on others too (a
 mirror, a partition of one, a cached volume, a btrfs, a bcachefs, a ZFS pool or a volume over both: `also_on`, asked of `/sys` for each
 layer by itself, and of the mount table for the pools `/sys` doesn't list) is said
-first, to be copied; what may be, a btrfs, a ZFS pool, a RAID, a bcache or an ext4 journal that isn't in use, comes with the
-command that says so (`maybe_shared`; a RAID's member only counts the drives, it doesn't name them);
+first, to be copied; what may be, a btrfs, a ZFS pool or a RAID that isn't in use, comes with the
+command that says so (`maybe_shared`; a RAID's member only counts the drives, it doesn't name them), and so do an ext4
+journal and a bcache, with what to do for the filesystem on the other drive first (`_HELPS`);
 and the keys of an encrypted volume among it
 are never destroyed, for they are the other drives' as well (`_keys_left`). A drive that holds the keys of a volume on another
 drive (a detached LUKS header, open or named in `/etc/crypttab`) gets no commands: nothing uses it once the volume is
 open, `wipefs -n` succeeds on it (tried on Fedora 45), and without it the other drive can never be opened again (`_keys_of_another`). A
-volume whose own keys are elsewhere shows as nothing known: `blkid -p` in the guide says what its first bytes are. The two paths of a drive
-that has them (multipath) are one drive: refused by either name. A drive with a bcache on it, or a layer the guide doesn't know
+LUKS volume whose own keys are elsewhere shows as nothing known: `blkid -p` in the guide says what its first bytes are, before anything it is
+in is closed (BitLocker and VeraCrypt keep their keys with what they encrypt, plain dm-crypt has none). What other volumes may need of
+the drive and only their owner can tell is a step of its own (`_needed`, "Keep the keys other drives need"): a key file crypttab names there, in
+systemd's form or Debian's `passdev`; the header of an open volume that is on no device; and `/etc/crypttab` itself where only root can read
+it (0600, as Fedora's installer makes it), with the command that shows it: unreadable is never taken for empty. A line of it whose
+header isn't there any more (the device holds another filesystem now) stops nothing. What only may be the system's (`PERHAPS`) can be unmounted, and is
+then offered. The two paths of a drive that has them (multipath) are one drive: refused by either name, with `multipath -f`. A drive with a bcache on it, or a layer the guide doesn't know
 how to close, is refused by itself. A volume group with volumes on other drives,
 the system's for one, can't be closed (`vgchange -an` turns off nothing while one is in use): this drive is taken out of
 it, `lvremove` for its own volumes, which asks, then `vgreduce` (`_leave`). No commands where one of them is partly on
