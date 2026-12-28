@@ -261,11 +261,11 @@ def _spread(d: Disk, host: Host, devices: list[blockdev.Device], where: Backing)
         elif on:
             d.also_on[x.name] = on
     known: set[str] = set()
-    for group in where.groups():
-        known |= group
-        elsewhere = sorted(set().union(*(where.device(k) or set() for k in group)) - {d.name})
+    for pool in where.groups():
+        known |= pool
+        elsewhere = sorted(set().union(*(where.device(k) or set() for k in pool)) - {d.name})
         for x in d.tree:
-            if elsewhere and kernel.get(x.name, x.name) in group:
+            if elsewhere and kernel.get(x.name, x.name) in pool:
                 d.also_on.setdefault(x.name, elsewhere)
     d.maybe_shared = {x.name: [c.format(shlex.quote(d.stable(x.path))) for c in _ASK_WHOSE[x.fstype]] for x in d.tree
                       if x.fstype in _ASK_WHOSE and not x.children and x.name not in d.also_on and kernel.get(x.name, x.name) not in known}
@@ -325,10 +325,10 @@ def _keys_of_another(d: Disk, host: Host, devices: list[blockdev.Device], where:
         if number and not any(x.fstype == "crypto_LUKS" and any(y.name == name for y in blockdev.descendants(x)) for x in devices):
             opened[number.group(1).lower()] = name
     for x in luks:
-        number = blockdev.udev_property(host, kernel.get(x.name, x.name), "ID_FS_UUID").replace("-", "").lower()
-        volume = opened.get(number, "") if number else ""
+        own = blockdev.udev_property(host, kernel.get(x.name, x.name), "ID_FS_UUID").replace("-", "").lower()
+        volume = opened.get(own, "") if own else ""
         why = keeps(x.name, volume, where.device(kernel[volume])) if volume else ""
-        if not number and opened and not x.children:
+        if not own and opened and not x.children:
             why = (f"An encrypted volume that is open ({_listed(sorted(opened.values()))}) has its keys kept apart from it, and whether "
                    f"{x.name}, on this drive, is where couldn't be read, so the app gives no commands to erase it: try again.")
         if why:

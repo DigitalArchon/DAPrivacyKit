@@ -292,7 +292,11 @@ class _Reader:
                     k.endswith("name") and WHOSE.search(v) for k, v in attrs.items()):
                 read(tag, lambda who: self.person(USER, who, part))
             elif name == "config-item" and "PrinterName" in attrs.values():
-                read(tag, lambda printer: printer.strip() != "Generic Printer" and self.add(PRINTER, printer, part))
+                read(tag, printer)
+
+        def printer(name: str) -> None:
+            if name.strip() != "Generic Printer":
+                self.add(PRINTER, name, part)
 
         def creator(what: str, who: str) -> None:
             nonlocal named

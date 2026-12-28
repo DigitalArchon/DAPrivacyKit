@@ -216,7 +216,7 @@ def test_the_physical_volume_is_named_not_lvms_own_layer(tmp_path, kind):
     h = computer(tmp_path, THREE, tree, ROOT + f"90 22 253:{len(dm)} / /big rw - ext4 /dev/mapper/vg0-big rw\n",
                  dm=[*((f"dm-{i}", x, [d]) for i, (x, d) in enumerate(dm)), (f"dm-{len(dm)}", "vg0-big", [f"dm-{i}" for i in range(len(dm))]),
                      (f"dm-{len(dm) + 1}", "vg0-c", ["sdc1"])])
-    for i, (x, _) in enumerate(dm):
+    for i in range(len(dm)):
         dm_uuid(h, f"dm-{i}", "LVM-" + "a" * 64 + "-real")
     said = RT.blocked(RT.find(h, "sdb"))
     assert "The volume vg0/big is on this drive and on sdc" in said and "(sudo pvmove /dev/sdb1)" in said
