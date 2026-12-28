@@ -2,8 +2,9 @@
 Office files, the folder Excel saves a workbook in, the user's folder in a link, a field, a formula or a picture's description.
 exiftool lists none of these, nor does mat2, and mat2 (0.13 to 0.15) leaves many of them in its cleaned copy (tried,
 2026-12-28): every comment in an OpenDocument file; in a Word one a change of formatting, a moved text, and any change in a
-footnote, a header or a footer; Excel's folder and who refreshed a pivot table; and all there is in a document that is
-in another one (a workbook in a letter), its properties too.
+footnote, a header or a footer; Excel's folder and who refreshed a pivot table; the author in the head of a book's page
+(all of it in a page called .xml, a <link rel="author"> in the others); and all there is in a document that is in another
+one (a workbook in a letter), its properties too.
 
 Read here with Python's own readers, for the kinds of file mat2 opens: a document by itself, or in an archive or another
 document, however it is named there. What a tag is called goes by its XML namespace, never by the prefix a file gives it
@@ -42,13 +43,14 @@ MOST_NAMES = 200                    # of one file: enough to say it isn't clean,
 PIECE = 1 << 16                     # read at a time: stopping is looked at in between
 SEP = " "                           # between a namespace and a name, as expat gives them: a namespace has none
 
-DC = "http://purl.org/dc/elements/1.1/"
+DC, TERMS = "http://purl.org/dc/elements/1.1/", "http://purl.org/dc/terms/"
 # the kinds of file that hold others, which mat2 opens (libmat2/office.py, epub.py, archive.py), by their names
 KINDS = re.compile(r"\.(docx|xlsx|pptx|od[cfgipst]|epub|zip|tar|t(gz|az|z|bz2?|xz)|tar\.(gz|bz2|xz))$", re.I)
 XML = (".xml", ".rels", ".rdf", ".psmdcp")  # the parts of a document that are: rels, what it links to; psmdcp, its properties
+PAGES = (".xml", ".xhtml", ".xht", ".html", ".htm", ".ncx")     # of a book: its pages, which are XML too, and its contents
 # what each says, as the app lists it
 COMMENT, CHANGE, USER, FOLDER, PLACE = "comment by", "change by", "user", "folder it was saved in", "folder it names"
-SCENARIO = "scenario by"
+SCENARIO, PAGE = "scenario by", "author in its pages"
 PRINTER = "printer it was set up for"       # listed; no reason not to call a copy clean (LibreOffice writes one in many)
 # a user's own folder in a path of this computer's or of a server's: C:\Users\jane, its short name of Windows XP's
 # (C:\DOCUME~1\jane), file:///home/jane, ../../home/jane, a stick of theirs (/media/jane/STICK, /run/media/jane/STICK),
@@ -83,8 +85,8 @@ PROPERTIES = frozenset({"lastModifiedBy", "Manager", "Company", "initial-creator
 WHOSE = re.compile(r"author|user|mail|owner|manager|company|\bby\b|^name$|(?:full|first|last|sur|nick|display|client|customer|person)[ _-]?name", re.I)
 FORMULAS = frozenset({"f", "definedName", "formula", "formula1", "formula2"})     # Excel's, in a tag's text
 SVG = "urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"        # an OpenDocument picture's title and description
-# a page of a book, as mat2 leaves one that is called .xml
-PAGE_AUTHOR = re.compile(rb"""<meta\b(?=[^<>]*\bname\s*=\s*["'](?:dc\.|dcterms\.)?(?:author|creator)["'])[^<>]*\bcontent\s*=\s*["']([^"'<>]+)""", re.I)
+# who made a page, in its head: what a <meta> there is called (author, DC.creator, dcterms:creator, citation_author, web_author)
+MADE = re.compile(rf"creator|contributor|{WHOSE.pattern}", re.I)
 # what programs write where nobody's name is set, or Office where names were removed: nobody
 NOBODY = frozenset({"author", "unknown author", "unknown", "unbekannter autor", "auteur inconnu", "autor desconocido", "autore sconosciuto",
                     "onbekende auteur", "autor desconhecido", "microsoft office user", "microsoft office", "openpyxl", "xlsxwriter",
@@ -165,8 +167,8 @@ def _tar(f: IO[bytes], go_on: Callable[[], None]) -> tarfile.TarFile:
 
 
 class _Reader:
-    def __init__(self, seconds: float, check: Callable[[], None]):
-        self.until, self.check = time.monotonic() + seconds, check
+    def __init__(self, seconds: float, check: Callable[[], None], top: str = ""):
+        self.until, self.check, self.top = time.monotonic() + seconds, check, top       # the name of the file itself
         self.held = self.listed = 0
         self.out = Inside()
         self.ending: BaseException | None = None    # what `check` raised: the one thing that ends the reading of all of it
@@ -240,7 +242,8 @@ class _Reader:
 
     def zip(self, z: zipfile.ZipFile, part: str, depth: int) -> None:
         there = set(z.namelist())
-        book = "META-INF/container.xml" in there and "content.xml" not in there
+        # as mat2 goes by its name, a reader of books by its container
+        book = "META-INF/container.xml" in there or (part or self.top).lower().endswith(".epub")
         office = "[Content_Types].xml" in there
         for info in z.infolist():
             self.go_on()
@@ -253,14 +256,11 @@ class _Reader:
             own = low == "meta.xml" or low.startswith("docprops/")
             try:
                 with z.open(info) as f:
-                    if (office or "content.xml" in there) and low.endswith(XML):
+                    if book and (low.endswith(PAGES) or depth and low.endswith(".opf")):
+                        self.xml(f, name, office, page=True)
+                    elif (office or "content.xml" in there) and low.endswith(XML):
                         if depth or not own:
                             self.xml(f, name, office)
-                    elif book and (low.endswith(".ncx") or depth and low.endswith(".opf")):
-                        self.xml(f, name, False)
-                    elif book and low.endswith(".xml"):
-                        for author in PAGE_AUTHOR.findall(f.read(PIECE)):
-                            self.person(USER, author.decode("utf-8", "replace"), name)
                     else:
                         self.nested(f, name, depth)
             except Exception as e:  # noqa: BLE001 - said of this part (missed)
@@ -324,10 +324,14 @@ class _Reader:
 
     # ---- one part of a document
 
-    def xml(self, f: IO[bytes], part: str, office: bool) -> None:
+    def xml(self, f: IO[bytes], part: str, office: bool, page: bool = False) -> None:
+        """Lists whom one part names. `page`: it is a book's."""
         p = expat.ParserCreate(namespace_separator=SEP)
         p.buffer_text = True
-        around = USER                           # an OpenDocument creator's: of the comment or the change it is in
+        if page:
+            p.UseForeignDTD(True)               # a space it calls &nbsp;, which HTML declares and it doesn't, doesn't end it
+        whom = PAGE if page else USER
+        around = whom                           # an OpenDocument creator's: of the comment or the change it is in
         named = True                            # whether the last creator had a name: the initials of nobody are nobody's
         said: list[str] = []
         until, done, most = "", None, 0         # the tag whose text is being read, what to do with it, and how much of it is
@@ -361,11 +365,13 @@ class _Reader:
                 attributes(space, name, attrs)
             if until:
                 return
-            if name == "annotation":
+            if page and name.lower() in ("meta", "link"):
+                in_head(tag, name.lower(), {key.rpartition(SEP)[2].lower(): value for key, value in attrs.items()})
+            elif name == "annotation":
                 around, named = COMMENT, True
             elif name == "change-info":
                 around, named = CHANGE, True
-            elif name == "creator" and space == DC:
+            elif name == "creator" and space in (DC, TERMS):
                 what = around
                 read(tag, lambda who: creator(what, who))
             elif name in ("creator-initials", "sender-initials"):
@@ -381,7 +387,7 @@ class _Reader:
             elif office and name in FORMULAS and "/math" not in space or name in ("title", "desc") and space == SVG:
                 read(tag, lambda said: self.place(said, part), MOST_TEXT)
             elif name == "docAuthor" or name == "DisplayName" and "customXml/" in part or properties and name in PROPERTIES:
-                read(tag, lambda who: self.person(USER, who, part))
+                read(tag, lambda who: self.person(whom, who, part))
             elif name == "property" and properties:
                 whose = says_whose(attrs.get("name", ""))
             elif whose and name in ("lpwstr", "lpstr", "bstr") or properties and name == "user-defined" and any(
@@ -389,6 +395,16 @@ class _Reader:
                 read(tag, lambda who: self.person(USER, who, part))
             elif name == "config-item" and "PrinterName" in attrs.values():
                 read(tag, printer)
+
+        def in_head(tag: str, name: str, said: dict[str, str]) -> None:
+            """A <meta> or a <link> of a book's page, or of its contents and properties (<meta property="…">WHO</meta>)."""
+            if name == "link":
+                if {"author", "made"} & {*said.get("rel", "").lower().split(), *said.get("rev", "").lower().split()}:
+                    to = said.get("href", "")
+                    self.person(PAGE, said.get("title", "").strip() or (to if "@" in to else ""), part)
+            elif any(MADE.search(said.get(k, "")) for k in ("name", "property", "itemprop", "http-equiv")):
+                self.person(PAGE, said.get("content", ""), part)
+                read(tag, lambda who: self.person(PAGE, who, part))
 
         def says_whose(name: str) -> bool:
             return bool(WHOSE.search(name.rpartition("_")[2] if name.startswith("MSIP_Label_") else name)) and not (
@@ -438,7 +454,7 @@ class _Reader:
             deep -= 1
             name = tag.rpartition(SEP)[2]
             if name in ("annotation", "change-info"):
-                around = USER
+                around = whom
             elif name == "property":
                 whose = False
             if tag == until and done is not None:
@@ -477,7 +493,7 @@ def look(path: Path, seconds: float, check: Callable[[], None] = lambda: None) -
     """The files in the document or archive at `path`, and whom its documents name. `check` is called as it goes, and
     ends it by raising; nothing else is raised, whatever the file is made of. `unread` says what couldn't be read,
     `path`'s own name when that is all of it."""
-    r = _Reader(seconds, check)
+    r = _Reader(seconds, check, path.name)
     try:
         with open(path, "rb") as f:
             r.any(f, "", 0)

@@ -2548,13 +2548,16 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
   leaves many of them in its copy (every comment of an OpenDocument file; a Word one's changes of formatting, moved text and
   changes in footnotes, headers and footers; the folder Excel saved a workbook in, a personal view's owner; who may edit a
   part of a text; a user's own folder in a link, a field, a formula, a mail merge or a picture's description; a scenario's
-  "Created by"; a book's author in its contents; and everything of a document in another one, its properties too): `authors.py` reads them with Python's own
+  "Created by"; the author a book's contents or pages name, in a page called `.xml` all of it and in the others a `<link
+  rel="author">`; and everything of a document in another one, its properties too): `authors.py` reads them with Python's own
   readers, by XML namespace, never by the prefix a file happens to use, in a document by itself, in an archive (six deep at
   most) and in another document. How a user's folder is written (`USERS_FOLDER`: Windows, its short names, Linux, a stick, a
   Mac's old and new, a server's share) is looked for with web addresses taken out, `/home/` being part of many, and not Public or
   Shared; a folder that names nobody (Excel's `D:\Reports\`) is said to be a folder, not a person. What programs write for nobody ("Unknown Author", "Author", openpyxl: `NOBODY`) isn't a name; a
   printer's name is listed and doesn't count against a copy, for LibreOffice writes one in every document. Not looked for, and said in
-  the manual: a document's own text, its macros and variables, comments in a book's code. Each part is read as a stream, up to
+  the manual: a document's own text, its macros and variables, comments in a book's code, a `<link rel="author">` of an HTML file
+  outside a book. A book's page is read as the XML it has to be, whatever its encoding, how far down its author stands and however
+  its name is written (`auth&#111;r`), with the HTML entities it doesn't declare passed over (`UseForeignDTD`); one that isn't XML to its end wasn't read. Each part is read as a stream, up to
   512 MB unpacked, 512 MB of archives inside others is held at once, 120 seconds in all, Stop looked at every 64 KB, a tar
   archive's headers up to 1 MB (Python's reader takes a name as long as the file says, gigabytes, in one piece). A file of 100 KB can
   unpack to one tag of 500 MB, a million of them in one another, as many names of tags or a list of as many files, each of which took

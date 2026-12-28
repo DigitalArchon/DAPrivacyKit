@@ -1,0 +1,126 @@
+"""What the review of 7acb1d8 found in cleaned books: the author in the head of a page was looked for in its first 64 KB, by a
+pattern over its bytes. mat2 leaves the pages called .xml as they are, and in the others what isn't a <meta>."""
+
+from __future__ import annotations
+
+import os
+
+import pytest
+
+from conftest import make_host
+from daprivacyscanner.tools import authors
+from daprivacyscanner.tools import metadata as M
+from daprivacyscanner.tools import transfer as T
+from test_browser_sandbox import host, installed_tor, old, own_locks  # noqa: F401 - the fixtures
+from test_review_b15_authors import DC, WHO, look, packed, tools
+
+BOX = '<?xml version="1.0"?><container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles/></container>'
+OPF = '<package xmlns="http://www.idpf.org/2007/opf"><metadata><dc:creator xmlns:dc="%s">%s</dc:creator></metadata></package>'
+META = f'<meta name="author" content="{WHO}" />'
+
+
+def page(head="", body="<p>x</p>", decl='<?xml version="1.0" encoding="utf-8"?>', kind="<!DOCTYPE html>") -> str:
+    return f'{decl}{kind}<html xmlns="http://www.w3.org/1999/xhtml"><head><title>t</title>{head}</head><body>{body}</body></html>'
+
+
+def book(text: str | bytes, name="OPS/pages/intro.xml", **more) -> bytes:
+    return packed({"mimetype": "application/epub+zip", "META-INF/container.xml": BOX, "content.opf": OPF % (DC, ""), name: text, **more})
+
+
+NAMED = {
+    "plain": page(META), "utf-16": page(META, decl='<?xml version="1.0" encoding="utf-16"?>').encode("utf-16"),
+    "utf-16, unsaid": page(META, decl="").encode("utf-16"), "latin": page(META, decl='<?xml version="1.0" encoding="windows-1252"?>').encode("cp1252"),
+    "far down": page("<style>" + "a" * 70_000 + "</style>" + META), "very far down": page("<style>" + "a" * 5_000_000 + "</style>" + META),
+    "a numeric reference": page(META.replace("author", "auth&#111;r")), "and in hexadecimal": page(META.replace("author", "&#x61;uthor")),
+    "in the name": page(META.replace(" Rev", "&#32;Rev")), "capitals": page(f'<META NAME="AUTHOR" CONTENT="{WHO}" />'),
+    "the other way round": page(f"<meta content='{WHO}' name='author'/>"), "over lines": page(META.replace(" ", "\n\t", 2)),
+    "a > before it": page(f'<meta data-x="a>b" name="author" content="{WHO}"/>'), "in the body": page("", f"{META}<p>x</p>"),
+    **{n: page(f'<meta name="{n}" content="{WHO}"/>') for n in (
+        "DC.creator", "dc:Creator", "DCTERMS.creator", "dc.contributor", "citation_author", "web_author", "article:author")},
+    "a property": page(f'<meta property="dcterms:creator" content="{WHO}"/>'), "microdata": page(f'<meta itemprop="author" content="{WHO}"/>'),
+    "its text": page(f'<meta property="dcterms:creator">{WHO}</meta>'), "with a prefix": page().replace("<title>", f"<h:meta xmlns:h='x' name='author' content='{WHO}'/><title>"),
+    "a link": page(f'<link rel="author" title="{WHO}" href="about.xhtml"/>'), "a link with others": page(f'<link rel="Author me" href="x" title="{WHO}"/>'),
+    "a link by mail": page(f'<link rev="made" href="mailto:{WHO.replace(" ", ".")}@example.org"/>'.replace(WHO.replace(" ", "."), WHO)),
+    "Dublin Core": page(f'<metadata><d:creator xmlns:d="{DC}">{WHO}</d:creator></metadata>'),
+    "its terms": page(f'<metadata><d:creator xmlns:d="http://purl.org/dc/terms/">{WHO}</d:creator></metadata>'),
+    "a drawing's": page("", f'<svg xmlns="http://www.w3.org/2000/svg"><metadata><c:Work xmlns:c="http://creativecommons.org/ns#" xmlns:d="{DC}">'
+                            f"<d:creator><c:Agent><d:title>{WHO}</d:title></c:Agent></d:creator></c:Work></metadata></svg>"),
+    "a space HTML declares": page(META, "<p>&nbsp;x&mdash;</p>"), "and before it": page(f'<meta name="x" content="&copy;"/>{META}'),
+    "XHTML 1.1": page(META, "<p>&nbsp;</p>", kind='<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd">')}
+NOBODYS = {
+    "no author": page('<meta name="viewport" content="width=600, user-scalable=no"/><meta charset="utf-8"/><link rel="stylesheet" title="By hand" href="a.css"/>'),
+    "a program": page('<meta name="generator" content="Sigil 2.0"/><meta name="author" content=""/><meta name="author" content="Unknown"/>'),
+    "a page about the author": page('<link rel="author" href="about.xhtml"/>', f"<p>by {WHO}</p>"),
+    "only the opf's": page("<style>author</style>")}
+
+
+@pytest.mark.parametrize("ext", ["xml", "xhtml", "html", "htm", "xht"])
+@pytest.mark.parametrize("name", NAMED)
+def test_the_author_in_a_page_is_read_however_it_is_written(tmp_path, name, ext):
+    got = look(tmp_path, "a.epub", book(NAMED[name], f"OPS/pages/intro.{ext}"))
+    assert [(what, WHO in who) for what, who, _ in got.people] == [(authors.PAGE, True)] and got.unread == ""
+
+
+@pytest.mark.parametrize("name", NOBODYS)
+def test_a_page_that_names_nobody(tmp_path, name):
+    got = look(tmp_path, "a.epub", book(NOBODYS[name]))
+    assert (got.people, got.unread) == ([], "")
+
+
+@pytest.mark.parametrize("bad", [
+    "<html><head>" + META + "<p></html>", "<html>", "not one", b"\xff\xfe<", page(META).encode("utf-16")[:-9],
+    page(META, kind="<!DOCTYPE html [<!ENTITY a 'b'>]>"), "<a>" * 5000], ids=range(7))
+def test_a_page_that_couldnt_be_read_to_its_end_is_said(tmp_path, bad):
+    assert look(tmp_path, "a.epub", book(bad)).unread == "OPS/pages/intro.xml"
+
+
+@pytest.mark.parametrize("name, data", [
+    ("no container.epub", packed({"mimetype": "application/epub+zip", "OPS/pages/a.xml": page(META)})),
+    ("with a content.xml.epub", book(page(META), **{"content.xml": "<x/>"})),
+    ("with an Office file's list.epub", book(page(META), **{"[Content_Types].xml": "<x/>"})),
+    ("in one.zip", packed({"books/a.epub": book(page(META))})),
+    ("in one, by no such name.zip", packed({"a": book(page(META))}))], ids=lambda v: v if isinstance(v, str) else "")
+def test_what_counts_as_a_book(tmp_path, name, data):
+    got = look(tmp_path, name, data)
+    assert [who for _, who, _ in got.people] == [WHO] and not got.unread
+
+
+def test_its_properties_are_read_where_nothing_else_does(tmp_path):
+    """exiftool and mat2 read those of a book by itself."""
+    data = book(page(), **{"content.opf": OPF % (DC, WHO)})
+    assert look(tmp_path, "a.epub", data).people == []
+    assert [who for _, who, _ in look(tmp_path, "a.zip", packed({"a.epub": data})).people] == [WHO]
+
+
+CASES = {"utf-16": False, "far down": False, "a numeric reference": False, "a link": False, "no author": True, "a program": True}
+
+
+@pytest.mark.parametrize("name, clean", CASES.items(), ids=CASES)
+def test_a_copy_of_a_book_that_names_somebody_isnt_called_clean(tmp_path, name, clean):
+    h = make_host(tmp_path, home_files={"Outbox/x": "", "papers/x": ""}, env={"XDG_RUNTIME_DIR": str(tmp_path)})
+    tools(h)
+    for folder in ("Outbox", "papers"):
+        (h.home / folder / "x").unlink()
+        (h.home / folder / "a.epub").write_bytes(book({**NAMED, **NOBODYS}[name]))
+    os.utime(h.home / "Outbox/a.epub", (1, 1))
+    run = M.clean_many(h, M.collect([h.home / "papers"]).files).to_dict(h)
+    out = M.run_outbox(h)
+    assert (run["cleaned"], len(out.cleaned), len(out.not_cleaned)) == ((1, 1, 0) if clean else (0, 0, 1))
+    if not clean:
+        said = run["results"][0]["not_clean"]
+        assert "still says who made it" in said and "take the author out of the head of its pages" in said and "comments" not in said
+
+
+@pytest.mark.parametrize("name, clean", CASES.items(), ids=CASES)
+def test_nor_is_it_given_to_a_browser(host, name, clean):  # noqa: F811
+    installed_tor(host)
+    T.prepare(host, "tor-browser")
+    tools(host)
+    mine = host.home / "a.epub"
+    mine.write_bytes(book({**NAMED, **NOBODYS}[name]))
+    if clean:
+        assert T.add(host, "tor-browser", mine, clean=True)["cleaned"]
+    else:
+        with pytest.raises(T.TransferError, match="so it wasn't added"):
+            T.add(host, "tor-browser", mine, clean=True)
+        assert list(T.uploads_dir(host, "tor-browser").iterdir()) == []

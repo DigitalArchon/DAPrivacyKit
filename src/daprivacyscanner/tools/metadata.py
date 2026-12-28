@@ -145,7 +145,8 @@ LISTING_TIME = 120.0                             # seconds what is in a document
 ADVICE = {authors.COMMENT: "accept its tracked changes and delete its comments", authors.CHANGE: "accept its tracked changes and "
           "delete its comments", authors.FOLDER: "save it again with LibreOffice", authors.PLACE: "change the links, fields, "
           "formulas and picture descriptions in it that name a folder of yours", authors.SCENARIO: "clear the comments of its "
-          "scenarios (their Properties, in LibreOffice's Navigator)"}
+          "scenarios (their Properties, in LibreOffice's Navigator)", authors.PAGE: "take the author out of the head of its pages, "
+          "and out of its contents, with a program that edits books (Sigil, or Calibre's editor)"}
 FOLDERS = (authors.FOLDER, authors.PLACE)
 EXIFTOOL_SKIP_TAGS = {"SampleTime", "SampleDuration", "SourceFile", "FileType", "FileTypeExtension", "MIMEType",
                       "ExifByteOrder", "ImageWidth", "ImageHeight", "EncodingProcess", "BitsPerSample", "ColorComponents", "YCbCrSubSampling",
