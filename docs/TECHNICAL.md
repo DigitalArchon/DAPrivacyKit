@@ -83,7 +83,8 @@ carried out.
    name's words up to a word a sentence goes on with; in a folder of the user's own nothing after `~/` stays, in a
    dot-folder the programs' folders stay up to the first name with a space, a character beyond letters, digits and
    `._+@-`, or anything in a trash folder's files). A computer's, account's or network's name of one or two letters is
-   taken out where it is quoted or labelled as a name, for elsewhere it is part of words. Where the app has words without a saved network's name (what a fix
+   taken out where it is quoted or labelled as a name, or names an account's folder or file (`/home/jo`, `/run/media/jo`,
+   mail, cron), for elsewhere it is part of words. Where the app has words without a saved network's name (what a fix
    changed back, a fix's title: `history.undone_kept`, `undo.without_names`), a redacted export gives those, as the
    saved report does: a name isn't looked for in the words shown, where one of two letters, or of a network forgotten
    since the scan, was missed. The computer's other accounts go too (`report.other_accounts`: their login and full
@@ -325,7 +326,7 @@ mount points: each is judged by its own encryption (`zfs get encryption`, which 
 be told leaves `fde` unknown rather than "full" (`context.native_filesystems`; `storage_of` uses the same, so a path on
 an unencrypted ZFS /home is never "on an encrypted disk"). A volume over several drives (LVM, RAID, btrfs) is
 encrypted only when every one of them is; a member that couldn't be read or named, or a mounted drive lsblk left out,
-leaves it unknown. A drive that encrypts itself (Opal) can't be seen: the
+leaves it unknown. Mount points come from the kernel's table where lsblk gave none (`blockdev.add_mount_points`). A drive that encrypts itself (Opal) can't be seen: the
 finding says so. `multi_user` counts systemd-homed's accounts (UIDs 60001–60513) and is unknown, with a note, where
 nsswitch.conf takes accounts from SSSD, LDAP, winbind or NIS (they aren't listed) and only one local account is found.
 `autologin` reads LightDM's /etc/xdg layer, greetd's config as its unit names it (COSMIC's cosmic-greeter.toml),
@@ -523,7 +524,7 @@ write-ahead log, and compares them inside the transaction, when nothing else can
 the home's real path, or from /), each folder below it opened the same way and checked to be on the root's
 filesystem, each file unlinked by its name in its folder's descriptor, folders deleted whole and the emptied ones
 pruned the same way. What of the listed was still there afterwards is counted in the step's record (`left`; what had
-gone by itself isn't): `apply_plan` gives those steps in `ApplyResult.left`, and the page says "not everything could be
+gone by itself isn't, and a folder that was to go and stays is): `apply_plan` gives those steps in `ApplyResult.left`, and the page says "not everything could be
 deleted", never "Done". The trash's records (`<trash>/info/<item>.trashinfo`: where an item was) are a step after the
 items (`records_of`), which keeps the record of any item still there: without it, it couldn't be restored. Checking a path and then deleting by the same path left a gap a Flatpak app started after the
 plan was made could use: it can swap a folder of its own cache for a link to `~/.ssh` between the two. `files_under`
@@ -541,7 +542,11 @@ whole) can be thousands of folders deep, where a walk that keeps a descriptor fo
 to be the folder it came from; it follows no link and stays on the root's filesystem. A folder closed to its owner is
 opened first through a descriptor (`trees.chmod_entry`). `trees.delete`, `trees.delete_at` (a name in an open folder:
 `DeleteFiles`) and `trees.empty` delete the same way, and `trees.measure` counts what a dry run shows that way too: by
-path, a file deeper than a path can be long (4,096 bytes) isn't counted.
+path, a file deeper than a path can be long (4,096 bytes) isn't counted. A folder of the same filesystem shown inside
+another (`mount --bind`) has the same device number, so each folder's mount is compared too (`trees.mount_id`, from
+`/proc/self/fdinfo`): what is mounted inside a folder is never deleted with it, nor listed by `files_under`. The mount
+table names real paths, so the folder is looked up by its own (`trees.mounts_below`: a home reached through a link had
+none).
 
 ### The undo log
 
@@ -789,8 +794,10 @@ listening have changed also when the list of them has, though some still listen.
 - **What couldn't be put back is said.** Reverting `ufw_enable` reads ufw's own rules and state afterwards, never the
   exit code alone (`ufw delete` of a rule that isn't there succeeds): a rule still there, or a firewall still on, keeps
   the entry in the journal and in History, with what is left of it, to be reverted again; so does a `/tmp` in memory
-  whose unit couldn't be disabled. A rule gone already, or changed since, is told apart. No file is written larger than
-  a revert reads (256 KB; a journal entry 16 MB): a browser policy is packed closely where indenting would pass that,
+  whose unit couldn't be disabled. `ufw status` says only whether ufw's rules are loaded: whether it is set to come on
+  at the next start is read from `/etc/ufw/ufw.conf`, noted before the change (`was_set`) and put back too. While it is
+  set to be on and its service is stopped, ufw refuses to add or remove a rule ("problem running", 0.36.2), so it is
+  turned off first. A rule gone already, or changed since, is told apart. No file is written larger than a revert reads (256 KB; a journal entry 16 MB): a browser policy is packed closely where indenting would pass that,
   else refused.
 - **Validation.** It never writes content the app sends: files are generated from validated settings or
   edited by fixed rules, and only units, sysctls and policies on its own lists can be touched. The calling
@@ -2414,9 +2421,18 @@ serial, SMR status, LUKS and plain partitions, and what is mounted or open. Driv
 system are refused, and so is every drive when `lsblk` gives no answer: nothing would tell which one that is. `lsblk`
 can also leave a drive, a partition or a filesystem's type out and still succeed, so which drives the system is on is
 asked of the kernel as well (`backing.py`: `/proc/self/mountinfo`, `/proc/swaps` and `/sys`, down through partitions,
-LUKS, LVM, RAID, btrfs over several devices, ZFS, overlays, loops and a live system's medium); every drive is refused
-while that can't be told, and one with a partition or an open volume `lsblk` didn't list is refused by itself. Commands
-only, run by the user, each naming the exact device, shown only after the user
+LUKS, LVM, RAID, btrfs over several devices, ZFS, overlays, loops and a live system's medium, and through links such as
+a `/home` that is one; what is mounted only when it is opened, or that `/etc/fstab` names for the system and isn't
+mounted now, counts too); every drive is refused while that can't be told, and one with a partition or an open volume
+`lsblk` didn't list (looked for upwards as well, `left_out`) is refused by itself. None of this is the last word: every
+command that erases begins with `sudo wipefs -qna DEVICE &&`. That opens the drive as its only user and changes
+nothing, and the kernel refuses it ("Device or resource busy") while a partition is mounted, even one nobody can see
+any more, or swap, LUKS, LVM, a RAID or a btrfs uses it (measured on Fedora 45 with simulated drives); a loop device
+straight on a partition isn't counted, so what is mounted from a file or a folder on the drive is in the unmount step
+(`Backing.in_use`). A RAID or a volume group starts again by itself once a command has opened a drive for writing (udev),
+so a step after closing it takes its mark off the drive (`_forget`: `wipefs -a` on this drive's part of it); one that an
+encrypted volume is on is closed only after that volume's keys are destroyed. An NVMe drive divided into namespaces has
+all of them checked, and its own erase isn't offered while another one is in use. Commands only, run by the user, each naming the exact device, shown only after the user
 types the drive's name. The device is named by its lasting name in `/dev/disk/by-id` (`retire.by_id_names`, the
 one with the bus, model and serial first, its partitions' `-partN` for `cryptsetup`), since the user pastes the
 commands later and `/dev/sdX` changes when a drive is plugged in or out, after a suspend (the Unfreeze step's) or a
@@ -2488,7 +2504,9 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
   failed or isn't installed, exiftool stopping part of the way through, a video inside an archive or a document, more
   than 32 MB of subtitles) isn't a clean one: `FileMeta.not_clean()` is the one verdict, what a copy still says or why
   it couldn't be checked, which the page, the Outbox, the TempOutbox and Add a file to upload… all go by. A video's
-  subtitles are read whole, for a camera can write its position in any of them (exiftool's JSON holds one). Stopping keeps what was
+  subtitles are read whole, for a camera can write its position in any of them (exiftool's JSON holds one); a position is
+  numbers with a word or letters that say so, or a pair with four decimals each (`_POSITION`), not a price or a film
+  that speaks of a GPS. An archive of a kind exiftool doesn't read (`.tar`, `.tar.xz`) is judged by what mat2 lists of it. Stopping keeps what was
   cleaned before, and is immediate: every exiftool and mat2 run is given the job's Stop (`host.run`'s `stop`), and so
   are the runs one file at a time after a failed batch, the folder listing (`collect`, every name) and each working
   copy (every MiB); before, Stop was looked at between batches of 40 only (an exiftool batch could take 700 s, a mat2

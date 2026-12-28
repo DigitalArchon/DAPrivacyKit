@@ -759,7 +759,9 @@ yourself. It is honest about what works:
 - **USB stick or SD card**: there is no reliable erase. Destroy it if it held secrets unencrypted.
 
 The drive the system runs from is refused, and so is any drive while the app can't tell whether the system runs from
-it. The commands name the drive by its lasting name
+it. If something on the drive is in use, the first steps close it. Each command that erases also asks first whether the
+drive is in use: if it answers "Device or resource busy", nothing is erased. Close what uses the drive, then choose it
+here again. The commands name the drive by its lasting name
 (`/dev/disk/by-id/…`, with its model and serial), which stays with it when another drive is plugged in or the
 computer is suspended or restarted; the first command shows the drive, so you can check it is the one you mean.
 

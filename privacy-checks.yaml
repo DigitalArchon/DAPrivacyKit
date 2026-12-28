@@ -1348,7 +1348,9 @@ checks:
         nftables/iptables rulesets are not interpreted: unknown.'
       - 'firewalld: --get-active-zones doesn''t list the default zone beside one that has sources or interfaces of its
         own, yet what comes in by any other interface is judged by it: it counts too, unless every interface that
-        isn''t a VPN''s, a container''s or a virtual machine''s is assigned to a listed zone. A failed query: unknown'
+        isn''t a VPN''s, a container''s or a virtual machine''s, that has a cable or a network on it, and that isn''t part of
+        a bridge or a bond, is assigned to a listed zone. A failed query: unknown'
+      - 'firewalld: a zone''s forward-ports open the port of this computer they lead to; one with a toaddr leads elsewhere'
       - 'firewalld 2.x marks the default zone in --get-active-zones ("FedoraWorkstation (default)"): the zone is the
         first word. A service''s ports come with those of the services it includes (--info-service includes:,
         samba-client includes netbios-ns). Fedora Workstation''s default zone lets in 1025-65535/tcp and udp.
@@ -4061,7 +4063,8 @@ checks:
         readily as ones from inside it: a pass only where this computer''s own settings send every lookup into the
         tunnel (as net.vpn_leaks reads them, Mullvad VPN''s rejected lookups aside); otherwise couldn''t tell, naming
         where they leave. Lookups the settings send outside the tunnel are said beside a pass'
-      - 'Without a VPN: informational, shows who resolves your names'
+      - 'Without a VPN: informational, shows who resolves your names. Whether one is on can''t be told: unknown, never "no
+        VPN on"'
     fix: Use the VPN's DNS (its app's DNS leak protection), or route all DNS through the tunnel (resolved ~. on the VPN link).
     remedy: >
       Some other network's DNS server answers your lookups while the VPN is on, and sees every site you
