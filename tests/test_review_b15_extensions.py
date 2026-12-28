@@ -356,6 +356,74 @@ def test_a_chrome_profile_whose_settings_are_odd(cat, tmp_path, data):
     assert ev(out)["Google Chrome, Default"] == "its list of extensions couldn't be read"
 
 
+def settings_of(host, **more):
+    """The Chrome profile's Secure Preferences, with other entries beside those there."""
+    f = host.home / ".config/google-chrome/Default/Secure Preferences"
+    data = json.loads(f.read_text())
+    data["extensions"]["settings"].update(more)
+    f.write_text(json.dumps(data))
+    return f
+
+
+@pytest.mark.parametrize("odd", ["an entry", "the other file", "the other file, no JSON"])
+@pytest.mark.parametrize("has, status", [(BROAD, Status.FAIL), (QUIET, Status.UNKNOWN)])
+def test_what_is_known_of_an_odd_chrome_profile_still_counts(cat, tmp_path, odd, has, status):
+    """An entry that is none beside it, or one of the two files, hid an extension that reads every site."""
+    host = make_host(tmp_path)
+    installed(host.home, has)
+    f = settings_of(host, **{"c" * 32: None} if odd == "an entry" else {})
+    if odd != "an entry":
+        prefs = f.with_name("Preferences")
+        prefs.write_text(f.read_text())
+        f.write_text('{"extensions": {"settings": []}}' if odd == "the other file" else "{")
+    out = look(cat, host)
+    assert out.status is status and out.partial and ev(out).pop("Google Chrome, Default") == "its list of extensions couldn't be read"
+    assert ("Bypass" in ev(out)) is (has is BROAD)
+
+
+def test_one_whose_settings_werent_read_may_be_turned_off(cat, tmp_path):
+    host = make_host(tmp_path)
+    installed(host.home)
+    installed(host.home, QUIET, ext_id=OTHER)
+    (host.home / ".config/google-chrome/Default/Secure Preferences").write_text("{")
+    out = look(cat, host)
+    assert out.status is Status.UNKNOWN and ev(out) == {
+        "Bypass": "Google Chrome, Default: couldn't be told", "Google Chrome, Default": "its list of extensions couldn't be read"}
+
+
+@pytest.mark.parametrize("theirs", ["{", '{"extensions": {"settings": []}}', '{"extensions": {"settings": {"a": 7}}}'])
+@pytest.mark.parametrize("default, status, said", [
+    ("firefox", Status.FAIL, "Firefox has no ad blocker"), ("google-chrome", Status.UNKNOWN, "Couldn't tell whether Google Chrome"),
+    (None, Status.FAIL, "Firefox has no ad blocker")])
+def test_one_browsers_odd_list_doesnt_hide_that_another_has_no_blocker(cat, tmp_path, theirs, default, status, said):
+    host = make_host(tmp_path, installed=("firefox", "google-chrome"), files={f"/usr/share/applications/{b}.desktop": (
+        f"[Desktop Entry]\nType=Application\nName={n}\nExec={b} %u\nMimeType=x-scheme-handler/https;x-scheme-handler/http;\n")
+        for b, n in (("firefox", "Firefox"), ("google-chrome", "Google Chrome"))}, **{"home_files": {
+            ".config/mimeapps.list": f"[Default Applications]\nx-scheme-handler/https={default}.desktop\nx-scheme-handler/http={default}.desktop\n"}}
+        if default else {})
+    firefox(host.home, extensions=[])
+    (chrome(host.home) / "Secure Preferences").write_text(theirs)
+    out = detect(cat, "br.content_blocking", make_scan(host))
+    assert out.status is status and said in out.summary, out.summary
+    assert ev(out)["Google Chrome, Default"] == "its list of extensions couldn't be read"
+    if default != "firefox":
+        assert out.partial
+    titles = [s.title for s in opened(cat, host, "br.content_blocking").steps]
+    assert "Firefox: add uBlock Origin" in titles and "Look in the browser itself" in titles and "Nothing to add" not in titles
+
+
+def test_a_blocker_that_is_known_is_one_beside_an_odd_entry(cat, tmp_path):
+    from daprivacyscanner.browsers import UBO_LITE, load
+    from daprivacyscanner.checks.browser import LIST_UNREAD, blocking_status
+    host = make_host(tmp_path)
+    installed(host.home, QUIET, ext_id=UBO_LITE)
+    settings_of(host, **{"c" * 32: 7})
+    chrome_ = next(b for b in load() if b.id == "chrome")
+    assert blocking_status(make_scan(host), chrome_, []) == [("Google Chrome, Default", "uBlock Origin Lite")]
+    (host.home / ".config/google-chrome/Default/Secure Preferences").write_text("{")
+    assert blocking_status(make_scan(host), chrome_, []) == [("Google Chrome, Default", LIST_UNREAD)]      # turned off, for all that is known
+
+
 @pytest.mark.parametrize("has", ["one with a record", "another"])
 def test_a_vpns_extension_is_found_beside_an_odd_profile(cat, tmp_path, has):
     from daprivacyscanner.vpn import load, rate

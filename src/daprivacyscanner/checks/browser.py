@@ -340,7 +340,7 @@ def _odd_said(odd: list[tuple[str, FormatChanged]]) -> str:
 
 
 def _odd_evidence(odd: list[tuple[str, FormatChanged]]) -> list[Evidence]:
-    return [Evidence.val(label, "its list of extensions couldn't be read") for label, _ in odd[:20]]
+    return [Evidence.val(label, LIST_UNREAD) for label, _ in odd[:20]]
 
 
 def _odd_notes(scan: Scan, odd: list[tuple[str, FormatChanged]]) -> list[Note]:
@@ -393,20 +393,27 @@ def _firefox_wide(a: dict, granted) -> bool | None:
     return True if _every(required) else False if whole else None
 
 
-def _chromium_settings(scan: Scan, prof: Path) -> dict:
-    """extensions.settings from Preferences and Secure Preferences, merged."""
+def _chromium_settings(scan: Scan, prof: Path) -> tuple[dict, FormatChanged | None]:
+    """extensions.settings from Preferences and Secure Preferences, merged, and what of them couldn't be read."""
     out: dict = {}
+    odd = None
     for name in ("Preferences", "Secure Preferences"):
-        data = read_json(scan.host, prof / name)
+        try:
+            data = read_json(scan.host, prof / name)
+        except FormatChanged as e:
+            odd = odd or e
+            continue
         for k in ("extensions", "settings"):
             data = data.get(k) if isinstance(data, dict) else data
         if data is None:
             continue
-        if not isinstance(data, dict) or not all(isinstance(v, dict) for v in data.values()):
-            raise FormatChanged(prof / name, "its extensions aren't kept as this version knows them")
-        for k, v in data.items():
-            out.setdefault(k, {}).update(v)
-    return out
+        kept = data if isinstance(data, dict) else {}
+        if not isinstance(data, dict) or not all(isinstance(v, dict) for v in kept.values()):
+            odd = odd or FormatChanged(prof / name, "its extensions aren't kept as this version knows them")
+        for k, v in kept.items():
+            if isinstance(v, dict):
+                out.setdefault(k, {}).update(v)
+    return out, odd
 
 
 def _gone(p: Path) -> bool:
@@ -596,17 +603,17 @@ def broad_extensions(scan: Scan, firefox, chromium, every: bool = False, pending
         blocklist = policy.get("ExtensionInstallBlocklist")
         blocklist = {x for x in blocklist if isinstance(x, str)} if isinstance(blocklist, list) else set()
         for prof in profiles:
-            try:
-                settings = _chromium_settings(scan, prof)
-            except FormatChanged as err:
-                not_read(f"{d.label}, {prof.name}", err)
-                continue
+            settings, part_read = _chromium_settings(scan, prof)
+            if part_read is not None:
+                not_read(f"{d.label}, {prof.name}", part_read)
             for ext_id, folders in _chromium_ext_folders(prof, settings):
                 st = settings.get(ext_id, {})
                 if st.get("location") in CHROMIUM_BUILTIN or _chromium_disabled(st):
                     continue
                 manifests = [_chromium_manifest(f) for f in folders or []]
                 wide = every or _chromium_wide(st, manifests)
+                if part_read is not None and ext_id not in settings:      # turned off, or limited, for all that is known
+                    wide = None if wide else wide
                 if wide or wide is None:
                     # called what the newest that can be read calls itself; else by its folder, where the user keeps it
                     read = next(((f, m) for f, m in zip(reversed(folders or []), reversed(manifests)) if m is not None), None)
@@ -2117,19 +2124,25 @@ def blocker_less(status: str) -> str:
     return next((less for name, *_, less in OTHER_BLOCKERS if name == status), "")
 
 
-def blocking_status(scan: Scan, b) -> list[tuple[str, str]]:
-    """(profile, "uBlock Origin" | "uBlock Origin Lite" | another blocker's name | "none") for each profile of a browser
-    that needs an extension; [] when its profiles aren't known or it has none yet."""
+LIST_UNREAD = "its list of extensions couldn't be read"
+
+
+def blocking_status(scan: Scan, b, odd: list[tuple[str, FormatChanged]]) -> list[tuple[str, str]]:
+    """(profile, "uBlock Origin" | "uBlock Origin Lite" | another blocker's name | "none" | LIST_UNREAD) for each profile of a
+    browser that needs an extension; [] when its profiles aren't known or it has none yet. `odd`: as broad_extensions has it."""
+    def status(firefox: list, chromium: list, family: str) -> str:
+        before = len(odd)
+        found = _blocker(broad_extensions(scan, firefox, chromium, every=True, odd=odd), family)
+        return LIST_UNREAD if found == NO_KNOWN_BLOCKER and len(odd) > before else found
     out = []
     if b.family == "chromium":
         for d in chromium_dirs(scan.paths):
             if b.id in d.ids:
                 for prof in chromium_profiles(d):
-                    out.append((f"{d.label}, {prof.name}",
-                                _blocker(broad_extensions(scan, [], [(d, [prof])], every=True), "chromium")))
+                    out.append((f"{d.label}, {prof.name}", status([], [(d, [prof])], "chromium")))
     elif b.family == "mozilla":
         for p in mozilla_profiles(scan.host, scan.paths, tuple(f.name for f in b.folders)):
-            out.append((p.label, _blocker(broad_extensions(scan, [p], [], every=True), "mozilla")))
+            out.append((p.label, status([p], [], "mozilla")))
     return out
 
 
@@ -2148,6 +2161,8 @@ class ContentBlocking(Check):
             return absent("No browser the app knows is installed.")
         default, did, _how = _default_of(scan, found)
         ev, lacking, partial, unused, blocks = [], [], [], [], False
+        odd: list[tuple[str, FormatChanged]] = []
+        unread: list[str] = []
         for f in known:
             b = f.browser
             if b is None:
@@ -2161,7 +2176,9 @@ class ContentBlocking(Check):
                 ev.append(Evidence.val(f.name, "no extensions, by design"))
                 blocks |= judged
                 continue
-            statuses = blocking_status(scan, b)
+            statuses = blocking_status(scan, b, odd)
+            if judged and any(s == LIST_UNREAD for _, s in statuses):
+                unread.append(f.name)
             if not statuses:
                 ev.append(Evidence.val(f.name, "not used yet: no profile"))
                 if judged:
@@ -2173,9 +2190,9 @@ class ContentBlocking(Check):
                 lacking.append(f.name)
             elif judged and any(blocker_less(s) for _, s in statuses):
                 partial += [(f.name, s) for _, s in statuses if blocker_less(s)]
-            elif judged and statuses:
+            elif judged and any(s != LIST_UNREAD for _, s in statuses):
                 blocks = True
-        notes = [Note("info", "Chrome and Edge can't block properly any more",
+        notes = _odd_notes(scan, odd) + [Note("info", "Chrome and Edge can't block properly any more",
                       "Since 2025 Chrome and Edge can't run the full uBlock Origin, only the weaker uBlock Origin "
                       "Lite. Firefox-based browsers, ungoogled-chromium and Brave still can.")]
         if lacking:
@@ -2183,10 +2200,14 @@ class ContentBlocking(Check):
                               "uBlock Origin and Lite, AdGuard AdBlocker, Ghostery, Privacy Badger, Adblock Plus and "
                               "AdBlock, by their ids or names. If you use another blocker, it isn't counted here."))
             return failed(f"{' and '.join(dict.fromkeys(lacking))} has no ad blocker the app recognises: install uBlock "
-                          "Origin.", *ev, notes=notes)
+                          "Origin.", *ev, notes=notes, partial=bool(unread))
         if partial:
             name, status = partial[0]
-            return warned(f"{name} blocks with {status}, which blocks less: {blocker_less(status)}.", *ev, notes=notes)
+            return warned(f"{name} blocks with {status}, which blocks less: {blocker_less(status)}.", *ev, notes=notes,
+                          partial=bool(unread))
+        if unread:
+            return unknown(f"Couldn't tell whether {' and '.join(dict.fromkeys(unread))} blocks ads and trackers: the list of "
+                           "extensions isn't in the form this check expects.", *ev, notes=notes)
         if not blocks:
             # a fresh install (no profile yet: nothing to judge, and nothing blocks either), or a default the app
             # doesn't know: never a pass that claims blocking
@@ -2197,9 +2218,9 @@ class ContentBlocking(Check):
                               f"{'it' if n == 1 else 'them'}.", *ev, notes=notes)
             return absent("Your default browser isn't one the app knows.", *ev, notes=notes)
         return passed("Your browser blocks ads and trackers.", *ev,
-                      notes=[Note("info", "Not used yet", f"{', '.join(dict.fromkeys(unused))}: no profile yet, so "
+                      notes=_odd_notes(scan, odd) + [Note("info", "Not used yet", f"{', '.join(dict.fromkeys(unused))}: no profile yet, so "
                                   "there is nothing to check there; add uBlock Origin when you first open it.")]
-                      if unused else [])
+                      if unused else _odd_notes(scan, odd))
 
 
 # ------------------------------------------------------------------ Tor Browser's and Mullvad Browser's start scripts

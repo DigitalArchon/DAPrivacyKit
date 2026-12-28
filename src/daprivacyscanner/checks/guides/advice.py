@@ -984,12 +984,14 @@ UBO_PAGES = {"firefox": "https://addons.mozilla.org/firefox/addon/ublock-origin/
 @guide("br.content_blocking")
 def content_blocking(check, scan, outcome):
     from ..browser import blocking_status, installed_browsers
+    from .browser import odd_step
     steps = []
+    odd: list = []
     for f in installed_browsers(scan):
         b = f.browser
         if b is None or b.blocking != "extension":
             continue
-        statuses = blocking_status(scan, b)
+        statuses = blocking_status(scan, b, odd)
         if not any(s == "none" or s == "uBlock Origin Lite" for _, s in statuses):
             continue
         if "mozilla" in b.profiles:
@@ -1005,6 +1007,7 @@ def content_blocking(check, scan, outcome):
                     "chromium zip), following the browser's own instructions for extensions:")
             cmds = [UBO_PAGES["manual"]]
         steps.append(Step(f"{f.name}: add uBlock Origin", text, commands=cmds))
+    steps += odd_step(odd)
     if not steps:
         steps.append(Step("Nothing to add", "Every browser here blocks ads and trackers already.", done=True))
     steps.append(Step("Not in Tor Browser", "Leave Tor Browser as it is: the Tor Project advises adding no extensions, "
