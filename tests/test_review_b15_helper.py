@@ -212,6 +212,90 @@ def test_a_revert_that_stopped_half_way_turns_ufw_on_again_the_next_time(ufw, mo
     assert back["ok"] and s.ufw_active and s.at_boot() and s.rules == [f"ufw {x}" for x in rules] and states() == ["reverted"]
 
 
+class Silent(Ufw):
+    """ufw that leaves one question unanswered: the `at`-th of those asked (`ufw status`, `ufw show added`)."""
+    at, asked = -1, 0
+
+    def __call__(self, argv):
+        if list(argv)[:2] in (["ufw", "status"], ["ufw", "show"]):
+            self.asked += 1
+            if self.asked == self.at:
+                return 1, "", "ERROR: you need to be root"
+        return super().__call__(argv)
+
+
+def started(monkeypatch, units, active, enabled, rules):
+    s = Silent(units={k: list(v) for k, v in units.items()}, active=active, enabled=enabled, rules=rules)
+    monkeypatch.setattr(helper, "RUN", s)
+    return s, lambda: (s.ufw_active, s.conf.read_text(), s.units, s.rules)
+
+
+STATES = pytest.mark.parametrize("units, active, enabled", [(OFF, True, True), (OFF, False, True), (OFF, False, False), (UFW_ON, True, True),
+                                                            (UFW_ON, False, False)],
+                                 ids=["on, its service off", "set to be on, its service off", "off", "on", "off, its service on"])
+
+
+@pytest.mark.parametrize("rules", [("allow 22/tcp",), ()], ids=["none added", "a rule added"])
+@STATES
+def test_a_question_ufw_doesnt_answer_never_leaves_it_other_than_it_was(root, monkeypatch, units, active, enabled, rules):
+    """One unanswered `ufw status` as a revert began was taken for "off" (the review of e5c0dfc): its service was put
+    back, which unloads its rules, the firewall stayed off, and the change was closed as reverted. Here each question in
+    turn goes unanswered: the change is put back whole, now or by the next revert, and only then closed."""
+    for at in range(1, 20):
+        s, state = started(monkeypatch, units, active, enabled, rules)
+        before = json.dumps(state())
+        change = call("ufw_enable", allow=["22/tcp"]).get("change_id")
+        assert s.ufw_active
+        if change is None:
+            return                                  # it was on, with that rule: nothing to put back
+        s.asked, s.at = 0, at
+        first = request("revert", change_id=change)
+        done = first["ok"] and first["result"]["ok"]
+        if s.asked < at:
+            break                                   # it asks no more than that
+        assert s.ufw_active or not active, at       # a firewall that was on is on in between, too
+        assert states()[-1] == ("reverted" if done else "applied") and (json.dumps(state()) == before) >= done, at
+        if not done:
+            assert call("revert", change_id=change)["ok"], at
+        assert json.dumps(state()) == before and states()[-1] == "reverted", at
+    assert at > 3
+
+
+@STATES
+def test_a_question_ufw_doesnt_answer_as_it_is_turned_on(root, monkeypatch, units, active, enabled):
+    for at in range(1, 20):
+        s, state = started(monkeypatch, units, active, enabled, ())
+        before = json.dumps(state())
+        s.at = at
+        reply = request("ufw_enable", allow=["22/tcp"])
+        if s.asked < at:
+            break
+        if not reply["ok"] and json.dumps(state()) != before:       # what couldn't be put back is kept, to be reverted
+            assert reply["change_id"] and states()[-1] == "failed", at
+            assert call("revert", change_id=reply["change_id"])["ok"], at
+        assert reply["ok"] and s.ufw_active or json.dumps(state()) == before, at
+    assert at > 2
+
+
+def test_an_answer_that_isnt_ufws_is_no_answer(root, monkeypatch):
+    s, state = started(monkeypatch, OFF, True, True, ("allow 22/tcp",))
+    change = call("ufw_enable", allow=["22/tcp"])["change_id"]
+    for said in ((0, "", ""), (0, "WARN: something\n", ""), (1, "Status: unknown\n", ""), (124, "", "timed out")):
+        with monkeypatch.context() as m:
+            m.setattr(helper, "RUN", lambda argv, said=said: said if list(argv) == ["ufw", "status"] else s(argv))
+            back = call("revert", change_id=change)
+        assert not back["ok"] and not back["conflict"] and back["message"].startswith("Nothing was put back: ufw ")
+        assert "It stays in History" in back["message"] and s.ufw_active and states() == ["applied"]
+    assert call("revert", change_id=change)["ok"] and s.ufw_active
+
+
+def test_no_more_ports_than_it_keeps(root, monkeypatch):
+    s, _ = started(monkeypatch, UFW_ON, False, False, ())
+    many = [f"{p}/tcp" for p in range(8000, 8000 + helper.UFW_PORTS + 1)]
+    assert "at most 20" in request("ufw_enable", allow=many)["error"] and s.rules == [] and not s.ufw_active
+    assert call("ufw_enable", allow=many[:-1])["change_id"] and len(s.rules) == 20 and s.ufw_active
+
+
 def test_ufw_left_set_to_be_on_isnt_put_back(ufw):
     s = ufw(units=OFF)
     r = call("ufw_enable", allow=["22/tcp"])

@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from .. import No
+from ... import helper
 from ... import network as net
 from ...fix import BluetoothSet, Command, GSettingsSet, NmSet, RootChange, WriteFile, bus_reload, shell
 from ...guide import Guide, Option, Step
@@ -600,25 +601,37 @@ def firewall_off(check, scan, outcome):
         remote = remote_access(scan)
         keep = list(dict.fromkeys(p for r in remote for p in r.ports))
         unknown = [r.label for r in remote if r.unknown]
+        most = helper.UFW_PORTS
         blocked = [f"This machine is being used remotely through {' and '.join(unknown)}, and the port it takes "
                    "connections on couldn't be found: turning ufw on could cut that connection off. Do it from the "
                    "machine itself, or let its port in first (sudo ufw allow PORT/tcp)."] if unknown else []
+        if len(keep) > most:                    # none left out without a word: the connection could be one of those
+            blocked.append(f"Remote access to this machine uses {len(keep)} ports, and the app can let {most} in at most: turning "
+                           "ufw on could cut a connection off. Let them in first with the commands below, then turn it on with them.")
         kept = ([f"It keeps letting in what remote access here uses ({remote_ports_text(remote)}), so the connection "
-                 "isn't cut."] if keep else [])
-        plain = (f"ufw allow {', '.join(keep)}, then ufw --force enable" if keep else "ufw --force enable") + unit
+                 "isn't cut."] if 0 < len(keep) <= most else [])
+        plain = (f"ufw allow {', '.join(keep[:most])}, then ufw --force enable" if keep else "ufw --force enable") + unit
         cut = [s for s in exposed if f"{s.port}/{s.proto}" not in keep]
         opts = [option(check, "Turn on ufw, still allowing your remote access" if keep else "Turn on ufw",
-                       [RootChange("ufw_enable", {"allow": keep[:20]}, plain)],
+                       [RootChange("ufw_enable", {"allow": keep[:most]}, plain)],
                        side_effects=effects + kept + ([f"These stop being reachable: {', '.join(s.label() for s in cut)}."]
                                                       if cut else []),
                        blockers=blocked, recommended=not cut)]
         if cut:
-            allow = list(dict.fromkeys([*keep, *(f"{s.port}/{s.proto}" for s in exposed)]))[:20]
-            opts.append(option(check, "Turn on ufw, still allowing " + ", ".join(s.label() for s in exposed),
+            allow = list(dict.fromkeys([*keep, *(f"{s.port}/{s.proto}" for s in exposed)]))[:most]
+            still = [s for s in exposed if f"{s.port}/{s.proto}" in allow]
+            lost = [s for s in exposed if s not in still]
+            opts.append(option(check, "Turn on ufw, still allowing " + ", ".join(s.label() for s in still),
                                [RootChange("ufw_enable", {"allow": allow},
                                            f"ufw allow {', '.join(allow)}, then ufw --force enable" + unit)],
-                               side_effects=effects + kept, blockers=blocked, recommended=True))
-        steps.append(Step("Turn on ufw", options=opts))
+                               side_effects=effects + kept + (
+                                   [f"The app can let {most} ports in at most. These stop being reachable: {', '.join(s.label() for s in lost)}. To "
+                                    "keep them, let them in first (the commands below)."] if lost else []),
+                               blockers=blocked, recommended=not lost))
+        every = list(dict.fromkeys([*keep, *(f"{s.port}/{s.proto}" for s in exposed)]))
+        steps.append(Step("Turn on ufw", options=opts, commands=[
+            *(f"sudo ufw allow {p}" for p in every), "sudo ufw enable", *(["sudo systemctl enable --now ufw"] if unit else [])]
+            if len(every) > most else []))
     elif firewalld_first:
         remote = remote_access(scan)
         blocked, cmds = _firewalld_remote(scan, remote)

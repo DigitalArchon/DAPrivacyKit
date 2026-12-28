@@ -1753,13 +1753,28 @@ _UFW_RULE = re.compile(r"^ufw (allow|limit|deny|reject)(?: log| log-all)? (\S+)(
 
 def _ufw_rules() -> dict[str, re.Match]:
     """The rules for a port alone, by port, whether or not one logs or carries a comment: ufw keeps one per port, so
-    `ufw allow` on it replaces it."""
-    return {m.group(2): m for m in _UFW_RULE.finditer(_run(["ufw", "show", "added"]))}
+    `ufw allow` on it replaces it. Refused when it doesn't list them (an answer that isn't its list isn't no rules)."""
+    said = _run(["ufw", "show", "added"])
+    if not said.lstrip().startswith("Added user rules"):
+        raise Refused("ufw didn't list its rules")
+    return {m.group(2): m for m in _UFW_RULE.finditer(said)}
 
 
 def _ufw_active() -> bool:
-    """Whether its rules are loaded: `ufw status` says nothing else, whatever ufw is set to (_ufw_set_on)."""
-    return _run(["ufw", "status"]).strip().startswith("Status: active")
+    """Whether its rules are loaded: `ufw status` says nothing else, whatever ufw is set to (_ufw_set_on). Refused when it
+    doesn't say either (no answer isn't "inactive": a revert then left a firewall that was on off)."""
+    state = re.match(r"\s*Status: (active|inactive)\b", _run(["ufw", "status"]))
+    if state is None:
+        raise Refused("ufw didn't say whether it is on")
+    return state.group(1) == "active"
+
+
+def _ufw_may_be_off() -> bool:
+    """Not known to be on: it is turned on then, which changes nothing where it is."""
+    try:
+        return not _ufw_active()
+    except Refused:
+        return True
 
 
 UFW_CONF = "/etc/ufw/ufw.conf"
@@ -1786,7 +1801,7 @@ def _ufw_undo(ufw: dict, loaded: bool = True) -> tuple[list[str], list[str], lis
     added, said, problems = ufw["added"], [], []
     was_active, was_set = ufw["was_active"], ufw.get("was_set") is True    # set to be on, and not loaded: its service was off
     state, why = "", ""
-    if was_active and loaded and not _ufw_active():
+    if was_active and loaded and _ufw_may_be_off():
         code, out, err = _do_code(["ufw", "--force", "enable"])
         state = "" if _ufw_active() else "ufw was on before, and is off now"
         why = f" (turning it on failed: {(err or out).strip()[:120]})" if code else ""
@@ -1825,6 +1840,7 @@ def _ufw_undo(ufw: dict, loaded: bool = True) -> tuple[list[str], list[str], lis
 
 
 UFW_UNIT = "ufw.service"
+UFW_PORTS = 20                      # the most ports one request lets in (the app offers no more: checks/guides/network.py)
 
 
 def _ufw_unit_state() -> tuple[str, str] | None:
@@ -1842,8 +1858,8 @@ def ufw_enable(args: dict) -> dict:
     service change, which the revert puts back."""
     _must_be_root()
     allow = args.get("allow") or []
-    if not isinstance(allow, list) or len(allow) > 20 or not all(isinstance(a, str) and _PORT.match(a) for a in allow):
-        raise Refused("bad port list")
+    if not isinstance(allow, list) or len(allow) > UFW_PORTS or not all(isinstance(a, str) and _PORT.match(a) for a in allow):
+        raise Refused(f"bad port list (at most {UFW_PORTS})")
     active = _ufw_active()
     existing = {a: m.group(1) for a, m in _ufw_rules().items()}
     unit_before = _ufw_unit_state()
@@ -2334,6 +2350,17 @@ def revert(args: dict) -> dict:
             conflicts.append(f"{linked['unit']} has been changed since")
     if conflicts and not force:
         return {"ok": False, "conflict": True, "message": "; ".join(conflicts)}
+    ufw = change.get("ufw")
+    has_ufw = ufw is not None and RUN(["ufw", "status"])[0] != 127
+    if ufw and has_ufw and "loaded" not in ufw:
+        # whether its rules are loaded, before putting its service back unloads them. Kept for a second revert: one that
+        # ended half-way left ufw off, and the next took that for how it was found. Without an answer nothing is changed
+        try:
+            ufw["loaded"] = _ufw_active()
+        except Refused as e:
+            return {"ok": False, "conflict": False, "warnings": [str(e)], "files": [],
+                    "message": f"Nothing was put back: {e}, and putting the change back could then leave the firewall off. It stays in "
+                               "History, so it can be reverted again"}
     _revert_consent(services, units_now)
     said: list[str] = []                # what was put back, by kind of change: the revert's message
     problems: list[str] = [f"{u} isn't installed any more, so it was left as it is" for u in gone]
@@ -2356,10 +2383,7 @@ def revert(args: dict) -> dict:
             DID.append(f"# {f['path']} put back as it was before the change (from the helper's journal)")
         if not mount_unit:              # the mount unit's own file is said above
             said.append(f"{f['path']} removed" if f["before"] is None else f"{f['path']} put back as it was")
-    ufw = change.get("ufw")
-    if ufw and "loaded" not in ufw:     # whether its rules are loaded, before putting its service back unloads them. Kept for
-        # a second revert: one that ended half-way left ufw off, and the next took that for how it was found
-        ufw["loaded"] = RUN(["ufw", "status"])[1].strip().startswith("Status: active")
+    if ufw and has_ufw:                 # "loaded", kept before anything of ufw's is changed
         for f in change.get("files", []):
             f.pop("_back", None)
         _journal_save(change)
@@ -2377,7 +2401,7 @@ def revert(args: dict) -> dict:
             fh.write(sc["before"])
         _did(["sysctl", "-w", f"{sc['key']}={sc['before']}"])
         said.append(f"the kernel setting {sc['key']} back to {sc['before']}")
-    if ufw and RUN(["ufw", "status"])[0] == 127:
+    if ufw and not has_ufw:
         problems.append("ufw isn't installed any more, so its rules were left as they are")
     elif ufw:
         put_back, not_yet, still_there = _ufw_undo(ufw, ufw["loaded"])
