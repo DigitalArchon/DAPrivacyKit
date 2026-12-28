@@ -7,6 +7,7 @@ import errno
 import json
 import os
 import struct
+from pathlib import Path
 
 import pytest
 
@@ -23,19 +24,32 @@ UFW_ON = {"ufw.service": ["enabled", "active"]}
 
 class Ufw(FakeSystem):
     """ufw 0.36.2's list of rules (test_review_b14_helper.Ufw), and what can go wrong with it: `stuck`, the verbs that
-    fail and change nothing; `gone`, ufw removed with its package."""
+    fail and change nothing; `gone`, ufw removed with its package. Its rules are loaded (`ufw_active`, what `ufw status`
+    says) apart from what it is set to (ENABLED in ufw.conf): stopping ufw.service unloads them, and it loads them when
+    it starts where ENABLED=yes (/usr/lib/ufw/ufw-init)."""
 
-    def __init__(self, units=UFW_ON, rules=(), active=False):
+    def __init__(self, units=UFW_ON, rules=(), active=False, enabled=None):
         super().__init__(units, ufw_active=active)
         self.rules, self.stuck, self.gone = [f"ufw {r}" for r in rules], set(), False
+        self.conf = write(Path(helper.ROOT), "/etc/ufw/ufw.conf", "")
+        self.set(active if enabled is None else enabled)
+
+    def set(self, on):
+        self.conf.write_text(f"# set to yes to start on boot\nENABLED={'yes' if on else 'no'}\nLOGLEVEL=low\n")
+
+    def at_boot(self):
+        return "ENABLED=yes" in self.conf.read_text()
 
     def __call__(self, argv):
         a = list(argv)
         if a[0] != "ufw" or self.gone:
-            return super().__call__(argv) if a[0] != "ufw" else (127, "", "ufw: not found")
+            return self.service(a, super().__call__(argv)) if a[0] != "ufw" else (127, "", "ufw: not found")
         if a[-1] in self.stuck or a[1] in self.stuck:
             self.calls.append(a)
             return 1, "", "ERROR: problem running iptables-restore"
+        if a[1] in ("allow", "delete") and self.at_boot() and not self.ufw_active:
+            self.calls.append(a)                        # seen with 0.36.2: it changes the loaded rules too, and there are none
+            return 1, "", "ERROR: problem running"
         if a[1:] == ["show", "added"]:
             return 0, "Added user rules (see 'ufw status' for running firewall):\n" + "\n".join(self.rules or ["(None)"]) + "\n", ""
         if a[1] == "allow":
@@ -49,7 +63,18 @@ class Ufw(FakeSystem):
                 return 0, "Could not delete non-existent rule\n", ""
             self.rules.remove(mine)
             return 0, "Rule deleted\n", ""
+        if a[1] == "--force":
+            self.set(a[2] == "enable")
         return super().__call__(argv)
+
+    def service(self, argv, answer):
+        if "ufw.service" in argv and answer[0] == 0:
+            now = "--now" in argv
+            if "stop" in argv or "disable" in argv and now:
+                self.ufw_active = False
+            elif "start" in argv or "enable" in argv and now:
+                self.ufw_active = self.at_boot()
+        return answer
 
 
 @pytest.fixture
@@ -99,6 +124,7 @@ def test_a_firewall_that_couldnt_be_turned_off_isnt_put_back(ufw):
     s.stuck = {"disable"}
     back = call("revert", change_id=r["change_id"])
     assert not back["ok"] and "ufw is still on" in back["message"] and s.ufw_active and states() == ["applied"]
+    assert s.rules == ["ufw allow 22/tcp"]                                      # which lets the SSH session in go on
     s.stuck = set()
     assert call("revert", change_id=r["change_id"])["ok"] and not s.ufw_active and s.rules == []
 
@@ -115,6 +141,56 @@ def test_what_became_of_the_rule_since_is_told_apart(ufw, now, says):
     back = call("revert", change_id=r["change_id"])
     assert back["ok"] and says in back["message"] and s.rules == [f"ufw {x}" for x in now]
     assert not any(c[1] == "delete" for c in s.calls if c[0] == "ufw") and states() == ["reverted"]
+
+
+OFF = {"ufw.service": ["disabled", "inactive"]}
+
+
+@pytest.mark.parametrize("units, active, enabled", [
+    (OFF, False, False), (UFW_ON, False, False), ({"ufw.service": ["enabled", "inactive"]}, False, True),
+    (OFF, False, True), (OFF, True, True)],
+    ids=["as Arch's package leaves it", "as Ubuntu's does", "set to be on, its service stopped", "set to be on, its service off",
+         "on, its service off"])
+def test_ufw_is_as_it_was_now_and_at_the_next_start(ufw, units, active, enabled):
+    """`ufw status` says inactive once its service is stopped, which is put back first: ufw was then left set to be on,
+    and came on at the next start without the rule that lets SSH in. And one that was on before was left off."""
+    s = ufw(units=units, active=active, enabled=enabled)
+    before = s.conf.read_text()
+    r = call("ufw_enable", allow=["22/tcp"])
+    assert (s.ufw_active, s.at_boot(), s.units["ufw.service"]) == (True, True, ["enabled", "active"])
+    back = call("revert", change_id=r["change_id"])
+    assert back["ok"] and not back["warnings"], back
+    assert (s.ufw_active, s.conf.read_text(), s.units) == (active, before, units) and s.rules == []
+
+
+def test_the_dry_run_says_ufw_is_turned_off_before_a_rule_is_added(root):
+    """Only where it is set to be on and its service, which loads its rules, isn't enabled (Arch's package)."""
+    write(root, "/usr/lib/systemd/system/ufw.service", "[Unit]\n")
+    write(root, "/etc/ufw/ufw.conf", "ENABLED=yes\n")
+    turned_on = ["ufw --force enable", "systemctl enable --now ufw.service"]
+    assert helper.planned("ufw_enable", {"allow": ["22/tcp"]}) == ["ufw --force disable", "ufw allow 22/tcp", *turned_on]
+    assert helper.planned("ufw_enable", {"allow": []}) == turned_on
+    write(root, "/etc/ufw/ufw.conf", "ENABLED=no\n")
+    assert helper.planned("ufw_enable", {"allow": ["22/tcp"]}) == ["ufw allow 22/tcp", *turned_on]
+
+
+def test_ufw_left_set_to_be_on_isnt_put_back(ufw):
+    s = ufw(units=OFF)
+    r = call("ufw_enable", allow=["22/tcp"])
+    s.stuck = {"--force"}
+    back = call("revert", change_id=r["change_id"])
+    assert not back["ok"] and "still set to come on when the computer starts" in back["message"] and states() == ["applied"]
+    assert s.rules == ["ufw allow 22/tcp"] and "so its rules for 22/tcp were left too" in back["message"]
+    s.stuck = set()
+    assert call("revert", change_id=r["change_id"])["ok"] and not s.at_boot() and states() == ["reverted"]
+
+
+def test_ufw_turned_off_by_the_user_since_stays_off(ufw):
+    s = ufw(active=True)
+    r = call("ufw_enable", allow=["22/tcp"])
+    s.ufw_active = False
+    s.set(False)
+    assert call("revert", change_id=r["change_id"])["ok"] and not s.ufw_active and not s.at_boot()
 
 
 def test_ufw_removed_since_leaves_nothing_to_put_back(ufw):

@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING, Callable, ClassVar
 
 from . import trees
 from .history import Busy
-from .host import Host, unescape_mount
+from .host import Host
 from .nm import NmUnread, nm_get, nm_show
 
 if TYPE_CHECKING:

@@ -1758,23 +1758,52 @@ def _ufw_rules() -> dict[str, re.Match]:
 
 
 def _ufw_active() -> bool:
+    """Whether its rules are loaded: `ufw status` says nothing else, whatever ufw is set to (_ufw_set_on)."""
     return _run(["ufw", "status"]).strip().startswith("Status: active")
 
 
-def _ufw_undo(ufw: dict) -> tuple[list[str], list[str], list[str]]:
-    """The rules a change added removed, and ufw off again where the change turned it on; ufw's own list and state are
-    read afterwards, as a removal can fail, and one of a rule that isn't there succeeds. A rule that isn't as `ufw
-    allow` made it (limited, commented on, denied) is the user's own by now, and stays. Returns what was put back, in
-    words; what couldn't be; and the ports whose rule is still there. Refused when ufw can't say."""
+UFW_CONF = "/etc/ufw/ufw.conf"
+
+
+def _ufw_set_on() -> bool | None:
+    """Whether ufw is set to be on (ENABLED=yes in its ufw.conf): ufw.service loads its rules at the next start then,
+    though `ufw status` says inactive now (the service was stopped). None when that can't be read."""
+    try:
+        said = re.findall(rb"^\s*ENABLED\s*=\s*[\"']?(\w+)", _read(UFW_CONF) or b"", re.M)
+    except (Refused, OSError):
+        return None
+    return said[-1].lower() == b"yes" if said else None
+
+
+def _ufw_undo(ufw: dict, loaded: bool = True) -> tuple[list[str], list[str], list[str]]:
+    """The rules a change added removed, and ufw as it was before: off where the change turned it on, both now and at
+    the next start; loaded again where putting its service back unloaded it (`loaded`: they were until then). That
+    first: while ufw is set to be on and its rules aren't loaded, it can't add or remove one ("problem running", seen
+    with 0.36.2). ufw's own list and state are read afterwards, as a removal can fail, and one of a rule that isn't
+    there succeeds. A rule that isn't as `ufw allow` made it (limited, commented on, denied) is the user's own by now,
+    and stays. Returns what was put back, in words; what couldn't be; and the ports whose rule is still there. Refused
+    when ufw can't say."""
     added, said, problems = ufw["added"], [], []
+    was_active, was_set = ufw["was_active"], ufw.get("was_set") is True    # set to be on, and not loaded: its service was off
+    state, why = "", ""
+    if was_active and loaded and not _ufw_active():
+        code, out, err = _do_code(["ufw", "--force", "enable"])
+        state = "" if _ufw_active() else "ufw was on before, and is off now"
+        why = f" (turning it on failed: {(err or out).strip()[:120]})" if code else ""
+    elif not was_active and (_ufw_active() or _ufw_set_on() is not False):
+        code, out, err = _do_code(["ufw", "--force", "disable"])
+        state = "ufw is still on" if _ufw_active() else \
+            f"ufw is still set to come on when the computer starts (ENABLED=yes in {UFW_CONF})" if _ufw_set_on() and not was_set else ""
+        why = f" (turning it off failed: {(err or out).strip()[:120]})" if code else ""
     rules = _ufw_rules()
     mine = [a for a in added if a in rules and rules[a].group(0) == f"ufw allow {a}"]
     theirs = [a for a in added if a in rules and a not in mine]
-    why = ""
-    for a in mine:
+    kept = ""
+    stay = bool(state) and not was_active       # couldn't be turned off: without its rules, it would close SSH's port now
+    for a in [] if stay else mine:
         code, out, err = _do_code(["ufw", "delete", "allow", a])
         if code != 0:
-            why = why or (err or out).strip()[:120]
+            kept = kept or (err or out).strip()[:120]
     if mine:
         rules = _ufw_rules()
     left = [a for a in mine if a in rules]
@@ -1783,17 +1812,15 @@ def _ufw_undo(ufw: dict) -> tuple[list[str], list[str], list[str]]:
         said.append(f"the firewall's rules it added removed ({', '.join(gone)})")
     if theirs:
         said.append(f"the firewall's rules for {', '.join(theirs)} left as they are: they were changed since")
-    if left:
+    if left and not stay:
         problems.append(f"ufw still has the rule it added for {', '.join(left)}, which lets others in there while ufw is on"
-                        + (f" (removing it failed: {why})" if why else ""))
-    if not ufw["was_active"]:
-        if _ufw_active():
-            code, out, err = _do_code(["ufw", "--force", "disable"])
-            if _ufw_active():
-                why = (err or out).strip()[:120] if code else ""
-                problems.append("ufw is still on" + (f" (turning it off failed: {why})" if why else ""))
-                return said, problems, left
-        said.append("the firewall turned off again")
+                        + (f" (removing it failed: {kept})" if kept else ""))
+    if state:
+        problems.append(state + why + (f", so its rules for {', '.join(left)} were left too" if stay and left else ""))
+    elif not was_active:
+        if was_set and _ufw_set_on() is False:
+            _write(UFW_CONF, re.sub(rb"(?m)^\s*ENABLED\s*=.*$", b"ENABLED=yes", _read(UFW_CONF) or b""))
+        said.append("the firewall turned off again" + (", and set to come on when the computer starts, as it was" if was_set else ""))
     return said, problems, left
 
 
@@ -1834,11 +1861,13 @@ def ufw_enable(args: dict) -> dict:
     to_add = [a for a in dict.fromkeys(allow) if a not in existing]
     if active and not to_add and not unit_needed:
         return {"changed": False}
-    change: dict[str, Any] = {"ufw": {"was_active": active, "added": to_add},
+    change: dict[str, Any] = {"ufw": {"was_active": active, "was_set": _ufw_set_on(), "added": to_add},
                               **({"service": {"unit": UFW_UNIT, "before": unit_before, "after": ["enabled", "active"]}}
                                  if unit_needed else {})}
     _journal_begin(change)
     try:
+        if to_add and not active and change["ufw"]["was_set"]:      # set to be on and not loaded: it can't add one (_ufw_undo)
+            _do(["ufw", "--force", "disable"])
         for a in to_add:
             _do(["ufw", "allow", a])
         if not active:
@@ -2326,6 +2355,8 @@ def revert(args: dict) -> dict:
             DID.append(f"# {f['path']} put back as it was before the change (from the helper's journal)")
         if not mount_unit:              # the mount unit's own file is said above
             said.append(f"{f['path']} removed" if f["before"] is None else f"{f['path']} put back as it was")
+    ufw = change.get("ufw")
+    loaded = bool(ufw) and RUN(["ufw", "status"])[1].strip().startswith("Status: active")      # before its service is put back
     if services:
         masked = [s["unit"] for s in services if str(s["after"][0]).startswith("masked")
                   and not str(s["before"][0]).startswith("masked") and _unit_state(s["unit"])[0].startswith("masked")]
@@ -2340,11 +2371,10 @@ def revert(args: dict) -> dict:
             fh.write(sc["before"])
         _did(["sysctl", "-w", f"{sc['key']}={sc['before']}"])
         said.append(f"the kernel setting {sc['key']} back to {sc['before']}")
-    ufw = change.get("ufw")
     if ufw and RUN(["ufw", "status"])[0] == 127:
         problems.append("ufw isn't installed any more, so its rules were left as they are")
     elif ufw:
-        put_back, not_yet, still_there = _ufw_undo(ufw)
+        put_back, not_yet, still_there = _ufw_undo(ufw, loaded)
         said += put_back
         unfinished += not_yet
         ufw["added"] = still_there if not_yet else ufw["added"]
@@ -6051,11 +6081,13 @@ def planned(request: str, args: dict, home: str | None = None) -> list[str]:
         elif request == "set_sysctl":
             out.append(q(["sysctl", "-w", f"{args['key']}={args['value']}"]))
         elif request == "ufw_enable":
-            out += [q(["ufw", "allow", a]) for a in args.get("allow") or []] + [q(["ufw", "--force", "enable"])]
             # ufw.service, where it is installed and not enabled (read from its .wants link: no root, no systemctl)
-            if any(os.path.exists(_p(f"{d}/{UFW_UNIT}")) for d in ("/usr/lib/systemd/system", "/lib/systemd/system")) \
-                    and not os.path.lexists(_p(f"/etc/systemd/system/multi-user.target.wants/{UFW_UNIT}")):
-                out.append(q(["systemctl", "enable", "--now", UFW_UNIT]))
+            off = any(os.path.exists(_p(f"{d}/{UFW_UNIT}")) for d in ("/usr/lib/systemd/system", "/lib/systemd/system")) \
+                and not os.path.lexists(_p(f"/etc/systemd/system/multi-user.target.wants/{UFW_UNIT}"))
+            allow = args.get("allow") or []
+            out += [q(["ufw", "--force", "disable"])] if off and allow and _ufw_set_on() else []
+            out += [q(["ufw", "allow", a]) for a in allow] + [q(["ufw", "--force", "enable"])]
+            out += [q(["systemctl", "enable", "--now", UFW_UNIT])] if off else []
         elif request == "mount_tmpfs" and home:
             target = args.get("target", "thumbnails")
             path = in_memory_path(home, target)
