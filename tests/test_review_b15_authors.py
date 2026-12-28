@@ -4,11 +4,14 @@ taken for all there is."""
 
 from __future__ import annotations
 
+import gzip
 import io
 import json
 import os
 import shutil
 import tarfile
+import time
+import tracemalloc
 import zipfile
 from pathlib import Path
 
@@ -60,7 +63,7 @@ TRACKED = ("<{t}:tracked-changes><{t}:changed-region><{t}:insertion><{o}:change-
 
 
 def ooxml(part, text) -> bytes:
-    return packed({"[Content_Types].xml": "<Types/>", "docProps/core.xml": "<x author='its own, which exiftool lists'/>", part: text})
+    return packed({"[Content_Types].xml": "<Types/>", "docProps/app.xml": "<Properties><Application>a program</Application></Properties>", part: text})
 
 
 def word(part, body, w="w") -> bytes:
@@ -83,15 +86,36 @@ DOCUMENTS = {
     "a person.xlsx": (ooxml("xl/persons/person.xml", f"<personList><person displayName='{WHO}' id='1'/></personList>"), "user"),
     "a folder.xlsx": (ooxml("xl/workbook.xml", f"<workbook xmlns='{SHEET}'><x15ac:absPath xmlns:x15ac='urn:x' url='C:\\Users\\{WHO}\\Desktop\\'/></workbook>"),
                       "folder it was saved in"),
+    "a shared folder.xlsx": (ooxml("xl/workbook.xml", f"<workbook><absPath url='D:\\{WHO}&apos;s reports\\'/></workbook>"), "folder it was saved in"),
+    "a view of one's own.xlsx": (ooxml("xl/workbook.xml", f"<workbook><customWorkbookView name='{WHO} - Personal View' personalView='1'/></workbook>"), "user"),
+    "who may edit.docx": (word("word/document.xml", "<{w}:permStart {w}:id='1' {w}:ed='OFFICE\\{who}'/>"), "user"),
+    "a mail merge.docx": (word("word/settings.xml", "<{w}:connectString {w}:val='User ID=Admin;Data Source=C:\\Users\\{who}\\list.xlsx;Mode=Read'/>"), "folder it names"),
+    "a field.docx": (word("word/document.xml", "<{w}:instrText> INCLUDETEXT \"C:\\\\Users\\\\{who}\\\\part.docx\" </{w}:instrText>"), "folder it names"),
+    "a linked picture.docx": (ooxml("word/_rels/document.xml.rels", f"<Relationships><Relationship Target='file:///C:\\Users\\{WHO}\\logo.png'/></Relationships>"),
+                              "folder it names"),
+    "a picture's description.pptx": (ooxml("ppt/slides/slide1.xml", f"<p:cNvPr xmlns:p='{SHOW}' descr='/Users/{WHO}/Pictures/photo.jpg'/>"), "folder it names"),
+    "a linked section.odt": (odf("<{t}:section-source href='../../home/" + WHO + "/part.odt'/>"), "folder it names"),
+    "a server's.odt": (odf("<{t}:section-source href='\\\\server\\homes\\" + WHO + "\\part.odt'/>"), "folder it names"),
+    "a cloud's.docx": (ooxml("word/_rels/document.xml.rels", f"<R Target='https://acme-my.sharepoint.com/personal/{WHO}/Documents/x.xlsx'/>"), "folder it names"),
+    "a scenario.ods": (odf("<{t}:scenario comment='Created by " + WHO + ", on 12/28/2026'/>"), "comment by"),
+    "a description.odt": (packed({"content.xml": "<x/>", "manifest.rdf": f"<R xmlns:dc='{DC}'><dc:creator>{WHO}</dc:creator></R>"}), "user"),
+    "its properties elsewhere.docx": (ooxml("package/services/metadata/core-properties/8f1c.psmdcp", f"<c xmlns:dc='{DC}'><dc:creator>{WHO}</dc:creator></c>"), "user"),
+    "a book.epub": (packed({"META-INF/container.xml": "<x/>", "toc.ncx": f"<ncx><docAuthor><text>{WHO}</text></docAuthor></ncx>"}), "user"),
+    "a book's page.epub": (packed({"META-INF/container.xml": "<x/>", "a.xml": f"<html><head><meta name='author' content='{WHO}'><p></html>"}), "user"),
     "an author.pptx": (ooxml("ppt/commentAuthors.xml", f"<p:cmAuthorLst xmlns:p='{SHOW}'><p:cmAuthor name='{WHO}' id='0'/></p:cmAuthorLst>"), "user"),
 }
 CLEAN = {
     "plain.odt": odf("<{t}:p>nobody</{t}:p>"),
     "an empty part.odt": packed({"content.xml": "<x/>", "Configurations2/accelerator/current.xml": ""}),
     "plain.docx": word("word/document.xml", "<{w}:p>by {who}, the text says</{w}:p>"),
-    "a shared folder.xlsx": ooxml("xl/workbook.xml", "<workbook><absPath url='D:\\Reports\\'/></workbook>"),
+    "a link.docx": ooxml("word/_rels/document.xml.rels", "<R Target='https://example.org/home/news'/>"),
+    "where names were removed.docx": word("word/comments.xml", "<{w}:comment {w}:author='Author' {w}:initials='A'/><{w}:ins {w}:author='Unknown Author'/>"),
+    "a program's.xlsx": ooxml("xl/comments1.xml", f'<comments xmlns="{SHEET}"><authors><author>openpyxl</author><author>tc={{A1B2-0}}</author></authors></comments>'),
+    "nobody's.odt": odf(COMMENTED.replace(WHO, "Unknown Author").replace("<{t}:p>", "<meta:creator-initials>UA</meta:creator-initials><{t}:p>")),
+    "a printer's, of any kind.odt": packed({"content.xml": "<x/>", "settings.xml": "<c><config-item name='PrinterName'>Generic Printer</config-item></c>"}),
     "letters.zip": packed({"a.txt": "<author>x</author>", "b/": "", "log.gz": b"\x1f\x8b" + b"\0" * 30, "app.xml": "<not closed"}),
     "one.tar": tarred("a.jpg", b"x"),
+    "an empty one.zip": packed({"in.tar": b"\0" * 10240}),
 }
 
 
@@ -130,12 +154,39 @@ def test_a_document_that_names_nobody(tmp_path, name):
     assert (got.people, got.unread) == ([], "")
 
 
+def properties(name, text) -> bytes:
+    """A workbook with these properties, in a letter: nothing but this reader lists them, and mat2 leaves them."""
+    return ooxml("word/embeddings/sheet.xlsx", packed({"[Content_Types].xml": "<Types/>", name: text}))
+
+
+@pytest.mark.parametrize("name, text", [
+    ("docProps/core.xml", f"<c xmlns:q='{DC}'><q:creator>openpyxl</q:creator><lastModifiedBy>{WHO}</lastModifiedBy></c>"),
+    ("docProps/core.xml", f"<c><creator xmlns='{DC}' lang='en'>{WHO}\n</creator></c>".encode("utf-16")),
+    ("docProps/app.xml", f"<Properties><Application>Excel</Application><Manager>{WHO}</Manager><Company></Company></Properties>"),
+    ("docProps/custom.xml", f"<Properties><property name='Checked by'><lpwstr>{WHO}</lpwstr></property><property name='Pages'><lpwstr>7</lpwstr></property></Properties>"),
+    ("customXml/item1.xml", f"<p><SharedWithUsers><UserInfo><DisplayName>{WHO}</DisplayName><AccountId>7</AccountId></UserInfo></SharedWithUsers></p>")])
+def test_the_properties_of_a_document_in_another(tmp_path, name, text):
+    got = look(tmp_path, "letter.docx", properties(name, text))
+    assert got.people == [("user", WHO, f"word/embeddings/sheet.xlsx/{name}")] and got.unread == ""
+
+
+def test_a_printer_is_listed_and_no_reason_to_refuse_a_copy(tmp_path):
+    data = packed({"content.xml": "<x/>", "settings.xml": "<c><config-item name='PrinterName'>Jane's HP</config-item></c>"})
+    h = make_host(tmp_path, home_files={"papers/a.odt": ""}, env={"XDG_RUNTIME_DIR": str(tmp_path)})
+    tools(h)
+    (h.home / "papers/a.odt").write_bytes(data)
+    meta = M.show(h, h.home / "papers/a.odt")
+    assert [(i.key, i.value, i.group) for i in meta.items] == [(authors.PRINTER, "Jane's HP", "other")] and meta.not_clean() == ""
+
+
 BOMB = f"<!DOCTYPE x [<!ENTITY a '{WHO}'>]><x>&a;</x>"
 
 
 @pytest.mark.parametrize("name, data, part", [
     ("cut.odt", odf(COMMENTED)[:-40], "cut.odt"), ("not.odt", b"nothing", "not.odt"), ("not.tar.gz", b"\x1f\x8bno", "not.tar.gz"),
     ("bad.odt", packed({"content.xml": "<a><b></a>"}), "content.xml"), ("entity.odt", packed({"content.xml": BOMB}), "content.xml"),
+    ("encoded.odt", packed({"content.xml": "<?xml version='1.0' encoding='x-unknown'?><x/>"}), "content.xml"),
+    ("encoded.odt", packed({"content.xml": "<?xml version='1.0' encoding='hex'?><x/>"}), "content.xml"),
     ("a.zip", packed({"in.odt": b"not one"}), "in.odt"), ("a.zip", packed({"d/in.odt": odf(COMMENTED)[:-40]}), "d/in.odt")])
 def test_what_couldnt_be_read_to_its_end_is_said(tmp_path, name, data, part):
     assert look(tmp_path, name, data).unread == part
@@ -146,6 +197,39 @@ def test_a_protected_document_wasnt_read(tmp_path):
     for sig, at in ((b"PK\x03\x04", 6), (b"PK\x01\x02", 8)):
         data[data.index(sig) + at] |= 1                      # the "encrypted" flag
     assert look(tmp_path, "a.odt", bytes(data)).unread == "content.xml"
+
+
+def header(size: int, kind: bytes = tarfile.REGTYPE) -> bytes:
+    """An entry of a tar archive that says it is this large."""
+    info = tarfile.TarInfo("a.odt")
+    info.size, info.type = size, kind
+    return info.tobuf(tarfile.GNU_FORMAT)
+
+
+@pytest.mark.parametrize("data, seconds", [
+    (gzip.compress(header(64 << 20, tarfile.GNUTYPE_LONGNAME) + bytes(64 << 20)), 20),      # a name of 64 MB, all of it read at once
+    (header(1 << 62) + bytes(512), 20), (header(-1) + bytes(1024), 20),
+    (gzip.compress(header(200 << 20) + bytes(200 << 20)), 0.05)])                           # all unpacked before the next entry is known
+def test_an_odd_archive_takes_neither_memory_nor_time(tmp_path, data, seconds):
+    tracemalloc.start()
+    began = time.monotonic()
+    got = look(tmp_path, "a.tar.gz", data, seconds=seconds)
+    most, took = tracemalloc.get_traced_memory()[1], time.monotonic() - began
+    tracemalloc.stop()
+    assert got.unread and most < 24 << 20 and took < 10
+
+
+def test_what_goes_wrong_in_one_part_leaves_the_others_read(tmp_path):
+    odd = packed({"content.xml": "<?xml version='1.0' encoding='x-unknown'?><x/>"})
+    got = look(tmp_path, "a.zip", packed({"odd.odt": odd, "a.odt": odf(COMMENTED)}))
+    assert got.unread == "odd.odt/content.xml" and [who for _, who, _ in got.people] == [WHO]
+
+
+def test_a_very_long_path_takes_no_time():
+    began = time.monotonic()
+    for text in ("file:" + "/" * 300_000, "../" * 100_000 + "home", "\\\\" + "a" * 300_000, "/home/" * 50_000 + "/"):
+        authors.USERS_FOLDER.search(text)
+    assert time.monotonic() - began < 5
 
 
 def test_its_limits(tmp_path, monkeypatch):
@@ -252,6 +336,29 @@ def test_nor_is_it_given_to_a_browser(host, request, name, data, clean):  # noqa
     B.run_outboxes(host)
     assert [p.name for p in up.iterdir()] == ([name] if clean else [])
     assert (box / ("Originals" if clean else "Not cleaned") / name).read_bytes() == data
+
+
+def test_one_odd_file_doesnt_stop_a_folder(tmp_path):
+    """Its encoding's name, which Python doesn't know, ended the whole run, with nothing said of any file."""
+    h = make_host(tmp_path, home_files={"papers/x": ""}, env={"XDG_RUNTIME_DIR": str(tmp_path)})
+    tools(h)
+    (h.home / "papers/x").unlink()
+    (h.home / "papers/a.odt").write_bytes(packed({"content.xml": "<?xml version='1.0' encoding='x-unknown'?><x/>"}))
+    (h.home / "papers/b.odt").write_bytes(CLEAN["plain.odt"])
+    run = M.clean_many(h, M.collect([h.home / "papers"]).files).to_dict(h)
+    assert run["cleaned"] == 1 and [bool(r["not_clean"]) for r in run["results"]] == [True, False]
+
+
+def test_a_copy_isnt_left_when_checking_it_fails(tmp_path, monkeypatch):
+    h = make_host(tmp_path, home_files={"papers/a.odt": "x"}, env={"XDG_RUNTIME_DIR": str(tmp_path)})
+    tools(h)
+
+    def fails(*_args):
+        raise ValueError("odd")
+    monkeypatch.setattr(M, "show", fails)
+    with pytest.raises(ValueError):
+        M.clean(h, h.home / "papers/a.odt")
+    assert [p.name for p in (h.home / "papers").iterdir()] == ["a.odt"]
 
 
 # ------------------------------------------------------------------ mat2's own listing, cut short

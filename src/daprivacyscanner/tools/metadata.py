@@ -135,7 +135,7 @@ LOCKED = "It is protected with a password, so what it carries couldn't be read."
 UNREAD_TRACK = "couldn't be read"
 # the kinds of file that hold others, which mat2 opens (libmat2/office.py, epub.py, archive.py)
 CONTAINERS = authors.KINDS
-ARCHIVES = re.compile(r"\.(zip|tar|t[gbx]z2?|tar\.(gz|bz2|xz))$", re.I)
+ARCHIVES = re.compile(r"\.(zip|tar|t(gz|az|z|bz2?|xz)|tar\.(gz|bz2|xz))$", re.I)
 VIDEOS = re.compile(r"\.(mp4|m4v|mpg4|mov|qt|3gp|3g2|insv|360|avi|wmv|asf|mkv|webm|mts|m2ts|mpg|mpeg)$", re.I)
 NO_VIDEO_READER = ("What a video records along with it (its position, a camera's readings) can only be read with exiftool, "
                    "which isn't installed.")
@@ -143,7 +143,8 @@ LISTING_TIME = 120.0                             # seconds what is in a document
 # what to do about a name mat2 leaves, by what it is listed as (authors.py). LibreOffice saves a workbook without the
 # folder Excel had written in it (tried, 24.2)
 ADVICE = {authors.COMMENT: "accept its tracked changes and delete its comments", authors.CHANGE: "accept its tracked changes and "
-          "delete its comments", authors.FOLDER: "save it again with LibreOffice"}
+          "delete its comments", authors.FOLDER: "save it again with LibreOffice", authors.PLACE: "change the links, fields and "
+          "picture descriptions in it that name a folder of yours"}
 EXIFTOOL_SKIP_TAGS = {"SampleTime", "SampleDuration", "SourceFile", "FileType", "FileTypeExtension", "MIMEType",
                       "ExifByteOrder", "ImageWidth", "ImageHeight", "EncodingProcess", "BitsPerSample", "ColorComponents", "YCbCrSubSampling",
                       "CurrentIPTCDigest"}
@@ -396,12 +397,13 @@ def _inside(host: Host, metas: list[FileMeta], stop=None) -> None:
     for m in metas:
         if CONTAINERS.search(m.path.name) and m.error != LOCKED:
             seen[m.path] = got = _look_inside(m.path, stop)
-            m.items += [Item(what, _short(who), "people", part) for what, who, part in got.people]
+            m.items += [Item(what, _short(who), "other" if what == authors.PRINTER else "people", part) for what, who, part in got.people]
 
     def unread(m: FileMeta) -> str:
         part = seen[m.path].unread
-        return "" if not part else "What is inside it couldn't be read to its end." if part == m.path.name else (
-            f"{_short(part)}, inside it, couldn't be read to its end, so whom it names isn't known.")
+        said = "What is inside it couldn't be read to its end" if part == m.path.name else (
+            f"{_short(part)}, inside it, couldn't be read to its end, so whom it names isn't known")
+        return "" if not part else said + (": unpack it, and clean what is in it." if ARCHIVES.search(m.path.name) else ".")
     # what exiftool couldn't read, mat2 may (it knows every kind it cleans): a video's tracks it can't
     failed = [m for m in metas if m.tool == "exiftool" and m.error and m.error != LOCKED
               and not CONTAINERS.search(m.path.name) and not VIDEOS.search(m.path.name)] if mat2 else []
@@ -711,9 +713,9 @@ def clean(host: Host, path: Path, lightweight: bool = False, check_after: bool =
     if check_after:
         try:
             res.remaining = show(host, out, stop)
-        except Stopped:
+        except BaseException:
             with contextlib.suppress(OSError):
-                os.unlink(out)                  # stopped before it was checked: not handed on as cleaned
+                os.unlink(out)                  # stopped, or failed, before it was checked: not handed on as cleaned
             raise
     return res
 
