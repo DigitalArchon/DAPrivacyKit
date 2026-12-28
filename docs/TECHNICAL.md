@@ -329,7 +329,11 @@ mount points: each is judged by its own encryption (`zfs get encryption`, which 
 be told leaves `fde` unknown rather than "full" (`context.native_filesystems`; `storage_of` uses the same, so a path on
 an unencrypted ZFS /home is never "on an encrypted disk"). A volume over several drives (LVM, RAID, btrfs) is
 encrypted only when every one of them is; a member that couldn't be read or named, or a mounted drive lsblk left out,
-leaves it unknown. Mount points come from the kernel's table where lsblk gave none (`blockdev.add_mount_points`). A drive that encrypts itself (Opal) can't be seen: the
+leaves it unknown. So is a filesystem that writes to a further device (`blockdev.further_devices`): an XFS's log and
+real-time device, by its mount options, and an ext4's journal, which no option names: the kernel's list of the journals in
+use (/proc/fs/jbd2) and the name of the filesystem's own journal thread do, and where other users' processes are hidden the
+list alone, as far as it goes. A filesystem that isn't encrypted itself isn't "partly" encrypted for having one.
+Mount points come from the kernel's table where lsblk gave none (`blockdev.add_mount_points`). A drive that encrypts itself (Opal) can't be seen: the
 finding says so. `multi_user` counts systemd-homed's accounts (UIDs 60001–60513) and is unknown, with a note, where
 nsswitch.conf takes accounts from SSSD, LDAP, winbind or NIS (they aren't listed) and only one local account is found.
 `autologin` reads LightDM's /etc/xdg layer, greetd's config as its unit names it (COSMIC's cosmic-greeter.toml),

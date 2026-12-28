@@ -71,8 +71,10 @@ def journal(h, own, comm=None, listed=()):
 
 @pytest.mark.parametrize("comm, listed, status", [
     ("jbd2/dm-0-8", (), PASS), ("jbd2/sdb1", (), FAIL), ("jbd2/nvme0n1p12", (), UNKNOWN), (None, ("dm-0-8",), PASS), (None, ("sdb1",), UNKNOWN),
-    ("jbd2/dm-0-8", ("sdb1",), PASS), (None, (), PASS)],
-    ids=["within it", "on a plain partition", "its name cut short", "threads hidden, within it", "threads hidden, apart", "another's", "not said"])
+    ("jbd2/dm-0-8", ("sdb1",), PASS), (None, (), PASS), (None, ("dm-0-8", "sdb1"), PASS), (None, ("sda9-8",), PASS), (None, ("dm-7",), UNKNOWN),
+    ("jbd2/dm-0-8", ("dm-0-8", "sdb1"), PASS), ("jbd2/nvme0n1p12", ("nvme0n1p12", "nvme0n1p123"), UNKNOWN)],
+    ids=["within it", "on a plain partition", "its name cut short", "threads hidden, within it", "threads hidden, apart", "another's", "not said",
+         "threads hidden, another's apart", "threads hidden, others' within", "threads hidden, one that isn't there", "both seen", "one of two"])
 def test_an_ext4s_journal_on_another_device(cat, tmp_path, comm, listed, status):
     """What was written last to an encrypted filesystem, its files' names among it, on a plain one."""
     h = computer(tmp_path, DISKS, drives(second=n("sdb", "disk", ch=[n("sdb1", fs="jbd")])), "22 1 253:0 / / rw - ext4 /dev/mapper/cr rw\n", dm=CR)
@@ -170,3 +172,42 @@ def test_a_plain_one_is_said_whatever_else_couldnt_be_told(cat, tmp_path, root):
         h = h2
     assert said(cat, h) == (PASS, FAIL)
     assert [e.value for e in both(cat, h)["enc.partial_fde"].evidence if e.label == "Not encrypted"] == ["/data"]
+
+
+def lvm():
+    return drives(second=n("sdb", "disk", ch=[n("sdb1", fs="LVM2_member", ch=[n("vg-j", "lvm", "jbd")])]))
+
+
+@pytest.mark.parametrize("task, comm, used, status", [
+    ("292", None, ("dm-1",), FAIL), ("", None, ("dm-1",), UNKNOWN), ("292", "jbd2/dm-1", ("dm-1",), FAIL), ("292", None, ("dm-1", "dm-1-8"), FAIL),
+    ("292", None, ("dm-0-8", "dm-1"), PASS), ("<none>", None, ("dm-1",), PASS), ("292", None, ("dm-1", "sdb1"), UNKNOWN)],
+    ids=["hidden", "nothing said", "seen", "hidden, and others within", "within it", "it has none", "one of two"])
+def test_a_journal_on_a_volume_whose_name_ends_in_a_number(cat, tmp_path, task, comm, used, status):
+    """dm-1 was taken for a journal within a filesystem on "dm" where others' processes are hidden, and an ext4 without a
+    journal for one that can't be told (Fedora, 2026-12-28)."""
+    h = computer(tmp_path, DISKS, lvm(), "22 1 253:0 / / rw - ext4 /dev/mapper/cr rw\n", dm=[*CR, ("dm-1", "vg-j", ["sdb1"])])
+    journal(h, "dm-0", comm, used)
+    (h.root / "sys/fs/ext4/dm-0").mkdir(parents=True, exist_ok=True)
+    (h.root / "sys/fs/ext4/dm-0/journal_task").write_text(task + "\n")
+    assert said(cat, h) == (status, status)
+
+
+@pytest.mark.parametrize("comm, used", [("jbd2/nvme0n1p12", ("nvme0n1p12", "sda1-8")), ("jbd2/nvme0n1p12", ("nvme0n1p12",)), ("jbd2/nvme0n1p12-longer", ())])
+def test_a_long_name_is_made_out(tmp_path, comm, used):
+    disks = {**DISKS, "nvme0n1": ["nvme0n1p12", "nvme0n1p12-longer"]}
+    h = computer(tmp_path, disks, [], "22 1 8:1 / / rw - ext4 /dev/sda1 rw\n")
+    journal(h, "sda1", comm, [u for u in used if u != "sda1-8"])
+    from daprivacyscanner import blockdev
+    assert [k for k, _ in blockdev.further_devices(h, blockdev.all_mounts(h)["/"])] == [comm[5:]]
+
+
+@pytest.mark.parametrize("kind, options, comm", [("xfs", "rw,logdev=/dev/sdb1", None), ("ext4", "rw", "jbd2/sdb1")])
+def test_a_plain_root_with_a_further_device_isnt_partly_encrypted(cat, tmp_path, kind, options, comm):
+    """Nothing of it is: "Only part of the root filesystem is encrypted" was said of a computer without encryption."""
+    tree = [n("sda", "disk", ch=[n("sda1", fs=kind, mp="/")]), n("sdb", "disk", ch=[n("sdb1", fs="jbd")])]
+    h = computer(tmp_path, DISKS, tree, f"22 1 8:1 / / rw - {kind} /dev/sda1 {options}\n")
+    if comm:
+        journal(h, "sda1", comm)
+    got = both(cat, h)
+    assert got["enc.fde_missing"].status is FAIL and "The root filesystem is not encrypted" in got["enc.fde_missing"].summary
+    assert got["enc.partial_fde"].status is Status.NOT_APPLICABLE

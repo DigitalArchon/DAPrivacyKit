@@ -212,7 +212,8 @@ def visible(mounts: list[Mount], path: str) -> Mount | None:
             on[(m.parent, m.point)] = m
     been = set()
     for point in reversed([path, *map(str, Path(path).parents)]):
-        while here is not None and (up := on.get((here.id, point))) is not None and up.id not in been:
+        while here is not None and (up := on.get((here.id, point))) is not None and up.id not in been \
+                and (point != "/" or here.fstype == "rootfs"):
             been.add(up.id)
             here = up
     return here
@@ -398,7 +399,7 @@ def add_sysfs_facts(host: Host, devices: list[Device]) -> None:
         told = {all(d.encrypted for d in by_name[name]) if name in by_name else encrypts(host, k) if k else None
                 for k, name in further_devices(host, mount)}
         for d in devices if told - {True} else ():
-            if mount.point in d.mountpoints:
+            if mount.point in d.mountpoints and d.on_crypt:         # (one that isn't encrypted itself is no part of that)
                 d.partly_plain |= False in told
                 d.unsure |= False not in told
     # a mounted btrfs the kernel's list has none of (it couldn't be read, or isn't there): on which others it is, isn't known
@@ -426,20 +427,33 @@ def further_devices(host: Host, m: Mount) -> list[tuple[str | None, str]]:
 
 
 def _journal_apart(host: Host, own: str) -> list[str | None]:
-    """The device the ext4 on `own` keeps its journal on, where that is another one: only the kernel's thread for it says so
-    in its name, jbd2/sdb1, which is jbd2/sda3-8 for a journal within the filesystem (15 letters of it, no more)."""
+    """The device the ext4 on `own` keeps its journal on, where that is another one. The kernel lists the journals in use:
+    sda3-8 for one within the filesystem on sda3, sdb1 for a device of its own. Whose that is only the name of its thread says
+    (jbd2/sdb1), of which older kernels keep 15 letters, and which is hidden with others' processes (hidepid)."""
     thread = sys_text(host, f"/sys/fs/ext4/{own}/journal_task")
-    said, within = sys_text(host, f"/proc/{thread}/comm") if thread.isdigit() else "", f"jbd2/{own}-"
-    if said.startswith("jbd2/"):
-        if said.startswith(within) or len(said) == 15 and within.startswith(said):
-            return []
-        return [said[5:] if len(said) < 15 and sys_block(host, said[5:]) else None]
-    # others' processes are hidden (hidepid): the kernel's list of journals in use says whether any is kept apart
+    if thread == "<none>":                      # it has no journal
+        return []
     try:
-        apart = [p for p in host.sys_path("/proc/fs/jbd2").iterdir() if not re.search(r"-\d+$", p.name)]
+        used = [p.name for p in host.sys_path("/proc/fs/jbd2").iterdir()]
+    except FileNotFoundError:
+        used = []
     except OSError:
-        apart = []
-    return [None] if apart else []
+        return [None]
+    said = sys_text(host, f"/proc/{thread}/comm") if thread.isdigit() else ""
+    if any(re.fullmatch(re.escape(own) + r"-\d+", name) for name in used) or said.startswith(f"jbd2/{own}-"):
+        return []
+    # (a mapped device's own name ends as those within a filesystem do: dm-1)
+    apart = [name for name in used if re.fullmatch(r"dm-\d+", name) or not re.search(r"-\d+$", name)]
+    if said.startswith("jbd2/"):
+        name = said[5:]
+        if len(said) == 15:                     # all of it, or cut short: f"jbd2/{own}-" too
+            could = [x for x in apart if x.startswith(name)]
+            if not could and f"{own}-".startswith(name):
+                return []
+            return [could[0] if len(could) == 1 and sys_block(host, could[0]) else None]
+        return [name if sys_block(host, name) else None]
+    # none of those within a filesystem is its own, and it has a journal
+    return [apart[0] if len(apart) == 1 and thread.isdigit() and sys_block(host, apart[0]) else None] if apart else []
 
 
 def _not_listed_under(host: Host, kernel: str, listed: set[str]) -> set[bool | None]:
