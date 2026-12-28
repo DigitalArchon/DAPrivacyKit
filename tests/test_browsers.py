@@ -224,6 +224,6 @@ def test_chrome_with_ublock_lite_is_partial(cat, tmp_path):
     ext = prof / f"Extensions/{browsers.UBO_LITE}/2026.1_0"
     ext.mkdir(parents=True)
     (prof / "Preferences").write_text("{}")
-    (ext / "manifest.json").write_text(json.dumps({"name": "uBlock Origin Lite", "manifest_version": 3}))
+    (ext / "manifest.json").write_text(json.dumps({"name": "uBlock Origin Lite", "version": "2026.1", "manifest_version": 3}))
     o = detect(cat, "br.content_blocking", make_scan(host))
     assert o.status is Status.WARN and "blocks with uBlock Origin Lite" in o.summary

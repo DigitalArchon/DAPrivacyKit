@@ -279,7 +279,8 @@ def test_an_extension_the_policy_blocks_is_not_offered_again(cat, tmp_path, syst
     (prof / "extensions.json").write_text(json.dumps({"addons": [addon]}))
     ext = chrome(host.home) / "Extensions" / ("a" * 32) / "1.0_0"
     ext.mkdir(parents=True)
-    (ext / "manifest.json").write_text(json.dumps({"name": "Grammar Helper", "host_permissions": ["<all_urls>"]}))
+    (ext / "manifest.json").write_text(json.dumps({"name": "Grammar Helper", "version": "1.0", "manifest_version": 3,
+                                                   "host_permissions": ["<all_urls>"]}))
     policy = "Remove it and keep it off, for every account on this computer (policy)"
     g = build(cat, host, "br.extensions_broad")
     ff = _step(g, "Page Grabber").options[0].plan

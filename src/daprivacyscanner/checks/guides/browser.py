@@ -371,9 +371,15 @@ def vpn_extensions(check, scan, outcome):
 def extensions_broad(check, scan, outcome):
     from ..browser import _browsers, broad_extensions
     firefox, chromium = _browsers(scan)
-    found = broad_extensions(scan, firefox, chromium)
+    unread: list = []
+    found = broad_extensions(scan, firefox, chromium, unread=unread)
     blocked: set = set()
     steps = [_extension_step(check, scan, e, blocked) for e in found]
+    if unread:
+        steps.append(Step("Look at these yourself", "What these may read couldn't be told: "
+                          + "; ".join(f"{e.name[:60]} ({e.where})" for e in unread[:30])
+                          + ". The browser says it: open its Extensions page, then the extension's details (Site access, or "
+                          "Permissions). Remove one you don't know."))
     if not steps:
         steps.append(Step("Nothing to go through", "No enabled extension has access to every site now.", done=True))
     return Guide(check.id, "Go through extensions that can read every site",

@@ -184,6 +184,7 @@ def test_extensions(cat, tmp_path):
     ext = prof / "Extensions/abcdef/1.2.3_0"
     (ext / "_locales/en").mkdir(parents=True)
     (ext / "manifest.json").write_text(json.dumps({"name": "__MSG_appName__", "default_locale": "en",
+                                                   "version": "1.2.3", "manifest_version": 3,
                                                    "content_scripts": [{"matches": ["https://*/*"]}]}))
     (ext / "_locales/en/messages.json").write_text(json.dumps({"appName": {"message": "Grammar Helper"}}))
     o = detect(cat, "br.extensions_broad", make_scan(host))
@@ -221,7 +222,8 @@ def test_extensions_skip_disabled_and_limited_chromium(cat, tmp_path):
     for name, i in ids.items():
         ext = prof / "Extensions" / i / "1.0_0"
         ext.mkdir(parents=True)
-        (ext / "manifest.json").write_text(json.dumps({"name": name, "host_permissions": ["<all_urls>"]}))
+        (ext / "manifest.json").write_text(json.dumps({"name": name, "version": "1.0", "manifest_version": 3,
+                                                       "host_permissions": ["<all_urls>"]}))
     (prof / "Secure Preferences").write_text(json.dumps({"extensions": {"settings": {ids["open"]: {"location": 1}}}}))
     o = detect(cat, "br.extensions_broad", make_scan(host))
     assert o.status is Status.FAIL and set(ev(o)) == {"open"}

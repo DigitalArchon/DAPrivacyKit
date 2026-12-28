@@ -243,7 +243,7 @@ def urban_chrome(home):
     ext = prof / "Extensions/eppiocemhmnlbhjplcgkofciiegomcon/5.5.0_0"
     ext.mkdir(parents=True)
     (prof / "Preferences").write_text("{}")
-    (ext / "manifest.json").write_text(json.dumps({"name": "Urban VPN Proxy", "manifest_version": 3,
+    (ext / "manifest.json").write_text(json.dumps({"name": "Urban VPN Proxy", "version": "5.5.0", "manifest_version": 3,
                                                    "permissions": ["proxy"]}))      # site access not even asked for
 
 

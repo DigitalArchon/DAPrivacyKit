@@ -1270,7 +1270,8 @@ def test_extensions_removed_by_policy(cat, tmp_path, system, monkeypatch):
                                     "userPermissions": {"origins": ["<all_urls>"]}}])
     ext = chrome(host.home) / "Extensions" / ("a" * 32) / "1.0_0"
     ext.mkdir(parents=True)
-    (ext / "manifest.json").write_text(json.dumps({"name": "Grammar Helper", "host_permissions": ["<all_urls>"]}))
+    (ext / "manifest.json").write_text(json.dumps({"name": "Grammar Helper", "version": "1.0", "manifest_version": 3,
+                                                   "host_permissions": ["<all_urls>"]}))
     g = build(cat, host, "br.extensions_broad")
     policy = "Remove it and keep it off, for every account on this computer (policy)"
     _, ff = _step_options(g, "Page Grabber")
