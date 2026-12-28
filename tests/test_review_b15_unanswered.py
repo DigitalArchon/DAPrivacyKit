@@ -171,3 +171,42 @@ def test_a_question_nobody_answers_about_a_service(ufw, unit, on, reverting):
             assert back["ok"], (at, made, first, back)
         assert s.now() == before, (at, made, first)
     raise AssertionError("it never stops asking")
+
+
+@pytest.mark.parametrize("code", [1, 124])
+@pytest.mark.parametrize("reverting", [False, True])
+def test_a_question_nobody_answers_about_masked_services(ufw, code, reverting):
+    """Avahi turned off is masked. A revert that stopped once it was unmasked left it "disabled": the next one called that a
+    change somebody had made since."""
+    units = ["avahi-daemon.socket", "avahi-daemon.service"]
+    for at in range(1, 40):
+        s = ufw("on")
+        s.units.update({u: ["enabled", "active"] for u in units})
+        before = s.now()
+        s.at, s.code = (-1 if reverting else at), code
+        made = request("set_service", units=units, enable=False, start=False, mask=True)
+        change = (made.get("result") or {}).get("change_id") or made.get("change_id")
+        first = None
+        if reverting:
+            s.asked, s.at = 0, at
+            first = request("revert", change_id=change)
+        if s.asked < at:
+            assert at > 5
+            return
+        s.at = -1
+        if change is None:
+            assert not made["ok"] and s.now() == before, (at, made)
+        elif not reverting or not (first["ok"] and first["result"]["ok"]):
+            back = call("revert", change_id=change)
+            assert back["ok"], (at, made, first, back)
+        assert s.now() == before, (at, made, first)
+    raise AssertionError("it never stops asking")
+
+
+def test_what_somebody_else_did_since_is_still_a_conflict(ufw):
+    s = ufw("on")
+    s.units["avahi-daemon.service"] = ["enabled", "active"]
+    change = call("set_service", units=["avahi-daemon.service"], enable=False, start=False, mask=True)["change_id"]
+    s.units["avahi-daemon.service"] = ["disabled", "inactive"]          # unmasked by hand, no revert was tried
+    back = call("revert", change_id=change)
+    assert not back["ok"] and back["conflict"] and s.units["avahi-daemon.service"] == ["disabled", "inactive"]

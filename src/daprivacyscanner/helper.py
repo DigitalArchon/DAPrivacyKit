@@ -2359,6 +2359,11 @@ def _revert_consent(services: list[dict], now: dict) -> None:
                  "others reach this computer")
 
 
+def _on_the_way(now: tuple[str, str], svc: dict) -> bool:
+    """Whether a unit is as a revert that ended half-way leaves one: unmasked, and not enabled or started yet."""
+    return now[0] in (svc["before"][0], svc["after"][0], "disabled") and now[1] in (svc["before"][1], svc["after"][1], "inactive")
+
+
 def revert(args: dict) -> dict:
     _must_be_root()
     change = _load_change(args.get("change_id"))
@@ -2389,7 +2394,8 @@ def revert(args: dict) -> dict:
         now = units_now[svc["unit"]]
         if now is None:
             conflicts.append(f"{svc['unit']} isn't installed any more, so it can't be put back")
-        elif change.get("state") != "intent" and tuple(now) not in (tuple(svc["after"]), tuple(svc["before"])):
+        elif change.get("state") != "intent" and tuple(now) not in (tuple(svc["after"]), tuple(svc["before"])) and not (
+                change.get("reverting") and _on_the_way(now, svc)):
             conflicts.append(f"{svc['unit']} has been changed since")
     sc = change.get("sysctl")
     if sc:
@@ -2438,17 +2444,17 @@ def revert(args: dict) -> dict:
             DID.append(f"# {f['path']} put back as it was before the change (from the helper's journal)")
         if not mount_unit:              # the mount unit's own file is said above
             said.append(f"{f['path']} removed" if f["before"] is None else f"{f['path']} put back as it was")
-    if ufw and has_ufw:                 # "loaded", kept before anything of ufw's is changed
+    if services or ufw and has_ufw:     # "loaded", kept before anything of ufw's is changed; and that services may be half-way
         for f in change.get("files", []):
             f.pop("_back", None)
-        _journal_save(change)
+        _journal_save(change, **({"reverting": True} if services else {}))
     if services:
         states = {u: now for u, now in units_now.items() if now is not None}        # as they were read before anything was changed
         masked = [s["unit"] for s in services if str(s["after"][0]).startswith("masked")
                   and not str(s["before"][0]).startswith("masked") and states[s["unit"]][0].startswith("masked")]
         if masked:                      # unmasked first: a masked unit can't be enabled or started
             _do(["systemctl", "unmask", *masked])
-            states.update((u, _unit_state(u)) for u in masked)
+            states.update((u, _state_after(u, ("disabled", "inactive"))) for u in masked)
         _set_units({s["unit"]: (s["before"][0] == "enabled" if s["before"][0] in ("enabled", "disabled") else None,
                                 s["before"][1] == "active") for s in services}, states)
         said += _units_said(services)

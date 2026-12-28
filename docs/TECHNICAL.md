@@ -812,7 +812,9 @@ listening have changed also when the list of them has, though some still listen.
   active" nor "inactive", or isn't its list of rules, is no answer (`_ufw_active`, `_ufw_rules`), and neither is systemctl saying
   nothing of a unit (`NoState`): never taken for a program or a unit that isn't installed, or that is off. Nothing is put back then, and
   the change stays, to be reverted again; a change isn't begun; one already made is noted as it was meant to be (`_state_after`). (Tried
-  against a real ufw on Ubuntu 26.04, each question of ufw's and of systemctl's unanswered in turn: a firewall that was on stayed on.) A request lets in `UFW_PORTS` ports (20) at most: the guide names only those it
+  against a real ufw on Ubuntu 26.04, each question of ufw's and of systemctl's unanswered in turn: a firewall that was on stayed on.) That a
+  revert has begun on the services is noted before it does (`reverting`): one that ended half-way leaves a masked unit unmasked and
+  off, which the next revert finishes and doesn't take for somebody's change (`_on_the_way`). A request lets in `UFW_PORTS` ports (20) at most: the guide names only those it
 keeps, gives the commands for all of them, and refuses an option that would leave out one remote access uses. A rule gone already, or changed since, is told apart. No file is written larger than a revert reads (256 KB; a journal entry 16 MB): a browser policy is packed closely where indenting would pass that,
   else refused.
 - **Validation.** It never writes content the app sends: files are generated from validated settings or
