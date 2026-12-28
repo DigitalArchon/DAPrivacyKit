@@ -12,7 +12,7 @@ from daprivacyscanner.host import CommandResult
 from daprivacyscanner.model import Status
 from daprivacyscanner.tools import retire as RT
 from test_review_b15_drives import both
-from test_review_b15_layouts import computer, n, offered
+from test_review_b15_layouts import computer, n, offered, steps
 
 DISKS = {"sda": ["sda1"], "sdb": ["sdb1"]}
 CR = [("dm-0", "cr", ["sda1"])]
@@ -91,6 +91,29 @@ def test_whose_journal_a_thread_is_for(tmp_path, own, comm, apart):
     h = computer(tmp_path, DISKS, drives(), "22 1 253:0 / / rw - ext4 /dev/mapper/cr rw\n", dm=CR)
     journal(h, own, comm)
     assert blockdev._journal_apart(h, own) == apart
+
+
+@pytest.mark.parametrize("comm, apart", [("jbd2/dm-0-8", []), ("jbd2/sdb1", ["sdb1"]), ("jbd2/nvme0n1p12", [None]), (None, [None])])
+def test_whose_journal_where_the_kernels_list_cant_be_read(tmp_path, monkeypatch, comm, apart):
+    """The name of its thread says it alone, where that is whole."""
+    from daprivacyscanner import blockdev
+    h = computer(tmp_path, DISKS, drives(), "22 1 253:0 / / rw - ext4 /dev/mapper/cr rw\n", dm=CR)
+    journal(h, "dm-0", comm)
+    (h.root / "proc/fs").mkdir(parents=True, exist_ok=True)
+    os.symlink("jbd2", h.root / "proc/fs/jbd2")                 # a folder that can't be listed, whoever asks
+    assert blockdev._journal_apart(h, "dm-0") == apart
+
+
+@pytest.mark.parametrize("line, on", [("/dev/sdb1 /opt ext4 noauto 0 0\n", ["/opt, not mounted now"]),
+                                      ("/dev/sda2 /opt ext4 noauto,journal_path=/dev/sdb1 0 0\n", ["/opt, not mounted now"])])
+def test_one_that_isnt_mounted_isnt_given_anothers_journal(tmp_path, line, on):
+    """The journal of the one at /srv was taken for its own, or for one nobody can tell: no drive was offered any more."""
+    tree = [n("sda", "disk", ch=[n("sda1", fs="ext4", mp="/"), n("sda2", fs="ext4")]), n("sdb", "disk", ch=[n("sdb1", fs="ext4")]),
+            n("sdc", "disk", ch=[n("sdc1", fs="jbd")]), n("sdd", "disk", ch=[n("sdd1", fs="ext4", mp="/srv")])]
+    h = computer(tmp_path, {"sda": ["sda1", "sda2"], "sdb": ["sdb1"], "sdc": ["sdc1"], "sdd": ["sdd1"]}, tree,
+                 "22 1 8:1 / / rw - ext4 /dev/sda1 rw\n23 22 8:49 / /srv rw - ext4 /dev/sdd1 rw\n", files={"/etc/fstab": line})
+    journal(h, "sdd1", "jbd2/sdc1", ["sdc1", "sda1-8"])
+    assert RT.find(h, "sdb").system == on and "See whose journal it holds" in steps(h, "sdc")
 
 
 # ------------------------------------------------------------------ the kernel's two tables

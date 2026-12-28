@@ -413,16 +413,17 @@ def add_sysfs_facts(host: Host, devices: list[Device]) -> None:
                 d.unsure = True
 
 
-# mount options that name a further device of the filesystem's: XFS's journal and its files' own device, reiserfs's journal
-OWN_DEVICES = ("logdev", "rtdev", "jdev")
+# mount options that name a further device of the filesystem's: XFS's journal and its files' own device, reiserfs's journal, ext4's
+OWN_DEVICES = ("logdev", "rtdev", "jdev", "journal_path")
 
 
 def further_devices(host: Host, m: Mount) -> list[tuple[str | None, str]]:
-    """(the kernel's name, lsblk's) of each device a mounted filesystem writes to beside the one it is named by: those its
-    options name, and an ext4's journal kept apart. (None, "") for one that can't be told, or found by its name."""
+    """(the kernel's name, lsblk's) of each device a filesystem writes to beside the one it is named by: those its options
+    name, and an ext4's journal kept apart, which the kernel knows of one that is mounted. (None, "") for one that can't be told,
+    or found by its name."""
     kernel = [kernel_name(host, node) for key, _, node in (o.partition("=") for o in m.options.split(","))
               if key in OWN_DEVICES and node.startswith("/")]
-    if m.fstype in ("ext3", "ext4") and (own := device_of(host, m)):
+    if m.fstype in ("ext3", "ext4") and (own := device_of(host, m)) and (m.device or host.sys_path(f"/sys/fs/ext4/{own}").is_dir()):
         kernel += _journal_apart(host, own)
     return [(k, (sys_text(host, f"/sys/block/{k}/dm/name") if k.startswith("dm-") else k) if k else "") for k in kernel]
 
@@ -434,15 +435,17 @@ def _journal_apart(host: Host, own: str) -> list[str | None]:
     thread = sys_text(host, f"/sys/fs/ext4/{own}/journal_task")
     if thread == "<none>":                      # it has no journal
         return []
+    said = sys_text(host, f"/proc/{thread}/comm") if thread.isdigit() else ""
     try:
         used = [p.name for p in host.sys_path("/proc/fs/jbd2").iterdir()]
     except FileNotFoundError:
         used = []
-    except OSError:
-        return [None]
-    said = sys_text(host, f"/proc/{thread}/comm") if thread.isdigit() else ""
+    except OSError:                             # the thread's name says it alone, unless it may be cut short
+        used = [] if said.startswith("jbd2/") and len(said) != 15 else [""]
     if any(re.fullmatch(re.escape(own) + r"-\d+", name) for name in used) or said.startswith(f"jbd2/{own}-"):
         return []
+    if used == [""]:
+        return [None]
     # (a mapped device's own name ends as those within a filesystem do: dm-1)
     apart = [name for name in used if re.fullmatch(r"dm-\d+", name) or not re.search(r"-\d+$", name)]
     if said.startswith("jbd2/"):
