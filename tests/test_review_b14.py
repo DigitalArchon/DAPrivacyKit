@@ -396,3 +396,75 @@ def test_a_plain_commands_file_empty_or_of_another_form(cat, tmp_path, text, sta
     host = make_host(tmp_path, home_files={".local/share/zathura/input-history": text})
     assert detect(cat, "app.pdf_readers", make_scan(host)).status is status
     assert not planned(cat, host, "app.pdf_readers")[0].actions
+
+
+# ------------------------------------------------------------------ 7: what Chrome remembers, and what its policies let work
+
+A, B = "https://a.example", "https://b.example"
+NOW = "new requests blocked"
+
+
+@pytest.mark.parametrize("policy, remembered, said, usable", [
+    # the switch: only the sites the policy allows can use it, whatever the profile remembers
+    ({"VideoCaptureAllowed": False}, {"camera": [A]}, f"camera: 1 site, which can't use it now (a policy blocks it), {NOW}", 0),
+    ({"VideoCaptureAllowed": False, "VideoCaptureAllowedUrls": [B]}, {"camera": [A]},
+     f"camera: 2 sites (1 by a policy), only 1 of which can use it now (a policy blocks the others), {NOW}", 1),
+    ({"AudioCaptureAllowed": False, "AudioCaptureAllowedUrls": [A]}, {"microphone": [A]},
+     f"microphone: 1 site (by a policy), {NOW}", 1),            # one site, in both places
+    ({"VideoCaptureAllowed": True}, {"camera": [A]}, "camera: 1 site;", 1),
+    # a default set by policy, whichever it is: Chromium ignores what the profile remembers
+    ({"DefaultGeolocationSetting": 2}, {"location": [A, B]},
+     f"location: 2 sites, none of which can use it now (a policy blocks them), {NOW}", 0),
+    ({"DefaultGeolocationSetting": 3}, {"location": [A]},
+     "location: 1 site, which can't use it without asking now (a policy has it ask each time)", 0),
+    ({"DefaultGeolocationSetting": 2, "PreciseGeolocationAllowedForUrls": [B]}, {"location": [A]},
+     f"location: 2 sites (1 by a policy), only 1 of which can use it now (a policy blocks the others), {NOW}", 1),
+    ({"DefaultMediaStreamSetting": 2}, {"camera": [A], "microphone": [A]},
+     f"camera: 1 site, which can't use it now (a policy blocks it), {NOW}; microphone: 1 site, which can't", 0),
+    # sites it refuses by name or pattern
+    ({"GeolocationBlockedForUrls": ["[*.]example"]}, {"location": [A, "https://c.test"]},
+     "location: 2 sites, only 1 of which can use it now (a policy blocks the others)", 1),
+    ({"GeolocationBlockedForUrls": ["http://a.example", "b.example"]}, {"location": [A, B + ":8443"]},
+     "location: 2 sites, only 1 of which can use it now (a policy blocks the others)", 1),
+    ({"GeolocationBlockedForUrls": ["*"], "PreciseGeolocationAllowedForUrls": [B]}, {"location": [A]},
+     f"location: 2 sites (1 by a policy), only 1 of which can use it now (a policy blocks the others), {NOW}", 1)])
+def test_what_chrome_remembers_counts_only_where_its_policies_let_it(cat, tmp_path, policy, remembered, said, usable):
+    from test_checks_telemetry_browser import chrome
+    from test_guides import build
+    from test_site_permissions import CHECK
+    host = make_host(tmp_path, files={CHROME_POLICIES: json.dumps(policy)})
+    keys = {"camera": "media_stream_camera", "microphone": "media_stream_mic", "location": "geolocation"}
+    chrome(host.home, prefs={"profile": {"content_settings": {"exceptions": {
+        keys[k]: {f"{s},*": {"setting": 1} for s in sites} for k, sites in remembered.items()}}}})
+    o = detect(cat, CHECK, make_scan(host))
+    row = ev(o)["Google Chrome, Default"] + ";"
+    assert said in row
+    assert o.status is (Status.FAIL if usable else Status.PASS)
+    assert not usable or o.summary.startswith(f"{usable} permission{'s' if usable > 1 else ''} for websites")
+    # what the browser remembers is said, whatever it can do now
+    held = "of which can" in row or "which can't" in row
+    assert any("remembered permission" in n.title for n in o.notes) is held
+    if usable:                                      # one with nothing to review has no guide
+        guide = build(cat, host, CHECK)
+        assert said.rstrip(";") in guide.steps[0].text and ("unless a policy" in guide.intro) is held
+    assert "example" not in o.summary + str(o.evidence) + str(o.notes)
+
+
+def test_a_policy_that_has_every_site_ask_is_over_the_profiles_own_default(cat, tmp_path):
+    from test_checks_telemetry_browser import chrome
+    from test_site_permissions import CHECK
+    host = make_host(tmp_path, files={CHROME_POLICIES: json.dumps({"DefaultGeolocationSetting": 3})})
+    chrome(host.home, prefs={"profile": {"default_content_setting_values": {"geolocation": 1}}})
+    o = detect(cat, CHECK, make_scan(host))
+    assert o.status is Status.PASS and o.findings == {"site_default_allow": False}
+
+
+def test_a_site_a_firefox_policy_blocks_isnt_counted_as_able_to(cat, tmp_path):
+    from test_checks_telemetry_browser import firefox
+    from test_review_b13 import ff_policy
+    from test_site_permissions import CHECK, perms_db
+    host = make_host(tmp_path, files=ff_policy(Camera={"Block": [A], "Allow": [B]}))
+    perms_db(firefox(host.home), [(A, "camera", 1, 0, 0), (B, "camera", 1, 0, 0)])
+    o = detect(cat, CHECK, make_scan(host))
+    assert o.status is Status.FAIL and o.summary.startswith("1 permission ")
+    assert "camera: 2 sites (1 by a policy), only 1 of which can use it now" in ev(o)["Firefox profile abcd.default-release"]

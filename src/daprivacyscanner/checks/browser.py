@@ -1012,6 +1012,7 @@ SITE_PERMISSIONS = (("camera", "camera", "media_stream_camera", "Camera"),
                     ("location", "geo", "geolocation", "Location"))
 # Firefox's permissions.default.* and Chromium's default content settings: 1 allows every site
 ALLOW, BLOCK = 1, 2
+CHROMIUM_ASK = 3                # Chromium's own number for asking, as its policies give it
 
 
 @dataclass(frozen=True)
@@ -1020,6 +1021,13 @@ class SitePerms:
     counts: Mapping[str, int | None]        # sites allowed it, a policy's included; None: couldn't be read
     defaults: Mapping[str, int]             # for every other site: 0 ask, ALLOW, BLOCK
     managed: Mapping[str, int]              # of `counts`, those a policy on this computer allows
+    usable: Mapping[str, int | None]        # of `counts`, those that can use it as the policies stand
+    asks: frozenset[str] = frozenset()      # those for which a policy has every other site ask, remembered or not
+
+    @property
+    def held_back(self) -> int:
+        """Permissions the profile remembers that a policy on this computer keeps from working."""
+        return sum(n - k for name, n in self.counts.items() if n is not None and (k := self.usable[name]) is not None)
 
 
 def _site(origin: str) -> str:
@@ -1037,11 +1045,26 @@ def _policy_sites(value) -> set[str]:
     return {_site(v) for v in value if isinstance(v, str) and v.strip()} if isinstance(value, list) else set()
 
 
+def _covers(pattern: str, site: str) -> bool:
+    """Whether a policy's pattern takes in a site, both as _site gives them. Chromium's patterns: "[*.]" before a name
+    is the name and every one under it, "*" every one, and a scheme or port left out is any."""
+    scheme, _, host = pattern.rpartition("://")
+    site_scheme, _, site_host = site.rpartition("://")
+    if scheme and scheme != site_scheme:
+        return False
+    if not re.search(r":\d+$", host):
+        site_host = re.sub(r":\d+$", "", site_host)
+    if host.startswith("[*.]"):
+        return site_host == host[4:] or site_host.endswith("." + host[4:])
+    return host in ("*", site_host)
+
+
 def firefox_site_permissions(scan: Scan, p: MozProfile) -> SitePerms:
     """The sites a Firefox-family profile allows each permission: remembered for good, or until a date not yet passed
     (permissions.sqlite, read-only), and those the Permissions policy allows, which Firefox keeps out of the profile
     (EXPIRE_POLICY). Its BlockNewRequests sets the default, over the profile's own only when Locked
-    (Policies.sys.mjs)."""
+    (Policies.sys.mjs). A site it blocks can't use one remembered: Firefox drops that at its next start
+    (PermissionManager.cpp)."""
     import time
     from ._util import sqlite_rows
     now_ms = int(time.time() * 1000)
@@ -1059,57 +1082,73 @@ def firefox_site_permissions(scan: Scan, p: MozProfile) -> SitePerms:
         rows = sqlite_rows(db, "SELECT type, origin FROM moz_perms WHERE type IN ('camera','microphone','geo') "
                                f"AND permission = 1 AND (expireType = 0 OR (expireType = 2 AND expireTime > {now_ms}))")
     counts: dict[str, int | None] = {}
+    usable: dict[str, int | None] = {}
     defaults, managed = {}, {}
     for name, ff, _, label in SITE_PERMISSIONS:
         rule = policy.get(label) if isinstance(policy, dict) else None
         rule = rule if isinstance(rule, dict) else {}
         allowed = _policy_sites(rule.get("Allow"))
+        blocked = _policy_sites(rule.get("Block"))
         own = [_site(str(origin)) for kind, origin in rows or [] if kind == ff]
+        works = [s for s in own if s in allowed or s not in blocked]
         counts[name] = len(own) + len(allowed - set(own)) if rows is not None else None
+        usable[name] = len(works) + len(allowed - set(own)) if rows is not None else None
         managed[name] = len(allowed)
         value = prefs.get(f"permissions.default.{ff}")
         if rule.get("BlockNewRequests") is True and (value is None or rule.get("Locked") is True):
             value = BLOCK
         defaults[name] = value if value in (ALLOW, BLOCK) else 0
-    return SitePerms(counts, defaults, managed)
+    return SitePerms(counts, defaults, managed, usable)
 
 
-# Chromium's policies for each (its policy_definitions): the sites allowed it without a prompt, and the switch that
-# turns the prompt off for every other site. DefaultMediaStreamSetting is the old one for the camera and microphone.
-CHROMIUM_SITE_POLICIES = {"camera": ("VideoCaptureAllowedUrls", "VideoCaptureAllowed"),
-                          "microphone": ("AudioCaptureAllowedUrls", "AudioCaptureAllowed"),
-                          "location": ("PreciseGeolocationAllowedForUrls", "")}
+# Chromium's policies for each (its policy_definitions): the sites allowed it without a prompt, those refused it, the
+# switch that refuses it to every site not allowed, and the default for every site (DefaultMediaStreamSetting is the old
+# one for the camera and microphone). Its source (2026-12-28): the switch comes before anything the profile remembers
+# (media_stream_device_permissions.cc), and so does a default set by policy, whichever it is: "any user defined
+# exceptions (patterns) for this type are ignored" (content_settings_policy_provider.cc).
+CHROMIUM_SITE_POLICIES = {
+    "camera": ("VideoCaptureAllowedUrls", "", "VideoCaptureAllowed", "DefaultMediaStreamSetting"),
+    "microphone": ("AudioCaptureAllowedUrls", "", "AudioCaptureAllowed", "DefaultMediaStreamSetting"),
+    "location": ("PreciseGeolocationAllowedForUrls", "GeolocationBlockedForUrls", "", "DefaultGeolocationSetting")}
 
 
 def chromium_site_permissions(scan: Scan, d: BrowserDir, prof: Path) -> SitePerms:
     """The sites a Chromium-family profile allows each permission: its Preferences', and those the policies of this
-    computer allow without asking, whatever the profile says."""
+    computer allow without asking, whatever the profile says; and how many of them the policies let use it."""
     unread = cant_read(prof / "Preferences")
     prefs = (None if unread else read_json(scan.host, prof / "Preferences")) or {}
     exceptions = dig(prefs, "profile", "content_settings", "exceptions", default={}) or {}
     policy = chromium_policy(scan, d)
     counts: dict[str, int | None] = {}
-    defaults, managed = {}, {}
+    usable: dict[str, int | None] = {}
+    defaults, managed, asks = {}, {}, set()
     for name, _, key, _ in SITE_PERMISSIONS:
         sites = exceptions.get(key) if isinstance(exceptions, dict) else None
         own = {_site(k) for k, v in (sites if isinstance(sites, dict) else {}).items()
                if isinstance(v, dict) and v.get("setting") == ALLOW}
         value = dig(prefs, "profile", "default_content_setting_values", key, default=0)
-        urls, switch = CHROMIUM_SITE_POLICIES[name]
-        allowed = _policy_sites(policy.get(urls))
-        if name == "location":
-            if policy.get("DefaultGeolocationSetting") in (ALLOW, BLOCK):
-                value = policy["DefaultGeolocationSetting"]
-        else:
+        urls, refused, switch, default = CHROMIUM_SITE_POLICIES[name]
+        allowed, blocked = _policy_sites(policy.get(urls)), _policy_sites(policy.get(refused))
+        allowed -= blocked                              # in both lists, it is refused: that one is applied last
+        ruled = policy.get(default) if policy.get(default) in (ALLOW, BLOCK, CHROMIUM_ASK) else None
+        if name != "location":
             allowed.discard("*")                        # the capture policies don't take it: it allows nothing
-            if policy.get(switch) is False or policy.get("DefaultMediaStreamSetting") == BLOCK:
-                value = BLOCK
+            ruled = BLOCK if policy.get(switch) is False else None if ruled == ALLOW else ruled      # they have no such value
+        if any(s.rpartition("://")[2] == "*" for s in blocked):
+            ruled = BLOCK                               # every site but those allowed by name
         if any(s.rpartition("://")[2] == "*" for s in allowed):
-            value = ALLOW                               # every site
+            ruled = ALLOW                               # every site
+        if ruled is not None:
+            value = ruled
+        if ruled == CHROMIUM_ASK:
+            asks.add(name)
+        # what the profile remembers counts only where no policy decides for every site
+        works = own if ruled == ALLOW else {s for s in own if ruled is None and not any(_covers(b, s) for b in blocked)}
         counts[name] = None if unread else len(own | allowed)
+        usable[name] = len(works | allowed) if ruled is not None or not unread else None
         managed[name] = len(allowed)
         defaults[name] = value if value in (ALLOW, BLOCK) else 0
-    return SitePerms(counts, defaults, managed)
+    return SitePerms(counts, defaults, managed, usable, frozenset(asks))
 
 
 def _permission_summary(perms: SitePerms) -> str:
@@ -1119,6 +1158,12 @@ def _permission_summary(perms: SitePerms) -> str:
         part = f"{name}: {'?' if n is None else n} site{'' if n == 1 else 's'}"
         if by_policy:
             part += f" ({'' if by_policy == n else f'{by_policy} '}by a policy)"
+        k = perms.usable.get(name)
+        if n is not None and k is not None and k < n:
+            which = "which can't" if n == 1 else f"{f'only {k}' if k else 'none'} of which can"
+            whom = "it" if n == 1 else "the others" if k else "them"
+            part += f", {which} use it " + (f"without asking now (a policy has {whom} ask each time)" if name in perms.asks
+                                            else f"now (a policy blocks {whom})")
         if perms.defaults.get(name) == ALLOW:
             part += ", and every other site without asking"
         elif perms.defaults.get(name) == BLOCK:
@@ -1137,7 +1182,7 @@ class SitePermissions(ProfileCheck):
     id = "br.site_permissions"
 
     def judge(self, scan: Scan, firefox, chromium) -> Outcome:
-        ev, allowed, managed, everyone, unread = [], 0, 0, [], []
+        ev, allowed, managed, held, everyone, unread = [], 0, 0, 0, [], []
         rows = [(p.label, firefox_site_permissions(scan, p)) for p in firefox]
         rows += [(f"{d.label}, {prof.name}", chromium_site_permissions(scan, d, prof))
                  for d, profiles in chromium for prof in profiles]
@@ -1145,8 +1190,9 @@ class SitePermissions(ProfileCheck):
             ev.append(Evidence.val(label, _permission_summary(perms)))
             by_policy = sum(perms.managed.values())
             # a database that couldn't be read leaves the policy's, which are known
-            allowed += sum(perms.managed[k] if n is None else n for k, n in perms.counts.items())
+            allowed += sum(perms.managed[k] if n is None else n for k, n in perms.usable.items())
             managed += by_policy
+            held += perms.held_back
             if ALLOW in perms.defaults.values():
                 everyone.append(label)
             if None in perms.counts.values():
@@ -1158,6 +1204,13 @@ class SitePermissions(ProfileCheck):
                               "in a Firefox profile), so they aren't counted."))
         if managed:
             notes.append(Note("info", f"{managed} set by a policy", MANAGED_SITES))
+        it, they = ("it", "it works") if held == 1 else ("them", "they work")
+        if held:
+            notes.append(Note("info", f"{held} remembered permission{'s' if held > 1 else ''} can't be used now",
+                              f"A policy on this computer blocks {it}, or has the site ask each time. The browser still "
+                              f"remembers {it}: {they} again if the policy goes, and the list is a record of sites you "
+                              f"used. The browser's settings page for each permission is where to remove {it}, if the policy "
+                              "leaves that open."))
         findings = {"site_default_allow": bool(everyone)}
         if everyone:
             return failed(f"Every website can use the camera, microphone or location without asking in "
@@ -1167,11 +1220,13 @@ class SitePermissions(ProfileCheck):
             how = f"{are} remembered" if not managed else f"{are} set by a policy on this computer" if managed == allowed \
                 else f"{are} remembered, {managed} of them set by a policy on this computer"
             return failed(f"{allowed} permission{'s' if allowed > 1 else ''} for websites to use your camera, microphone "
-                          f"or location {how}.", *ev, findings=findings, notes=notes, partial=bool(unread))
+                          f"or location {how}." + (f" {held} more can't be used while a policy stands." if held else ""),
+                          *ev, findings=findings, notes=notes, partial=bool(unread))
         if unread:
             return unknown("Couldn't check all saved camera, microphone and location permissions.", *ev, notes=notes)
-        return passed("No website is allowed to use your camera, microphone or location without asking.", *ev,
-                      findings=findings, notes=notes)
+        return passed("No website is allowed to use your camera, microphone or location without asking" + (
+            f": the {f'{held} permissions' if held > 1 else 'one permission'} a browser remembers can't be used while a "
+            "policy on this computer stands." if held else "."), *ev, findings=findings, notes=notes)
 
 
 # ------------------------------------------------------------------ accounts and ad features

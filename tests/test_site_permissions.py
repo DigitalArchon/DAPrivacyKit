@@ -104,7 +104,11 @@ def test_guide_blocks_chromium_location_by_policy(cat, tmp_path, system, monkeyp
     log, res = apply(host, plan)
     path = host.root / "etc/opt/chrome/policies/managed/daprivacyscanner.json"
     assert json.loads(path.read_text()) == {"DefaultGeolocationSetting": 2}
+    # Chrome ignores the site it remembers while the policy stands: that is what the option does, and it says so
+    assert "those you allowed before included" in plan.dry_run()
     o = detect(cat, CHECK, make_scan(host))
-    assert "location: 1 site, new requests blocked" in ev(o)["Google Chrome, Default"]
+    assert o.status is Status.PASS and "one permission a browser remembers can't be used" in o.summary
+    assert "location: 1 site, which can't use it now (a policy blocks it), new requests blocked" in ev(o)["Google Chrome, Default"]
     revert(host, log, res)
     assert not path.exists()
+    assert detect(cat, CHECK, make_scan(host)).status is Status.FAIL

@@ -394,10 +394,11 @@ def _content_page(browser: str, what: str) -> str:
 def site_permissions(check, scan, outcome):
     from .._util import chromium_dirs, chromium_profiles
     from ..browser import BLOCK, MANAGED_SITES, _permission_summary, chromium_site_permissions, firefox_site_permissions
-    review, managed = [], False
+    review, managed, held = [], False, 0
     for p in mozilla_profiles(scan.host, scan.paths, firefox_family()):
         perms = firefox_site_permissions(scan, p)
         managed |= any(perms.managed.values())
+        held += perms.held_back
         review.append(f"{p.label} ({_permission_summary(perms)}): Settings → Privacy & Security → "
                       "Permissions; Camera, Microphone and Location each have a Settings… button listing the sites. "
                       "Select one and choose Remove Website.")
@@ -408,6 +409,7 @@ def site_permissions(check, scan, outcome):
             perms = chromium_site_permissions(scan, d, prof)
             defaults = perms.defaults
             managed |= any(perms.managed.values())
+            held += perms.held_back
             review.append(f"{d.label}, {prof.name} ({_permission_summary(perms)}): "
                           f"{_content_page(d.browser, 'camera')}, {_content_page(d.browser, 'microphone')} and "
                           f"{_content_page(d.browser, 'location')}; remove a site with the bin icon beside it.")
@@ -434,11 +436,15 @@ def site_permissions(check, scan, outcome):
     if chromium:
         names = ", ".join(sorted({d.browser for d in chromium}))
         geo = chromium_policy_options(check, scan, {"DefaultGeolocationSetting": 2}, "Block location requests",
-                                      skip=lambda d: d.label not in located)
+                                      skip=lambda d: d.label not in located,
+                                      side_effects=["No site can use your location while this stands, those you allowed "
+                                                    "before included: the browser still remembers them, and they can "
+                                                    "again once this is reverted."])
         steps.append(Step(f"{names}: stop sites from asking",
                           "On each settings page above, choose \"Don't allow sites to use your camera\" (and the same "
                           "for the microphone and location)." + (" Location can also be blocked by a policy, for every "
                                                                  "account on this computer:" if geo else ""),
                           options=geo, done=not asking))
     return Guide(check.id, "Review the sites that can use your camera, microphone or location",
-                 "A site you allowed once can use them again whenever it is open, without asking.", steps)
+                 "A site you allowed once can use them again whenever it is open, without asking" + (
+                     ", unless a policy on this computer blocks it: those are said below." if held else "."), steps)

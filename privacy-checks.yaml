@@ -2512,7 +2512,10 @@ checks:
         / geolocation entries with setting 1; defaults in profile.default_content_setting_values (1 allow, 2
         block); the DefaultGeolocationSetting policy. The managed policies'' own sites are added, one in both counted
         once: VideoCaptureAllowedUrls, AudioCaptureAllowedUrls, PreciseGeolocationAllowedForUrls (Chromium 144; * is
-        every site); VideoCaptureAllowed and AudioCaptureAllowed false, and DefaultMediaStreamSetting 2, block the rest'
+        every site), less those GeolocationBlockedForUrls refuses; VideoCaptureAllowed and AudioCaptureAllowed false, and
+        DefaultMediaStreamSetting 2, block the rest. What the profile remembers has no effect under any of these, nor
+        under a DefaultGeolocationSetting or DefaultMediaStreamSetting of any value (Chromium ignores it then): it is
+        still shown, with how many can be used now, and only those are a finding'
       - 'Counts per permission and profile only, never the sites; how many a policy sets is said, since the browser''s
         own list can''t remove those'
       - 'A profile whose settings are there and can''t be read isn''t judged (every profile check of br.*): unknown, or

@@ -424,6 +424,10 @@ list is "over HTTPS" only when it asks for HTTPS mirrors, a clipboard or crash-r
 knows, and an online test's public resolver or hosting network passes only where this computer's own routes agree.
 Websites a policy lets use the camera, the microphone or the location count with those the profile remembers (Firefox's
 `Permissions`, Chromium's `…AllowedForUrls` and `…CaptureAllowedUrls`), each once, by number and never by name.
+Remembered isn't the same as allowed now: once a Chromium policy sets the default for one of them (whichever default,
+"ask" too) or turns the camera or microphone off, the browser ignores what its profiles remember for it, and only the
+sites a policy names can use it. The check and its guide say both numbers, and only those that can be used now make a
+finding; the rest are in a note, for they work again if the policy goes (`SitePerms.usable`).
 
 SQLite queries open the source database as immutable when it has no WAL records. With a nonempty write-ahead
 log, the reader copies both files into a private directory on tmpfs, checks that their identities, sizes and

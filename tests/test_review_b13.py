@@ -768,8 +768,8 @@ def test_a_folder_in_the_home_that_cant_be_opened_is_never_an_empty_one(cat, tmp
         private = host.home / "private"
         private.mkdir(mode=0)
         assert not scanned(cat, host, check_id)[check_id].partial
-        return
         private.chmod(0o700)                                        # pytest can't delete one it can't open
+        return
     shut = host.home / folder
     shut.chmod(0)
     try:
