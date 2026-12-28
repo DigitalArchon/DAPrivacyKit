@@ -465,15 +465,23 @@ class VpnIpv6Leak(OnlineCheck):
         v6 = scan.net.http_get(scan.online["ip_echo_v6"])
         ev = [Evidence.val("Public IPv4 address websites see", v4.text().strip()[:45] if v4.ok else "none"),
               Evidence.val("Public IPv6 address websites see", v6.text().strip()[:45] if v6.ok else "none (no IPv6)")]
-        v6_routes = net.internet_route(scan.host, 6)
+        links = net.route_links(scan.host, 6)
+        v6_routes = links or set()
         outside = sorted(r for r in v6_routes if r not in vpns)
-        ev.append(Evidence.val("IPv6 internet traffic goes via", ", ".join(sorted(v6_routes)) or "none"))
+        ev.append(Evidence.val("IPv6 internet traffic goes via", "couldn't be read" if links is None else
+                               ", ".join(sorted(v6_routes)) or "none"))
         kill = Note("info", "Testing the kill switch",
                     "Whether traffic stops when the tunnel drops can't be seen from settings. To test it: start a "
                     "download, then stop the tunnel from outside the VPN app (e.g. turn the network off and on) and "
                     "watch whether traffic carries on without it.")
         if not vpns:
-            return passed("No VPN is connected.", *ev, notes=[kill])
+            tunnels, unread = net.vpn_links(scan.host), net.routes_unread(scan.host)
+            if tunnels and unread:
+                return unknown(f"A VPN's tunnel is up ({', '.join(tunnels)}), but which way {' and '.join(unread)} internet "
+                               "traffic goes couldn't be read, so whether anything leaves around it isn't known.",
+                               *ev, notes=[kill])
+            return passed("A VPN's tunnel is up, but internet traffic doesn't go through it." if tunnels else
+                          "No VPN is connected.", *ev, notes=[kill])
         if not v6.ok and (v6.status is not None or _no_answer(v6.error)):
             # the address service answered with an error, or not in time: that says nothing of where IPv6 goes (a
             # timeout read as "IPv6 doesn't reach the internet", and the test passed)
@@ -481,14 +489,16 @@ class VpnIpv6Leak(OnlineCheck):
                            + (f"answered with an error (HTTP {v6.status})" if v6.status is not None
                               else "didn't answer in time") + ", so where IPv6 traffic leaves wasn't seen.",
                            *ev, notes=[kill])
-        if not v6.ok and outside and not _cant_leave(v6.error):
+        if not v6.ok and (outside or links is None) and not _cant_leave(v6.error):
             # refused, reset, a certificate that isn't the service's, a name that didn't resolve: a filter or a
             # firewall somewhere, while the route for everything else still leads around the VPN
             app = _blocking_app(scan.host)
             if app is None:
-                return unknown("Couldn't tell: IPv6 internet traffic is routed outside the VPN, and the IPv6 address "
-                               f"service couldn't be asked ({v6.error[:100] or 'no reason given'}), so whether it leaves "
-                               "wasn't seen.", *ev, notes=[kill])
+                way = "which way IPv6 internet traffic goes couldn't be read" if links is None else \
+                    "IPv6 internet traffic is routed outside the VPN"
+                return unknown(f"Couldn't tell: {way}, and the IPv6 address service couldn't be asked "
+                               f"({v6.error[:100] or 'no reason given'}), so whether it leaves wasn't seen.", *ev,
+                               notes=[kill])
             return passed(f"IPv6 connections are refused, and {app} blocks traffic outside its tunnel while it is "
                           "connected.", *ev, notes=[kill])
         if not v6.ok:
@@ -503,6 +513,9 @@ class VpnIpv6Leak(OnlineCheck):
         if leaked or (outside and not any(r in vpns for r in v6_routes)):
             return failed("IPv6 traffic goes around the VPN: websites reachable over IPv6 see your real address.",
                           *ev, notes=[kill])
+        if links is None:
+            return unknown("Couldn't tell: websites see an IPv6 address that isn't one of this computer's, but which way its "
+                           "IPv6 traffic goes couldn't be read.", *ev, notes=[kill])
         return passed("IPv6 traffic goes through the VPN.", *ev, notes=[kill])
 
 
@@ -685,12 +698,22 @@ class VpnExit(OnlineCheck):
         if all(e.kind == "unknown" for e in present):
             return unknown("Who owns your public address couldn't be looked up, so where it exits can't be told.",
                            *ev, notes=notes)
-        # what the result can't speak for: an address whose owner couldn't be looked up, or IPv6 that has a way out beside
-        # the tunnel and whose address services gave no answer
+        # what the result can't speak for: an address whose owner couldn't be looked up, or an IP version that has a way
+        # out beside the tunnel (or may have) and whose address services gave no answer
         unsure = [f"who owns the IPv{e.family} address websites see couldn't be looked up" for e in present
                   if e.kind == "unknown"]
-        if v6.silent and carrying and net.internet_route(host, 6) - set(tunnels) and _blocking_app(host) is None:
-            unsure.append("IPv6 internet traffic is routed outside the VPN, and no IPv6 address service answered")
+        for e in (v4, v6):
+            links = net.route_links(host, e.family) if e.silent else set()
+            if (links is None or links - set(tunnels)) and _blocking_app(host) is None:
+                way = "which way it goes couldn't be read" if links is None else \
+                    f"it is routed {'outside the VPN' if carrying else 'to the internet'}"
+                unsure.append(f"no IPv{e.family} address service answered, though {way}" if links else
+                              f"no IPv{e.family} address service answered, and {way}")
+        lost = net.routes_unread(host) if tunnels and not carrying else []
+        if lost:
+            return unknown(f"A VPN's tunnel is up ({', '.join(tunnels)}), but which way {' and '.join(lost)} internet traffic "
+                           f"goes couldn't be read: websites see {present[0].name or present[0].address}, and whether that is "
+                           "the VPN isn't known.", *ev, notes=notes)
         known = [e for e in present if e.kind != "unknown"]
         bypass = [(a, b) for a, b in ((v4, v6), (v6, v4)) if a.address and b.address and a.via_vpn and b.kind == "other"]
         if carrying:
@@ -809,6 +832,21 @@ def _soap_field(body: str, name: str) -> str:
     return m.group(1).strip() if m else ""
 
 
+# the router's own word that an index is past the end of its list: 713 (SpecifiedArrayIndexInvalid) in the standard, 714
+# (NoSuchEntryInArray) in some. Any other fault (501, action failed; 402, 606), or none, isn't the end of anything
+_LIST_END = re.compile(r"SpecifiedArrayIndexInvalid|NoSuchEntryInArray", re.I)
+# what an entry holds at least: one without them was cut short, or is no entry
+ENTRY_FIELDS = ("NewExternalPort", "NewProtocol", "NewInternalPort", "NewInternalClient")
+UNREAD_ENTRIES = 3                              # entries that can't be read before a router is asked for no more
+
+
+def _is_ipv4(text: str) -> bool:
+    try:
+        return ipaddress.ip_address(text).version == 4
+    except ValueError:
+        return False
+
+
 @register
 class UpnpForwards(OnlineCheck):
     id = "net.upnp_forwards"
@@ -836,26 +874,39 @@ class UpnpForwards(OnlineCheck):
             if controls is None:
                 unread.append("its description " + (f"wasn't given (HTTP {d.status})" if d.status not in (None, 200) else
                                                     "couldn't be read"))
+            elif not any(_same_lan_host(ctrl, host) for _, ctrl in controls):
+                unread.append("it names no list of them, or one at another address")
             for kind, ctrl in controls or []:
                 if not _same_lan_host(ctrl, host):
                     continue
-                for i in range(MAX_MAPPINGS):
+                strange = 0
+                for i in range(MAX_MAPPINGS + 1):
                     if scan.stopped():
                         return unknown("Stopped.")
                     r = scan.net.http_post(ctrl, SOAP.format(svc=kind, i=i).encode(), {
                         "Content-Type": 'text/xml; charset="utf-8"',
                         "SOAPAction": f'"{kind}#GetGenericPortMappingEntry"'}, timeout=5)
-                    if not r.ok:
-                        # past the last entry the router answers with a fault (HTTP 500: 713 or 714 in the standard,
-                        # others in practice); a refusal, or no answer, isn't the end of the list
-                        fault = _soap_field(r.text(), "errorCode")
-                        if r.status != 500 or fault in ("401", "606"):
-                            unread.append(f"entry {i + 1} of its list " + (
-                                "got no answer" if r.status is None else
-                                f"was refused ({'fault ' + fault if fault else f'HTTP {r.status}'})"))
-                        break
                     body = r.text()
+                    fault = _soap_field(body, "errorCode")
+                    if fault in ("713", "714") or not fault and not r.ok and _LIST_END.search(body):
+                        break
+                    if not r.ok or fault:
+                        unread.append(f"entry {i + 1} of its list " + (
+                            "got no answer" if r.status is None else
+                            f"was refused ({'fault ' + fault if fault else f'HTTP {r.status}'})"))
+                        break
+                    if i == MAX_MAPPINGS:
+                        unread.append(f"its list has more than the {MAX_MAPPINGS} entries the app reads")
+                        break
+                    if not all(re.search(rf"<(?:\w+:)?{n}>[^<]*</", body) for n in ENTRY_FIELDS):
+                        unread.append("some entries of its list couldn't be read")
+                        strange += 1
+                        if strange == UNREAD_ENTRIES:
+                            break
+                        continue
                     all_count += 1
+                    if not _is_ipv4(_soap_field(body, "NewInternalClient")):
+                        unread.append("an entry of its list doesn't give the address it forwards to")
                     if _soap_field(body, "NewInternalClient") in mine and _soap_field(body, "NewEnabled") != "0":
                         forwards.append((_soap_field(body, "NewExternalPort"), _soap_field(body, "NewInternalPort"),
                                          _soap_field(body, "NewProtocol"), _soap_field(body, "NewPortMappingDescription")))

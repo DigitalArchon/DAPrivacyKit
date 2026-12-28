@@ -1,0 +1,200 @@
+"""What the review of 777a024 found in the network checks: a firewall's default zone left out, a route that couldn't be
+read taken for none, and a router's error taken for the end of its list."""
+
+from __future__ import annotations
+
+import pytest
+
+import test_online as T
+from conftest import detect, ev, make_host, make_scan
+from daprivacyscanner import network
+from daprivacyscanner.checks.network import _firewalld_rules
+from daprivacyscanner.context import detect_vpn_active
+from daprivacyscanner.host import TIMED_OUT, CommandResult
+from daprivacyscanner.model import Status
+from daprivacyscanner.network import Listener
+from daprivacyscanner.online import FakeNet, HttpResult
+from test_review_b14_small import exposed, firewalld, zone
+from test_review_b14_system import END, FAULT, MINE, router
+from test_vpn_dns import IF_INET6, V4_TUNNEL, V6_LAN, tunnel_host
+
+LATE, NO_ANSWER = HttpResult(None, b"", "timed out"), CommandResult((), TIMED_OUT, "", "timed out")
+GET4, GET6 = "ip -4 route get 1.1.1.1", "ip -6 route get 2606:4700:4700::1111"
+
+# ------------------------------------------------------------------ firewalld
+
+OFFICE = "office (active)\n  target: default\n  interfaces: \n  sources: 192.0.2.0/24\n  services: \n  ports: \n  rich rules: \n"
+PUBLIC = zone("public", "default", "", "8080/tcp")
+FROM_OFFICE = "office\n  sources: 192.0.2.0/24\n"
+
+
+def links(host, *names):
+    for n in names:
+        (host.sys_path("/sys/class/net") / n).mkdir(parents=True)
+    return host
+
+
+def test_the_default_zone_counts_beside_one_for_some_addresses(cat, tmp_path):
+    """Whatever comes in by an interface no zone names is judged by the default zone, which isn't listed then."""
+    host = firewalld(tmp_path, FROM_OFFICE, office=OFFICE, public=PUBLIC)
+    assert _firewalld_rules(host)[0].allows(8080, "tcp") is True
+    host.runner.handlers["systemctl"] = lambda argv: CommandResult(tuple(argv), 0, "active\n") if "firewalld" in argv \
+        else CommandResult(tuple(argv), 3, "inactive\n")
+    out = detect(cat, "net.exposed_services", make_scan(host, listeners=[Listener("tcp", "0.0.0.0", 8080, None)],
+                                                        exposed_services=exposed()))
+    assert ev(out)["Blocked by firewalld"] == "none" and out.status is not Status.PASS
+
+
+@pytest.mark.parametrize("there, allowed", [
+    (("lo", "wlp2s0"), False), (("lo", "wlp2s0", "virbr0", "tun0", "docker0"), False), (("lo", "wlp2s0", "enp3s0"), True), ((), True)],
+    ids=["none left", "only its own and a VPN's", "a cable's", "not known"])
+def test_the_default_zone_counts_only_where_an_interface_is_left_to_it(tmp_path, there, allowed):
+    host = links(firewalld(tmp_path, "home\n  interfaces: wlp2s0\n", public=PUBLIC, home=zone("home", "default", "wlp2s0")), *there)
+    assert _firewalld_rules(host)[0].allows(8080, "tcp") is allowed
+
+
+@pytest.mark.parametrize("command", ["--get-active-zones", "--get-default-zone"])
+def test_zones_that_couldnt_be_listed_leave_it_unknown(cat, tmp_path, command):
+    host = firewalld(tmp_path, FROM_OFFICE, office=OFFICE, public=zone("public", "default", ""))
+    host.runner.outputs[("firewall-cmd", command)] = CommandResult((), 1, "", "Authorization failed.")
+    rules, why = _firewalld_rules(host)
+    assert rules is None and "Authorization failed" in why
+
+
+@pytest.mark.parametrize("line", ["  protocols: tcp\n", "  source-ports: 123/udp\n"])
+def test_what_a_zone_lets_in_by_more_than_a_port_isnt_nothing(tmp_path, line):
+    host = firewalld(tmp_path, "public (default)\n  interfaces: wlp2s0\n",
+                     public=zone("public", "default", "wlp2s0").replace("  protocols: \n", line))
+    assert _firewalld_rules(host)[0].allows(8080, "tcp") is None
+
+
+# ------------------------------------------------------------------ routes
+
+@pytest.mark.parametrize("said, expected", [
+    (CommandResult((), 2, "", "RTNETLINK answers: Network is unreachable\n"), set()),
+    (CommandResult((), 2, "", "RTNETLINK answers: Permission denied\n"), set()),
+    ("unreachable 1.1.1.1 dev lo\n", set()), ("1.1.1.1 dev wg0 src 10.2.0.2\n", {"wg0"}),
+    (NO_ANSWER, None), (CommandResult((), 1, "", "Cannot open netlink socket: Permission denied\n"), None), ("", None)])
+def test_no_route_and_no_answer_are_told_apart(tmp_path, said, expected):
+    host = make_host(tmp_path, commands={GET4: said, GET6: said}, files={"/proc/net/if_inet6": IF_INET6})
+    assert network.route_links(host, 4) == expected and network.route_links(host, 6) == expected
+    assert network.internet_route(host, 4) == (expected or set())
+    assert network.routes_unread(host) == ([] if expected is not None else ["IPv4", "IPv6"])
+
+
+def test_with_ipv6_off_there_is_no_route_to_read(tmp_path):
+    assert network.route_links(make_host(tmp_path, commands={GET6: NO_ANSWER}), 6) == set()
+
+
+def silent_routes(tmp_path, **commands):
+    return tunnel_host(tmp_path, files={"/proc/net/if_inet6": IF_INET6}, commands={GET4: NO_ANSWER, GET6: NO_ANSWER, **commands})
+
+
+def test_a_tunnel_whose_routes_couldnt_be_read_may_carry_everything(cat, tmp_path):
+    host = silent_routes(tmp_path)
+    nobody = FakeNet(http={"https://api.ipify.org": LATE, "https://api6.ipify.org": LATE})
+    out = T.run(cat, "net.vpn_ipv6_leak", host, nobody)
+    assert out.status is Status.UNKNOWN and "No VPN" not in out.summary and "wg0" in out.summary
+    leaks = detect(cat, "net.vpn_leaks", make_scan(host))
+    assert leaks.status is Status.UNKNOWN and "couldn't be read" in leaks.summary
+    exit_ = T.run(cat, "net.vpn_exit", host, T.exit_net("198.51.100.7"))
+    assert exit_.status is Status.UNKNOWN and "wg0" in exit_.summary
+    assert detect_vpn_active(host).value is None
+
+
+def test_no_tunnel_at_all_needs_no_routes(cat, tmp_path):
+    host = make_host(tmp_path, commands={GET4: NO_ANSWER, GET6: NO_ANSWER}, files={"/proc/net/if_inet6": IF_INET6})
+    assert T.run(cat, "net.vpn_ipv6_leak", host, FakeNet(http={})).summary == "No VPN is connected."
+    assert detect_vpn_active(host).value is False
+
+
+def test_an_ipv6_route_that_couldnt_be_read_may_go_around_the_vpn(cat, tmp_path):
+    host = silent_routes(tmp_path, **{GET4: V4_TUNNEL})
+    refused = FakeNet(http={"https://api.ipify.org": HttpResult(200, b"203.0.113.9"),
+                            "https://api6.ipify.org": HttpResult(None, b"", "[Errno 111] Connection refused")})
+    seen = FakeNet(http={"https://api.ipify.org": HttpResult(200, b"203.0.113.9"),
+                         "https://api6.ipify.org": HttpResult(200, b"2001:db8:9::1")})
+    for net in (refused, seen):
+        assert T.run(cat, "net.vpn_ipv6_leak", host, net).status is Status.UNKNOWN
+    own = FakeNet(http={"https://api6.ipify.org": HttpResult(200, b"2001:db8::5")})
+    assert T.run(cat, "net.vpn_ipv6_leak", host, own).status is Status.FAIL             # this computer's own address
+    leaks = detect(cat, "net.vpn_leaks", make_scan(host))
+    assert leaks.status is Status.UNKNOWN and "whether IPv6 traffic goes around it couldn't be read" in leaks.summary
+    # with no IPv6 address outside the tunnel, there is nothing to go around with
+    host.sys_path("/proc/net/if_inet6").write_text(IF_INET6.replace("wlp0s20f3", "wg0"))
+    assert detect(cat, "net.vpn_leaks", make_scan(host)).status is Status.PASS
+
+
+V6_TUNNEL = "2606:4700:4700::1111 from :: dev wg0 table 51820 src 2001:db8:1::7 metric 1024 pref medium\n"
+V4_LAN = "1.1.1.1 via 192.168.1.1 dev wlp0s20f3 src 192.168.1.20 uid 1000\n"
+HOSTING = {"v4": ("203.0.113.9", None), "v6": (None, "2001:db8:26::12")}
+
+
+@pytest.mark.parametrize("through, routes", [("v4", {GET4: V4_TUNNEL, GET6: V6_LAN}), ("v6", {GET4: V4_LAN, GET6: V6_TUNNEL}),
+                                             ("v6", {GET4: NO_ANSWER, GET6: V6_TUNNEL})],
+                         ids=["IPv6 beside the tunnel", "IPv4 beside the tunnel", "IPv4's way not known"])
+def test_the_other_ip_version_unanswered_beside_the_tunnel_isnt_through_it(cat, tmp_path, monkeypatch, through, routes):
+    """Only IPv6's was looked at: with the two swapped the test passed."""
+    monkeypatch.setitem(T.OWNERS, HOSTING["v6"][1], T.OWNERS[HOSTING["v4"][0]])
+    host = tunnel_host(tmp_path, files={"/proc/net/if_inet6": IF_INET6}, commands=routes)
+    silent = {u: LATE for u in (("https://api6.ipify.org", "https://ipv6.icanhazip.com") if through == "v4" else
+                                ("https://api.ipify.org", "https://ipv4.icanhazip.com"))}
+    out = T.run(cat, "net.vpn_exit", host, T.exit_net(*HOSTING[through], **silent))
+    assert out.status is Status.UNKNOWN and "it could go around the VPN" in out.summary, out.summary
+
+
+def test_ipv4_around_a_tunnel_for_ipv6_alone_is_said_offline_too(cat, tmp_path):
+    host = tunnel_host(tmp_path, files={"/proc/net/if_inet6": IF_INET6}, commands={GET4: V4_LAN, GET6: V6_TUNNEL})
+    out = detect(cat, "net.vpn_leaks", make_scan(host))
+    assert out.status is Status.FAIL and "IPv4 traffic leaves by wlp0s20f3" in out.summary
+
+
+# ------------------------------------------------------------------ a router's list of forwards
+
+def entry(body: bytes):
+    """A router whose first entry is `body`, answered with success, and then the end of its list."""
+    net = router()
+
+    def soap(url, posted):
+        i = int(posted.decode().split("<NewPortMappingIndex>")[1].split("<")[0])
+        return HttpResult(200, body) if i == 0 else END
+    net.http["http://192.168.1.1:5000/ctl/IPConn"] = soap
+    return net
+
+
+OTHERS, OURS = T.mapping(0, "192.168.1.30", 51413, 51413, "x"), T.mapping(0, "192.168.1.20", 51413, 51413, "x")
+
+
+@pytest.mark.parametrize("net, status, says", [
+    (router("192.168.1.30"), Status.PASS, ""), (router("192.168.1.30", end=HttpResult(500, FAULT % b"714")), Status.PASS, ""),
+    (router(end=HttpResult(500, b"<errorDescription>SpecifiedArrayIndexInvalid</errorDescription>")), Status.PASS, ""),
+    (router(end=HttpResult(500, FAULT % b"501")), Status.UNKNOWN, "fault 501"),
+    (router(end=HttpResult(500, FAULT % b"402")), Status.UNKNOWN, "fault 402"),
+    (router("192.168.1.30", end=HttpResult(500, FAULT % b"501")), Status.UNKNOWN, "entry 2"),
+    (router(end=HttpResult(200, FAULT % b"501")), Status.UNKNOWN, "fault 501"),
+    (router(end=HttpResult(500, b"")), Status.UNKNOWN, "HTTP 500"), (router(end=HttpResult(404, b"")), Status.UNKNOWN, "HTTP 404"),
+    (entry(b""), Status.UNKNOWN, "couldn't be read"), (entry(OTHERS[:140]), Status.UNKNOWN, "couldn't be read"),
+    (entry(OTHERS.replace(b"192.168.1.30", b"")), Status.UNKNOWN, "doesn't give the address"),
+    (entry(OTHERS.replace(b"192.168.1.30", b"xbox")), Status.UNKNOWN, "doesn't give the address"),
+    (entry(OURS), Status.FAIL, ""), (router("192.168.1.20", end=HttpResult(500, FAULT % b"501")), Status.FAIL, ""),
+    (router(*["192.168.1.30"] * 128), Status.PASS, ""), (router(*["192.168.1.30"] * 129), Status.UNKNOWN, "more than the 128"),
+], ids=["713", "714", "in words", "501", "402", "501 later", "a fault with success", "no fault", "404", "empty", "cut short",
+        "no address", "a name", "ours", "ours, then 501", "128", "129"])
+def test_only_the_end_of_a_routers_list_ends_it(cat, tmp_path, net, status, says):
+    out = T.run(cat, "net.upnp_forwards", make_host(tmp_path, commands=MINE), net)
+    assert out.status is status and says in out.summary, out.summary
+
+
+def test_a_router_that_answers_everything_with_nothing_is_left_alone(cat, tmp_path):
+    asked = []
+    net = router()
+    net.http["http://192.168.1.1:5000/ctl/IPConn"] = lambda url, posted: asked.append(1) or HttpResult(200, b"")
+    assert T.run(cat, "net.upnp_forwards", make_host(tmp_path, commands=MINE), net).status is Status.UNKNOWN
+    assert len(asked) == 3
+
+
+@pytest.mark.parametrize("change", [("WANIPConnection", "Layer3Forwarding"), ("<controlURL>/ctl", "<controlURL>http://192.0.2.9/ctl")],
+                         ids=["no list", "elsewhere"])
+def test_a_router_with_no_list_to_ask_for_isnt_one_with_none(cat, tmp_path, change):
+    net = router(desc=HttpResult(200, T.IGD_XML.replace(*change).encode()))
+    assert T.run(cat, "net.upnp_forwards", make_host(tmp_path, commands=MINE), net).status is Status.UNKNOWN

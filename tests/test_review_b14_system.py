@@ -274,7 +274,7 @@ def router(*entries, end=END, desc=DESCRIBED):
 
 
 @pytest.mark.parametrize("net, status", [
-    (router("192.168.1.30"), Status.PASS), (router(), Status.PASS), (router(end=HttpResult(500, b"")), Status.PASS),
+    (router("192.168.1.30"), Status.PASS), (router(), Status.PASS), (router(end=HttpResult(500, b"")), Status.UNKNOWN),
     (router(end=LATE), Status.UNKNOWN), (router("192.168.1.30", end=LATE), Status.UNKNOWN),
     (router(end=HttpResult(401)), Status.UNKNOWN), (router(end=HttpResult(500, FAULT % b"606")), Status.UNKNOWN),
     (router(desc=LATE), Status.UNKNOWN), (router(desc=HttpResult(503)), Status.UNKNOWN),

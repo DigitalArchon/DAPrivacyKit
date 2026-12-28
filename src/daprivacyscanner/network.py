@@ -253,16 +253,27 @@ def parse_ufw_status(text: str) -> FirewallRules | None:
     return rules
 
 
+def firewalld_field(text: str, name: str) -> list[str]:
+    """A line of `firewall-cmd --zone=Z --list-all`, its words."""
+    m = re.search(rf"^\s*{name}:[ \t]*(.*)$", text, re.M)
+    return m.group(1).split() if m else []
+
+
+def outside_links(host: Host) -> list[str]:
+    """This computer's interfaces a network can be on: not its own, its containers' and virtual machines', nor a
+    VPN's."""
+    tunnels = vpn_links(host)
+    return [i for i in _ifaces(host) if i != "lo" and i not in tunnels and not HOST_ONLY_IFACES.match(i)
+            and not VPN_IFACES.match(i)]
+
+
 def firewalld_zone_reach(text: str) -> tuple[str, list[str]]:
     """Who reaches the interfaces a firewalld zone is for (`--list-all`): "lan"; "host" when they are all this
     computer's own containers' and virtual machines' bridges (libvirt's and Docker's own zones, which accept
     everything); "vpn" when they are VPNs' too. And their names."""
-    def field(name):
-        m = re.search(rf"^\s*{name}:[ \t]*(.*)$", text, re.M)
-        return m.group(1).split() if m else []
-    ifaces = field("interfaces")
+    ifaces = firewalld_field(text, "interfaces")
     others = [i for i in ifaces if i != "lo" and not HOST_ONLY_IFACES.match(i)]
-    if not ifaces or field("sources") or any(not VPN_IFACES.match(i) for i in others):
+    if not ifaces or firewalld_field(text, "sources") or any(not VPN_IFACES.match(i) for i in others):
         return "lan", ifaces
     return ("vpn" if others else "host"), others or ifaces
 
@@ -270,20 +281,19 @@ def firewalld_zone_reach(text: str) -> tuple[str, list[str]]:
 def parse_firewalld_zone(text: str, service_ports: dict[str, list[str]]) -> FirewallRules:
     """`firewall-cmd --zone=Z --list-all`; `service_ports` maps a service name to its ports
     (from `firewall-cmd --info-service`), or to [] when unknown."""
-    def field(name):
-        m = re.search(rf"^\s*{name}:[ \t]*(.*)$", text, re.M)
-        return m.group(1).split() if m else []
-    target = (field("target") or ["default"])[0]
+    target = (firewalld_field(text, "target") or ["default"])[0]
     rules = FirewallRules("firewalld", target.upper() == "ACCEPT", [])
-    for spec in field("ports"):
+    for spec in firewalld_field(text, "ports"):
         rules.open_ports += _port_set(spec)
-    for svc in field("services"):
+    for svc in firewalld_field(text, "services"):
         ports = service_ports.get(svc)
         if not ports:
             rules.unparsed += 1
         for spec in ports or []:
             rules.open_ports += _port_set(spec)
-    if re.search(r"^\s*rich rules:[ \t]*\n\s+\S", text, re.M):
+    # what lets in by more than a port: rich rules, a whole protocol, whatever comes from a port
+    if re.search(r"^\s*rich rules:[ \t]*\n\s+\S", text, re.M) or {"tcp", "udp"} & set(firewalld_field(text, "protocols")) \
+            or firewalld_field(text, "source-ports"):
         rules.unparsed += 1
     return rules
 
@@ -331,9 +341,15 @@ def vpn_links(host: Host) -> list[str]:
 PUBLIC_PROBE = {4: "1.1.1.1", 6: "2606:4700:4700::1111"}
 
 
-def internet_route(host: Host, family: int) -> set[str]:
+# how `ip route get` fails where there is no way out: no route, or one that refuses (unreachable, prohibit, blackhole),
+# or no such protocol. Any other failure (no answer in time, a sandbox that lets nothing ask) says nothing of the route
+_NO_WAY_OUT = re.compile(r"RTNETLINK answers: (?:Network is unreachable|No route to host|Invalid argument|Permission denied|"
+                         r"Operation not supported|Address family not supported)", re.I)
+
+
+def route_links(host: Host, family: int) -> set[str] | None:
     """The interface the kernel would send this machine's internet traffic through, for IPv4 or IPv6
-    (empty when there is no route). Asked with `ip route get`, which follows policy routing: wg-quick,
+    (empty when there is no route; None when that couldn't be read, which isn't the same). Asked with `ip route get`, which follows policy routing: wg-quick,
     NetworkManager's WireGuard and VPN apps such as Mullvad's route everything into the tunnel with
     rules and a table of their own, leaving the main table's default route on the LAN. Without `ip`,
     the main table's default routes."""
@@ -342,9 +358,22 @@ def internet_route(host: Host, family: int) -> set[str]:
         return default_route_links_v6(host) if family == 6 else default_route_links_v4(host)
     first = r.stdout.strip().splitlines()[0] if r.ok and r.stdout.strip() else ""
     m = re.search(r"\bdev (\S+)", first)
-    if not m or m.group(1) == "lo" or re.match(r"(unreachable|prohibit|blackhole|throw)\b", first):
+    if re.match(r"(unreachable|prohibit|blackhole|throw)\b", first) or _NO_WAY_OUT.search(r.stderr) \
+            or m and m.group(1) == "lo":
         return set()
+    if not m:
+        return set() if family == 6 and host.read_sys("/proc/net/if_inet6") is None else None       # IPv6 is off
     return {m.group(1)}
+
+
+def internet_route(host: Host, family: int) -> set[str]:
+    """route_links, with what couldn't be read as none: for a caller that says nothing for sure from an empty one."""
+    return route_links(host, family) or set()
+
+
+def routes_unread(host: Host) -> list[str]:
+    """The IP versions whose way to the internet couldn't be read."""
+    return [f"IPv{f}" for f in (4, 6) if route_links(host, f) is None]
 
 
 def internet_links(host: Host) -> set[str]:

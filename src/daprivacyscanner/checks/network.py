@@ -217,23 +217,26 @@ def _firewalld_rules(host: Host) -> tuple[net.FirewallRules | None, str]:
     r = host.run("firewall-cmd", "--get-active-zones")
     if r.missing:
         return None, "firewall-cmd isn't installed"
-    zones = [ln.split()[0] for ln in r.stdout.splitlines() if ln.strip() and not ln[0].isspace()] if r.ok else []
-    if not zones:
+    if not r.ok:                                    # the default zone alone isn't all there is
+        return None, f"firewall-cmd couldn't list its active zones ({_firewall_cmd_error(r)})"
+    zones = [ln.split()[0] for ln in r.stdout.splitlines() if ln.strip() and not ln[0].isspace()]
+    default = next((ln.split()[0] for ln in r.stdout.splitlines() if ln.rstrip().endswith("(default)")), "")
+    if not default:
         d = host.run("firewall-cmd", "--get-default-zone")
-        zones = d.stdout.split()[:1] if d.ok else []
-        if not zones:
-            return None, f"firewall-cmd didn't name its zones ({_firewall_cmd_error(d if not d.ok else r)})"
-    # any interface no zone names is in the default zone, so that one always counts
-    default = next((ln.split()[0] for ln in r.stdout.splitlines() if ln.rstrip().endswith("(default)")), "") or \
-        next(iter(host.run("firewall-cmd", "--get-default-zone").stdout.split()), "")
-    merged, vpn = None, []
-    for zone in [*zones, *([default] if default and default not in zones else [])]:
-        if zone not in zones and merged is not None:
+        default = next(iter(d.stdout.split()), "") if d.ok else ""
+        if not default:
+            return None, f"firewall-cmd didn't name its default zone ({_firewall_cmd_error(d)})"
+    merged, vpn, assigned, links = None, [], set(), net.outside_links(host)
+    for zone in [*zones, *([default] if default not in zones else [])]:
+        # the default zone is for whatever comes in by an interface no zone names, and isn't among the active ones then
+        # (only a zone for some addresses may be): it counts wherever there may be such an interface
+        if zone not in zones and merged is not None and links and assigned.issuperset(links):
             break
         z = host.run("firewall-cmd", f"--zone={zone}", "--list-all")
         if not z.ok:
             return None, f"firewall-cmd couldn't list the zone {zone} ({_firewall_cmd_error(z)})"
         reach, ifaces = net.firewalld_zone_reach(z.stdout)
+        assigned |= set(net.firewalld_field(z.stdout, "interfaces"))
         if reach != "lan" and zone != default:      # libvirt's and Docker's zones, a VPN's: nothing to the network
             vpn += ifaces if reach == "vpn" else []
             continue
@@ -1200,15 +1203,18 @@ def ipsec_signs(host: Host) -> list[str]:
     return out
 
 
-def ipv6_around(host: Host, vpns: list[str]) -> list[str]:
-    """The interfaces this computer's IPv6 internet traffic leaves by, outside the VPN, while the VPN carries its
-    IPv4 (a tunnel set up for IPv4 alone, AllowedIPs = 0.0.0.0/0, on a network with IPv6): only one with a global IPv6
-    address of its own. A route lookup sends nothing."""
-    v4, v6 = net.internet_route(host, 4), net.internet_route(host, 6)
-    if not v6 or v6 & set(vpns) or not v4 & set(vpns):
+def traffic_around(host: Host, vpns: list[str], family: int) -> list[str] | None:
+    """The interfaces this computer's internet traffic of one IP version leaves by, outside the VPN, while the VPN
+    carries the other's (a tunnel set up for IPv4 alone, AllowedIPs = 0.0.0.0/0, on a network with IPv6): for IPv6,
+    only one with a global IPv6 address of its own. None when its route couldn't be read and it could leave there. A
+    route lookup sends nothing."""
+    if not net.internet_route(host, 10 - family) & set(vpns):
         return []
-    have = net.global_ipv6(host)
-    return sorted(i for i in v6 if i in have)
+    links = net.route_links(host, family)
+    have = set(net.global_ipv6(host)) - set(vpns) if family == 6 else None
+    if links is None:
+        return None if have is None or have else []
+    return sorted(i for i in links if i not in vpns and (have is None or i in have))
 
 
 def tunnel_dns_outside(host: Host, tunnels: list[str], vpns: list[str]) -> list[str]:
@@ -1252,15 +1258,20 @@ class VpnLeaks(Check):
             return absent("No VPN is connected now. Connect it and scan again to check for DNS leaks.", notes=notes)
         full = carrying_vpn_links(host, vpns)
         ev = [Evidence.val("VPN interfaces", ", ".join(vpns)), Evidence.val("Carrying all traffic", ", ".join(full) or "none")]
+        unread = net.routes_unread(host) if not full else []
+        if unread:
+            return unknown(f"A VPN's tunnel is up ({', '.join(vpns)}), but which way {' and '.join(unread)} internet traffic "
+                           "goes couldn't be read, so whether anything leaves around it isn't known.", *ev, notes=notes)
         if not full:
             return passed("The VPN only carries traffic for some networks (split tunnel), so DNS leaks don't apply.",
                           *ev, notes=notes)
         mine = prov if prov is not None and any(prov.matches_interface(t) for t in full) else None
         if mine:
             ev.append(Evidence.val("VPN app", mine.name))
-        around = ipv6_around(host, vpns)
-        if around:
-            ev.append(Evidence.val("IPv6 internet traffic leaves by", ", ".join(around)))
+        ways = {f"IPv{f}": traffic_around(host, vpns, f) for f in (6, 4)}
+        around = {v: links for v, links in ways.items() if links}
+        ev += [Evidence.val(f"{v} internet traffic leaves by", ", ".join(links) if links else "couldn't be read")
+               for v, links in ways.items() if links is None or links]
         leaking = self._leaking(host, vpns, full, ev)
         outside = tunnel_dns_outside(host, full, vpns) if resolved_answers(host) is not False else []
         if outside:
@@ -1272,11 +1283,11 @@ class VpnLeaks(Check):
             # its daemon's firewall rejects every lookup but to the servers it set, and all traffic outside the tunnel;
             # a server it was set to on the local network (a custom DNS server) is asked outside the tunnel, as chosen
             chosen = outside + ([] if resolved_answers(host) is not False else leaking or [])
-            if around:
-                notes.insert(1, Note("info", f"{mine.name} blocks IPv6 outside the tunnel",
-                                     f"This computer's IPv6 route leaves by {', '.join(around)}, outside the tunnel: "
+            for v, links in around.items():
+                notes.insert(1, Note("info", f"{mine.name} blocks {v} outside the tunnel",
+                                     f"This computer's {v} route leaves by {', '.join(links)}, outside the tunnel: "
                                      f"{mine.name}'s app blocks traffic outside it while it is connected. The online "
-                                     "test of IPv6 confirms it."))
+                                     f"test of {'IPv6' if v == 'IPv6' else 'where traffic leaves'} confirms it."))
             if leaking and resolved_answers(host) is not False:
                 notes.insert(1, Note("info", f"{mine.name} rejects lookups that would leave outside it",
                                      f"Left to itself, this computer's resolver would also ask {', '.join(leaking)}: "
@@ -1291,12 +1302,16 @@ class VpnLeaks(Check):
         problems = []
         if leaking or outside:
             problems.append(f"DNS queries can go out via {', '.join([*(leaking or []), *outside])} instead of the VPN")
-        if around:
-            problems.append(f"IPv6 traffic leaves by {', '.join(around)}, around the VPN, which carries IPv4 only: sites "
-                            "reachable over IPv6 see your real address")
+        for v, links in around.items():
+            problems.append(f"{v} traffic leaves by {', '.join(links)}, around the VPN, which carries "
+                            f"{'IPv4' if v == 'IPv6' else 'IPv6'} only: sites reachable over {v} see your real address")
         if problems:
             text = "; ".join(problems)
             return failed(text + ".", *ev, notes=notes)
+        unsure = [v for v, links in ways.items() if links is None]
+        if unsure:
+            return unknown(f"DNS queries go through the VPN, but whether {unsure[0]} traffic goes around it couldn't be "
+                           "read.", *ev, notes=notes)
         return passed("DNS queries go through the VPN, and no IPv6 traffic goes around it.", *ev, notes=notes)
 
     @staticmethod

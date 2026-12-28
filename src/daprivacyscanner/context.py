@@ -1277,6 +1277,10 @@ def detect_vpn_active(host: Host) -> ContextValue:
             ev.append(Evidence.count("VPN connections active in NetworkManager", len(kinds)))
     if carrying:
         return ContextValue("vpn_active", True, ev, "A VPN tunnel carries this machine's internet traffic")
+    unread = network.routes_unread(host)
+    if unread:
+        return ContextValue("vpn_active", None, ev, f"A tunnel is up, but which way {' and '.join(unread)} internet traffic "
+                                                    "goes couldn't be read")
     notes = [Note("info", "A tunnel is up but carries only some traffic",
                   "The tunnels listed carry traffic for some networks only (a split tunnel, or a mesh network such as "
                   "Tailscale or ZeroTier without an exit node). Websites see this machine's own internet connection, "
