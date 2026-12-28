@@ -2470,7 +2470,10 @@ in is closed (BitLocker and VeraCrypt keep their keys with what they encrypt, pl
 the drive and only their owner can tell is a step of its own (`_needed`, "Keep the keys other drives need"): a key file crypttab names there, in
 systemd's form or Debian's `passdev`; the header of an open volume that is on no device; and `/etc/crypttab` itself where only root can read
 it (0600, as Fedora's installer makes it), with the command that shows it: unreadable is never taken for empty. A line of it whose
-header isn't there any more (the device holds another filesystem now) stops nothing. What only may be the system's (`PERHAPS`) can be unmounted, and is
+header isn't there any more (the device holds another filesystem now) stops nothing. A file's path says which drive it is on only once all
+that is on the way there is mounted (`Backing.place`): what `/etc/fstab`, a mount unit or an automount has for a folder above it counts too, so a
+drive that would be mounted there gets no commands for a header (mount it, and choose it again) and the step for a key; a file that is
+nowhere to be found is said to be, on every drive with something on it. What only may be the system's (`PERHAPS`) can be unmounted, and is
 then offered. The two paths of a drive that has them (multipath) are one drive: refused by either name, with `multipath -f`. A drive with a bcache on it, or a layer the guide doesn't know
 how to close, is refused by itself. A volume group with volumes on other drives,
 the system's for one, can't be closed (`vgchange -an` turns off nothing while one is in use): this drive is taken out of

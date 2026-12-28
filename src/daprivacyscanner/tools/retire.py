@@ -40,7 +40,7 @@ import shlex
 from dataclasses import dataclass, field
 
 from .. import blockdev
-from ..backing import Backing, PERHAPS, left_out, system_point
+from ..backing import Backing, PERHAPS, Place, left_out, system_point
 from ..blockdev import Mount
 from ..guide import Guide, Step
 from ..host import Host, Unreadable
@@ -349,10 +349,24 @@ def _needed(d: Disk, host: Host, devices: list[blockdev.Device], where: Backing)
     d.crypttab_shut = lines is None
     for f in lines or ():
         on = where.volume(f[1])
-        if len(f) > 2 and d.name in where.key_on(f[2]) and not (on and on <= {d.name}):
-            d.needed.append(f"{f[0]}, an encrypted volume on {_listed(sorted(on - {d.name})) if on else 'another drive'}, is opened with a "
-                            f"key on this drive (/etc/crypttab names it: {f[2]}). Copy that key to another drive and change the line, or "
-                            "make sure that its passphrase opens it.")
+        if on and on <= {d.name}:
+            continue                            # all of it is on this drive
+        whose = f"{f[0]}, an encrypted volume on {_listed(sorted(on - {d.name})) if on else 'another drive'}, is opened with a "
+        key = where.place(f[2]) if len(f) > 2 else Place()
+        if d.name in key.on:
+            d.needed.append(f"{whose}key on this drive (/etc/crypttab names it: {f[2]}). Copy that key to another drive and change the line, "
+                            "or make sure that its passphrase opens it.")
+        elif waiting := [p for p, drives in key.waiting.items() if drives is None or d.name in drives]:
+            d.needed.append(f"{whose}key in {f[2]} (/etc/crypttab names it), and {waiting[0]}, which isn't mounted now, "
+                            f"{'is' if key.waiting[waiting[0]] else 'may be'} on this drive. Mount it (sudo mount {shlex.quote(waiting[0])}), and if the key "
+                            "is there, copy it to another drive and change the line, or make sure that its passphrase opens the volume.")
+        elif key.lost:
+            d.needed.append(f"{whose}key that couldn't be found ({f[2]}, in /etc/crypttab). If it is on this drive, copy it to another one, or "
+                            "make sure that its passphrase opens the volume.")
+        for option in _header_options(f):
+            if where.place(option).lost:
+                d.needed.append(f"{whose}header kept apart from it, which holds its keys and couldn't be found ({option}, in /etc/crypttab). Look "
+                                "for it on this drive, and copy it to another one if it is there.")
     kernel = {name: k for k, name in blockdev.dm_names(host).items()}
     known = {_luks_number(host, kernel.get(x.name, x.name)) for x in devices if x.fstype == "crypto_LUKS"}
     for number, volume in _headers_apart(host, devices).items():
@@ -388,18 +402,32 @@ def _keys_of_another(d: Disk, host: Host, devices: list[blockdev.Device], where:
             return why
     mine = {kernel.get(x.name, x.name): x for x in d.tree}
     for f in where.crypttab() or ():
-        for option in (o.removeprefix("header=") for o in (f[3] if len(f) > 3 else "").split(",") if o.startswith("header=")):
-            device, on = where.header_of(option)
-            part = mine.get(device or "")
+        for option in _header_options(f):
+            place = where.place(option)
+            part = mine.get(place.device or "")
             if part and part.fstype not in (None, "", "crypto_LUKS"):
                 continue                        # there is something else there now: the line is an old one
-            if part or d.name in (on or ()):
+            volume_on = where.volume(f[1])
+            for point, drives in place.waiting.items():
+                if (drives is None and (len(d.tree) > 1 or d.tree and d.tree[0].fstype) or d.name in (drives or ())) \
+                        and not (volume_on and volume_on <= {d.name}):
+                    return (f"The encryption keys of {f[0]} (its LUKS header), an encrypted volume on "
+                            f"{_listed(sorted(volume_on - {d.name})) if volume_on else 'another drive'}, are in {option} (/etc/crypttab says so), and "
+                            f"{point}, which isn't mounted now, {'is' if drives else 'may be'} on this drive: without them, that volume can never "
+                            f"be opened again, so the app gives no commands to erase this drive yet. Mount it (sudo mount {shlex.quote(point)}), and "
+                            "choose the drive again. (If the volume isn't used any more, take its line out of /etc/crypttab instead.)")
+            if part or d.name in place.on:
                 why = keeps(part.name if part else d.name, f[0], where.volume(f[1]),
                             f" (/etc/crypttab says so, in the line that starts with {f[0]}: change that once the header has moved, or "
                             "take the line out if the volume isn't used any more, and choose the drive again.)")
                 if why:
                     return why
     return ""
+
+
+def _header_options(f: list[str]) -> list[str]:
+    """What a line of crypttab (its fields) says of a header kept apart: a device, or a file."""
+    return [o.removeprefix("header=") for o in (f[3] if len(f) > 3 else "").split(",") if o.startswith("header=")]
 
 
 def _listed(names: list[str]) -> str:

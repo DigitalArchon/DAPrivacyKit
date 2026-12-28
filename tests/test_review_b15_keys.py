@@ -66,7 +66,7 @@ def test_a_drive_with_nothing_on_it_isnt_asked_about(tmp_path):
     ("swap /dev/sdc1 /dev/urandom swap", False), ("vault /dev/sdb1 /dev/sdb1 luks", False)])      # all of it goes with the drive
 def test_a_key_file_on_the_drive(tmp_path, line, kept):
     """The stick that opens the computer's other drives was offered for erasing without a word of it."""
-    h = computer(tmp_path, THREE, [SYSTEM, STICK, VAULT], ROOT, files={"/etc/crypttab": line + "\n"}, usb=("sdb",))
+    h = computer(tmp_path, THREE, [SYSTEM, STICK, VAULT], ROOT, files={"/etc/crypttab": line + "\n", "/etc/keys/vault.key": "k"}, usb=("sdb",))
     named(h, by_uuid={"AB-12": "sdb1", "AAAA": "sdc1"}, by_id={"usb-Maker_X-0:0-part1": "sdb1"})
     found = steps(h)
     assert (KEYS in found) is kept

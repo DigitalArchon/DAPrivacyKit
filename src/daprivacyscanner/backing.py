@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import re
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import blockdev
@@ -52,6 +53,16 @@ def system_point(point: str, homes: tuple[str, ...] = ()) -> bool:
     return any(h == point or h.startswith(point.rstrip("/") + "/") for h in homes)
 
 
+@dataclass
+class Place:
+    """Where a key or a header is that crypttab names."""
+    device: str | None = None                       # by the kernel's name, where it is a whole device
+    on: set[str] = field(default_factory=set)       # the drives it is on, by what is mounted now
+    # what isn't mounted now, and would have the file in it once it is -> its drives, None where that can't be told
+    waiting: dict[str, set[str] | None] = field(default_factory=dict)
+    lost: bool = False                              # nothing says where it is: no such file now, no such device
+
+
 class Backing:
     """The drives (by their names in /sys/block) under a mount, a path, a swap area or a device."""
 
@@ -62,6 +73,7 @@ class Backing:
         self.spread = blockdev.spread_members(host)
         self._pools: dict[str, list[str]] = {}
         self._asking = False                    # while a vague mount is looked for (mount)
+        self._later: list[Mount] | None = None  # what isn't mounted now (_not_mounted)
 
     # each answer: the drives' names; empty when there is no drive under it (memory, the network); None when it
     # can't be told
@@ -379,14 +391,22 @@ class Backing:
         unit = "".join(c if c.isascii() and (c.isalnum() or c in ":_.") else "-" if c == "/"
                        else "".join(f"\\x{b:02x}" for b in c.encode()) for c in point.strip("/")) + ".mount"
         for folder in UNITS:
-            lines = self._lines(f"{folder}/{unit}")
-            if lines is None:
+            f = self._unit(f"{folder}/{unit}")
+            if f is None:
                 return None
-            f = {k.strip(): v.strip() for k, _, v in (ln.partition("=") for ln in lines)}
             if f.get("What"):
-                return self._spec(Mount(point, "", f.get("Type", ""), f["What"].strip('"').replace("%%", "%"), f.get("Options", "")))
+                return self._spec(self._of_unit(point, f))
         line = next((x for x in self._fstab() or () if x.point == point), None)
         return self._spec(line) if line else None
+
+    def _unit(self, path: str) -> dict[str, str] | None:
+        """The settings of a mount unit; none when there is no such file, None when it can't be read."""
+        lines = self._lines(path)
+        return None if lines is None else {k.strip(): v.strip() for k, _, v in (ln.partition("=") for ln in lines)}
+
+    @staticmethod
+    def _of_unit(point: str, f: dict[str, str]) -> Mount:
+        return Mount(point, "", f.get("Type", ""), f["What"].strip('"').replace("%%", "%"), f.get("Options", ""))
 
     def _spec(self, m: Mount) -> set[str] | None:
         """Of a filesystem named as fstab does (UUID=…, a device, a share), and not mounted now. None for one that may be on
@@ -443,21 +463,63 @@ class Backing:
         return any((d.fstype == "crypto_LUKS" or (d.fstype or "").endswith("_member")) and not d.children
                    for d in self.devices)
 
-    def header_of(self, option: str) -> tuple[str | None, set[str] | None]:
-        """(the device by its kernel name, the drives) that crypttab's header= names: a device, a file, or a file on a
-        device that isn't mounted."""
-        device, path = self._named(option)
+    def place(self, text: str) -> Place:
+        """Where the key (crypttab's third field) or the header (its header=) it names is: a device, a file, or a file on
+        a device that isn't mounted. A file's path says where it is only once all that is on the way there is mounted: one on a
+        drive that isn't was taken for the system's own (the review of 7acb1d8)."""
+        device, path = self._named(text)
+        if device in ("/dev/urandom", "/dev/random", "/dev/hwrng", "/dev/null") or not device and not path.startswith("/"):
+            return Place()                          # another key at each start (swap), or none
         if device:
             node = self._as_node(device)
-            return (None if path else blockdev.kernel_name(self.host, node)), self.node(node)
-        return None, self.path(path) if path.startswith("/") else None
+            kernel, on = blockdev.kernel_name(self.host, node), self.node(node)
+            # (udev names every drive there is: one it has no such name for isn't connected)
+            absent = node.startswith("/dev/disk/") and self._listed(os.path.dirname(node), "/dev/disk") and not self._any_closed()
+            return Place(None if path else kernel, on or set(), lost=on is None and not absent)
+        real = self.real(path)
+        here = self.on(real)
+        out = Place()
+        for m in self._not_mounted():
+            if any(m.point in self._above(p) for p in (path, real)) and (
+                    here is None or here.fstype == "autofs" or len(m.point) > len(here.point)):
+                out.waiting[m.point] = self._spec(m)
+        if here is not None and here.fstype == "autofs":
+            out.waiting.setdefault(here.point, self._waiting(here.point, here))
+            return out
+        on = self.path(path)
+        if here is not None and network_fs(here.fstype):
+            return out                              # a share: not looked for there, as it may not answer
+        out.on, out.lost = on or set(), on is None or self._gone(real) and not out.waiting
+        return out
 
-    def key_on(self, field: str) -> set[str]:
-        """The drives crypttab's third field, a key file, is on, as far as it says."""
-        device, path = self._named(field)
-        if device in ("/dev/urandom", "/dev/random", "/dev/hwrng") or not device and not path.startswith("/"):
-            return set()                        # another key at each start (swap), or none
-        return (self.node(self._as_node(device)) if device else self.path(path)) or set()
+    def _gone(self, path: str) -> bool:
+        try:
+            os.lstat(self.host.sys_path(path))
+        except (FileNotFoundError, NotADirectoryError):
+            return True
+        except OSError:
+            pass                                    # in a folder of root's alone: it may well be there
+        return False
+
+    def _not_mounted(self) -> list[Mount]:
+        """What /etc/fstab and systemd's mount units name that isn't mounted now (or is only waited for)."""
+        if self._later is not None:
+            return self._later
+        lines = [m for m in self._fstab() or () if m.fstype != "swap"]
+        named: set[str] = set()
+        for folder in UNITS:
+            try:
+                units = sorted(n for n in os.listdir(self.host.sys_path(folder)) if n.endswith(".mount") and n not in named)
+            except OSError:
+                continue
+            for unit in units:
+                named.add(unit)                     # the first folder's stands for the others'
+                f = self._unit(f"{folder}/{unit}")
+                if f and f.get("What") and f.get("Where", "").startswith("/"):
+                    lines.append(self._of_unit(os.path.normpath(f["Where"]), f))
+        there = {p for p, m in self.seen.items() if m.fstype != "autofs"}
+        self._later = list({m.point: m for m in reversed(lines) if m.point not in there}.values())
+        return self._later
 
     @staticmethod
     def _named(text: str) -> tuple[str, str]:
