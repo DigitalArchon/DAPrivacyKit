@@ -82,7 +82,8 @@ carried out.
    in a sentence is taken to its quote, to what is on the disk, or to the last word with a "/" and on through its last
    name's words up to a word a sentence goes on with; in a folder of the user's own nothing after `~/` stays, in a
    dot-folder the programs' folders stay up to the first name with a space, a character beyond letters, digits and
-   `._+@-`, or anything in a trash folder's files). Where the app has words without a saved network's name (what a fix
+   `._+@-`, or anything in a trash folder's files). A computer's, account's or network's name of one or two letters is
+   taken out where it is quoted or labelled as a name, for elsewhere it is part of words. Where the app has words without a saved network's name (what a fix
    changed back, a fix's title: `history.undone_kept`, `undo.without_names`), a redacted export gives those, as the
    saved report does: a name isn't looked for in the words shown, where one of two letters, or of a network forgotten
    since the scan, was missed. The computer's other accounts go too (`report.other_accounts`: their login and full
@@ -322,7 +323,9 @@ backing file (an ext4 image is as encrypted as the filesystem its file is on) an
 system or recovery partition mounted outside /boot holds no one's data). ZFS datasets and bcachefs never show in lsblk's
 mount points: each is judged by its own encryption (`zfs get encryption`, which any user may ask), and one that can't
 be told leaves `fde` unknown rather than "full" (`context.native_filesystems`; `storage_of` uses the same, so a path on
-an unencrypted ZFS /home is never "on an encrypted disk"). A drive that encrypts itself (Opal) can't be seen: the
+an unencrypted ZFS /home is never "on an encrypted disk"). A volume over several drives (LVM, RAID, btrfs) is
+encrypted only when every one of them is; a member that couldn't be read or named, or a mounted drive lsblk left out,
+leaves it unknown. A drive that encrypts itself (Opal) can't be seen: the
 finding says so. `multi_user` counts systemd-homed's accounts (UIDs 60001–60513) and is unknown, with a note, where
 nsswitch.conf takes accounts from SSSD, LDAP, winbind or NIS (they aren't listed) and only one local account is found.
 `autologin` reads LightDM's /etc/xdg layer, greetd's config as its unit names it (COSMIC's cosmic-greeter.toml),
@@ -519,7 +522,10 @@ write-ahead log, and compares them inside the transaction, when nothing else can
 `DeleteFiles` deletes from descriptors: the root folder is opened one name at a time without following a link (from
 the home's real path, or from /), each folder below it opened the same way and checked to be on the root's
 filesystem, each file unlinked by its name in its folder's descriptor, folders deleted whole and the emptied ones
-pruned the same way. Checking a path and then deleting by the same path left a gap a Flatpak app started after the
+pruned the same way. What of the listed was still there afterwards is counted in the step's record (`left`; what had
+gone by itself isn't): `apply_plan` gives those steps in `ApplyResult.left`, and the page says "not everything could be
+deleted", never "Done". The trash's records (`<trash>/info/<item>.trashinfo`: where an item was) are a step after the
+items (`records_of`), which keeps the record of any item still there: without it, it couldn't be restored. Checking a path and then deleting by the same path left a gap a Flatpak app started after the
 plan was made could use: it can swap a folder of its own cache for a link to `~/.ssh` between the two. `files_under`
 stays on the root's filesystem too, so a plan never lists what is in another filesystem mounted inside.
 
@@ -533,7 +539,9 @@ whole) can be thousands of folders deep, where a walk that keeps a descriptor fo
 `shutil.rmtree`) runs out of them part of the way, and Python 3.11's `os.walk`, which calls itself, ends in an error
 (`trees.walk` where one is only looked at). `trees.descend` keeps 32 open and goes back up through `..`, checked
 to be the folder it came from; it follows no link and stays on the root's filesystem. A folder closed to its owner is
-opened first through a descriptor (`trees.chmod_entry`). `trees.delete` and `trees.empty` delete the same way.
+opened first through a descriptor (`trees.chmod_entry`). `trees.delete`, `trees.delete_at` (a name in an open folder:
+`DeleteFiles`) and `trees.empty` delete the same way, and `trees.measure` counts what a dry run shows that way too: by
+path, a file deeper than a path can be long (4,096 bytes) isn't counted.
 
 ### The undo log
 
@@ -776,7 +784,14 @@ listening have changed also when the list of them has, though some still listen.
   file: a new `/etc/firefox/policies/policies.json` begins with the distribution's own (`_distribution_policies`, only
   from a file no other account can write). `sshd -t` and `-T` want `/run/sshd`, which isn't there while `ssh.socket`
   listens and nobody has connected: they are asked again in a mount namespace with a `/run` of its own (`_sshd`), the
-  system's untouched. A file written keeps its ACLs and SELinux label beside its mode and owner.
+  system's untouched. A file written keeps its ACLs and SELinux label beside its mode and owner; one that can't be read,
+  or set on the new copy, stops the change before anything is replaced (the app's own writes do so for the ACLs).
+- **What couldn't be put back is said.** Reverting `ufw_enable` reads ufw's own rules and state afterwards, never the
+  exit code alone (`ufw delete` of a rule that isn't there succeeds): a rule still there, or a firewall still on, keeps
+  the entry in the journal and in History, with what is left of it, to be reverted again; so does a `/tmp` in memory
+  whose unit couldn't be disabled. A rule gone already, or changed since, is told apart. No file is written larger than
+  a revert reads (256 KB; a journal entry 16 MB): a browser policy is packed closely where indenting would pass that,
+  else refused.
 - **Validation.** It never writes content the app sends: files are generated from validated settings or
   edited by fixed rules, and only units, sysctls and policies on its own lists can be touched. The calling
   user and their home come from `PKEXEC_UID`, never from the request. Folders under the home are opened
@@ -2396,7 +2411,11 @@ deletion needs confirmation and is refused while a program holds one.
 
 **Retire a drive** (`tools/retire.py`; helper `erase_facts`): every whole drive with its kind, transport,
 serial, SMR status, LUKS and plain partitions, and what is mounted or open. Drives holding the running
-system are refused, and so is every drive when `lsblk` gives no answer: nothing would tell which one that is. Commands
+system are refused, and so is every drive when `lsblk` gives no answer: nothing would tell which one that is. `lsblk`
+can also leave a drive, a partition or a filesystem's type out and still succeed, so which drives the system is on is
+asked of the kernel as well (`backing.py`: `/proc/self/mountinfo`, `/proc/swaps` and `/sys`, down through partitions,
+LUKS, LVM, RAID, btrfs over several devices, ZFS, overlays, loops and a live system's medium); every drive is refused
+while that can't be told, and one with a partition or an open volume `lsblk` didn't list is refused by itself. Commands
 only, run by the user, each naming the exact device, shown only after the user
 types the drive's name. The device is named by its lasting name in `/dev/disk/by-id` (`retire.by_id_names`, the
 one with the bus, model and serial first, its partitions' `-partN` for `cryptsetup`), since the user pastes the
@@ -2465,7 +2484,11 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
   names the one to blame, else one at a time (`_mat2_each`). Each copy is read again
   afterwards: the page flags copies that still say where, who or which device, hold what was recorded along with a
   video, or carry a title, comment or description with something in it (`FileMeta.telling`; not what every file of its kind has: an MP3
-  frame's copyright bit, a video track's handler, a codec's name). Stopping keeps what was
+  frame's copyright bit, a video track's handler, a codec's name). A copy that couldn't be checked (a reader that
+  failed or isn't installed, exiftool stopping part of the way through, a video inside an archive or a document, more
+  than 32 MB of subtitles) isn't a clean one: `FileMeta.not_clean()` is the one verdict, what a copy still says or why
+  it couldn't be checked, which the page, the Outbox, the TempOutbox and Add a file to upload… all go by. A video's
+  subtitles are read whole, for a camera can write its position in any of them (exiftool's JSON holds one). Stopping keeps what was
   cleaned before, and is immediate: every exiftool and mat2 run is given the job's Stop (`host.run`'s `stop`), and so
   are the runs one file at a time after a failed batch, the folder listing (`collect`, every name) and each working
   copy (every MiB); before, Stop was looked at between batches of 40 only (an exiftool batch could take 700 s, a mat2
@@ -2509,7 +2532,7 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
   The **Outbox** (`app.metadata_outbox`) is a systemd user path unit that runs
   `daprivacyscanner --outbox` when files land in `~/Outbox`: each is cleaned into `~/Outbox/Cleaned` and the
   original moved to `~/Outbox/Originals`; a file mat2 can't clean goes to `~/Outbox/Not cleaned`, and so
-  does one whose cleaned copy still says what the page would flag (nobody looks in `Cleaned` before
+  does one whose cleaned copy still says what the page would flag or couldn't be checked (nobody looks in `Cleaned` before
   sharing what is there), and one that couldn't be cleaned at all (unreadable, no room, an error: one file's
   trouble never stops the rest, and the notification counts it). A file has arrived as the TempOutbox's do:
   unchanged for 2 seconds, open for writing by no program of the user's (`transfer.open_for_writing`), unchanged

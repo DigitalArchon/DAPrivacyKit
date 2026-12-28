@@ -446,7 +446,9 @@ Tick the files to clean (all of them are ticked at first, except those mat2 can'
   file that can't be cleaned gets no copy there and is listed, so nothing in that folder passes for clean.
 
 The result says what is still in the copies, those that still say where, who, which device or a title or
-comment, or still hold what a camera recorded along with a video (often its position), first, and **Open the folder** shows them. Hidden files and folders
+comment, or still hold what a camera recorded along with a video (often its position), first, and **Open the folder** shows them.
+A copy that couldn't be checked afterwards (the program that reads it failed or isn't installed, or it is a video
+inside an archive) is listed with the reason and not counted as clean: look at it before you share it. Hidden files and folders
 (names starting with a dot) are left out unless you tick **Include hidden files**; links aren't followed,
 and folders on another disk aren't entered. A folder of up to 5,000 files is read in one go; **Stop** ends
 reading or cleaning at once (what was cleaned before stays; nothing of the files it was on is kept). The copies it
@@ -756,7 +758,8 @@ yourself. It is honest about what works:
 - **Hard disk**: one pass of zeros, checked, or the drive's own Secure Erase.
 - **USB stick or SD card**: there is no reliable erase. Destroy it if it held secrets unencrypted.
 
-The drive the system runs from is refused. The commands name the drive by its lasting name
+The drive the system runs from is refused, and so is any drive while the app can't tell whether the system runs from
+it. The commands name the drive by its lasting name
 (`/dev/disk/by-id/…`, with its model and serial), which stays with it when another drive is plugged in or the
 computer is suspended or restarted; the first command shows the drive, so you can check it is the one you mean.
 
@@ -792,7 +795,8 @@ fix.
 - **~/Outbox**: drop a file in, and a cleaned copy (metadata removed) appears in `~/Outbox/Cleaned`; the
   original moves to `~/Outbox/Originals`. A file that can't be cleaned goes to `~/Outbox/Not cleaned`, and
   so does one whose cleaned copy still says where it was made, who made it, the device or a title or
-  comment, or holds what a camera recorded along with a video, or one that couldn't be cleaned at all (it can't be read, or there isn't room); the others are
+  comment, or holds what a camera recorded along with a video, one whose cleaned copy couldn't be checked, or one that
+  couldn't be cleaned at all (it can't be read, or there isn't room); the others are
   still cleaned, and the notification counts both. A file is taken once it has finished arriving. Nothing is
   deleted.
 - **Right-click entries**: adds *Verify download…* and *Remove metadata…* to the file manager (Nemo,

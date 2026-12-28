@@ -100,7 +100,8 @@ def hide_welcome(config_home: Path, hide: bool) -> None:
 READS: list[dict] = [
     {"what": "Disks, partitions and swap", "why": "To tell which filesystems and swap are encrypted, where a "
      "hibernation image would go, whether zram writes back to a disk, and whether freed space is trimmed.",
-     "how": "lsblk, /proc/swaps, /proc/mounts, /sys/power, /sys/block (SSD or not, TRIM, zram's backing device), "
+     "how": "lsblk, /proc/swaps, /proc/mounts, /proc/self/mountinfo (which drives the system is on), /sys/power, "
+     "/sys/block (what each volume is made of, SSD or not, TRIM, zram's backing device), "
      "zram-generator's configuration, /etc/crypttab; LUKS headers only with administrator access, through the helper "
      "(versions and key-slot types, never keys or salts)."},
     {"what": "Login and session settings", "why": "Automatic login, screen lock, notifications on the lock screen.",

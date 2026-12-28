@@ -139,7 +139,9 @@ checks:
       fscrypt (ext4/F2FS native, leaks sizes and timestamps) better, full-disk encryption the target.
     detect:
       - 'lsblk -J -o NAME,TYPE,FSTYPE,MOUNTPOINTS'
-      - 'Walk parents of the device mounted at / (or /sysroot on ostree systems); pass if any ancestor has TYPE == "crypt"'
+      - 'Walk parents of the device mounted at / (or /sysroot on ostree systems); pass when every way down to a drive
+        goes through a TYPE == "crypt" (LVM, RAID or btrfs over an encrypted drive and a plain one is only partly
+        encrypted). A member that couldn''t be read, or a mounted drive lsblk left out (/proc/self/mountinfo): unknown'
       - 'Root not encrypted: the home folder may be (fde = home): an ecryptfs mount over it (/proc/mounts), a dm-crypt
         device under it (a LUKS /home, or a systemd-homed LUKS image), or fscrypt (lsattr -d ~ shows E)'
     fix: >
@@ -521,7 +523,7 @@ checks:
       - 'KDE: ~/.config/ktrashrc, group named after the trash folder: UseTimeLimit, Days'
     fix: >
       Empty on confirmation: each item in files/ whole (a folder with what is in it, empty ones too; a link as a link,
-      never followed; DeleteFiles(whole=True)) and the records in info/. Turn on automatic removal of old trash where
+      never followed; DeleteFiles(whole=True)), then the records in info/, each once its item has gone. Turn on automatic removal of old trash where
       the desktop does it: GNOME after 30 days (its own setting); KDE: ktrashrc's time limit of 30 days for the home
       trash. Cinnamon's schema has the same keys as GNOME's, but nothing in Cinnamon 6.6 reads them (grep on Mint 22.3):
       not set there.
@@ -1344,6 +1346,9 @@ checks:
       - 'Active firewall: ufw status verbose (root), or firewall-cmd --list-all for the active zones; a port
         the firewall blocks is listening but not reachable (firewall_blocks_exposed when all of them are).
         nftables/iptables rulesets are not interpreted: unknown.'
+      - 'firewalld: --get-active-zones doesn''t list the default zone beside one that has sources or interfaces of its
+        own, yet what comes in by any other interface is judged by it: it counts too, unless every interface that
+        isn''t a VPN''s, a container''s or a virtual machine''s is assigned to a listed zone. A failed query: unknown'
       - 'firewalld 2.x marks the default zone in --get-active-zones ("FedoraWorkstation (default)"): the zone is the
         first word. A service''s ports come with those of the services it includes (--info-service includes:,
         samba-client includes netbios-ns). Fedora Workstation''s default zone lets in 1025-65535/tcp and udp.
@@ -1529,7 +1534,8 @@ checks:
       - 'The DNS servers on the VPN''s own link, each by the interface `ip route get` sends it through: a WireGuard
         file''s DNS = 192.168.1.1, or a VPN app''s custom server on the local network, is asked outside the tunnel'
       - 'IPv6 around a tunnel that carries IPv4 alone (AllowedIPs = 0.0.0.0/0 on a dual-stack network): `ip -6 route get`
-        names an interface outside the tunnel that has a global IPv6 address'
+        names an interface outside the tunnel that has a global IPv6 address; IPv4 around one that carries IPv6 alone,
+        the same way. A route that couldn''t be read: unknown'
       - 'No tun or WireGuard interface but signs of IPsec (charon, charon-nm, charon-systemd, pluto running;
         strongSwan''s routes in table 220): couldn''t check, never "no VPN"'
       - 'A VPN app that blocks leaks itself, always, with no setting (vpn-providers.yaml leak_protection: Mullvad VPN,
@@ -2079,6 +2085,8 @@ checks:
     tier: guided
     detect:
       - 'Chromium: <profile>/Extensions/<id>/<version>/manifest.json permissions, host_permissions and content_scripts matches containing <all_urls>, *://*/*, http://*/*, https://*/*; skipped when disabled (extensions.settings.<id> in Preferences / Secure Preferences: disable_reasons, state 0), a component (location 5, 10), or limited to "on click" or chosen sites (withholding_permissions, then only runtime_granted_permissions count)'
+      - 'Chromium, a manifest that can''t be read: what the browser records as granted (active_permissions) stands for it;
+        without that record, unknown. A folder that has gone is an extension the settings still list, nothing more'
       - 'Firefox: <profile>/extensions.json, active extensions outside the built-in locations (app-builtin, app-builtin-addons, app-system-*) and not signed by Mozilla (signedState 3, 4): userPermissions.origins, plus for MV3 the optional host permissions granted in extension-preferences.json'
     fix: >
       A step per extension: how to limit it to chosen sites in that browser (Chromium: site access "on click";
@@ -4116,7 +4124,8 @@ checks:
       Many VPN setups only carry IPv4. If IPv6 still works outside the tunnel, sites reachable over
       IPv6 see your real address.
     detect:
-      - 'IPv6 default route via a non-VPN interface'
+      - 'IPv6 default route via a non-VPN interface; an `ip route get` that gave no answer (no route is one) while a
+        tunnel is up: unknown, never "no VPN" or a pass (vpn_active too)'
       - 'Ask an IPv6 address echo service which address it sees; a global address of a non-VPN interface is a leak'
       - 'Also show the public IPv4 address websites see'
     fix: Turn on the VPN's IPv6 support or leak protection, or disable IPv6 on the physical interface while the VPN is on.
@@ -4148,6 +4157,8 @@ checks:
         couldn''t tell: hosting companies rent to VPNs and proxies, and some sell home internet and cloud desktops'
       - 'One family through a VPN network and the other through an ordinary provider: a bypass; through a datacentre
         network with no tunnel here, a risk (if a VPN upstream carries it, the other goes around it)'
+      - 'A family whose address services gave no answer, though it has (or may have) a way out beside the tunnel: couldn''t
+        tell, IPv4 as IPv6'
     fix: >
       Point to the VPN app's IPv6 setting or leak protection, the router's VPN settings (tunnel IPv6 too, or turn IPv6 off
       on the LAN), or reconnecting the app. Path MTU and traceroute were considered as corroboration and left out (PPPoE
@@ -4180,6 +4191,8 @@ checks:
     detect:
       - 'SSDP search for an Internet Gateway Device on the local network'
       - 'Its description, then GetGenericPortMappingEntry for each mapping; keep those whose internal client is this machine'
+      - 'Only fault 713 (or 714) ends the list. Another fault or HTTP error, an entry that can''t be read or gives no IPv4
+        address, or more than 128 entries: unknown, unless one for this machine was found'
     fix: Turn off UPnP in the app that opened the port, or in the router. Then check the service with net.exposed_services.
     remedy: >
       Your router has opened ports to this computer because a program asked. Turn off UPnP in that
