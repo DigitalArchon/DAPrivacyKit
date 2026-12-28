@@ -7,6 +7,7 @@ import pytest
 
 from conftest import make_host
 from daprivacyscanner.history import LastReport
+from daprivacyscanner.model import Status
 from daprivacyscanner.paths import PathResolver
 from daprivacyscanner.report import Redactor, export, export_all
 from daprivacyscanner.runner import Runner
@@ -60,7 +61,7 @@ def test_a_common_computer_name_is_quoted_and_goes(cat, tmp_path):
     assert "a common one ('[redacted]')" in export(report.to_dict(), cat, "text", host, True)
 
 
-@pytest.mark.parametrize("name", ["laptop", "desktop", "linux", "Mint"])
+@pytest.mark.parametrize("name", ["laptop", "desktop", "linux", "Mint", "unknown", "UNKNOWN"])
 def test_a_former_name_goes_from_the_sentence_that_quotes_it_however_common(cat, tmp_path, name):
     """A word many computers are called by isn't looked for everywhere, and so it stayed in this sentence once the
     computer had another name (the review of e5c0dfc). The word stays where it is one."""
@@ -77,6 +78,13 @@ def test_a_former_name_goes_from_the_sentence_that_quotes_it_however_common(cat,
                                              "notes": [], "summary": f"Any {name} does, as '{name}' or not."}
         for fmt in ("text", "json"):
             for out in (export(rep, cat, fmt, host, True), export_all(rep, cat, [], {}, fmt, host, True)):
-                assert was.replace(repr(name), "'[redacted]'") in out
+                assert was.replace(repr(name), "'[redacted]'")[:60] in out          # the text report wraps long lines
                 assert f"Hostname: {name}" not in out and f'"value": "{name}"' not in out
                 assert f"Any {name} does, as '{name}' or not." in out
+
+
+def test_a_computer_without_a_name_is_couldnt_check(cat, tmp_path):
+    """A placeholder in the name's place was taken for a name."""
+    host = make_host(tmp_path, commands={"systemctl is-active avahi-daemon": "active\n"})
+    r = Runner(cat, host).scan(only=["net.hostname_broadcast"]).results["net.hostname_broadcast"]
+    assert r.status is Status.UNKNOWN and "couldn't be read" in r.summary and not r.evidence

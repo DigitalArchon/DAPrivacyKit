@@ -979,9 +979,11 @@ class HostnameBroadcast(Check):
     def detect(self, scan: Scan) -> Outcome:
         host = scan.host
         hostname = (host.read_sys("/proc/sys/kernel/hostname") or "").strip()
+        if not hostname:                        # said in the sentence: a word here in its place would be taken for the name
+            return unknown("This computer's name (/proc/sys/kernel/hostname) couldn't be read.")
         login, words = user_names(host)
         named = mentions_name(hostname, login, words)
-        ev = [Evidence.val("Hostname", hostname or "unknown")]
+        ev = [Evidence.val("Hostname", hostname)]
         if named:
             ev.append(Evidence.val("Contains your name", named))
         channels = []

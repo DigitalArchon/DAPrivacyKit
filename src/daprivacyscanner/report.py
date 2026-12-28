@@ -388,10 +388,11 @@ class Redactor:
         return out
 
     def result(self, r: dict) -> dict:
-        # the computer's name this result quotes, however common: "laptop" or "linux" is looked for nowhere else, being
-        # an ordinary word there, and so it stayed in the sentence once the computer had another (the review of e5c0dfc)
+        # the computer's name this result quotes, however common: "laptop", "linux" or "unknown" is looked for nowhere
+        # else, being an ordinary word there, and so it stayed in the sentence once the computer had another (the review
+        # of e5c0dfc)
         named = {e["value"] for e in r.get("evidence", []) if e.get("label") in _COMPUTERS_NAME
-                 and isinstance(e.get("value"), str) and e["value"] not in ("", "unknown", NOT_KEPT_VALUE)}
+                 and isinstance(e.get("value"), str) and e["value"] not in ("", NOT_KEPT_VALUE)}
         quoted = [_quoted(n) for v in named for n in {v, repr(v)[1:-1]}]
 
         def said(s: str) -> str:
