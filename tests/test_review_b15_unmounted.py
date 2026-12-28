@@ -273,6 +273,19 @@ def test_a_folder_that_doesnt_say_where_its_files_are(tmp_path, kind):
     assert "sdb" in offered(h)
 
 
+@pytest.mark.parametrize("over", [False, True], ids=["another folder", "the folder itself"])
+def test_a_view_of_a_folder_in_a_pool(tmp_path, over):
+    """Every drive that is mounted was said to hold the keys."""
+    table = ROOT + D1 + "95 22 0:70 / /pool rw - fuse.mergerfs d1:d2 rw\n"
+    h = machine(tmp_path, HEADER, {}, table=table + "96 22 0:71 / /keys rw - fuse.bindfs /pool/k rw\n")
+    with pytest.raises(RT.Refused, match="/pool is a folder mergerfs makes of others"):
+        steps(h)
+    if over:                                                    # a view mounted over what it shows, on the drive
+        (h.root / "proc/self/mountinfo").write_text(ROOT + D1.replace("/mnt/d1", "/keys") + "96 90 0:71 / /keys rw - fuse.bindfs /keys rw\n")
+        with pytest.raises(RT.Refused, match="holds the encryption keys of vault"):
+            steps(h)
+
+
 @pytest.mark.parametrize("kind", ["fuse.sshfs me@nas:/keys", "fuse.rclone cloud:keys", "nfs4 nas:/keys", "cifs //nas/keys"])
 def test_a_share_is_on_none_of_the_drives(tmp_path, kind):
     h = machine(tmp_path, HEADER, {}, table=ROOT + D1 + f"95 22 0:70 / /keys rw - {kind} rw\n")
@@ -293,6 +306,34 @@ def test_a_view_that_isnt_mounted_is_named_by_its_folder(tmp_path, line):
 def test_a_pool_that_isnt_mounted_may_be_on_any(tmp_path, line):
     with pytest.raises(RT.Refused, match=r"/keys, which isn't mounted now, may be on this drive.*sudo mount /keys\)"):
         steps(machine(tmp_path, HEADER, {"/etc/fstab": POOL + line}))
+
+
+@pytest.mark.parametrize("text, says", [("keys -fstype=fuse :gocryptfs\\#/mnt/d1/cipher\n", "is on"), (
+    "keys -fstype=fuse.bindfs :/mnt/d1/k\n", "is on"), ("keys -fstype=fuse.mergerfs :/mnt/d1:/mnt/d2\n", "may be on"),
+    ("keys -fstype=fuse,rw :sshfs\\#me@nas\\:/keys\n", "")], ids=["an old line", "a view", "a pool", "a share"])
+def test_a_fuse_program_autofs_starts(tmp_path, text, says):
+    h = machine(tmp_path, HEADER.replace("/keys", "/misc/keys"), {"/etc/auto.misc": text, "/etc/fstab": POOL}, table=MISC)
+    if not says:
+        assert offered(h) == {"sdb", "sdc"}
+        return
+    with pytest.raises(RT.Refused, match=f"/misc/keys, which isn't mounted now, {says} this drive"):
+        steps(h)
+
+
+def test_a_units_label_is_the_name_of_udevs_link(tmp_path):
+    """Which has the letters \\x20 in it for a space."""
+    h = machine(tmp_path, HEADER, {"/etc/systemd/system/keys.mount": UNIT.replace("by-uuid/AB-12", "by-label/MY\\x20KEYS")})
+    (h.root / "dev/disk/by-label").mkdir(parents=True)
+    (h.root / "dev/disk/by-label/MY\\x20KEYS").symlink_to("../../sdb1")
+    with pytest.raises(RT.Refused, match="/keys, which isn't mounted now, is on this drive"):
+        steps(h)
+
+
+def test_a_unit_can_name_one_as_fstab_did(tmp_path):
+    """As systemd writes the unit it makes of such a line."""
+    h = machine(tmp_path, HEADER, {"/etc/fstab": POOL, "/run/systemd/system/keys.mount": "[Mount]\nWhat=gocryptfs#/mnt/d1/cipher\nWhere=/keys\nType=fuse\n"})
+    with pytest.raises(RT.Refused, match="/mnt/d1, which isn't mounted now, is on this drive"):
+        steps(h)
 
 
 def test_a_share_of_an_old_line_isnt_on_a_drive(tmp_path):

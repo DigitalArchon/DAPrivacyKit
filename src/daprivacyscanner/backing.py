@@ -472,11 +472,11 @@ class Backing:
         for name, entries in named.items():
             place = os.path.join(m.point, name)
             for entry_ in entries:
-                kind = re.search(r"-fstype=([\w.]+)", entry_)
-                sources = re.findall(r"\s:((?:[/$]|(?:UUID|LABEL|PARTUUID|PARTLABEL|ID)=)\S+)", " " + re.sub("[\"']", "", entry_))
-                for source in (x if name == "*" else x.replace("&", name) for x in sources):
-                    out.append(None if place in been or "&" in source or "$" in source else
-                               self._spec(Mount(place, "", kind.group(1) if kind else "auto", source), been))
+                kind = re.search(r"-fstype=([\w.-]+)", entry_)
+                sources = re.findall(r"\s:((?:[/$]|[\w-]+\\?#|(?:UUID|LABEL|PARTUUID|PARTLABEL|ID)=)\S+)", " " + re.sub("[\"']", "", entry_))
+                for source in (x if name == "*" else x.replace("&", name) for x in sources):        # (:gocryptfs\#/data/cipher too)
+                    m_ = self._named_in_fstab(place, kind.group(1) if kind else "auto", source.replace("\\#", "#"), "")
+                    out.append(None if place in been or "&" in source or "$" in source or self.vague(m_) else self._spec(m_, been))
                 if not sources:
                     out.append(set())           # a share
         return out
@@ -486,9 +486,8 @@ class Backing:
         lines = self._lines(path)
         return None if lines is None else {k.strip(): v.strip() for k, _, v in (ln.partition("=") for ln in lines)}
 
-    @staticmethod
-    def _of_unit(point: str, f: dict[str, str]) -> Mount:
-        return Mount(point, "", f.get("Type", ""), f["What"].strip('"').replace("%%", "%"), f.get("Options", ""))
+    def _of_unit(self, point: str, f: dict[str, str]) -> Mount:
+        return self._named_in_fstab(point, f.get("Type", ""), f["What"].strip('"').replace("%%", "%"), f.get("Options", ""))
 
     def _spec(self, m: Mount, been: frozenset[str] = frozenset()) -> set[str] | None:
         """Of a filesystem named as fstab does (UUID=…, a device, a share), and not mounted now. None for one that may be on
@@ -561,6 +560,9 @@ class Backing:
             later[here.point] = Later("", [self.mount(here)], self.program(here))
             return set(), later
         if network_fs(here.fstype):             # not looked at: it may not answer. A view of a folder is where that is
+            if here.fstype.startswith("fuse") and here.source.startswith("/") and here.point not in been and here.point not in self._above(here.source):
+                on, further = self._lies(here.source, been | {here.point})
+                return on, further | later
             return self.mount(here), later
         return set() if later and self._gone(real) else self.mount(here), later
 
