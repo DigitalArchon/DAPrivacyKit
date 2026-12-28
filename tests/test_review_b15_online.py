@@ -24,7 +24,10 @@ CERTIFICATE = "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: self-
 NAME = "[Errno -3] Temporary failure in name resolution"
 
 
-def leak(cat, tmp_path, way, error, v4=HttpResult(200, b"9.9.9.9")):
+FOUR = HttpResult(200, b"9.9.9.9")
+
+
+def leak(cat, tmp_path, way, error, v4=FOUR):
     host = silent_routes(tmp_path, **{GET4: V4_TUNNEL, GET6: way})
     return T.run(cat, "net.vpn_ipv6_leak", host, FakeNet(http={
         "https://api.ipify.org": v4, "https://api6.ipify.org": HttpResult(None, b"", error)}))

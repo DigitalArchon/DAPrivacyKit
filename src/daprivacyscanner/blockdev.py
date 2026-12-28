@@ -394,11 +394,11 @@ def add_sysfs_facts(host: Host, devices: list[Device]) -> None:
                 d.unsure = True
     # and one that keeps its journal, or a part of its files, on a device of its own (XFS, ext4)
     mounts = all_mounts(host)
-    for m in mounts.values():
+    for mount in mounts.values():
         told = {all(d.encrypted for d in by_name[name]) if name in by_name else encrypts(host, k) if k else None
-                for k, name in further_devices(host, m)}
+                for k, name in further_devices(host, mount)}
         for d in devices if told - {True} else ():
-            if m.point in d.mountpoints:
+            if mount.point in d.mountpoints:
                 d.partly_plain |= False in told
                 d.unsure |= False not in told
     # a mounted btrfs the kernel's list has none of (it couldn't be read, or isn't there): on which others it is, isn't known
