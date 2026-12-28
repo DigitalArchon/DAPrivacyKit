@@ -10,12 +10,13 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Mapping
 
+from ..host import Unreadable
 from ..model import Evidence, Note, Outcome, Status
 from . import Check, Scan, register
 from ._util import (BrowserDir, MozProfile, Tally, absent, cant_read, children, chromium_dirs, chromium_policies,
-                    chromium_profiles, dig, failed, firefox_policies, firefox_prefs, isdir, isfile, mozilla_cache,
-                    mozilla_profiles, passed, read_json, read_text, recent_files, recent_hrefs, tally, thumbnail_uris,
-                    unknown, uri_path, warned, xdg_user_dir)
+                    chromium_profiles, dig, failed, firefox_policies, firefox_prefs, isdir, isfile, listing, mozilla_cache,
+                    mozilla_profiles, passed, read_json, read_text, recent_files, recent_hrefs, strip_jsonc, tally,
+                    thumbnail_uris, unknown, uri_path, warned, xdg_user_dir)
 
 # Firefox's own add-ons; user-installed ones are in "app-profile". Firefox 1xx keeps its built-in
 # ones in "app-builtin-addons" and updates some into the profile, signed by Mozilla as privileged or
@@ -313,12 +314,18 @@ class ExtensionsBroad(ProfileCheck):
 
     def judge(self, scan: Scan, firefox, chromium) -> Outcome:
         pending: list[Extension] = []
-        broad = broad_extensions(scan, firefox, chromium, pending=pending)
+        unread: list[Extension] = []
+        broad = broad_extensions(scan, firefox, chromium, pending=pending, unread=unread)
         ev = [Evidence.val(e.name[:120], e.where) for e in broad[:30]]
+        ev += [Evidence.val(e.name[:120], f"{e.where}: couldn't be read") for e in unread[:30]]
         notes = pending_note(pending)
         if broad:
             return failed(f"{len(broad)} extension{'s' if len(broad) > 1 else ''} can read and change every site you "
-                          "visit.", *ev, notes=notes)
+                          "visit.", *ev, notes=notes, partial=bool(unread))
+        if unread:
+            n = len(unread)
+            return unknown(f"Couldn't tell what {n} extension{'s' if n > 1 else ''} may read: the file that says so "
+                           "(manifest.json) couldn't be read. No other has access to all sites.", *ev, notes=notes)
         return passed("No extension has access to all sites.", notes=notes)
 
 
@@ -359,22 +366,64 @@ def _chromium_settings(scan: Scan, prof: Path) -> dict:
     return out
 
 
-def _chromium_ext_folders(prof: Path, settings: dict) -> list[tuple[str, Path]]:
+def _gone(p: Path) -> bool:
+    """Whether a file isn't there; one that can't be looked at (a folder on the way is shut) may be."""
+    try:
+        os.stat(p)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except (OSError, ValueError):
+        return False
+    return False
+
+
+def _chromium_ext_folders(prof: Path, settings: dict) -> list[tuple[str, Path | None]]:
     """(id, the folder with its manifest) of each extension of a profile: the ones installed into it, and those loaded
-    unpacked (developer mode, or --load-extension), which stay where they are: the settings name their folder."""
-    out = []
+    unpacked (developer mode, or --load-extension), which stay where they are: the settings name their folder. None for
+    a folder that can't be looked into; one that is gone is still listed in the settings, and doesn't run."""
+    out: dict[str, Path | None] = {}
     for ext in children(prof / "Extensions"):
-        versions = [v for v in children(ext) if isfile(v / "manifest.json")]
+        try:
+            versions = [v for v in listing(ext) if not _gone(v / "manifest.json")]
+        except Unreadable:
+            out[ext.name] = None
+            continue
+        named = settings.get(ext.name, {}).get("path")          # the version in use, where an older one is still there
         if versions:
-            out.append((ext.name, versions[-1]))
-    have = {i for i, _ in out}
+            out[ext.name] = next((v for v in versions if named == f"{ext.name}/{v.name}"), versions[-1])
     for ext_id, st in settings.items():
         path = st.get("path")
-        if ext_id not in have and isinstance(path, str) and path.startswith("/") \
-                and st.get("location") not in CHROMIUM_BUILTIN:
-            out.append((ext_id, Path(path)))
-    # an unpacked one whose folder is gone is still listed, and doesn't run
-    return [(i, f) for i, f in out if i in have or isfile(f / "manifest.json")]
+        if ext_id in out or not isinstance(path, str) or not path or st.get("location") in CHROMIUM_BUILTIN:
+            continue
+        folder = Path(path) if path.startswith("/") else prof / "Extensions" / path
+        if not _gone(folder / "manifest.json"):
+            out[ext_id] = folder
+    return list(out.items())
+
+
+def _chromium_manifest(folder: Path | None) -> dict | None:
+    """An extension's manifest.json, which may hold // comments; None when it can't be read, or isn't one."""
+    import json
+    if folder is None:
+        return None
+    try:
+        text = (folder / "manifest.json").read_text(encoding="utf-8-sig")
+        try:
+            m = json.loads(text)
+        except ValueError:
+            m = json.loads(strip_jsonc(text))
+    except (OSError, ValueError):
+        return None
+    return m if isinstance(m, dict) else None
+
+
+def _chromium_active(st: dict) -> dict | None:
+    """The browser's own record of what an extension may do now, its manifest's sites with those granted since; None
+    where the settings hold none (it writes "api" and "manifest_permissions" with it, and the sites where there are
+    any)."""
+    active = st.get("active_permissions")
+    return active if isinstance(active, dict) and any(k in active for k in (
+        "api", "manifest_permissions", "explicit_host", "scriptable_host")) else None
 
 
 def _chromium_disabled(st: dict) -> bool:
@@ -410,11 +459,12 @@ def _firefox_blocked(scan: Scan) -> set[str]:
         if isinstance(settings, dict) else set()
 
 
-def broad_extensions(scan: Scan, firefox, chromium, every: bool = False,
-                     pending: list[Extension] | None = None) -> list[Extension]:
+def broad_extensions(scan: Scan, firefox, chromium, every: bool = False, pending: list[Extension] | None = None,
+                     unread: list[Extension] | None = None) -> list[Extension]:
     """Enabled extensions that can read and change every site (with `every`, all enabled extensions,
     whatever their site access). Those already removed, which the browser still lists until it next starts (an add-on
-    deleted from a Firefox profile, one a policy blocks), aren't counted: they go in `pending`."""
+    deleted from a Firefox profile, one a policy blocks), aren't counted: they go in `pending`. Those whose manifest
+    can't be read, with no record of the browser's own that says what they may do, go in `unread`."""
     out = []
     blocked_ff = _firefox_blocked(scan) if firefox else set()
     for p in firefox:
@@ -449,7 +499,9 @@ def broad_extensions(scan: Scan, firefox, chromium, every: bool = False,
                 st = settings.get(ext_id, {})
                 if st.get("location") in CHROMIUM_BUILTIN or _chromium_disabled(st):
                     continue
-                m = read_json_quiet(folder / "manifest.json") or {}
+                read = _chromium_manifest(folder)
+                m = read or {}
+                known = read is not None or bool(st.get("withholding_permissions")) or _chromium_active(st) is not None
                 if st.get("withholding_permissions"):         # site access set to "on click" or chosen sites
                     patterns = [x for k in ("explicit_host", "scriptable_host")
                                 for x in dig(st, "runtime_granted_permissions", k, default=[]) or []]
@@ -460,15 +512,21 @@ def broad_extensions(scan: Scan, firefox, chromium, every: bool = False,
                     # and what it asked for later and was given (optional_host_permissions)
                     patterns += [x for k in ("explicit_host", "scriptable_host")
                                  for x in dig(st, "active_permissions", k, default=[]) or []]
-                if every or any(isinstance(x, str) and BROAD.match(x) for x in patterns):
-                    e = Extension(_chromium_ext_name(folder, m), ext_id, f"{d.label}, {prof.name}",
+                wide = every or any(isinstance(x, str) and BROAD.match(x) for x in patterns)
+                if wide or not known:
+                    name = _chromium_ext_name(folder, m) if folder and read is not None else \
+                        ext_id if folder is None or folder.is_relative_to(prof) else folder.name
+                    e = Extension(name, ext_id, f"{d.label}, {prof.name}",
                                   d.browser, d.root.install, prof, mv3=m.get("manifest_version") == 3,
                                   managed=st.get("location") in CHROMIUM_POLICY)
                     if ext_id in blocklist and not e.managed:     # the browser removes it as it loads the policy
                         if pending is not None:
                             pending.append(e)
                         continue
-                    out.append(e)
+                    if wide:
+                        out.append(e)
+                    elif unread is not None:
+                        unread.append(e)
     return out
 
 
