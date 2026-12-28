@@ -177,7 +177,7 @@ def test_delete_stays_inside_its_root_and_never_follows_symlinks(tmp_path):
                      confirmed_irreversible=True)
     assert res.ok and (host.home / "keep/secret").exists() and (host.home / "cache/link").is_symlink()
     assert not (host.home / "cache/a").exists() and (host.home / "cache").is_dir()     # emptied subfolder tidied
-    assert "Deleted 2 files of cache in ~/cache (3 skipped)" in res.applied
+    assert "Deleted 2 files of cache in ~/cache (2 skipped). 1 file couldn't be deleted, and is still there" in res.applied
 
 
 def test_delete_never_goes_through_a_link_on_the_way_to_its_root(tmp_path):

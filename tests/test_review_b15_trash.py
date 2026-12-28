@@ -1,0 +1,186 @@
+"""What the review of 777a024 found in deleting: an item of the trash too deep for a descriptor a level was left in part,
+its record deleted all the same, and the fix said to be done."""
+
+from __future__ import annotations
+
+import os
+import resource
+from pathlib import Path
+
+import pytest
+
+from conftest import make_host, skip_if_root
+from daprivacyscanner import fix, trees
+from daprivacyscanner.fix import DeleteFiles, FixPlan, apply_plan
+from daprivacyscanner.model import Status
+from daprivacyscanner.undo import UndoLog
+from test_fixes import redetect, run_fix
+from test_review_b14_sandbox import deep
+
+
+@pytest.fixture(autouse=True)
+def usual_limit(tmp_path):
+    """The descriptors a process usually has (a test runner can have many more), and nothing deep left for pytest."""
+    old = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (1024, old[1]))
+    yield
+    resource.setrlimit(resource.RLIMIT_NOFILE, old)
+    for p in tmp_path.iterdir():
+        trees.delete(p)
+
+
+def trash(tmp_path, *names):
+    """A trash with an item and its record for each of `names`."""
+    host = make_host(tmp_path, home_files={".local/share/Trash/files/a.txt": "x",
+                                           ".local/share/Trash/info/a.txt.trashinfo": "[Trash Info]\nPath=/a.txt\n",
+                                           **{f".local/share/Trash/info/{n}.trashinfo": "[Trash Info]\n" for n in names}})
+    return host, host.home / ".local/share/Trash"
+
+
+def held(host, log, res):
+    return UndoLog.summary(log.get(res.entry_id), host)["steps"]
+
+
+@pytest.mark.parametrize("depth", [48, 1100, 2220])
+def test_a_trashed_folder_goes_whole_however_deep(cat, tmp_path, depth):
+    host, t = trash(tmp_path, "deep")
+    os.close(deep(t / "files/deep", depth))
+    (t / "files/deep/near").write_text("12345")
+    plan, res, log = run_fix(cat, host, "enc.trash", desktop=("kde",))
+    assert f"{plan.actions[0].display_root}/deep/  (a folder, with everything in it: 2 files)" in shown(tmp_path, depth)
+    assert res.ok and not res.left and [st["left"] for st in held(host, log, res)] == [0, 0]
+    assert os.listdir(t / "files") == [] and os.listdir(t / "info") == []
+    assert redetect(cat, host, "enc.trash").status is Status.PASS
+
+
+def shown(tmp_path, depth) -> list[str]:
+    """The dry run of the same trash, made again: the plan above is applied already."""
+    host, t = trash(tmp_path / "again", "deep")
+    os.close(deep(t / "files/deep", depth))
+    (t / "files/deep/near").write_text("12345")
+    a = DeleteFiles(t / "files", [t / "files/deep"], "trashed files", "~/.local/share/Trash/files", whole=True)
+    assert a.size == 5 + (t / "files/deep").lstat().st_size
+    return a.preview()
+
+
+def test_what_couldnt_go_keeps_its_record_and_is_said(cat, tmp_path, monkeypatch):
+    """The folder of another account's inside it, say: the rest goes, and the fix isn't said to be done."""
+    host, t = trash(tmp_path, "album")
+    (t / "files/album/sub").mkdir(parents=True)
+    for n in ("sub/stuck", "sub/other", "near"):
+        (t / "files/album" / n).write_text("x")
+    real = os.unlink
+
+    def unlink(path, *, dir_fd=None):
+        if path == "stuck":
+            raise PermissionError(13, "Operation not permitted")
+        real(path, dir_fd=dir_fd)
+    monkeypatch.setattr(trees.os, "unlink", unlink)
+    _, res, log = run_fix(cat, host, "enc.trash", desktop=("kde",))
+    assert sorted(p.name for p in (t / "files").rglob("*")) == ["album", "stuck", "sub"]
+    assert os.listdir(t / "info") == ["album.trashinfo"]                      # it can still be restored; a.txt's went
+    assert res.ok and res.left == ["Deleted 1 item of trashed files in ~/.local/share/Trash/files. 1 item couldn't be "
+                                   "deleted completely: what is left is still there"]
+    assert res.applied[1] == ("Deleted 1 file of trash records in ~/.local/share/Trash/info. 1 record kept: what it is about "
+                              "is still in the trash, and can be restored")
+    assert [st["left"] for st in held(host, log, res)] == [1, 0]
+    # once it can be deleted, it goes with its record
+    monkeypatch.undo()
+    _, res, _ = run_fix(cat, host, "enc.trash", desktop=("kde",))
+    assert res.ok and not res.left and os.listdir(t / "files") == os.listdir(t / "info") == []
+
+
+def test_an_item_something_is_mounted_in_stays_with_its_record(cat, tmp_path, monkeypatch):
+    host, t = trash(tmp_path, "vault")
+    (t / "files/vault/mnt").mkdir(parents=True)
+    (t / "files/vault/mnt/inside").write_text("x")
+    table = tmp_path / "mounts"
+    table.write_text(f"gocryptfs {t}/files/vault/mnt fuse.gocryptfs rw 0 0\n")
+    monkeypatch.setattr(fix, "MOUNT_TABLE", str(table))
+    _, res, _ = run_fix(cat, host, "enc.trash", desktop=("kde",))
+    assert len(res.left) == 1 and (t / "files/vault/mnt/inside").exists() and os.listdir(t / "info") == ["vault.trashinfo"]
+
+
+def test_records_of_items_long_gone_and_of_a_broken_link(cat, tmp_path):
+    """One whose item was restored goes too. A link in the trash is there though what it points to isn't."""
+    host, t = trash(tmp_path, "restored", "link")
+    (t / "files/link").symlink_to("/nowhere")
+    out = DeleteFiles(t / "info", sorted((t / "info").iterdir()), "trash records", "info", records_of=t / "files")
+    log = UndoLog(host.home / ".local/state/daprivacyscanner")
+    res = apply_plan(FixPlan("enc.trash", "t", [out]), host, log, confirmed_irreversible=True)
+    assert res.ok and sorted(os.listdir(t / "info")) == ["a.txt.trashinfo", "link.trashinfo"] and "2 records kept" in res.applied[0]
+
+
+@skip_if_root
+def test_a_record_is_kept_while_it_cant_be_told(tmp_path):
+    host, t = trash(tmp_path)
+    (t / "files").chmod(0)
+    try:
+        assert fix._still_there(t / "files/a.txt") and not fix._still_there(t / "nothing")
+    finally:
+        (t / "files").chmod(0o700)
+
+
+@skip_if_root
+def test_read_only_and_shut_folders_in_an_item_go_with_it(cat, tmp_path):
+    host, t = trash(tmp_path, "mod")
+    for name, mode in (("ro", 0o555), ("shut", 0)):
+        d = t / "files/mod" / name
+        d.mkdir(parents=True)
+        (d / "f").write_text("x")
+        d.chmod(mode)
+    [line] = [x for x in DeleteFiles(t / "files", [t / "files/mod"], "x", "files", whole=True).preview()]
+    assert line == "files/mod/  (a folder, with everything in it: 1 file, and what couldn't be looked into)"
+    _, res, _ = run_fix(cat, host, "enc.trash", desktop=("kde",))
+    assert res.ok and not res.left and os.listdir(t / "files") == []
+
+
+def test_a_link_deep_in_an_item_is_unlinked_never_followed(cat, tmp_path):
+    host, t = trash(tmp_path, "deep")
+    keep = host.home / "Documents"
+    keep.mkdir()
+    (keep / "taxes.pdf").write_text("x")
+    os.close(deep(t / "files/deep", 40))
+    bottom = Path(t / "files/deep", *["d"] * 40)
+    (bottom / "docs").symlink_to(keep)
+    (t / "files/deep/docs").symlink_to(keep)
+    _, res, _ = run_fix(cat, host, "enc.trash", desktop=("kde",))
+    assert res.ok and not res.left and os.listdir(t / "files") == [] and (keep / "taxes.pdf").exists()
+
+
+def test_an_uninstalled_apps_deep_empty_folders_go_with_it(tmp_path):
+    """Its files are listed one by one; the links and empty folders left were gone through with a descriptor a level."""
+    host = make_host(tmp_path, home_files={"app/data": "x", "keep/f": "x"})
+    app = host.home / "app"
+    fd = deep(app / "cache")
+    os.close(fd)
+    bottom = os.open(app / "cache", os.O_RDONLY)
+    for _ in range(1100):
+        below = os.open("d", os.O_RDONLY, dir_fd=bottom)
+        os.close(bottom)
+        bottom = below
+    os.unlink("secret", dir_fd=bottom)
+    os.symlink(host.home / "keep", "link", dir_fd=bottom)
+    os.close(bottom)
+    log = UndoLog(host.home / ".local/state/daprivacyscanner")
+    plan = FixPlan("x", "t", [DeleteFiles(app, [app / "data"], "data of an uninstalled app", "~/app", remove_root=True)])
+    res = apply_plan(plan, host, log, confirmed_irreversible=True)
+    assert res.ok and not res.left and not app.exists() and (host.home / "keep/f").exists()
+
+
+def test_few_descriptors_are_open_while_it_deletes_and_counts(tmp_path, monkeypatch):
+    os.close(deep(tmp_path / "top/m", 300))
+    most, real = [0], os.listdir
+
+    def listdir(at):
+        most[0] = max(most[0], len(real("/proc/self/fd")))
+        return real(at)
+    before = len(os.listdir("/proc/self/fd"))
+    monkeypatch.setattr(trees.os, "listdir", listdir)
+    top = os.open(tmp_path / "top", trees.O_DIR)
+    try:
+        assert trees.measure(tmp_path / "top/m") == (1, 0, False)
+        assert trees.delete_at(top, "m", os.fstat(top).st_dev) and real(tmp_path / "top") == []
+    finally:
+        os.close(top)
+    assert most[0] <= before + trees.KEPT + 5

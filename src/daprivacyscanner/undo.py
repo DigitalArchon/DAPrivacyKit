@@ -551,6 +551,7 @@ class UndoLog:
                 "dirs": list(record.get("dirs") or []),
                 "revert_ran": list(record.get("revert_ran") or []),
                 "unknown": record["kind"] == "pending" or record.get("outcome") == "unknown",
+                "left": record.get("left") or 0,                # a deletion's: how much of what was to go is still there
                 # a backup kept only for a while (known_hosts' plain copy): until when, or when it went
                 "backup_until": record.get("backup_expires") if record.get("backup") and not record.get("reverted") else None,
                 "backup_dropped": record.get("backup_dropped")}

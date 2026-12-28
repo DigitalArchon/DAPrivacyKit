@@ -72,14 +72,15 @@ def kscreenlocker_reload(scan: Scan) -> list[str] | None:
     return scan.kde.dbus("org.kde.screensaver", "/ScreenSaver", "org.kde.screensaver.configure")
 
 
-def delete(scan: Scan, root: Path, label: str, pattern: re.Pattern | None = None) -> list[DeleteFiles]:
+def delete(scan: Scan, root: Path, label: str, pattern: re.Pattern | None = None,
+           records_of: Path | None = None) -> list[DeleteFiles]:
     if os.path.islink(root) or (os.path.isdir(root) and through_link(root, scan.host.home)):
         skipped_link(scan.host, root)           # walked, it would list what the link points to: said in the plan
         return []
     if not own_dir(scan.host, root):            # another account's
         return []
     files, _ = files_under(root, pattern=pattern)
-    return [DeleteFiles(root, files, label, scan.host.display(root))] if files else []
+    return [DeleteFiles(root, files, label, scan.host.display(root), records_of=records_of)] if files else []
 
 
 def running(scan: Scan, *names: str) -> list[str]:
@@ -147,12 +148,13 @@ def trash(check, scan, outcome):
     actions = []
     for r in trash_dirs(scan):                  # the check's: never a link a drive's maker planted
         if isdir(r / "files"):
-            # each trashed item whole: a folder with what is in it (empty ones too), a link as a link, with its record
+            # each trashed item whole: a folder with what is in it (empty ones too), a link as a link; then the records,
+            # each once its item has gone (what couldn't be deleted can still be restored)
             items = children(r / "files")
             if items:
                 actions.append(DeleteFiles(r / "files", items, "trashed files", scan.host.display(r / "files"),
                                            whole=True))
-            actions += delete(scan, r / "info", "trash records")
+            actions += delete(scan, r / "info", "trash records", records_of=r / "files")
     effects = []
     # GNOME empties old trash itself (gsd-housekeeping). Cinnamon's schema has the same keys, but nothing in Cinnamon
     # 6.6 reads them (only the schema names them, grep on Mint 22.3): not offered there

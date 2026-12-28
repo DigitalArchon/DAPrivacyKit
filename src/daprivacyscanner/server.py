@@ -1249,7 +1249,8 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         if not res.ok:
             return JSONResponse({"error": res.error, "rolled_back": res.rolled_back, "entry": entry, "undone": undone,
                                  **again}, status_code=400)
-        return {"ok": True, "entry_id": res.entry_id, "applied": res.applied, "entry": entry, "undone": undone, **again}
+        return {"ok": True, "entry_id": res.entry_id, "applied": res.applied, "left": res.left, "entry": entry,
+                "undone": undone, **again}
 
     # ------------------------------------------------------------ Easy fixes
     # The catalogue's `easy` fixes of the checks that fail or warn now, applied together after one dry
@@ -1350,7 +1351,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
                         continue
                     res = await asyncio.to_thread(apply_plan, plan, host, log, bool(body.get("confirm_irreversible")))
                     out.append({"check_id": plan.check_id, "title": plan.title, "ok": res.ok, "error": res.error,
-                                "entry_id": res.entry_id, "rolled_back": res.rolled_back})
+                                "entry_id": res.entry_id, "rolled_back": res.rolled_back, "left": res.left})
                 # with the checks a plan also deals with (a change two checks share, applied once as the first one's)
                 checked = list(dict.fromkeys(cid for p in todo for cid in (p.check_id, *p.also)))
                 again = await refresh(host, checked[0], tuple(checked[1:]))

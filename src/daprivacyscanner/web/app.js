@@ -1335,7 +1335,8 @@ function entrySteps(en, open = false, rerender = null) {
   // a step marked unknown was under way when the app stopped, or its answer from the administrator helper never came
   return h("ul", { class: "steps" }, en.steps.map(st => h("li", { class: `step ${st.reverted ? "reverted" : st.unknown ? "fx"
       : st.reversible ? "undo" : "gone"}` },
-    h("span", { class: "tag" }, st.reverted ? "reverted" : st.unknown ? "not known" : st.reversible ? "can be undone" : "permanent"),
+    h("span", { class: "tag" }, st.reverted ? "reverted" : st.unknown ? "not known" : st.reversible ? "can be undone"
+      : st.left ? "not all deleted" : "permanent"),
     h("div", { class: "stepbody" }, h("span", { class: "steptext" }, st.text), backupLine(en, st, rerender),
       historyStepDetail(st, open)))));
 }
@@ -1346,9 +1347,12 @@ function entrySteps(en, open = false, rerender = null) {
 function doneDialog(entries, failed = null) {
   entries = entries.filter(Boolean);
   if (!entries.length) return;
-  const one = entries.length === 1;
-  modal({ title: failed ? `Failed: ${entries[0].title}` : one ? `Done: ${entries[0].title}` : `Done: ${plural(entries.length, "fix", "fixes")} applied`,
+  const one = entries.length === 1, left = !failed && entries.some(en => en.steps.some(st => st.left));
+  modal({ title: failed ? `Failed: ${entries[0].title}` : one ? `${left ? "Not all done" : "Done"}: ${entries[0].title}`
+      : `Done: ${plural(entries.length, "fix", "fixes")} applied${left ? ", not all of it" : ""}`,
     wide: true, body: [
+      left ? h("div", { class: "warnbox" }, "Not everything that was to be deleted could be: what is left is still where it "
+        + "was, as the steps below say. It may belong to another account, or have something mounted in it.") : null,
       failed ? [h("div", { class: "warnbox bad" }, failed),
         h("p", { class: "small" }, entries[0].failed_step ? ["It failed at: ", h("code", {}, entries[0].failed_step), ". "] : null,
           "What had been changed before that was put back, as listed below; the attempt is kept in History.")] : null,
@@ -1393,6 +1397,9 @@ function applyFailed(e) {
   return e.data?.entry || e.data?.rolled_back?.length ? `The fix failed and was rolled back: ${e.message}`
     : `Nothing was changed: ${e.message}`;
 }
+// A fix that was applied, but left some of what it was to delete where it was (a folder of another account's, a drive
+// mounted in one): never said to be done.
+const notAllDeleted = (title) => `${title}: not everything could be deleted. What is left is said in what it did.`;
 // A fix whose every step was already so makes no History entry (no entry_id): there is nothing there to revert.
 const nothingNeeded = (title) => `${title}: nothing needed changing, it was already so. Nothing was added to History.`;
 
@@ -1464,7 +1471,8 @@ async function applyPlan(plan, confirmed) {
     const r = await api("POST", "/api/fix/apply", { plan_id: plan.id, confirm_irreversible: confirmed });
     takeRecheck(r);
     if (plan.needs_root) S.adminActive = true;
-    setStatus(`Applied: ${plan.title}.`, "done");
+    if (r.left?.length) setStatus(notAllDeleted(plan.title), "failed");
+    else setStatus(`Applied: ${plan.title}.`, "done");
     return r;
   } catch (e) {
     takeRecheck(e.data);
@@ -1481,7 +1489,8 @@ async function applyFix(plan, confirmed, close, btn) {
   try {
     const r = await applyPlan(plan, confirmed);
     close();
-    toast(!r.entry_id ? nothingNeeded(plan.title) : `Done: ${plan.title}.`
+    if (r.left?.length) toast(notAllDeleted(plan.title), "error", 10000);
+    else toast(!r.entry_id ? nothingNeeded(plan.title) : `Done: ${plan.title}.`
       + (plan.steps.some(s => s.reversible && s.kind !== "command") ? " Revert it from History if you need to." : ""), "ok");
     renderChecks();
     doneDialog([r.entry]);
@@ -1617,13 +1626,16 @@ async function openEasy() {
     if (bad.length) {
       modal({ title: "Some Easy fixes weren't applied", body: [
         ok.length ? h("p", {}, `${plural(ok.length, "fix was", "fixes were")} applied; revert any of them from History.`) : null,
+        ok.filter(x => x.left?.length).map(x => h("p", {}, notAllDeleted(x.title))),
         h("ul", {}, bad.map(x => h("li", {}, h("b", {}, x.title), ": ", x.error))),
         h("p", { class: "small muted" }, "A fix that failed was rolled back; nothing of it was left half done. "
           + "One that had changed something first is in History, with what was put back.")],
         buttons: [{ label: "What was done", onclick: (close) => { close(); doneDialog(r.results.map(x => x.entry)); } },
                   { label: "Close", kind: "primary" }] });
     } else {
-      toast(`Done: ${plural(ok.length, "Easy fix", "Easy fixes")} applied. Revert any of them from History if you need to.`, "ok", 10000);
+      const left = ok.filter(x => x.left?.length);
+      if (left.length) toast(notAllDeleted(left.map(x => x.title).join(", ")), "error", 10000);
+      else toast(`Done: ${plural(ok.length, "Easy fix", "Easy fixes")} applied. Revert any of them from History if you need to.`, "ok", 10000);
       doneDialog(r.results.map(x => x.entry));
     }
   };
@@ -1772,7 +1784,8 @@ function guideStep(step, n, refresh, params = {}, rebuild = refresh, ui = null) 
             const say = (kind, text) => { ui.msg[n] = { kind, text }; ui.redraw(); };
             try {
               const r = await applyPlan(plan, irreversible && confirmed);
-              toast(`Done: ${plan.title}.` + (r.result?.status === "pass" ? " The check passes now." : ""), "ok");
+              if (r.left?.length) toast(notAllDeleted(plan.title), "error", 10000);
+              else toast(`Done: ${plan.title}.` + (r.result?.status === "pass" ? " The check passes now." : ""), "ok");
               ui.busy[n] = false; ui.applied[n] = plan.id; ui.confirmed[n] = null;
               doneDialog([r.entry]);
               await refreshAfterApply(refresh, say);

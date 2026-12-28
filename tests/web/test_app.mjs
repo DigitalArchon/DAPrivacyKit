@@ -1023,6 +1023,20 @@ delete routes["POST /api/undo/forget"];
   await tryIt();
   check(!$$(".modal").length && said() === "Restrict SysRq: nothing needed changing, it was already so. Nothing was added to History.",
         "a fix that found nothing to change says so, and that nothing went into History: " + said());
+  // some of what it was to remove is still there: never said to be done
+  const partly = { id: "u8", check_id: "kern.sysrq", title: "Restrict SysRq", applied: 1, state: "applied", steps: [
+    { text: "Deleted 1 item of trashed files in ~/x. 1 item couldn't be deleted completely: what is left is still there",
+      reversible: false, left: 1 }, { text: "Deleted 1 file of trash records in ~/y", reversible: false, left: 0 }] };
+  routes["POST /api/fix/apply"] = () => ({ ok: true, entry_id: "u8", applied: partly.steps.map(s => s.text),
+    left: [partly.steps[0].text], entry: partly, undone: [] });
+  await tryIt();
+  { const m = $$(".modal").at(-1);
+    check(said() === "Restrict SysRq: not everything could be deleted. What is left is said in what it did."
+          && $$("#toasts .toast").at(-1).classList.contains("error")
+          && m.querySelector("h2").textContent === "Not all done: Restrict SysRq" && !!m.querySelector(".warnbox")
+          && [...m.querySelectorAll(".step .tag")].map(t => t.textContent).join() === "not all deleted,permanent",
+          "a deletion that left something says so, and which step did: " + said() + " / " + m.textContent.slice(0, 200));
+    [...m.querySelectorAll(".buttons button")].at(-1).click(); await tick(); }
   delete routes["POST /api/fix/kern.sysrq/plan"]; delete routes["POST /api/fix/apply"]; }
 
 // reads dialog

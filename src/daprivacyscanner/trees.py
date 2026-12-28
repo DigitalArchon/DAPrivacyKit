@@ -50,13 +50,15 @@ def _same(fd: int, who: tuple[int, int]) -> bool:
     return (st.st_dev, st.st_ino) == who
 
 
-def descend(root: Path, enter: Callable[[int, list[str]], list[str]],
-            leave: Callable[[int, str], None] | None = None, dev: int | None = None) -> list[str]:
+def descend(root: Path | str, enter: Callable[[int, list[str]], list[str]],
+            leave: Callable[[int, str], None] | None = None, dev: int | None = None,
+            dir_fd: int | None = None) -> list[str]:
     """Goes through `root` and the folders below it on its filesystem (`dev` when given), one at a time. `enter(fd,
     names)` is called in each as it is reached, `names` the way there from `root`, and answers the names of the folders
-    in it to go into; `leave(fd, name)` in the folder above, once everything below `name` is done. Returns the folders
-    that couldn't be gone into, or were moved away meanwhile."""
-    fd = os.open(root, O_DIR)
+    in it to go into; `leave(fd, name)` in the folder above, once everything below `name` is done. With `dir_fd`, `root`
+    is a name in the folder open as that ("." for the folder itself). Returns the folders that couldn't be gone into, or
+    were moved away meanwhile."""
+    fd = os.open(root, O_DIR, dir_fd=dir_fd)
     missed: list[str] = []
     # per level above: its descriptor (-1 where it was closed: KEPT), which folder it is, what is left to do in it
     above: list[tuple[int, tuple[int, int], list[str]]] = []
@@ -153,14 +155,46 @@ def _own_folder(name: str, fd: int, dev: int) -> bool | None:
         return None
 
 
-def empty(folder: Path, dev: int | None = None) -> None:
+def measure(folder: Path) -> tuple[int, int, bool]:
+    """How many files are in `folder` and below it, however deep (its links aren't files), the bytes of all of it, and
+    whether some of it couldn't be looked into. On its own filesystem only, as it is deleted. By path, what lies deeper
+    than a path can say (4,096 bytes) was left out of the count."""
+    files = size = 0
+    unseen = False
+
+    def enter(fd: int, _names: list[str]) -> list[str]:
+        nonlocal files, size, unseen
+        below = []
+        try:
+            with os.scandir(fd) as entries:
+                for e in entries:
+                    if e.is_dir(follow_symlinks=False):
+                        below.append(e.name)
+                    else:
+                        files += not e.is_symlink()
+                        size += e.stat(follow_symlinks=False).st_size
+        except OSError:
+            unseen = True
+        return below
+    try:
+        unseen = bool(descend(folder, enter)) or unseen
+    except OSError:
+        unseen = True
+    return files, size, unseen
+
+
+def empty(folder: Path | str, dev: int | None = None, dir_fd: int | None = None) -> None:
     """Everything in `folder` deleted, deepest first; what is on another filesystem mounted inside it stays, with the
     folders on the way to it. Raises OSError only when `folder` itself can't be opened."""
-    own = os.stat(folder, follow_symlinks=False).st_dev if dev is None else dev
+    own = os.stat(folder, dir_fd=dir_fd, follow_symlinks=False).st_dev if dev is None else dev
 
     def enter(fd: int, _names: list[str]) -> list[str]:
         below = []
-        for n in os.listdir(fd):
+        try:
+            there = os.listdir(fd)
+        except OSError:
+            return []                                   # it stays, and is seen to
+        for n in there:
             is_folder = _own_folder(n, fd, own)
             if is_folder:
                 below.append(n)
@@ -176,7 +210,22 @@ def empty(folder: Path, dev: int | None = None) -> None:
             os.rmdir(name, dir_fd=fd)
         except OSError:
             pass
-    descend(folder, enter, leave, own)
+    descend(folder, enter, leave, own, dir_fd)
+
+
+def delete_at(dir_fd: int, name: str, dev: int) -> bool:
+    """The folder `name` in the folder open as `dir_fd`, deleted with everything in it that is on the filesystem `dev`,
+    never through a link; read-only and unreadable folders in it too. Whether nothing of it is left."""
+    try:
+        if not _own_folder(name, dir_fd, dev):
+            return False
+        empty(name, dev, dir_fd)
+        os.rmdir(name, dir_fd=dir_fd)
+        return True
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
 
 
 def delete(folder: Path) -> bool:
@@ -192,11 +241,7 @@ def delete(folder: Path) -> bool:
         return False
     try:
         st = os.stat(folder.name, dir_fd=above, follow_symlinks=False)
-        if not stat.S_ISDIR(st.st_mode) or not _own_folder(folder.name, above, st.st_dev):
-            return False
-        empty(folder, st.st_dev)
-        os.rmdir(folder.name, dir_fd=above)
-        return True
+        return delete_at(above, folder.name, st.st_dev)
     except FileNotFoundError:
         return True
     except OSError:
