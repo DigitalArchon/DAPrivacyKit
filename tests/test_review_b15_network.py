@@ -8,6 +8,7 @@ import pytest
 import test_online as T
 from conftest import detect, ev, make_host, make_scan
 from daprivacyscanner import network
+from daprivacyscanner.checks.guides.network import ufw_by_hand
 from daprivacyscanner.checks.network import _firewalld_rules
 from daprivacyscanner.context import detect_vpn_active
 from daprivacyscanner.host import TIMED_OUT, CommandResult
@@ -310,7 +311,7 @@ def test_the_firewall_option_names_only_the_ports_it_keeps(cat, tmp_path, monkey
     said = " ".join(keeps.plan.side_effects)
     assert all(p in keeps.label for p in kept) and not any(p in keeps.label for p in lost) and all(p in said for p in lost)
     assert keeps.recommended is not bool(lost) and ("20 ports in at most" in said) is bool(lost)
-    assert step.commands == ([*(f"sudo ufw allow {p}" for p in kept + lost), "sudo ufw enable"] if lost else [])
+    assert step.commands == (ufw_by_hand(kept + lost) if lost else [])
 
 
 def test_remote_access_over_more_ports_than_that_isnt_cut(cat, tmp_path, monkeypatch):
@@ -323,4 +324,4 @@ def test_remote_access_over_more_ports_than_that_isnt_cut(cat, tmp_path, monkeyp
         for o in step.options:
             assert any("uses 21 ports, and the app can let 20 in at most" in b for b in o.plan.blockers) is blocked
             assert any("isn't cut" in e for e in o.plan.side_effects) is not blocked
-        assert ("sudo ufw allow 8020/tcp" in step.commands) is blocked
+        assert ("8020/tcp" in "".join(step.commands)) is blocked

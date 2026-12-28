@@ -567,6 +567,26 @@ def _firewalld_remote(scan, remote) -> tuple[list[str], list[str]]:
     return blockers, cmds
 
 
+def ufw_by_hand(ports: list[str]) -> list[str]:
+    """The commands that turn ufw on with more ports let in than the app can (helper.UFW_PORTS), as the helper does it:
+    `ufw allow` replaces the rule there is for a port, so the rules are looked at first. Nothing is changed where one
+    keeps a port closed, or may (a list or range of ports, an app's profile), and a port let in already (limited, say)
+    stays as it is."""
+    script = "\n".join([
+        f'ports="{" ".join(ports)}"',
+        'rules=$(ufw show added) || exit 1',
+        'rule() { echo "$rules" | grep -E "^ufw ($1)( log| log-all)? ($2)( comment .*)?\\$"; }',
+        'may="[0-9]+[:,][^ ]*|to any.*|[^[:alnum:]].*|[[:alpha:]][^ ]*"',
+        'for p in $ports; do may="$may|${p%/*}(/${p#*/})?"; done',
+        'if rule "deny|reject" "$may"; then',
+        '  echo "Nothing was changed: the rules above keep ports closed, yours perhaps among them."; exit 1',
+        'fi',
+        'ufw status | grep -q "Status: active" || ufw --force disable',
+        'for p in $ports; do rule "allow|limit" "${p%/*}(/${p#*/})?" >/dev/null || ufw allow $p || exit 1; done',
+        'ufw enable'])
+    return ["sudo ufw show added     # your rules so far", f"sudo bash -c '\n{script}\n'"]
+
+
 @guide("net.firewall_off")
 def firewall_off(check, scan, outcome):
     host = scan.host
@@ -604,7 +624,11 @@ def firewall_off(check, scan, outcome):
         most = helper.UFW_PORTS
         blocked = [f"This machine is being used remotely through {' and '.join(unknown)}, and the port it takes "
                    "connections on couldn't be found: turning ufw on could cut that connection off. Do it from the "
-                   "machine itself, or let its port in first (sudo ufw allow PORT/tcp)."] if unknown else []
+                   "machine itself, or let its port in first: look at the rules you have (sudo ufw show added), then sudo ufw "
+                   "allow PORT/tcp, which takes the place of a rule you have for that port."] if unknown else []
+        if enabled.startswith("masked"):        # the helper refuses it too: the mask is the user's, or the distribution's
+            blocked.append("ufw.service, which loads ufw's rules when the computer starts, is masked, so ufw would be off again "
+                           "after a restart. Allow it first (sudo systemctl unmask ufw.service), then choose this again.")
         if len(keep) > most:                    # none left out without a word: the connection could be one of those
             blocked.append(f"Remote access to this machine uses {len(keep)} ports, and the app can let {most} in at most: turning "
                            "ufw on could cut a connection off. Let them in first with the commands below, then turn it on with them.")
@@ -629,9 +653,14 @@ def firewall_off(check, scan, outcome):
                                     "keep them, let them in first (the commands below)."] if lost else []),
                                blockers=blocked, recommended=not lost))
         every = list(dict.fromkeys([*keep, *(f"{s.port}/{s.proto}" for s in exposed)]))
-        steps.append(Step("Turn on ufw", options=opts, commands=[
-            *(f"sudo ufw allow {p}" for p in every), "sudo ufw enable", *(["sudo systemctl enable --now ufw"] if unit else [])]
-            if len(every) > most else []))
+        by_hand = [*(["sudo systemctl unmask ufw.service"] if enabled.startswith("masked") else []), *ufw_by_hand(every),
+                   *(["sudo systemctl enable --now ufw"] if unit or enabled.startswith("masked") else [])]
+        steps.append(Step("Turn on ufw", f"To let in more than the {most} ports the app can: look at the rules you have first. The "
+                          "second command then lets in each port that no rule of yours is for, and turns ufw on. It stops, "
+                          "changing nothing, when one of your rules (deny or reject) keeps some of them closed, or may: it shows "
+                          "that rule, and you decide whether to remove it (sudo ufw delete, then the rule as shown after ufw) or, "
+                          "if it is for other ports, let yours in one by one (sudo ufw allow PORT/tcp, then sudo ufw enable)."
+                          if len(every) > most else "", options=opts, commands=by_hand if len(every) > most else []))
     elif firewalld_first:
         remote = remote_access(scan)
         blocked, cmds = _firewalld_remote(scan, remote)

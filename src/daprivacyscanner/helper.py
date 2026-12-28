@@ -1780,16 +1780,68 @@ def set_sysctl(args: dict) -> dict:
 _PORT = re.compile(r"^[0-9]{1,5}/(tcp|udp)$")
 
 
-_UFW_RULE = re.compile(r"^ufw (allow|limit|deny|reject)(?: log| log-all)? (\S+)(?: comment '.*')?$", re.M)
+# a rule for everyone who comes in by any card: a port, a list or range of them, an app's profile, or everything ("to any")
+_UFW_RULE = re.compile(r"^ufw ((allow|limit|deny|reject)(?: log| log-all)? (to any(?: proto (?:tcp|udp))?|'[^'\n]+'|\S+))"
+                       r"(?: comment '.*')?$", re.M)
+UFW_PROFILES = "/etc/ufw/applications.d"
 
 
-def _ufw_rules() -> dict[str, re.Match]:
-    """The rules for a port alone, by port, whether or not one logs or carries a comment: ufw keeps one per port, so
-    `ufw allow` on it replaces it. Refused when it doesn't list them (an answer that isn't its list isn't no rules)."""
+def _ufw_list() -> list[re.Match]:
+    """Its rules, in the order they are asked: the first that is for a connection decides. Refused when it doesn't list
+    them (an answer that isn't its list isn't no rules)."""
     said = _run(["ufw", "show", "added"])
     if not said.lstrip().startswith("Added user rules"):
         raise Refused("ufw didn't list its rules")
-    return {m.group(2): m for m in _UFW_RULE.finditer(said)}
+    return list(_UFW_RULE.finditer(said))
+
+
+def _ufw_rules() -> dict[str, re.Match]:
+    """The rules by what they are for (22/tcp), whether or not one logs or carries a comment: ufw keeps one for each, so
+    `ufw allow` on it replaces it."""
+    return {m.group(3): m for m in _ufw_list()}
+
+
+def _ufw_profile(name: str) -> list[str] | None:
+    """The ports of an app's profile (80,443/tcp), as ufw reads them: None when it can't be found."""
+    try:
+        files = sorted(os.listdir(_p(UFW_PROFILES)))
+    except OSError:
+        return None
+    found = None
+    for f in files:
+        try:
+            text = (_read(f"{UFW_PROFILES}/{f}") or b"").decode("utf-8", "replace") if not f.startswith(".") else ""
+        except (Refused, OSError):
+            continue
+        for section, body in re.findall(r"^\[([^\]\n]+)\]([^\[]*)", text, re.M):
+            ports = re.search(r"^ports\s*[=:]\s*(\S+)\s*$", body, re.M | re.I)
+            if section == name and ports:
+                found = ports.group(1).split("|")
+    return found
+
+
+def _ufw_covers(target: str, port: str) -> bool | None:
+    """Whether a rule for `target` is for `port` (22/tcp) too: the same, the number alone, a list or a range with it, a
+    profile, everything. None when that can't be told (a profile that can't be read)."""
+    number, proto = port.split("/")
+    if target.startswith("to any"):
+        return target in ("to any", f"to any proto {proto}")
+    ports = [target] if re.fullmatch(r"[0-9:,]+(/[a-z]+)?", target) else _ufw_profile(target.strip("'"))
+    if ports is None:
+        return None
+    for one in ports:
+        numbers, _, only = one.partition("/")
+        for part in numbers.split(",") if only in ("", proto) else []:
+            low, _, high = part.partition(":")
+            if low.isdigit() and int(low) <= int(number) <= int(high if high.isdigit() else low):
+                return True
+    return False
+
+
+def _ufw_decides(rules: list[re.Match], port: str) -> re.Match | None:
+    """The first rule that is for `port`, or that may be and keeps closed what it is for."""
+    return next((m for m in rules if (c := _ufw_covers(m.group(3), port)) or c is None and m.group(2) in ("deny", "reject")),
+                None)
 
 
 def _ufw_active() -> bool:
@@ -1815,15 +1867,25 @@ UFW_CONF = "/etc/ufw/ufw.conf"
 def _ufw_set_on() -> bool | None:
     """Whether ufw is set to be on (ENABLED=yes in its ufw.conf): ufw.service loads its rules at the next start then,
     though `ufw status` says inactive now (the service was stopped). Read where ufw reads it, through a link too (the
-    file kept in a configuration folder); nothing else of it is used. None when that can't be read."""
+    file kept in a configuration folder); nothing else of it is used. Without the file, or the line, it isn't. None when
+    that can't be read, which is neither."""
     try:
         fd = os.open(_p(UFW_CONF), os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
-        with os.fdopen(fd, "rb") as f:
-            text = f.read(MAX_FILE) if stat.S_ISREG(os.fstat(f.fileno()).st_mode) else b""
-        said = re.findall(rb"^\s*ENABLED\s*=\s*[\"']?(\w+)", text, re.M)
+    except FileNotFoundError:
+        return False
     except OSError:
         return None
-    return said[-1].lower() == b"yes" if said else None
+    try:
+        with os.fdopen(fd, "rb") as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                return None
+            said = re.findall(rb"^\s*ENABLED\s*=\s*[\"']?(\w+)", f.read(MAX_FILE), re.M)
+    except OSError:
+        return None
+    return bool(said) and said[-1].lower() == b"yes"
+
+
+UFW_CONF_UNREAD = f"whether ufw is set to come on when the computer starts couldn't be read ({UFW_CONF})"
 
 
 def _ufw_undo(ufw: dict, loaded: bool = True) -> tuple[list[str], list[str], list[str]]:
@@ -1837,6 +1899,8 @@ def _ufw_undo(ufw: dict, loaded: bool = True) -> tuple[list[str], list[str], lis
     added, said, problems = ufw["added"], [], []
     was_active, was_set = ufw["was_active"], ufw.get("was_set") is True    # set to be on, and not loaded: its service was off
     state, why = "", ""
+    if not was_active and _ufw_set_on() is None:
+        raise Refused(f"{UFW_CONF_UNREAD}, so ufw was left as it is")
     # as it was already: set to be on, not loaded, and no rule of the change's left to remove, which needs it off
     as_was = was_set and not was_active and _ufw_set_on() is True and not _ufw_active() and not any(
         r.group(0) == f"ufw allow {a}" for a, r in _ufw_rules().items() if a in added)
@@ -1848,8 +1912,9 @@ def _ufw_undo(ufw: dict, loaded: bool = True) -> tuple[list[str], list[str], lis
         why = f" (turning it on failed: {(err or out).strip()[:120]})" if code else ""
     elif not was_active and (_ufw_active() or _ufw_set_on() is not False):
         code, out, err = _do_code(["ufw", "--force", "disable"])
-        state = "ufw is still on" if _ufw_active() else \
-            f"ufw is still set to come on when the computer starts (ENABLED=yes in {UFW_CONF})" if _ufw_set_on() and not was_set else ""
+        set_on = _ufw_set_on()
+        state = "ufw is still on" if _ufw_active() else UFW_CONF_UNREAD + " again" if set_on is None else \
+            f"ufw is still set to come on when the computer starts (ENABLED=yes in {UFW_CONF})" if set_on and not was_set else ""
         why = f" (turning it off failed: {(err or out).strip()[:120]})" if code else ""
     rules = _ufw_rules()
     mine = [a for a in added if a in rules and rules[a].group(0) == f"ufw allow {a}"]
@@ -1875,14 +1940,17 @@ def _ufw_undo(ufw: dict, loaded: bool = True) -> tuple[list[str], list[str], lis
         problems.append(state + why + (f", so its rules for {', '.join(left)} were left too" if stay and left else ""))
     elif not was_active:
         kept_off = ""
-        if was_set and _ufw_set_on() is False:
+        if was_set and _ufw_set_on() is not True:
             try:
-                _write(UFW_CONF, re.sub(rb"(?m)^\s*ENABLED\s*=.*$", b"ENABLED=yes", _read(UFW_CONF) or b""))
+                before = _read(UFW_CONF) or b""
+                after, n = re.subn(rb"(?m)^\s*ENABLED\s*=.*$", b"ENABLED=yes", before)
+                _write(UFW_CONF, after if n else before.rstrip(b"\n") + b"\nENABLED=yes\n" if before.strip() else b"ENABLED=yes\n")
+                kept_off = "" if _ufw_set_on() else "it doesn't say so afterwards"
             except (Refused, OSError) as e:
                 kept_off = str(e) if isinstance(e, Refused) else _why(e)
         if kept_off:
-            problems.append(f"ufw was set to come on when the computer starts, and isn't now: {UFW_CONF} couldn't be written "
-                            f"({kept_off}). Put ENABLED=yes in it")
+            problems.append(f"ufw was set to come on when the computer starts, and {'may not be' if _ufw_set_on() is None else 'is not'} "
+                            f"now: {UFW_CONF} couldn't be written ({kept_off}). Put ENABLED=yes in it")
         said.append("the firewall turned off again" + (", and set to come on when the computer starts, as it was"
                                                        if was_set and not kept_off else ""))
     return said, problems, left
@@ -1913,23 +1981,32 @@ def ufw_enable(args: dict) -> dict:
     if not isinstance(allow, list) or len(allow) > UFW_PORTS or not all(isinstance(a, str) and _PORT.match(a) for a in allow):
         raise Refused(f"bad port list (at most {UFW_PORTS})")
     active = _ufw_active()
-    existing = {a: m.group(1) for a, m in _ufw_rules().items()}
+    set_on = _ufw_set_on()
+    if set_on is None:                      # putting the change back could then leave it off at the next start
+        raise Refused(f"{UFW_CONF_UNREAD}, so nothing was changed. Try again")
+    rules = _ufw_list()
     unit_before = _ufw_unit_state()
+    masked = unit_before is not None and unit_before[0].startswith("masked")
+    if masked and not active:               # the mask is the user's, or the distribution's: never taken off here
+        raise Refused(f"{UFW_UNIT}, which loads ufw's rules when the computer starts, is masked, so ufw would be off again after "
+                      f"a restart, and nothing was changed. Allow it first: sudo systemctl unmask {UFW_UNIT}")
     # a unit that is masked, static or generated is left as it is: only one that can be enabled is
     unit_needed = unit_before is not None and unit_before[0] in ("enabled", "disabled") and unit_before != ("enabled", "active")
     had = _unit_dirs()
     # a port let in already stays as its rule has it (limit: against password guessing; its comment, its logging): an
-    # `ufw allow` would replace the rule, and putting the change back would then leave neither
-    refused = [a for a in dict.fromkeys(allow) if existing.get(a) in ("deny", "reject")]
+    # `ufw allow` would replace the rule, and putting the change back would then leave neither. One a rule keeps closed
+    # (its own, or one for the number, a range, a profile) would be let in against it, or stay closed all the same
+    deciding = {a: _ufw_decides(rules, a) for a in dict.fromkeys(allow)}
+    refused = {a: m for a, m in deciding.items() if m is not None and m.group(2) in ("deny", "reject")}
     if refused:
-        raise Refused(f"ufw has a rule of yours that keeps {', '.join(refused)} closed, and letting "
-                      f"{'it' if len(refused) == 1 else 'them'} in would replace it, so nothing was changed. To let "
-                      f"{'it' if len(refused) == 1 else 'them'} in, remove the rule first: "
-                      + "; ".join(f"sudo ufw delete {existing[a]} {a}" for a in refused))
-    to_add = [a for a in dict.fromkeys(allow) if a not in existing]
+        them = "it" if len(refused) == 1 else "them"
+        raise Refused(f"ufw has a rule of yours that keeps {', '.join(refused)} closed, or may, so nothing was changed. To let "
+                      f"{them} in, remove the rule first: "
+                      + "; ".join(dict.fromkeys(f"sudo ufw delete {m.group(1)}" for m in refused.values())))
+    to_add = [a for a, m in deciding.items() if m is None]
     if active and not to_add and not unit_needed:
         return {"changed": False}
-    change: dict[str, Any] = {"ufw": {"was_active": active, "was_set": _ufw_set_on(), "added": to_add},
+    change: dict[str, Any] = {"ufw": {"was_active": active, "was_set": set_on, "added": to_add},
                               **({"service": {"unit": UFW_UNIT, "before": unit_before, "after": ["enabled", "active"]}}
                                  if unit_needed else {})}
     _journal_begin(change)
@@ -1975,7 +2052,11 @@ def ufw_enable(args: dict) -> dict:
     _journal_save(change, state="applied",
                   **({"service": {"unit": UFW_UNIT, "before": unit_before, "after": unit_after}} if unit_changed else {}),
                   **({"dirs": made} if made else {}))
-    return {"changed": True, "change_id": change["id"], "warnings": [], "dirs": made}
+    # its rules are loaded now; what loads them at the next start isn't known to
+    warnings = [] if unit_before is None or unit_before[0] in ("enabled", "disabled") else [
+        f"{UFW_UNIT}, which loads ufw's rules when the computer starts, is {unit_before[0]} and was left so: ufw may be off again "
+        "after a restart" + (f" (to allow it: sudo systemctl unmask {UFW_UNIT})" if masked else "")]
+    return {"changed": True, "change_id": change["id"], "warnings": warnings, "dirs": made}
 
 
 # ------------------------------------------------------------------ browser policies

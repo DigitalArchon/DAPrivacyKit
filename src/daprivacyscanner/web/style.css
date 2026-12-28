@@ -350,7 +350,7 @@ details.stepdetail .files { margin: 0; padding-left: 18px; }
 .effects { margin: 0; padding-left: 18px; color: var(--muted); }
 .cmds { display: flex; flex-direction: column; gap: 4px; }
 .cmd { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 4px 4px 4px 8px; }
-.cmd code { flex: 1; font-family: var(--mono); font-size: 0.75rem; overflow-wrap: anywhere; }
+.cmd code { flex: 1; font-family: var(--mono); font-size: 0.75rem; overflow-wrap: anywhere; white-space: pre-wrap; }
 .step .tag.root { color: var(--warn); }
 
 /* ---------- online tests */

@@ -140,7 +140,7 @@ def test_ufws_settings_kept_elsewhere_are_read_and_not_written(ufw):
     s.conf.symlink_to(real.name)
     change = call("ufw_enable", allow=["22/tcp"])["change_id"]
     back = call("revert", change_id=change)
-    assert not back["ok"] and "ufw was set to come on when the computer starts, and isn't now" in back["message"]
+    assert not back["ok"] and "ufw was set to come on when the computer starts, and is not now" in back["message"]
     assert "Put ENABLED=yes in it" in back["message"] and states() == ["applied"] and s.rules == [] and not s.ufw_active
     s.set(True)                                             # as it says to
     assert call("revert", change_id=change)["ok"] and s.at_boot() and states() == ["reverted"] and s.conf.is_symlink()

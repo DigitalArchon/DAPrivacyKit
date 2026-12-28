@@ -815,7 +815,17 @@ listening have changed also when the list of them has, though some still listen.
   against a real ufw on Ubuntu 26.04, each question of ufw's and of systemctl's unanswered in turn: a firewall that was on stayed on.) That a
   revert has begun on the services is noted before it does (`reverting`): one that ended half-way leaves a masked unit unmasked and
   off, which the next revert finishes and doesn't take for somebody's change (`_on_the_way`). A request lets in `UFW_PORTS` ports (20) at most: the guide names only those it
-keeps, gives the commands for all of them, and refuses an option that would leave out one remote access uses. A rule gone already, or changed since, is told apart. No file is written larger than a revert reads (256 KB; a journal entry 16 MB): a browser policy is packed closely where indenting would pass that,
+keeps, gives the commands for all of them, and refuses an option that would leave out one remote access uses. `ufw allow`
+  replaces the rule there is for a port, and one after a rule that keeps the port closed is never asked, so the first of ufw's
+  rules that is for a port decides (`_ufw_decides`: for the port, its number alone, a list or a range with it, an app's
+  profile, or everything): one that lets it in stays as it is and nothing is added, and one that keeps it closed, or may, is
+  refused, with the command that removes it. The commands for doing it by hand do the same (`ufw_by_hand`, tested beside the
+  helper against the same rules); they listed an `ufw allow` for each port, which replaced both (the review of 2026-12-28).
+  Rules for one address or one network card aren't looked at. `ENABLED` in ufw.conf that couldn't be read is neither yes nor
+  no (`_ufw_set_on`): no change is begun, and a revert that can't read it, before or after, stays in the journal; one failed
+  read of it was taken for no, and the revert left ufw off for the next start. With ufw.service masked, ufw isn't turned on
+  (nothing would load its rules at the next start; the mask is never taken off here), and a port added while it is on says so.
+  A rule gone already, or changed since, is told apart. No file is written larger than a revert reads (256 KB; a journal entry 16 MB): a browser policy is packed closely where indenting would pass that,
   else refused.
 - **Validation.** It never writes content the app sends: files are generated from validated settings or
   edited by fixed rules, and only units, sysctls and policies on its own lists can be touched. The calling
