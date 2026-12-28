@@ -219,18 +219,18 @@ def test_addresses_an_online_test_puts_in_words_arent_saved(cat, tmp_path):
     from test_online import FakeNet, exit_net, lan_host
     from daprivacyscanner.network import Listener
     host = lan_host(tmp_path)
-    disagree = online_result(cat, host, "net.vpn_exit", exit_net("198.51.100.7", v4b="203.0.113.9"))
-    unnamed = online_result(cat, host, "net.vpn_exit", exit_net("198.51.100.8"))
-    assert "198.51.100.7" in disagree["summary"] and "203.0.113.9" in disagree["summary"]     # shown, not saved
+    disagree = online_result(cat, host, "net.vpn_exit", exit_net("8.8.4.7", v4b="9.9.9.9"))
+    unnamed = online_result(cat, host, "net.vpn_exit", exit_net("8.8.4.8"))
+    assert "8.8.4.7" in disagree["summary"] and "9.9.9.9" in disagree["summary"]     # shown, not saved
     host6 = make_host(tmp_path / "six", files={
-        "/proc/net/if_inet6": "20010db8000000010000000000000007 02 40 00 00     eth0\n"})
+        "/proc/net/if_inet6": "262000fe000000010000000000000007 02 40 00 00     eth0\n"})
     reachable = online_result(cat, host6, "net.ipv6_reachable", FakeNet(), ipv6_global=True, listeners=[
         Listener("tcp", "[::]", 22, "sshd")])
-    assert "2001:db8:0:1::7" in reachable["notes"][0]["text"]
+    assert "2620:fe:0:1::7" in reachable["notes"][0]["text"]
     for r in (disagree, unnamed, reachable):
         back = saved(host, {"results": {r["id"]: r}})
         kept = state_folder(host)
-        assert not any(a in kept for a in ("198.51.100", "203.0.113", "2001:db8"))
+        assert not any(a in kept for a in ("8.8.4", "9.9.9", "2620:fe"))
         assert ADDRESS_NOT_KEPT in str(back) or "not kept between runs" in str(back)
         assert back["not_kept"] == [f"the addresses {r['id']} saw"]
         assert [n["title"] for n in back["results"][r["id"]]["notes"]].count("Not kept between runs") == 1

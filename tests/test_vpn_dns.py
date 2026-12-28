@@ -7,8 +7,8 @@ from conftest import detect, ev, make_host, make_scan
 from test_checks_network import RESOLVECTL_LEAK, RESOLVECTL_ROUTED, ROUTE
 
 V4_TUNNEL = "1.1.1.1 dev wg0 table 51820 src 10.2.0.2 uid 1000\n"
-V6_LAN = "2606:4700:4700::1111 from :: via fe80::1 dev wlp0s20f3 proto ra src 2001:db8::5 metric 600 pref medium\n"
-IF_INET6 = "20010db8000000000000000000000005 03 40 00 00 wlp0s20f3\n"
+V6_LAN = "2606:4700:4700::1111 from :: via fe80::1 dev wlp0s20f3 proto ra src 2620:fe::5 metric 600 pref medium\n"
+IF_INET6 = "262000fe000000000000000000000005 03 40 00 00 wlp0s20f3\n"
 
 
 def tunnel_host(tmp_path, resolvectl=RESOLVECTL_ROUTED, files=None, commands=None, iface="wg0"):

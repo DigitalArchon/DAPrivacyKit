@@ -298,7 +298,7 @@ def test_forwards_with_no_address_to_compare_arent_someone_elses(cat, tmp_path):
     ("[Errno 101] Network is unreachable", Status.PASS), ("[Errno 1] Operation not permitted", Status.PASS)])
 def test_ipv6_refused_somewhere_isnt_ipv6_that_cant_leave(cat, tmp_path, error, status):
     """With an IPv6 route outside the VPN: only this computer having no way out keeps it from going around."""
-    net = FakeNet(http={"https://api.ipify.org": HttpResult(200, b"203.0.113.9"),
+    net = FakeNet(http={"https://api.ipify.org": HttpResult(200, b"9.9.9.9"),
                         "https://api6.ipify.org": HttpResult(None, b"", error)})
     assert T.run(cat, "net.vpn_ipv6_leak", T.vpn_host(tmp_path), net, vpn_active=True).status is status
 
@@ -308,11 +308,11 @@ def test_an_exit_whose_owner_isnt_known_isnt_the_vpns(cat, tmp_path):
                      commands={"ip -4 route get 1.1.1.1": T.sample("ip/mint-22-proton-route-get-4.txt")})
 
     def ripe(url, body=None):
-        return LATE if "2001" in url else T.ripe(url, body)
-    out = T.run(cat, "net.vpn_exit", host, T.exit_net("203.0.113.9", "2001:db8:1::7", **{
+        return LATE if "2620" in url else T.ripe(url, body)
+    out = T.run(cat, "net.vpn_exit", host, T.exit_net("9.9.9.9", "2620:fe:1::7", **{
         "https://stat.ripe.net/data/prefix-overview/data.json*": ripe}))
     assert out.status is Status.UNKNOWN and "IPv6" in out.summary
-    assert T.run(cat, "net.vpn_exit", host, T.exit_net("203.0.113.9", "2001:db8:1::7")).status is Status.FAIL
+    assert T.run(cat, "net.vpn_exit", host, T.exit_net("9.9.9.9", "2620:fe:1::7")).status is Status.FAIL
 
 
 APT_OFFLINE = ("W: Failed to fetch http://archive.ubuntu.com/ubuntu/dists/noble/InRelease  Temporary failure resolving\n"

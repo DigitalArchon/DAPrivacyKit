@@ -122,7 +122,7 @@ def test_a_tunnel_whose_routes_couldnt_be_read_may_carry_everything(cat, tmp_pat
     assert out.status is Status.UNKNOWN and "No VPN" not in out.summary and "wg0" in out.summary
     leaks = detect(cat, "net.vpn_leaks", make_scan(host))
     assert leaks.status is Status.UNKNOWN and "couldn't be read" in leaks.summary
-    exit_ = T.run(cat, "net.vpn_exit", host, T.exit_net("198.51.100.7"))
+    exit_ = T.run(cat, "net.vpn_exit", host, T.exit_net("8.8.4.7"))
     assert exit_.status is Status.UNKNOWN and "wg0" in exit_.summary
     assert detect_vpn_active(host).value is None
 
@@ -135,13 +135,13 @@ def test_no_tunnel_at_all_needs_no_routes(cat, tmp_path):
 
 def test_an_ipv6_route_that_couldnt_be_read_may_go_around_the_vpn(cat, tmp_path):
     host = silent_routes(tmp_path, **{GET4: V4_TUNNEL})
-    refused = FakeNet(http={"https://api.ipify.org": HttpResult(200, b"203.0.113.9"),
+    refused = FakeNet(http={"https://api.ipify.org": HttpResult(200, b"9.9.9.9"),
                             "https://api6.ipify.org": HttpResult(None, b"", "[Errno 111] Connection refused")})
-    seen = FakeNet(http={"https://api.ipify.org": HttpResult(200, b"203.0.113.9"),
-                         "https://api6.ipify.org": HttpResult(200, b"2001:db8:9::1")})
+    seen = FakeNet(http={"https://api.ipify.org": HttpResult(200, b"9.9.9.9"),
+                         "https://api6.ipify.org": HttpResult(200, b"2620:fe:9::1")})
     for net in (refused, seen):
         assert T.run(cat, "net.vpn_ipv6_leak", host, net).status is Status.UNKNOWN
-    own = FakeNet(http={"https://api6.ipify.org": HttpResult(200, b"2001:db8::5")})
+    own = FakeNet(http={"https://api6.ipify.org": HttpResult(200, b"2620:fe::5")})
     assert T.run(cat, "net.vpn_ipv6_leak", host, own).status is Status.FAIL             # this computer's own address
     leaks = detect(cat, "net.vpn_leaks", make_scan(host))
     assert leaks.status is Status.UNKNOWN and "whether IPv6 traffic goes around it couldn't be read" in leaks.summary
@@ -150,9 +150,9 @@ def test_an_ipv6_route_that_couldnt_be_read_may_go_around_the_vpn(cat, tmp_path)
     assert detect(cat, "net.vpn_leaks", make_scan(host)).status is Status.PASS
 
 
-V6_TUNNEL = "2606:4700:4700::1111 from :: dev wg0 table 51820 src 2001:db8:1::7 metric 1024 pref medium\n"
+V6_TUNNEL = "2606:4700:4700::1111 from :: dev wg0 table 51820 src 2620:fe:1::7 metric 1024 pref medium\n"
 V4_LAN = "1.1.1.1 via 192.168.1.1 dev wlp0s20f3 src 192.168.1.20 uid 1000\n"
-HOSTING = {"v4": ("203.0.113.9", None), "v6": (None, "2001:db8:26::12")}
+HOSTING = {"v4": ("9.9.9.9", None), "v6": (None, "2620:fe:26::12")}
 
 
 @pytest.mark.parametrize("through, routes", [("v4", {GET4: V4_TUNNEL, GET6: V6_LAN}), ("v6", {GET4: V4_LAN, GET6: V6_TUNNEL}),
@@ -241,9 +241,9 @@ def test_a_card_in_a_containers_bridge_lets_the_network_in(tmp_path, port_of, ou
     assert network.outside_links(host) == outside
 
 
-@pytest.mark.parametrize("body", [b"", b"203.0.113.9", b"<!doctype html><title>Sign in</title>", b"\xff\xfe", b"2001:db8::5 "
-                                  b"2001:db8::6", b"::1", b"::", b"fe80::1", b"fe80::1%eth0", b"fd00::2", b"ff02::1", b"::ffff:198.51.100.7",
-                                  b"64:ff9b::c633:6407", b"2001:db8:9::1%eth0"],
+@pytest.mark.parametrize("body", [b"", b"9.9.9.9", b"<!doctype html><title>Sign in</title>", b"\xff\xfe", b"2620:fe::5 "
+                                  b"2620:fe::6", b"::1", b"::", b"fe80::1", b"fe80::1%eth0", b"fd00::2", b"ff02::1", b"::ffff:198.51.100.7",
+                                  b"64:ff9b::c633:6407", b"2620:fe:9::1%eth0"],
                          ids=["empty", "an IPv4 address", "a page", "not text", "two", "this computer", "no address", "a link's", "a link's, named",
                               "a local network's", "multicast", "an IPv4 one as IPv6", "a gateway's for IPv4", "one with a link"])
 @pytest.mark.parametrize("way, said", [(V6_TUNNEL, "sends IPv6 traffic into the VPN"), (V6_LAN, "outside the VPN"),
@@ -263,22 +263,22 @@ def test_an_ipv6_address_seen_says_where_it_leaves(cat, tmp_path):
     def run(way, body):
         host = silent_routes(tmp_path / str(abs(hash((way, body)))), **{GET4: V4_TUNNEL, GET6: way})
         return T.run(cat, "net.vpn_ipv6_leak", host, FakeNet(http={"https://api6.ipify.org": HttpResult(200, body)})).status
-    assert run(V6_TUNNEL, b" 2001:DB8:1::7\n") is Status.PASS and run(V6_LAN, b"2001:db8:9::1") is Status.FAIL
-    assert run(V6_TUNNEL, b"2001:0db8:0:0::5") is Status.FAIL           # this computer's own, however it is written
-    assert run("unreachable 2606:4700:4700::1111 dev lo\n", b"2001:db8:9::1") is Status.UNKNOWN     # the two disagree
+    assert run(V6_TUNNEL, b" 2620:FE:1::7\n") is Status.PASS and run(V6_LAN, b"2620:fe:9::1") is Status.FAIL
+    assert run(V6_TUNNEL, b"2620:00fe:0:0::5") is Status.FAIL           # this computer's own, however it is written
+    assert run("unreachable 2606:4700:4700::1111 dev lo\n", b"2620:fe:9::1") is Status.UNKNOWN     # the two disagree
 
 
 @pytest.mark.parametrize("way, said", [(NO_ANSWER, "couldn't be read"), ("unreachable 2606:4700:4700::1111 dev lo\n", "no way out")])
 def test_no_way_out_isnt_one_that_couldnt_be_read(cat, tmp_path, way, said):
     host = silent_routes(tmp_path, **{GET4: V4_TUNNEL, GET6: way})
-    out = T.run(cat, "net.vpn_ipv6_leak", host, FakeNet(http={"https://api6.ipify.org": HttpResult(200, b"2001:db8:9::1")}))
+    out = T.run(cat, "net.vpn_ipv6_leak", host, FakeNet(http={"https://api6.ipify.org": HttpResult(200, b"2620:fe:9::1")}))
     assert out.status is Status.UNKNOWN and said in out.summary
 
 
 @pytest.mark.parametrize("body", [b"127.0.0.1", b"192.168.1.7", b"100.100.0.1", b"0.0.0.0", b"169.254.1.1", b"239.1.1.1"])
 def test_a_local_ipv4_address_isnt_where_a_vpn_leaves(cat, tmp_path, body):
     from daprivacyscanner.checks import online
-    assert online._address(body.decode(), 4) is None and online._address("203.0.113.9", 4) == "203.0.113.9"
+    assert online._address(body.decode(), 4) is None and online._address("9.9.9.9", 4) == "9.9.9.9"
 
 
 # ------------------------------------------------------------------ more ports than the helper lets in

@@ -131,8 +131,8 @@ def test_dns_encryption_in_use(cat, tmp_path):
 
 
 def leak_net(resolver_asn):
-    report = [{"ip": "203.0.113.9", "country_name": "Netherlands", "asn": "AS9009 M247", "type": "ip"},
-              {"ip": "198.51.100.53", "country_name": "Australia", "asn": resolver_asn, "type": "dns"},
+    report = [{"ip": "9.9.9.9", "country_name": "Netherlands", "asn": "AS9009 M247", "type": "ip"},
+              {"ip": "8.8.4.53", "country_name": "Australia", "asn": resolver_asn, "type": "dns"},
               {"ip": "DNS may be leaking.", "type": "conclusion"}]
     # the service's ids were digits, now letters and digits (as seen 2026-10-03)
     return FakeNet(http={"https://bash.ws/id": HttpResult(200, b"z7hij91nf410831q\n"),
@@ -178,9 +178,9 @@ def test_a_public_resolver_is_a_pass_only_where_lookups_go_into_the_tunnel(cat, 
 
 
 def test_dns_leak_names_the_leaking_network(cat, tmp_path):
-    report = [{"ip": "203.0.113.9", "asn": "AS9009 M247", "type": "ip"},
-              {"ip": "198.51.100.53", "asn": "AS9009 M247", "type": "dns"},
-              {"ip": "198.51.100.54", "asn": "AS1221 Telstra", "type": "dns"}]
+    report = [{"ip": "9.9.9.9", "asn": "AS9009 M247", "type": "ip"},
+              {"ip": "8.8.4.53", "asn": "AS9009 M247", "type": "dns"},
+              {"ip": "8.8.4.54", "asn": "AS1221 Telstra", "type": "dns"}]
     fake = FakeNet(http={"https://bash.ws/id": HttpResult(200, b"z7hij91nf410831q\n"),
                          "https://bash.ws/dnsleak/test/z7hij91nf410831q?json": HttpResult(200, json.dumps(report).encode())})
     o = run(cat, "net.dns_leak", make_host(tmp_path), fake, vpn_active=True)
@@ -211,18 +211,18 @@ def vpn_host(tmp_path):
 
 
 def test_ipv6_goes_around_the_vpn(cat, tmp_path):
-    fake = FakeNet(http={"https://api.ipify.org": HttpResult(200, b"203.0.113.9"),
+    fake = FakeNet(http={"https://api.ipify.org": HttpResult(200, b"9.9.9.9"),
                          "https://api6.ipify.org": HttpResult(200, b"2a02:1234::1234:5678:abcd:ef01")})
     o = run(cat, "net.vpn_ipv6_leak", vpn_host(tmp_path), fake, vpn_active=True)
-    assert o.status is Status.FAIL and val(o, "Public IPv4 address websites see") == "203.0.113.9"
-    no_v6 = FakeNet(http={"https://api.ipify.org": HttpResult(200, b"203.0.113.9")})
+    assert o.status is Status.FAIL and val(o, "Public IPv4 address websites see") == "9.9.9.9"
+    no_v6 = FakeNet(http={"https://api.ipify.org": HttpResult(200, b"9.9.9.9")})
     assert run(cat, "net.vpn_ipv6_leak", vpn_host(tmp_path), no_v6, vpn_active=True).status is Status.PASS
 
 
 # ------------------------------------------------------------------ where traffic exits
 
-OWNERS = {"198.51.100.7": "ASN-TELSTRA Telstra Limited", "2001:db8:1::7": "ASN-TELSTRA Telstra Limited",
-          "203.0.113.9": "M247 M247 Europe SRL", "185.159.157.1": "PROTON Proton AG"}
+OWNERS = {"8.8.4.7": "ASN-TELSTRA Telstra Limited", "2620:fe:1::7": "ASN-TELSTRA Telstra Limited",
+          "9.9.9.9": "M247 M247 Europe SRL", "185.159.157.1": "PROTON Proton AG"}
 # as RIPEstat names them: the network's handle, then the company (AS9009 seen 2026-10-04)
 ASNS = {"ASN-TELSTRA Telstra Limited": 1221, "M247 M247 Europe SRL": 9009, "PROTON Proton AG": 62371}
 
@@ -249,32 +249,32 @@ def lan_host(tmp_path, **files):
 
 
 def test_vpn_exit_without_a_vpn(cat, tmp_path):
-    o = run(cat, "net.vpn_exit", lan_host(tmp_path), exit_net("198.51.100.7"))
+    o = run(cat, "net.vpn_exit", lan_host(tmp_path), exit_net("8.8.4.7"))
     assert o.status is Status.PASS and o.summary == "No VPN: websites see your internet provider, Telstra Limited (AS1221)."
     assert not o.findings and o.notes[0].title == "Asked twice"
 
 
 def test_vpn_exit_refuses_disagreeing_services(cat, tmp_path):
-    o = run(cat, "net.vpn_exit", lan_host(tmp_path), exit_net("198.51.100.7", v4b="203.0.113.9"))
+    o = run(cat, "net.vpn_exit", lan_host(tmp_path), exit_net("8.8.4.7", v4b="9.9.9.9"))
     assert o.status is Status.UNKNOWN and "gave different answers" in o.summary
 
 
 def test_router_vpn_with_ipv6_going_around_it(cat, tmp_path):
     """IPv4 in a hosting network (M247), IPv6 at the internet provider, no tunnel here: a VPN upstream is likely but
     not proven (hosting companies sell home internet and cloud desktops too), so a risk, not a problem."""
-    fake = exit_net("203.0.113.9", "2001:db8:1::7")
+    fake = exit_net("9.9.9.9", "2620:fe:1::7")
     o = run(cat, "net.vpn_exit", lan_host(tmp_path), fake, virtualization="none")
     assert o.status is Status.WARN and not o.findings
     assert "a VPN upstream of this computer (likely the router) carries your IPv4, IPv6 goes around it" in o.summary
     assert any(n.title == "A hint, not proof" for n in o.notes)
-    o = run(cat, "net.vpn_exit", lan_host(tmp_path), exit_net("203.0.113.9", "2001:db8:1::7"), virtualization="vm")
+    o = run(cat, "net.vpn_exit", lan_host(tmp_path), exit_net("9.9.9.9", "2620:fe:1::7"), virtualization="vm")
     assert "the computer this virtual machine runs on" in o.summary
 
 
 def test_a_hosting_network_without_a_tunnel_here_isnt_called_a_vpn(cat, tmp_path):
     """OVH and Hetzner rent servers to VPNs, and sell home internet and cloud desktops too: "Traffic goes through a VPN
     upstream" rested on the owner's name alone."""
-    o = run(cat, "net.vpn_exit", lan_host(tmp_path), exit_net("203.0.113.9"))
+    o = run(cat, "net.vpn_exit", lan_host(tmp_path), exit_net("9.9.9.9"))
     assert o.status is Status.UNKNOWN and "can't tell it from a hosting company's own internet service" in o.summary
 
 
@@ -288,8 +288,8 @@ def test_proton_exiting_through_a_rented_network(cat, tmp_path):
     """As seen with Proton VPN on the dev VM (2026-10-04): both exits in M247's network."""
     host = make_host(tmp_path, files={"/sys/class/net/proton0/uevent": "DEVTYPE=wireguard\n"},
                      commands={"ip -4 route get 1.1.1.1": sample("ip/mint-22-proton-route-get-4.txt")})
-    OWNERS["2001:db8:26::12"] = "M247 M247 Europe SRL"
-    o = run(cat, "net.vpn_exit", host, exit_net("203.0.113.9", "2001:db8:26::12"))
+    OWNERS["2620:fe:26::12"] = "M247 M247 Europe SRL"
+    o = run(cat, "net.vpn_exit", host, exit_net("9.9.9.9", "2620:fe:26::12"))
     assert o.status is Status.PASS and o.summary == ("Traffic leaves through Proton VPN's tunnel: websites see an "
                                                      "address in M247 Europe SRL (AS9009), a hosting network VPN "
                                                      "providers often rent servers in.")
@@ -302,27 +302,27 @@ def mullvad_host(tmp_path, relay="se-got-wg-001"):
                                "mullvad status": f"Connected\n    Relay:    {relay}\n"})
 
 
-def mullvad_says(ip="203.0.113.9", own=True, hostname="se-got-wg-001"):
+def mullvad_says(ip="9.9.9.9", own=True, hostname="se-got-wg-001"):
     return HttpResult(200, json.dumps({"ip": ip, "organization": "M247 Europe SRL", "mullvad_exit_ip": own,
                                        "mullvad_exit_ip_hostname": hostname}).encode())
 
 
 def test_mullvad_is_asked_about_its_own_exit(cat, tmp_path):
-    fake = exit_net("203.0.113.9", **{"https://ipv4.am.i.mullvad.net/json": mullvad_says()})
+    fake = exit_net("9.9.9.9", **{"https://ipv4.am.i.mullvad.net/json": mullvad_says()})
     o = run(cat, "net.vpn_exit", mullvad_host(tmp_path), fake)
     assert o.status is Status.PASS and o.summary == "Traffic leaves through Mullvad VPN, as its own check confirms."
     assert not any("icanhazip" in c or "ripe" in c for c in fake.contacted)     # Mullvad was asked instead
-    moved = exit_net("203.0.113.9", **{"https://ipv4.am.i.mullvad.net/json": mullvad_says(hostname="se-sto-wg-005")})
+    moved = exit_net("9.9.9.9", **{"https://ipv4.am.i.mullvad.net/json": mullvad_says(hostname="se-sto-wg-005")})
     o = run(cat, "net.vpn_exit", mullvad_host(tmp_path), moved)
     assert o.status is Status.WARN and "reports server se-got-wg-001, but traffic leaves through se-sto-wg-005" in o.summary
-    not_ours = exit_net("203.0.113.9", **{"https://ipv4.am.i.mullvad.net/json": mullvad_says(own=False)})
+    not_ours = exit_net("9.9.9.9", **{"https://ipv4.am.i.mullvad.net/json": mullvad_says(own=False)})
     assert run(cat, "net.vpn_exit", mullvad_host(tmp_path), not_ours).status is Status.FAIL
 
 
 def test_a_vpn_exiting_through_an_ordinary_provider_is_suspect(cat, tmp_path):
     host = make_host(tmp_path, files={"/sys/class/net/wg0/uevent": "DEVTYPE=wireguard\n"},
                      commands={"ip -4 route get 1.1.1.1": "1.1.1.1 dev wg0 table 51820 src 10.0.0.2\n"})
-    o = run(cat, "net.vpn_exit", host, exit_net("198.51.100.7"))
+    o = run(cat, "net.vpn_exit", host, exit_net("8.8.4.7"))
     assert o.status is Status.WARN and o.notes[-1].title == "Is that your internet provider?"
 
 

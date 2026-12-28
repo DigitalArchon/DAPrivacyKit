@@ -469,10 +469,15 @@ class VpnIpv6Leak(OnlineCheck):
         v4 = scan.net.http_get(scan.online["ip_echo_v4"])
         v6 = scan.net.http_get(scan.online["ip_echo_v6"])
         seen4, seen = (_address(r.text(), family) if r.ok else None for r, family in ((v4, 4), (v6, 6)))
-        ev = [Evidence.val("Public IPv4 address websites see", seen4 or (NO_ADDRESS if v4.ok else "none")),
-              Evidence.val("Public IPv6 address websites see", seen or (NO_ADDRESS if v6.ok else "none (no IPv6)"))]
         links = net.route_links(scan.host, 6)
         v6_routes = links or set()
+        # that IPv6 can't leave is known from the error only where it says so, or where nothing here leads out: asking can
+        # fail for many other reasons (reset, the certificate, the name), and those say nothing of it
+        no_v6 = not v6.ok and v6.status is None and (_cant_leave(v6.error) or links == set() and not _no_answer(v6.error))
+        ev = [Evidence.val("Public IPv4 address websites see", seen4 or (
+                  NO_ADDRESS if v4.ok else "none" if v4.status is None and _cant_leave(v4.error) else NOT_ASKED)),
+              Evidence.val("Public IPv6 address websites see", seen or (
+                  NO_ADDRESS if v6.ok else "none (no IPv6)" if no_v6 else NOT_ASKED))]
         outside = sorted(r for r in v6_routes if r not in vpns)
         ev.append(Evidence.val("IPv6 internet traffic goes via", "couldn't be read" if links is None else
                                ", ".join(sorted(v6_routes)) or "none"))
@@ -495,15 +500,16 @@ class VpnIpv6Leak(OnlineCheck):
                            + (f"answered with an error (HTTP {v6.status})" if v6.status is not None
                               else "didn't answer in time") + ", so where IPv6 traffic leaves wasn't seen.",
                            *ev, notes=[kill])
-        if not v6.ok and (outside or links is None) and not _cant_leave(v6.error):
-            # refused, reset, a certificate that isn't the service's, a name that didn't resolve: a filter or a
-            # firewall somewhere, while the route for everything else still leads around the VPN
-            app = _blocking_app(scan.host)
+        if not v6.ok and not no_v6:
+            # refused, reset, a certificate that isn't the service's, a name that didn't resolve: a filter or a firewall
+            # somewhere. The route says which way it would go, into the tunnel or not, and not that it goes nowhere
+            app = _blocking_app(scan.host) if "refused" in v6.error.lower() else None
             if app is None:
                 way = "which way IPv6 internet traffic goes couldn't be read" if links is None else \
-                    "IPv6 internet traffic is routed outside the VPN"
+                    "IPv6 internet traffic is routed outside the VPN" if outside else \
+                    "IPv6 internet traffic is routed into the VPN"
                 return unknown(f"Couldn't tell: {way}, and the IPv6 address service couldn't be asked "
-                               f"({v6.error[:100] or 'no reason given'}), so whether it leaves wasn't seen.", *ev,
+                               f"({v6.error[:100] or 'no reason given'}), so whether it leaves, and where, wasn't seen.", *ev,
                                notes=[kill])
             return passed(f"IPv6 connections are refused, and {app} blocks traffic outside its tunnel while it is "
                           "connected.", *ev, notes=[kill])
@@ -531,6 +537,7 @@ class VpnIpv6Leak(OnlineCheck):
 
 
 NO_ADDRESS = "the answer wasn't a public address"
+NOT_ASKED = "not known (the address service couldn't be asked)"
 
 
 def _no_answer(error: str) -> bool:
@@ -542,10 +549,12 @@ def _no_answer(error: str) -> bool:
 
 def _cant_leave(error: str) -> bool:
     """Whether a request's error says the connection never left this computer: no route to the internet, or its own
-    firewall refused it. Refused or reset by something further on says nothing of where other traffic goes."""
+    firewall refused it, or a WireGuard tunnel that takes IPv6 has nowhere to send it (ENOKEY, EDESTADDRREQ). Refused or
+    reset by something further on says nothing of where other traffic goes."""
     text = (error or "").lower()
     return any(x in text for x in ("network is unreachable", "no route to host", "cannot assign requested address",
-                                   "operation not permitted", "permission denied"))
+                                   "operation not permitted", "permission denied", "required key not available",
+                                   "destination address required"))
 
 
 def _blocking_app(host) -> str | None:
@@ -596,12 +605,19 @@ class Exit:
         return self.provider.name if self.kind == "vpn" and self.provider else self.name or "an unknown network"
 
 
-# what no website on the internet sees anybody come from: this computer's own, a local network's, a provider's behind its
-# router, multicast and reserved ones. Of IPv6, only 2000::/3 is given out for the internet (not ::1, fe80::, fd00::, nor
-# ::ffff:198.51.100.7, an IPv4 address written as one)
-_NOT_PUBLIC4 = [ipaddress.ip_network(n) for n in ("0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
-                                                 "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/3")]
+# what no website on the internet sees anybody come from: what IANA's registries of special addresses say isn't reachable
+# globally (iana-ipv4-special-registry and iana-ipv6-special-registry, read 2026-12-28), and multicast. Written out here:
+# Python's is_global follows them too, but not the same edition in every version. Of IPv6, only 2000::/3 is given out for
+# the internet (not ::1, fe80::, fd00::, nor ::ffff:198.51.100.7, an IPv4 address written as one)
+_NOT_PUBLIC4 = [ipaddress.ip_network(n) for n in (
+    "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24",
+    "192.88.99.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/3")]
 _PUBLIC6 = ipaddress.ip_network("2000::/3")
+_NOT_PUBLIC6 = [ipaddress.ip_network(n) for n in ("2001::/23", "2001:db8::/32", "3fff::/20")]
+# inside those, and reachable: Teredo (2001::/32, a computer's way to IPv6 through IPv4), and what the registries name
+_PUBLIC_ALL_THE_SAME = [ipaddress.ip_network(n) for n in (
+    "192.0.0.9/32", "192.0.0.10/32", "2001::/32", "2001:1::1/128", "2001:1::2/128", "2001:1::3/128", "2001:3::/32",
+    "2001:4:112::/48", "2001:20::/28", "2001:30::/28")]
 
 
 def _address(text: str, family: int) -> str | None:
@@ -611,10 +627,10 @@ def _address(text: str, family: int) -> str | None:
         a = ipaddress.ip_address(text.strip())
     except ValueError:
         return None
-    if a.version != family or "%" in str(a):
+    if a.version != family or "%" in str(a) or family == 6 and a not in _PUBLIC6:
         return None
-    public = a in _PUBLIC6 if family == 6 else not any(a in n for n in _NOT_PUBLIC4)
-    return str(a) if public else None
+    reserved = any(a in n for n in (_NOT_PUBLIC6 if family == 6 else _NOT_PUBLIC4))
+    return None if reserved and not any(a in n for n in _PUBLIC_ALL_THE_SAME) else str(a)
 
 
 def _echo(scan: OnlineScan, url: str, family: int) -> str | None:
