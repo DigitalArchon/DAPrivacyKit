@@ -41,8 +41,8 @@ SPREAD = frozenset({"btrfs", "bcachefs", "f2fs", "zfs_member"})
 PERHAPS = ", perhaps: "                         # of what of the system may be on a drive (Backing.system), and why it isn't known
 DEEPEST = 12                                    # layers followed (a loop on a file on a loop…) before giving up
 MOST_LINKS = 40                                 # as the kernel follows in one path
-UNITS = ("/etc/systemd/system", "/run/systemd/system", "/run/systemd/generator.early", "/run/systemd/generator",
-         "/usr/lib/systemd/system", "/lib/systemd/system", "/run/systemd/generator.late")
+UNITS = ("/run/systemd/transient", "/etc/systemd/system", "/run/systemd/system", "/run/systemd/generator.early", "/run/systemd/generator",
+         "/usr/local/lib/systemd/system", "/usr/lib/systemd/system", "/lib/systemd/system", "/run/systemd/generator.late")
 
 
 def system_point(point: str, homes: tuple[str, ...] = ()) -> bool:
@@ -56,13 +56,18 @@ def system_point(point: str, homes: tuple[str, ...] = ()) -> bool:
 
 @dataclass
 class Later:
-    """A place where something is to be mounted, and isn't now."""
+    """A place where something is to be mounted, and isn't now; or (`by`) one that is there and doesn't say where its files are."""
     how: str                                        # the command that mounts it
     drives: list[set[str] | None] = field(default_factory=list)     # of each thing named for it; None where that can't be told
+    by: str = ""                                    # the FUSE program that shows it: its files may be on any of `drives`
+
+    def add(self, *drives: set[str] | None) -> None:
+        """Each once: what fstab and the unit made of it both name doubled with every folder in a folder, to gigabytes."""
+        self.drives += [d for i, d in enumerate(drives) if d not in self.drives and d not in drives[:i]]
 
     def is_on(self, drive: str) -> bool:
         """Whether all that is named for it is on this drive."""
-        return bool(self.drives) and all(d is not None and drive in d for d in self.drives)
+        return not self.by and bool(self.drives) and all(d is not None and drive in d for d in self.drives)
 
     def may_be_on(self, drive: str, unknown: bool = True) -> bool:
         """Whether any of it is, or (`unknown`) may be."""
@@ -74,7 +79,7 @@ class Place:
     """Where a key or a header is that crypttab names."""
     device: str | None = None                       # by the kernel's name, where it is a whole device
     on: set[str] = field(default_factory=set)       # the drives it is on, by what is mounted now
-    waiting: dict[str, Later] = field(default_factory=dict)     # what would have the file in it once it is mounted
+    waiting: dict[str, Later] = field(default_factory=dict)     # what would have the file in it once it is mounted, or may have
     lost: bool = False                              # nothing says where it is: no such file now, no such device
 
 
@@ -89,6 +94,7 @@ class Backing:
         self._pools: dict[str, list[str]] = {}
         self._asking = False                    # while a vague mount is looked for (mount)
         self._later: list[Mount] | None = None  # what isn't mounted now (_not_mounted)
+        self._found: dict[tuple[str, frozenset[str]], tuple[set[str] | None, dict[str, Later]]] = {}    # (_lies)
 
     # each answer: the drives' names; empty when there is no drive under it (memory, the network); None when it
     # can't be told
@@ -213,6 +219,17 @@ class Backing:
         kind, _, name = m.fstype.partition(".")
         return m.fstype if m.fstype in POOLS else "" if kind != "fuse" else name or m.source.partition("#")[0] or kind
 
+    @staticmethod
+    def _named_in_fstab(point: str, fstype: str, source: str, options: str) -> Mount:
+        """A line of fstab, or a unit, as the mount it makes: a FUSE program's can be the source gocryptfs#/data/cipher of the
+        type fuse, or have the type fuse./usr/bin/gocryptfs."""
+        kind, _, program = fstype.partition(".")
+        if kind in ("fuse", "fuse3"):
+            if not program and "#" in source:
+                program, _, source = source.partition("#")
+            fstype = f"fuse.{os.path.basename(program)}" if program else kind
+        return Mount(point, "", fstype, source, options)
+
     def vague(self, m: Mount) -> bool:
         """Whether it is a FUSE program's that may keep its files on this computer's drives and doesn't say where, or in
         more folders than one: a pool of them (mergerfs), an encrypted view (encfs, cryfs)."""
@@ -328,11 +345,13 @@ class Backing:
                 known |= self.mount(m) is not None
             elif not system_point(point, homes):
                 continue
-            if m.fstype == "autofs":
-                got = self._waiting(point, m)
-                # (automount's own maps are mostly of shares: one that can't be read says nothing of this computer's drives)
-                add(got if got is not None or m.source.startswith("systemd-") else set(), f"{point}, not mounted now",
+            if m.fstype == "autofs" and m.source.startswith("systemd-"):
+                add(self._waiting(m), f"{point}, not mounted now",
                     f"{point}, which is mounted only when it is opened (open it, or run ls {point}, and try again)")
+            elif m.fstype == "autofs":          # (its own maps are mostly of shares: what can't be read there says nothing of
+                named = {self._key(m, point), *(self._key(m, h) for h in homes if self.on(h) is m)}     # this computer's drives)
+                for got in (x for key in sorted(named) for x in self._mapped(m, key)):
+                    add(got or set(), f"{point}, not mounted now", "")
             else:
                 add(self.mount(m), f"{point}{PERHAPS}{self.program(m)} doesn't say which drives it uses" if self.vague(m)
                     else point, f"what is under {point} couldn't be read")
@@ -389,8 +408,8 @@ class Backing:
         for line in lines:
             f = line.split()
             if len(f) >= 3 and f[1].startswith("/"):
-                out.append(Mount(os.path.normpath(unescape_mount(f[1])), "", f[2], unescape_mount(f[0]).replace('"', ""),
-                                 unescape_mount(f[3]) if len(f) > 3 else ""))
+                out.append(self._named_in_fstab(os.path.normpath(unescape_mount(f[1])), f[2], unescape_mount(f[0]).replace('"', ""),
+                                                unescape_mount(f[3]) if len(f) > 3 else ""))
         return out
 
     def _lines(self, path: str) -> list[str] | None:
@@ -401,37 +420,66 @@ class Backing:
             return None
         return [ln for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith(("#", ";"))]
 
-    def _waiting(self, point: str, m: Mount) -> set[str] | None:
-        """Of what an automount will mount: systemd's by its mount unit, or fstab; automount's own by its map (autofs), which
-        can name this computer's drives beside shares. None for a map that isn't a list that can be read."""
-        if not m.source.startswith("systemd-"):
-            return self._mapped(m)
-        unit = "".join(c if c.isascii() and (c.isalnum() or c in ":_.") else "-" if c == "/"
+    @staticmethod
+    def _unit_name(point: str) -> str:
+        """The mount unit of a place, as systemd names it: /srv/my-keys is srv-my\\x2dkeys.mount."""
+        return "".join(c if c.isascii() and (c.isalnum() or c in ":_.") else "-" if c == "/"
                        else "".join(f"\\x{b:02x}" for b in c.encode()) for c in point.strip("/")) + ".mount"
+
+    def _how(self, point: str) -> str:
+        """The command that mounts what is named for a place: by its line in fstab, or by its unit, which mount knows nothing of."""
+        if any(x.point == point for x in self._fstab() or ()):
+            return f"sudo mount {shlex.quote(point)}"
+        return f"sudo systemctl start {shlex.quote(self._unit_name(point))}"
+
+    def _waiting(self, m: Mount, been: frozenset[str] = frozenset()) -> set[str] | None:
+        """Of what systemd's automount will mount: by its mount unit, or fstab. `been`: as _lies has it."""
+        if m.point in been:
+            return None
         for folder in UNITS:
-            f = self._unit(f"{folder}/{unit}")
+            f = self._unit(f"{folder}/{self._unit_name(m.point)}")
             if f is None:
                 return None
             if f.get("What"):
-                return self._spec(self._of_unit(point, f))
-        line = next((x for x in self._fstab() or () if x.point == point), None)
-        return self._spec(line) if line else None
+                return self._spec(self._of_unit(m.point, f), been)
+        line = next((x for x in self._fstab() or () if x.point == m.point), None)
+        return self._spec(line, been) if line else None
 
-    def _mapped(self, m: Mount) -> set[str] | None:
-        """Of the drives and folders of this computer a map of autofs names (keys -fstype=vfat :/dev/sdb1), by whatever
-        name in it."""
+    @staticmethod
+    def _key(m: Mount, path: str) -> str:
+        """What autofs looks for in its map when a path is opened that is on its mount `m`: the mount's own place in a direct
+        map, the name of the folder in it in an indirect one. "" where that is every name: the place itself, a part of a mount."""
+        options = m.options.split(",")
+        return m.point if "direct" in options else "" if "indirect" not in options else \
+            path.removeprefix(m.point).strip("/").partition("/")[0]
+
+    def _mapped(self, m: Mount, key: str, been: frozenset[str] = frozenset()) -> list[set[str] | None]:
+        """Of each thing a map of autofs has for a name (keys -fstype=vfat :/dev/sdb1), or for every name (""): it can name this
+        computer's drives and folders beside shares. [None] for a map that isn't a list that can be read, [] when it doesn't have the name."""
         lines = self._lines(m.source) if m.source.startswith("/") else None
         if lines is None or os.access(self.host.sys_path(m.source), os.X_OK) or not lines and self._gone(m.source):
-            return None                         # a program, a directory service
+            return [None]                       # a program, a directory service
+        named: dict[str, list[str]] = {}
+        for line in re.sub(r"\\\n", " ", "\n".join(lines)).splitlines():
+            if line.lstrip().startswith("+"):
+                return [None]                   # another map with it
+            entry = re.match(r"""\s*(?:"([^"]*)"|((?:\\.|[^\s\\])+))\s+(.*)""", line)
+            if entry:
+                named.setdefault(entry.group(1) or re.sub(r"\\(.)", r"\1", entry.group(2) or ""), []).append(entry.group(3))
+        if key:                                 # (its own line stands before the one for any name)
+            named = {key: named.get(key) or named.get("*") or []}
         out: list[set[str] | None] = []
-        for line in lines:
-            if line.startswith("+"):
-                return None                     # another map with it
-            kind = re.search(r"-fstype=([\w.]+)", line)
-            for named in re.findall(r"""\s["']?:(/[^\s"']+)""", line):
-                out.append(None if "&" in named or "$" in named else
-                           self._spec(Mount(m.point, "", kind.group(1) if kind else "auto", named)))
-        return self._all(out)
+        for name, entries in named.items():
+            place = os.path.join(m.point, name)
+            for entry_ in entries:
+                kind = re.search(r"-fstype=([\w.]+)", entry_)
+                sources = re.findall(r"\s:((?:[/$]|(?:UUID|LABEL|PARTUUID|PARTLABEL|ID)=)\S+)", " " + re.sub("[\"']", "", entry_))
+                for source in (x if name == "*" else x.replace("&", name) for x in sources):
+                    out.append(None if place in been or "&" in source or "$" in source else
+                               self._spec(Mount(place, "", kind.group(1) if kind else "auto", source), been))
+                if not sources:
+                    out.append(set())           # a share
+        return out
 
     def _unit(self, path: str) -> dict[str, str] | None:
         """The settings of a mount unit; none when there is no such file, None when it can't be read."""
@@ -448,7 +496,7 @@ class Backing:
         key, source = m.source.partition("=")[0], self._as_node(m.source)
         if self._of_a_path(m):                  # another folder, or a file with a filesystem in it: that may not be mounted either
             on, later = self._lies(m.source, been | {m.point})
-            return self._all([on, *(d for x in later.values() for d in x.drives)])
+            return self._all([on, *(None if x.by else d for x in later.values() for d in x.drives)])
         if not source.startswith("/dev/"):      # a share, memory, a ZFS dataset
             return self.mount(Mount(m.point, "", m.fstype, source)) if m.fstype != "none" else self.path(source)
         kernel = blockdev.kernel_name(self.host, source)
@@ -463,7 +511,7 @@ class Backing:
             name = source.removeprefix("/dev/")
             if name.startswith(("sd", "nvme", "mmcblk", "vd", "xvd")):
                 return set() if self._listed("/sys/class/block") else None
-            return self._closed(name.removeprefix("mapper/")) if m.fstype not in ("", "auto", "none") else None
+            return self._closed(name.removeprefix("mapper/"), been | {m.point}) if m.fstype not in ("", "auto", "none") else None
         fs = next((b for b in self.spread if kernel in b.kernel and not b.unread), None)
         if fs:                                  # mounted elsewhere
             return self._all(self.device(k) for k in fs.kernel)
@@ -478,30 +526,43 @@ class Backing:
             and not self.vague(m) and (not network_fs(m.fstype) or m.fstype.startswith("fuse"))
 
     def _lies(self, path: str, been: frozenset[str] = frozenset()) -> tuple[set[str] | None, dict[str, Later]]:
-        """(the drives a file is on by what is mounted now; what isn't mounted and has it in it once it is). What is to be
-        mounted there can itself lie on a drive that isn't mounted: that one is named then, as it comes first. All that is named for one
-        place counts: two sticks that take turns at /keys, by fstab and by a unit. `been`: the places it was come from."""
+        """(the drives a file is on by what is mounted now, None where that can't be told; what isn't mounted and has it in it once
+        it is, or doesn't say where it has it). What is to be mounted there can itself lie on a drive that isn't mounted: that one is
+        named then, as it comes first. All that is named for one place counts: two sticks that take turns at /keys, by fstab and by a
+        unit. `been`: the places it was come from, which aren't mounted yet when this is looked for."""
+        if (path, been) not in self._found:     # (each asked for once: a long row of folders in folders took twice as long with every one)
+            self._found[path, been] = self._look(path, been) if len(been) < MOST_LINKS else (None, {})
+        return self._found[path, been]
+
+    def _look(self, path: str, been: frozenset[str]) -> tuple[set[str] | None, dict[str, Later]]:
         real = self.real(path)
         here = self.on(real)
         later: dict[str, Later] = {}
         for m in self._not_mounted():
             if m.point not in been and any(m.point in self._above(p) for p in (path, real)) and (
                     here is None or here.fstype == "autofs" or len(m.point) > len(here.point)):
-                first = self._lies(m.source, been | {m.point})[1] if self._of_a_path(m) else {}
-                if first:
-                    for point, x in first.items():
-                        later.setdefault(point, Later(x.how)).drives += x.drives
-                else:
-                    later.setdefault(m.point, Later(f"sudo mount {shlex.quote(m.point)}")).drives.append(self._spec(m, been))
-        if here is not None and here.fstype == "autofs":
+                on, first = self._lies(m.source, been | {m.point}) if self._of_a_path(m) else (
+                    None if self.vague(m) else self._spec(m, been), {})
+                for point, x in first.items():
+                    later.setdefault(point, Later(x.how, by=x.by)).add(*x.drives)
+                if not first:
+                    later.setdefault(m.point, Later(self._how(m.point))).add(on)
+        if here is None:
+            return None, later
+        if here.fstype == "autofs":
             if here.point not in later:
-                how = f"sudo mount {shlex.quote(here.point)}" if here.source.startswith("systemd-") else \
-                    f"ls {shlex.quote(os.path.dirname(real))}"
-                later[here.point] = Later(how, [self._waiting(here.point, here)])
+                systemds, key = here.source.startswith("systemd-"), self._key(here, real)
+                got = [self._waiting(here, been)] if systemds else self._mapped(here, key, been)
+                if not got:                     # nothing will be mounted there: its map has no such name
+                    return None, later
+                later[os.path.join(here.point, key) if key and not systemds else here.point] = Later(f"ls {shlex.quote(os.path.dirname(real))}", got)
             return set(), later
-        # (nor is a share looked at, which may not answer)
-        away = here is not None and network_fs(here.fstype)
-        return set() if away or later and self._gone(real) else self.path(path), later
+        if self.vague(here):                    # in folders of what is mounted, of which it says nothing
+            later[here.point] = Later("", [self.mount(here)], self.program(here))
+            return set(), later
+        if network_fs(here.fstype):             # not looked at: it may not answer. A view of a folder is where that is
+            return self.mount(here), later
+        return set() if later and self._gone(real) else self.mount(here), later
 
     @staticmethod
     def _as_node(source: str) -> str:
@@ -600,12 +661,12 @@ class Backing:
         """Of the device crypttab names for a volume, whatever is said to be on it."""
         return self.node(self._as_node(device))
 
-    def _closed(self, name: str) -> set[str] | None:
+    def _closed(self, name: str, been: frozenset[str] = frozenset()) -> set[str] | None:
         """Of an encrypted volume that isn't open now, by /etc/crypttab. For a filesystem known to be on one device: what
         is in the volume isn't known, and it may be one of several (_spec)."""
         for f in self.crypttab() or ():
             if f[0] == name and not f[1].startswith("/dev/mapper/" + name):
-                return self._spec(Mount("", "", "", f[1]))
+                return self._spec(Mount("", "", "", f[1]), been)
         return None
 
 

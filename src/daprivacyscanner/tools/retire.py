@@ -358,9 +358,11 @@ def _needed(d: Disk, host: Host, devices: list[blockdev.Device], where: Backing)
                             "or make sure that its passphrase opens it.")
         elif waiting := [p for p, later in key.waiting.items() if later.may_be_on(d.name)]:
             first = key.waiting[waiting[0]]
-            d.needed.append(f"{whose}key in {f[2]} (/etc/crypttab names it), and {waiting[0]}, which isn't mounted now, "
-                            f"{'is' if first.is_on(d.name) else 'may be'} on this drive. Mount it ({first.how}), and if the key "
-                            "is there, copy it to another drive and change the line, or make sure that its passphrase opens the volume.")
+            d.needed.append(f"{whose}key in {f[2]} (/etc/crypttab names it), and " + (
+                f"{waiting[0]} is a folder {first.by} makes of others, without saying on which drives they are: this may be one. Copy that "
+                "key to another drive and change the line, or make sure that its passphrase opens the volume." if first.by else
+                f"{waiting[0]}, which isn't mounted now, {'is' if first.is_on(d.name) else 'may be'} on this drive. Mount it ({first.how}), and "
+                "if the key is there, copy it to another drive and change the line, or make sure that its passphrase opens the volume."))
         elif key.lost:
             d.needed.append(f"{whose}key that couldn't be found ({f[2]}, in /etc/crypttab). If it is on this drive, copy it to another one, or "
                             "make sure that its passphrase opens the volume.")
@@ -412,11 +414,14 @@ def _keys_of_another(d: Disk, host: Host, devices: list[blockdev.Device], where:
             for point, later in place.waiting.items():
                 if later.may_be_on(d.name, unknown=len(d.tree) > 1 or bool(d.tree and d.tree[0].fstype)) \
                         and not (volume_on and volume_on <= {d.name}):
+                    where_it_is = (f"{point} is a folder {later.by} makes of others, without saying on which drives they are: this may be one"
+                                   if later.by else f"{point}, which isn't mounted now, {'is' if later.is_on(d.name) else 'may be'} on this drive")
+                    first = ("Copy the header to a folder on another drive, say so in that line" if later.by else f"Mount it ({later.how})")
                     return (f"The encryption keys of {f[0]} (its LUKS header), an encrypted volume on "
                             f"{_listed(sorted(volume_on - {d.name})) if volume_on else 'another drive'}, are in {option} (/etc/crypttab says so), and "
-                            f"{point}, which isn't mounted now, {'is' if later.is_on(d.name) else 'may be'} on this drive: without them, that "
-                            f"volume can never be opened again, so the app gives no commands to erase this drive yet. Mount it ({later.how}), and "
-                            "choose the drive again. (If the volume isn't used any more, take its line out of /etc/crypttab instead.)")
+                            f"{where_it_is}. Without them, that volume can never be opened again, so the app gives no commands to erase this "
+                            f"drive yet. {first}, and choose the drive again. (If the volume isn't used any more, take its line out of "
+                            "/etc/crypttab instead.)")
             if part or d.name in place.on:
                 why = keeps(part.name if part else d.name, f[0], where.volume(f[1]),
                             f" (/etc/crypttab says so, in the line that starts with {f[0]}: change that once the header has moved, or "

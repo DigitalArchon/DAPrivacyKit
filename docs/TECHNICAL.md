@@ -2512,11 +2512,14 @@ the drive and only their owner can tell is a step of its own (`_needed`, "Keep t
 systemd's form or Debian's `passdev`; the header of an open volume that is on no device; and `/etc/crypttab` itself where only root can read
 it (0600, as Fedora's installer makes it), with the command that shows it: unreadable is never taken for empty. A line of it whose
 header isn't there any more (the device holds another filesystem now) stops nothing. A file's path says which drive it is on only once all
-that is on the way there is mounted (`Backing.place`): what `/etc/fstab`, a mount unit or an automount (autofs's own maps too, where they name a
-drive of this computer) has for a folder above it counts too, all of it where two drives take turns at one place, and so does what that lies on
-in turn (a folder or an image of another drive that isn't mounted, which is then the one to mount first: `Backing._lies`), so a
+that is on the way there is mounted (`Backing.place`): what `/etc/fstab`, a mount unit or an automount (autofs's own maps too, by the line of the
+name that is opened, where that names a drive of this computer: `_mapped`) has for a folder above it counts too, all of it where two drives
+take turns at one place, and so does what that lies on in turn (a folder or an image of another drive that isn't mounted, which is then the
+one to mount first: `Backing._lies`, which remembers the places it came through, so that what leads back to itself ends, and keeps each drive once), so a
 drive that would be mounted there gets no commands for a header (mount it, and choose it again) and the step for a key; a file that is
-nowhere to be found is said to be, on every drive with something on it. What only may be the system's (`PERHAPS`) can be unmounted, and is
+nowhere to be found is said to be, on every drive with something on it. A folder a FUSE program shows isn't looked into, for it may not
+answer, and isn't taken for a share either: one that is a view of a folder (gocryptfs, bindfs) is on the drive that folder is on, and one that doesn't
+say where its files are (mergerfs, encfs) may be on any mounted drive, so each gets no commands until the header is kept elsewhere. What only may be the system's (`PERHAPS`) can be unmounted, and is
 then offered. The two paths of a drive that has them (multipath) are one drive: refused by either name, with `multipath -f`. A drive with a bcache on it, or a layer the guide doesn't know
 how to close, is refused by itself. A volume group with volumes on other drives,
 the system's for one, can't be closed (`vgchange -an` turns off nothing while one is in use): this drive is taken out of
