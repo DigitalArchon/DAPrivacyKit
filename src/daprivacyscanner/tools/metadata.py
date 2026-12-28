@@ -96,21 +96,28 @@ FILM_TRACKS = {"Video Track", "Audio Track", "Subtitle", "Subpicture", "Text", "
 _TRACK_KIND = re.compile(r"^Track\d+:HandlerType$")
 _TRACK_TEXT = re.compile(r"^Track\d+:Text$")
 # A drone writes its position as subtitles ("GPS (8.5455, 47.3977, 20)", "HOME(W: 109.318642, N: 40.769371)",
-# "[latitude: 47.39] [longtitude: 8.54]"), some cameras as N47.3977 E8.5455, +47.3977+008.5455/, degrees and minutes, or
-# a receiver's own sentences ($GPRMC). A film's words that only speak of a GPS, a price ("e 10.000") or two numbers
-# aren't one: a number counts with a pair to it and a word or letters that say what they are, or alone with four decimals
-_NUMBER, _EXACT = r"[-+]?\d{1,3}[.,]\d{2,}", r"[-+]?\d{1,3}\.\d{4,}"
-_NS, _EW = (rf"(?:(?<![^\W_])[{x}]\W{{0,2}}\d{{1,3}}[.,]\d{{3,}}\s?°?|\d{{1,3}}[.,]\d{{3,}}\s?°?\s?[{x}](?![^\W_]))" for x in ("NS", "EW"))
+# "[latitude: 47.39] [longtitude: 8.54]"), some cameras as N47.3977 E8.5455, +47.3977+008.5455/, degrees and minutes, a
+# line of numbers alone, or a receiver's own sentences ($GPRMC; 4723.862N 00832.730E). A film's words that only speak of a
+# GPS, a price ("e 10.000") or two numbers aren't one: a number counts with a pair to it and a word or letters that say
+# what they are, or with four decimals and another such beside it. Nothing in it repeats without a limit
+_NUMBER, _EXACT = r"[-+]?\d{1,3}[.,]\d{1,9}", r"[-+]?\d{1,3}\.\d{4,}"
+_NS, _EW = (rf"(?:(?<![^\W_])[{x}]\W{{0,2}}\d{{1,3}}[.,]\d{{3,9}}\s?°?|\d{{1,3}}[.,]\d{{3,9}}\W{{0,3}}[{x}](?![^\W_]))" for x in ("NS", "EW"))
+_MINUTES = r"\d{1,3}\W{1,3}\d{1,2}(?:[.,]\d{1,6}|\W{1,3}\d{1,2}(?:[.,]\d{1,6})?)"      # 47 23.862, 47 23 51
+_END = r"(?![^\W\d_])"                            # of a word: a number may follow it at once ("Lat47.3977")
 _POSITION = re.compile(
-    rf"(?i:\b(?:GPS|HOME|geo|position|location|coord\w*)\b\W{{0,4}}(?:[NSEW]\W{{0,3}})?(?:{_EXACT}|{_NUMBER}\s?[,;/ ]\s?{_NUMBER}))"
-    rf"|(?i:\b(?:latitude|longt?itude)\b\W{{0,4}}(?:[NSEW]\W{{0,3}})?{_NUMBER})"
-    rf"|(?i:\blat\b\W{{0,4}}(?:[NS]\W{{0,3}})?{_NUMBER}.{{0,12}}?\b(?:lon|lng|long)\b\W{{0,4}}(?:[EW]\W{{0,3}})?{_NUMBER})"
-    rf"|(?i:\b(?:lat|lon|lng)\b\W{{0,4}}(?:[NSEW]\W{{0,3}})?{_EXACT})"
+    rf"(?i:\b(?:GPS|HOME|geo|pos(?:ition)?|loc(?:ation)?|coord\w{{0,8}}){_END}\W{{0,4}}(?:[NSEW]\W{{0,3}})?(?:{_EXACT}|{_NUMBER}\s?[,;/ ]\s?{_NUMBER}))"
+    rf"|(?i:\b(?:latitude|longt?itude){_END}\W{{0,4}}(?:[NSEW]\W{{0,3}})?{_NUMBER})"
+    rf"|(?i:\blat{_END}\W{{0,4}}(?:[NS]\W{{0,3}})?{_NUMBER}.{{0,12}}?\b(?:lon|lng|long){_END}\W{{0,4}}(?:[EW]\W{{0,3}})?{_NUMBER})"
+    rf"|(?i:\b(?:lat|lon|lng){_END}\W{{0,4}}(?:[NSEW]\W{{0,3}})?{_EXACT})"
     rf"|{_NS}\W{{0,4}}{_EW}|{_EW}\W{{0,4}}{_NS}"
-    rf"|(?<![\d.,]){_EXACT}°?\s*[,;/ ]\s*{_EXACT}(?![\d.])"
-    r"|(?<!\d)[-+]\d{2,6}\.\d{2,}[-+]\d{3,7}\.\d{2,}"
-    r"|\d{1,3}\s?(?:°|deg)\s?\d{1,2}(?:[.,]\d+)?\s?['′’]|\d{1,3}[.,]\d{2,}\s?°\s?[NSEW]\b"
+    rf"|(?<![\d.]){_EXACT}[^\d]{{1,12}}{_EXACT}(?!\d|\.\d)|(?<![\d.,])\d{{1,3}},\d{{4,9}}[;/| ]{{1,4}}-?\d{{1,3}},\d{{4,9}}(?![\d.])"
+    r"|(?:^|\n)[\d\s.,;:/|+-]{0,40}?(?<![\d.])\d{1,3}\.\d{3,9}\s{0,4}[,;/| ]\s{0,4}[-+]?\d{1,3}\.\d{3,9}[\d\s.,;:/|+-]{0,80}(?:$|\n)"
+    rf"|(?<![^\W_])[NS]\W{{0,2}}{_MINUTES}\W{{0,4}}[EW]\W{{0,2}}{_MINUTES}|(?<!\d){_MINUTES}\W{{0,3}}[NS]\W{{0,3}}{_MINUTES}\W{{0,3}}[EW](?![^\W_])"
+    r"|(?<!\d)\d{4}\.\d{2,9}\W{0,2}[NS]\W{0,3}\d{5}\.\d{2,9}\W{0,2}[EW](?![^\W_])"
+    r"|(?<!\d)[-+]\d{2,6}\.\d{2,9}[-+]\d{3,7}\.\d{2,9}"
+    r"|\d{1,3}\s?(?:°|deg)\s?\d{1,2}(?:[.,]\d{1,9})?\s?['′’]|\d{1,3}[.,]\d{2,9}\s?°\s?[NSEW]\b"
     r"|\$G[A-Z](?:RMC|GGA|GLL|GNS)\b", re.S)
+PIECE, OVERLAP = 1 << 16, 1 << 9                  # of a text looked through for a position at a time: Python runs nothing else while it does
 _COPY = re.compile(r":Copy\d+(?=:)")              # -G1:4 numbers a tag that comes again: "Track2:Copy1:Text"
 _MORE = re.compile(r"ExtractEmbedded option may find more tags in the media data")      # exiftool's, where `-ee` finds more
 # exiftool's warnings that it stopped part of the way: what comes after isn't among what it lists
@@ -330,8 +337,19 @@ def _words(host: Host, paths: list[Path], found: dict[str, tuple[list[Item], str
             if isinstance(data, list) and data and isinstance(data[0], dict) else []
         if not said:
             items = items + [Item(i.key.split(":")[0], UNREAD_TRACK, "readings") for i in items if _TRACK_TEXT.match(i.key)]
-        hit = next(((k, v) for k, v in said if _TRACK_TEXT.match(k) and _POSITION.search(v)), None)
+        hit = next(((k, v) for k, v in said if _TRACK_TEXT.match(k) and _position_in(v)), None)
         found[str(p)] = (items + ([Item(hit[0], _short(hit[1]), "location")] if hit else []), error)
+
+
+def _position_in(text: str) -> bool:
+    """Whether a text says where. In pieces, for the rest of the app to go on in between: a file can hold one of 32 MB."""
+    for at in range(0, len(text), PIECE):
+        end = at + PIECE + OVERLAP
+        hit = _POSITION.search(text, at, end)
+        # one that ends where the piece does may be cut short there: the next piece has it whole
+        if hit and (hit.end() < end or end >= len(text)):
+            return True
+    return False
 
 
 def _odf_comments(path: Path) -> list[Item] | None:

@@ -83,9 +83,24 @@ def test_a_position_in_a_later_subtitle_is_found(tmp_path, subtitles, says):
     "HOME (8.5455, 47.3977)", "GPS(E: 8.545500, N: 47.397700, 46.0m)", "GPS: N47.3977", "N:47.397700 E:8.545500", "+47.3977+008.5455/",
     "Lat N 47.39 Lon E 8.54", "LAT: 47.3977\nLONG: 8.5455", "47.397N, 8.545E", "8,5455 E / 47,3977 N", "47.397712, 8.545512",
     "-33.856784 151.215297", "47.39° N", "47 deg 23' 51.7\" N", "Latitude: 47.39", "F/2.8, ISO 100, GPS (8.5455, 47.3977, 15), D 24.26m",
-    "$GNRMC,081836", "https://maps.example/?q=47.3977,8.5455"])
+    "$GNRMC,081836", "https://maps.example/?q=47.3977,8.5455",
+    "2023-05-17,17:10:54,47.397742,8.545594,120.5", "Filmed at 47.397742, 8.545594.", "GPS: 4723.862N 00832.730E", "4723.8620,N,00832.7300,E",
+    "N 47 23.862 E 008 32.730", "GPS 47 23 51 N 8 32 43 E", "A,47.397742,N,8.545594,E,0.0", "x=47.397742 y=8.545594", "GPS 47.4,8.5",
+    "Lat47.397742 Lon8.545594", "LAT47.3977,LON8.5455", "loc 47.397 8.545", "47.397, 8.545", "00:01:02\n47.397,8.545,12", "47,397742 8,545594"])
 def test_every_way_a_position_is_written(words):
-    assert M._POSITION.search(words)
+    assert M._POSITION.search(words) and M._position_in(words)
+
+
+@pytest.mark.parametrize("before", [0, 1, M.PIECE - 25, M.PIECE - 8, M.PIECE + M.OVERLAP - 12, 3 * M.PIECE - 3])
+def test_a_position_is_found_wherever_it_is_in_a_long_text(before):
+    assert M._position_in("." * before + " N47.3977 E8.5455 " + "." * 1000)
+    assert not M._position_in("." * before + " He ran 3.257 miles " + "." * 1000)
+
+
+@pytest.mark.parametrize("crafted", ["1.00000" + " " * 400_000 + "x", "1" * 400_000, "N1.000 " * 60_000, "lat 1.00 " * 45_000, "4723.862N " * 40_000])
+def test_a_crafted_subtitle_doesnt_hold_the_app_up(crafted):
+    """The time grew with the square of its spaces (30,000 of them: 10 s), and nothing else in the app ran meanwhile."""
+    assert not M._position_in(crafted)
 
 
 @pytest.mark.parametrize("words", [
