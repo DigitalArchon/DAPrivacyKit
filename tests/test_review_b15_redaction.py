@@ -1,0 +1,40 @@
+"""What the review of 777a024 found in the redacted exports: a computer's name of two letters, left in the sentence that
+quotes it."""
+
+from __future__ import annotations
+
+import pytest
+
+from conftest import make_host
+from daprivacyscanner.history import LastReport
+from daprivacyscanner.paths import PathResolver
+from daprivacyscanner.report import Redactor, export, export_all
+from daprivacyscanner.runner import Runner
+
+
+@pytest.mark.parametrize("name", ["qz", "q", "is", "qz-hub", "Zenith-Orchid"])
+def test_a_computers_name_goes_however_short(cat, tmp_path, name):
+    """The mDNS summary quotes the name: too short to be looked for everywhere, it stayed there, in the text, the JSON
+    and Export everything, after a restart of the app and a change of the name too."""
+    host = make_host(tmp_path, env={"USER": "alice"}, files={"/proc/sys/kernel/hostname": name + "\n"},
+                     commands={"systemctl is-active avahi-daemon": "active\n"})
+    report = Runner(cat, host).scan(only=["net.hostname_broadcast"])
+    summary = report.results["net.hostname_broadcast"].summary
+    assert f"The hostname '{name}' is announced via mDNS (Avahi)" in summary
+    last = LastReport(PathResolver(host.home, host.environ))
+    last.save(report.to_dict())
+    (host.root / "proc/sys/kernel/hostname").write_text("computer\n")
+    for rep in (report.to_dict(), LastReport(PathResolver(host.home, host.environ)).load()):
+        for fmt in ("text", "json"):
+            for out in (export(rep, cat, fmt, host, True), export_all(rep, cat, [], {}, fmt, host, True)):
+                assert f"'{name}'" not in out and f'"{name}"' not in out and f": {name}\n" not in out, fmt
+                # the sentence itself stays whole
+                assert "The hostname '[redacted]' is announced via mDNS (Avahi): a name few computers share" in out
+
+
+def test_a_short_name_takes_no_words_with_it(tmp_path):
+    red = Redactor(make_host(tmp_path, env={"USER": "al"}, files={"/proc/sys/kernel/hostname": "is\n"}), chosen=["x"])
+    assert red.text("What is it? 'is', “al” and \"x\"; al.") == "What is it? '[redacted]', “[redacted]” and \"[redacted]\"; al."
+    # a key file or a wallet by such a name, where the evidence says it is one
+    assert red.evidence({"label": "x", "value": "no passphrase", "named": True})["label"] == "[redacted]"
+    assert red.evidence({"label": "x", "value": "yes"})["label"] == "x"

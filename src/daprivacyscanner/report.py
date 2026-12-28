@@ -96,6 +96,15 @@ def _word(name: str) -> re.Pattern:
     return re.compile(rf"(?<![A-Za-z0-9]){re.escape(name)}(?![A-Za-z0-9])", re.I)
 
 
+SHORT = 3                                        # letters a name has at least to be looked for as a word anywhere
+
+
+def _quoted(name: str) -> re.Pattern:
+    """A name too short for that ("qz", "jo", "is"), where a sentence quotes it, as every one that gives a name does
+    (net.hostname_broadcast's: "The hostname 'qz' is announced"): taken out anywhere, it would take words with it."""
+    return re.compile(rf"(?<=['\"“‘]){re.escape(name)}(?=['\"”’])", re.I)
+
+
 def saved_network_names(host: Host) -> list[str]:
     """Names of NetworkManager's saved connections (usually Wi-Fi network names): some checks
     show them as evidence labels, and they say where the machine has been."""
@@ -302,8 +311,8 @@ class Redactor:
     def _set_names(self, chosen: Iterable[str]) -> None:
         # longest first, so "alice-laptop" goes before "alice"
         self._chosen += [c for c in chosen if c not in DEFAULT_NAMES]
-        names = [n for n in dict.fromkeys([*self._base, *self._chosen]) if len(n) >= 3]
-        self.names = [_word(n) for n in sorted(names, key=len, reverse=True)]
+        names = [n for n in dict.fromkeys([*self._base, *self._chosen]) if n]
+        self.names = [_word(n) if len(n) >= SHORT else _quoted(n) for n in sorted(names, key=len, reverse=True)]
 
     def add_names(self, report: dict | None) -> None:
         """The names evidence in `report` marks as the user's (`named`), the saved networks it lists, and the computer's
@@ -362,7 +371,8 @@ class Redactor:
             v = self._profile_names(self._home.sub("~", out["value"]))
             # evidence of the kind path is a path whole, whatever is in its names
             out["value"] = self._rest(self.path(v)) if e.get("kind") == "path" and v.startswith("~/") else self.value(v)
-        out["label"] = self.value(str(out["label"]))
+        label = str(out["label"])
+        out["label"] = "[redacted]" if e.get("named") and 0 < len(label) < SHORT else self.value(label)
         return out
 
     def result(self, r: dict) -> dict:
