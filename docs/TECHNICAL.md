@@ -628,7 +628,8 @@ are) and, when any step had run, keeps the attempt as a `failed` entry with its 
 at (`failed_step`), each step marked reverted with `revert_ran`, and a step that couldn't be put back left
 revertible from History. An attempt that changed nothing leaves no entry. A copy the failing step had taken
 into the backups, which no record names, is deleted (a plain copy of known_hosts when ssh-keygen failed:
-nothing would ever have forgotten or expired it); "Forget everything" deletes every backup folder no entry left names. `/api/fix/apply` and
+nothing would ever have forgotten or expired it); "Forget everything" deletes every backup folder no entry left names, and the saved report, which isn't
+saved again before the next scan (`app.state.forgotten`: an online test ending, a fix or quitting would bring all of it back). `/api/fix/apply` and
 `/api/easy/apply` answer with each entry as made (`UndoLog.summary`), which the page shows at once
 (`doneDialog`). "Export everything" (`report.changes_of`) carries all of it: commands, lines, files,
 folders, what reverting ran, `via`, failures.
@@ -808,8 +809,10 @@ listening have changed also when the list of them has, though some still listen.
   set to be on and its service is stopped, ufw refuses to add or remove a rule ("problem running", 0.36.2), so it is
   turned off first. Putting its service back unloads its rules: whether they were loaded is kept in the journal before that
   (`loaded`), for a revert that ended half-way to be finished by the next. An answer of ufw's that is neither "Status:
-active" nor "inactive", or isn't its list of rules, is no answer (`_ufw_active`, `_ufw_rules`): nothing is put back then, and
-the change stays, to be reverted again. A request lets in `UFW_PORTS` ports (20) at most: the guide names only those it
+  active" nor "inactive", or isn't its list of rules, is no answer (`_ufw_active`, `_ufw_rules`), and neither is systemctl saying
+  nothing of a unit (`NoState`): never taken for a program or a unit that isn't installed, or that is off. Nothing is put back then, and
+  the change stays, to be reverted again; a change isn't begun; one already made is noted as it was meant to be (`_state_after`). (Tried
+  against a real ufw on Ubuntu 26.04, each question of ufw's and of systemctl's unanswered in turn: a firewall that was on stayed on.) A request lets in `UFW_PORTS` ports (20) at most: the guide names only those it
 keeps, gives the commands for all of them, and refuses an option that would leave out one remote access uses. A rule gone already, or changed since, is told apart. No file is written larger than a revert reads (256 KB; a journal entry 16 MB): a browser policy is packed closely where indenting would pass that,
   else refused.
 - **Validation.** It never writes content the app sends: files are generated from validated settings or
@@ -2159,8 +2162,8 @@ network isn't passed on.
 **Closing** (as the user, then the helper):
 
 1. Refused while a process of the user's holds anything in it ("Close X first"), and while another filesystem
-   is mounted inside it, a vault, a share or a drive ("Unmount X first": its files aren't the RAM disk's, and
-   the RAM disk can't be unmounted around it).
+   is mounted inside it, or over it, a vault, a share or a drive ("Unmount X first": its files aren't the RAM disk's, and
+   the RAM disk can't be unmounted around it; one over it would be emptied in its place).
 2. `ramdisk.wipe` walks the tree with `trees.descend` (section 4: however deep it is, never through a link), only on
    the tmpfs's own device (links and other filesystems mounted inside are skipped). Each regular file is opened `O_WRONLY |
    O_NOFOLLOW`, re-checked with `fstat`, and every data region (`SEEK_DATA` / `SEEK_HOLE`) is overwritten
@@ -2437,7 +2440,9 @@ asked of the kernel as well (`backing.py`: `/proc/self/mountinfo`, `/proc/swaps`
 LUKS, LVM, RAID, btrfs over several devices, ZFS, overlays, loops and a live system's medium, and through links such as
 a `/home` that is one; what is mounted only when it is opened, or that `/etc/fstab` names for the system and isn't
 mounted now, counts too, and since a btrfs, a bcachefs, an f2fs or a ZFS pool can be on more drives than the one it is named
-by, which the kernel says only of a mounted one, such a `/boot` has to be mounted first); every drive is refused while that
+by, which the kernel says only of a mounted one, such a `/boot` has to be mounted first, or its line taken out of `/etc/fstab`
+where it isn't used any more; a FUSE program's folder that keeps its files somewhere on this computer and doesn't say where, a
+pool of folders or an encrypted view, counts as on every mounted drive, `Backing.vague`); every drive is refused while that
 can't be told, `/etc/fstab` or the mount table being unreadable included, and one with a partition or an open volume
 `lsblk` didn't list (looked for upwards as well, `left_out`), or whose type it doesn't say (`_kind_missing`), is refused by itself. None of this is the last word: every
 command that erases begins with `sudo wipefs -qna DEVICE &&`. That opens the drive as its only user and changes
@@ -2447,10 +2452,17 @@ straight on a partition isn't counted, so what is mounted from a file or a folde
 (`Backing.in_use`), with what is mounted in a folder of any of these, on whatever drive. A RAID or a volume group starts again by itself once a command has opened a drive for writing (udev),
 so a step after closing it takes its mark off the drive (`_forget`: `wipefs -a` on this drive's part of it); one that an
 encrypted volume is on is closed only after that volume's keys are destroyed. What is on this drive and on others too (a
-mirror, a partition of one, a btrfs or a volume over both: `also_on`, asked of `/sys` for each layer by itself) is said
-first, to be copied; what may be, a btrfs, a ZFS pool or a RAID that isn't in use, comes with the command that says so (`maybe_shared`);
+mirror, a partition of one, a cached volume, a btrfs, a bcachefs, a ZFS pool or a volume over both: `also_on`, asked of `/sys` for each
+layer by itself, and of the mount table for the pools `/sys` doesn't list) is said
+first, to be copied; what may be, a btrfs, a ZFS pool, a RAID, a bcache or an ext4 journal that isn't in use, comes with the
+command that says so (`maybe_shared`; a RAID's member only counts the drives, it doesn't name them);
 and the keys of an encrypted volume among it
-are never destroyed, for they are the other drives' as well (`_keys_left`). A volume group with volumes on other drives,
+are never destroyed, for they are the other drives' as well (`_keys_left`). A drive that holds the keys of a volume on another
+drive (a detached LUKS header, open or named in `/etc/crypttab`) gets no commands: nothing uses it once the volume is
+open, `wipefs -n` succeeds on it (tried on Fedora 45), and without it the other drive can never be opened again (`_keys_of_another`). A
+volume whose own keys are elsewhere shows as nothing known: `blkid -p` in the guide says what its first bytes are. The two paths of a drive
+that has them (multipath) are one drive: refused by either name. A drive with a bcache on it, or a layer the guide doesn't know
+how to close, is refused by itself. A volume group with volumes on other drives,
 the system's for one, can't be closed (`vgchange -an` turns off nothing while one is in use): this drive is taken out of
 it, `lvremove` for its own volumes, which asks, then `vgreduce` (`_leave`). No commands where one of them is partly on
 another drive: what to do first is said (`pvmove`, `lvconvert`, `mdadm --fail` and `--remove`). Where the drive holds a part
@@ -2494,10 +2506,16 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
   video*, and one that couldn't be read as that. What is inside a document or an archive exiftool doesn't open: mat2
   lists it (`_inside`). Whom the comments and tracked changes in a document name neither lists, and mat2 0.13 to 0.15
   leaves many of them in its copy (every comment of an OpenDocument file; a Word one's changes of formatting, moved text and
-  changes in footnotes, headers and footers; the folder Excel saved a workbook in): `authors.py` reads them with Python's own
+  changes in footnotes, headers and footers; the folder Excel saved a workbook in, a personal view's owner; who may edit a
+  part of a text; a user's own folder in a link, a field, a mail merge or a picture's description; a book's author in its
+  contents; and everything of a document in another one, its properties too): `authors.py` reads them with Python's own
   readers, by XML namespace, never by the prefix a file happens to use, in a document by itself, in an archive (six deep at
-  most) and in another document. Each part is read up to 64 MB unpacked, 128 MB of archives inside others is held at once,
-  120 seconds in all, Stop looked at every 64 KB; what isn't read to its end is said, and its copy isn't a clean one. A file locked with a password says it wasn't read. Cleaned copies are written with mat2 (cleaning is mat2
+  most) and in another document. What programs write for nobody ("Unknown Author", "Author", openpyxl: `NOBODY`) isn't a name; a
+  printer's name is listed and doesn't count against a copy, for LibreOffice writes one in every document. Not looked for, and said in
+  the manual: a document's own text, its macros and variables, comments in a book's code. Each part is read as a stream, up to
+  512 MB unpacked, 512 MB of archives inside others is held at once, 120 seconds in all, Stop looked at every 64 KB, a tar
+  archive's headers up to 1 MB (Python's reader takes a name as long as the file says, gigabytes, in one piece); what isn't read to
+  its end, whatever Python raised over it, is said of that file, the others are read, and its copy isn't a clean one. A file locked with a password says it wasn't read. Cleaned copies are written with mat2 (cleaning is mat2
   only, since exiftool can't clean every format). The user chooses files, folders or both (`collect`): a
   folder is walked sorted, without following links or entering another mount (`/proc/self/mounts`), hidden
   names and unfinished downloads left out (hidden ones on request), the same file once, at most 5,000

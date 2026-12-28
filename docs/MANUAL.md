@@ -449,7 +449,9 @@ Tick the files to clean (all of them are ticked at first, except those mat2 can'
 The result says what is still in the copies, those that still say where, who, which device or a title or
 comment, or still hold what a camera recorded along with a video (often its position), first, and **Open the folder** shows them.
 The names of whoever commented on a document, or changed it with changes tracked, often stay in its copy, for the program that
-cleans it leaves them: the app says so. Accept the changes and delete the comments in the document, then clean it again.
+cleans it leaves them, and so may the name of a folder of yours (`C:\Users\Jane`) that a link, a picture's description or Excel
+itself wrote down: the app says so, with what to do about it. Accept the changes and delete the comments in the document, say, then
+clean it again. It doesn't look at what the document itself says, nor in its macros and variables.
 A copy that couldn't be checked afterwards (the program that reads it failed or isn't installed, or it is a video
 inside an archive) is listed with the reason and not counted as clean: look at it before you share it. Hidden files and folders
 (names starting with a dot) are left out unless you tick **Include hidden files**; links aren't followed,
@@ -764,7 +766,8 @@ yourself. It is honest about what works:
 The drive the system runs from is refused, and so is any drive while the app can't tell whether the system runs from
 it (it says what to do then: a `/boot` that is only mounted when it is opened may have to be opened first). If something on the drive is in use, the first steps close it. If the drive is one of several that hold the same
 things (a mirror, a volume group), the guide says which others, leaves their data and encryption keys alone, and takes
-this drive out. Each command that erases also asks first whether the
+this drive out. A drive that holds the encryption keys of another one (a separate LUKS header) is refused, for without them
+the other could never be opened again. Each command that erases also asks first whether the
 drive is in use: if it answers "Device or resource busy", nothing is erased. Close what uses the drive, then choose it
 here again. The commands name the drive by its lasting name
 (`/dev/disk/by-id/…`, with its model and serial), which stays with it when another drive is plugged in or the
