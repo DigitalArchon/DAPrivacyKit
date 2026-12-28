@@ -125,3 +125,39 @@ def test_the_version_in_use_is_the_one_read(cat, tmp_path):
     installed(host.home, {"name": "Quiet"}, version="1.9_0")
     installed(host.home, version="1.10_0")                       # after it, in the settings: the one in use
     assert look(cat, host).status is Status.FAIL
+
+
+@pytest.mark.parametrize("left", [["1.0_0"], ["0.9_0", "1.0_0"]])
+@pytest.mark.parametrize("newer, older, status", [(BROAD, {"name": "Quiet"}, Status.FAIL), ({"name": "Quiet"}, BROAD, Status.PASS)])
+def test_the_folder_in_use_is_read_not_an_older_one_of_the_same_id(cat, tmp_path, left, newer, older, status):
+    """An extension from the store, and the same one loaded unpacked since, whose folder the settings name: the store's
+    copy, still in the profile, was the one read (the review of e5c0dfc)."""
+    host = make_host(tmp_path)
+    for version in left:
+        installed(host.home, older, version=version)
+    installed(host.home, newer, unpacked=True)
+    out = look(cat, host)
+    assert out.status is status and set(ev(out)) == ({"Bypass"} if status is Status.FAIL else set())
+
+
+@pytest.mark.parametrize("path, settings, status", [
+    ("/nowhere/bypass", {}, Status.UNKNOWN), (f"{ID}/2.0_0", {}, Status.UNKNOWN),
+    ("/nowhere/bypass", {"active_permissions": {"api": [], "explicit_host": ["*://*/*"]}}, Status.FAIL),
+    ("/nowhere/bypass", {"active_permissions": {"api": ["tabs"]}}, Status.PASS),
+    ("", {}, Status.PASS), (None, {}, Status.PASS), (7, {}, Status.PASS)])
+def test_a_folder_in_use_that_is_gone_isnt_an_older_one(cat, tmp_path, path, settings, status):
+    host = make_host(tmp_path)
+    installed(host.home, {"name": "Quiet"}, path=path, **settings)
+    assert look(cat, host).status is status
+
+
+@skip_if_root
+def test_a_folder_in_use_that_cant_be_opened_isnt_an_older_one(cat, tmp_path):
+    host = make_host(tmp_path)
+    installed(host.home, {"name": "Quiet"})
+    folder = installed(host.home, unpacked=True)
+    folder.chmod(0)
+    try:
+        assert look(cat, host).status is Status.UNKNOWN
+    finally:
+        folder.chmod(0o755)

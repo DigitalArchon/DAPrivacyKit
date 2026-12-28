@@ -379,26 +379,32 @@ def _gone(p: Path) -> bool:
 
 def _chromium_ext_folders(prof: Path, settings: dict) -> list[tuple[str, Path | None]]:
     """(id, the folder with its manifest) of each extension of a profile: the ones installed into it, and those loaded
-    unpacked (developer mode, or --load-extension), which stay where they are: the settings name their folder. None for
-    a folder that can't be looked into; one that is gone is still listed in the settings, and doesn't run."""
-    out: dict[str, Path | None] = {}
+    unpacked (developer mode, or --load-extension), which stay where they are. The settings name the folder in use:
+    under the profile's Extensions, or anywhere by its whole path. A folder of the same id in Extensions can be left
+    from before (the store's copy of an extension now loaded unpacked, an older version: the review of e5c0dfc), so it
+    is read only where the settings name none. None for a folder that can't be looked into, or that is gone while others of its id
+    are there; one that is gone, with nothing else of it, is still listed in the settings and doesn't run."""
+    inside: dict[str, list[Path] | None] = {}
     for ext in children(prof / "Extensions"):
         try:
-            versions = [v for v in listing(ext) if not _gone(v / "manifest.json")]
+            inside[ext.name] = [v for v in listing(ext) if not _gone(v / "manifest.json")]
         except Unreadable:
-            out[ext.name] = None
-            continue
-        named = settings.get(ext.name, {}).get("path")          # the version in use, where an older one is still there
-        if versions:
-            out[ext.name] = next((v for v in versions if named == f"{ext.name}/{v.name}"), versions[-1])
-    for ext_id, st in settings.items():
-        path = st.get("path")
-        if ext_id in out or not isinstance(path, str) or not path or st.get("location") in CHROMIUM_BUILTIN:
-            continue
-        folder = Path(path) if path.startswith("/") else prof / "Extensions" / path
-        if not _gone(folder / "manifest.json"):
-            out[ext_id] = folder
-    return list(out.items())
+            inside[ext.name] = None
+    out: list[tuple[str, Path | None]] = []
+    for ext_id in dict.fromkeys([*inside, *settings]):
+        st = settings.get(ext_id, {})
+        path, versions = st.get("path"), inside.get(ext_id, [])
+        if isinstance(path, str) and path:
+            if ext_id not in inside and st.get("location") in CHROMIUM_BUILTIN:
+                continue
+            folder = prof / "Extensions" / path                 # a whole path stays as it is
+            if not _gone(folder / "manifest.json"):
+                out.append((ext_id, folder))
+            elif versions or versions is None:
+                out.append((ext_id, None))
+        elif versions or versions is None:
+            out.append((ext_id, versions[-1] if versions else None))
+    return out
 
 
 def _chromium_manifest(folder: Path | None) -> dict | None:
