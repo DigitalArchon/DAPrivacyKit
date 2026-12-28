@@ -3185,16 +3185,19 @@ checks:
       - 'Okular: $XDG_DATA_HOME/okular/docdata/ (where each document was left); native and Flatpak. Its Open Recent
         list is app.kde_recent_files''s'
       - 'Zathura: $XDG_DATA_HOME/zathura/bookmarks.sqlite, tables fileinfo (every file opened, with its page) and jumplist
-        (places in each), or the older plain history file; native and Flatpak. One that can''t be read, or has no
-        fileinfo, is couldn''t check, whatever the others say'
+        (places in each) and history (commands and searches typed), or the older plain files, history and
+        input-history; native and Flatpak. Documents and commands are counted apart, and either is a finding alone. One
+        that can''t be read, or has no fileinfo, is couldn''t check, whatever the others say'
       - 'Evince/Atril: stored in GVFS metadata (desk.gvfs_metadata)'
     fix: >
       Okular: delete docdata, while it is closed. Zathura: delete every row of its database's fileinfo, jumplist and
       history (commands typed) tables in one transaction, while it is closed (ClearRows): the user's bookmarks and
-      quickmarks, in the same file, stay. Refused when the database has changed since the plan was shown. The plain
-      history file, which holds nothing else, is deleted. A file that couldn't be read is left alone, and said.
+      quickmarks, in the same file, stay. Refused when the database has changed since the plan was shown, asked again
+      within the transaction. The plain history and input-history files, which hold nothing else, are deleted. A file
+      that couldn't be read is left alone, and said.
     remedy: >
-      Clean… clears where you stopped reading in each document, and Zathura's list of the documents you opened.
+      Clean… clears where you stopped reading in each document, and Zathura's list of the documents you opened and the
+      commands typed in it.
 
   - id: app.kde_recent_files
     title: KDE apps keep their own lists of the files you opened

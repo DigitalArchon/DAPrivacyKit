@@ -332,3 +332,67 @@ def test_what_was_done_is_answered_though_the_report_couldnt_be_saved(cat, tmp_p
     monkeypatch.setattr(LastReport, "save", busy)
     r = c.post("/api/scan")
     assert r.status_code == 200 and r.json()["results"]
+
+
+# ------------------------------------------------------------------ 6: the commands typed in Zathura
+
+def zathura_with(path, *kept):
+    """zathura_db, only these tables with anything in them."""
+    zathura_db(path, marks=1)
+    with sqlite3.connect(path) as db:
+        for t in {"fileinfo", "jumplist", "history", "bookmarks"} - set(kept):
+            db.execute(f"DELETE FROM {t}")
+    db.close()
+
+
+def test_commands_alone_are_found_and_cleared(cat, tmp_path):
+    host = make_host(tmp_path)
+    zathura_with(host.home / ZDB, "history", "bookmarks")
+    o = detect(cat, "app.pdf_readers", make_scan(host))
+    assert o.status is Status.FAIL and "commands and searches typed in it" in o.summary and "opened and where" not in o.summary
+    assert ev(o)["Documents Zathura remembers"] == 0 and ev(o)["Commands and searches typed in Zathura"] == 1
+    assert "secret" not in o.summary + str(o.evidence) + str(o.notes)
+    _, res, _ = run_fix(cat, host, "app.pdf_readers")
+    assert res.ok and zathura_rows(host.home / ZDB) == {"fileinfo": 0, "jumplist": 0, "history": 0, "bookmarks": 1,
+                                                        "quickmarks": 0}
+    assert detect(cat, "app.pdf_readers", make_scan(host)).status is Status.PASS
+
+
+def test_the_users_own_marks_alone_are_no_history(cat, tmp_path):
+    host = make_host(tmp_path)
+    zathura_with(host.home / ZDB, "bookmarks")
+    assert detect(cat, "app.pdf_readers", make_scan(host)).status is Status.PASS
+    assert not planned(cat, host, "app.pdf_readers")[0].actions
+
+
+def test_an_older_database_without_the_commands_table(cat, tmp_path):
+    host = make_host(tmp_path)
+    zathura_with(host.home / ZDB, "fileinfo", "bookmarks")
+    with sqlite3.connect(host.home / ZDB) as db:
+        db.execute("DROP TABLE history")
+    db.close()
+    o = detect(cat, "app.pdf_readers", make_scan(host))
+    assert o.status is Status.FAIL and ev(o)["Commands and searches typed in Zathura"] == 0
+    _, res, _ = run_fix(cat, host, "app.pdf_readers")
+    assert res.ok and detect(cat, "app.pdf_readers", make_scan(host)).status is Status.PASS
+
+
+@pytest.mark.parametrize("history_file", ["", "[/home/alice/a.pdf]\npage=1\n"])
+def test_the_older_plain_files_commands_are_found_and_cleared(cat, tmp_path, history_file):
+    """input-history, which nothing of the app's read: what was typed stayed, and wasn't said."""
+    folder = ".local/share/zathura"
+    host = make_host(tmp_path, home_files={f"{folder}/input-history": ":open /home/alice/secret.pdf\n/orchid\n\n",
+                                           f"{folder}/history": history_file, f"{folder}/bookmarks": "[/home/alice/a.pdf]\nq=1\n"})
+    o = detect(cat, "app.pdf_readers", make_scan(host))
+    assert o.status is Status.FAIL and ev(o)["Commands and searches typed in Zathura"] == 2
+    assert "orchid" not in o.summary + str(o.evidence) + str(o.notes)
+    _, res, _ = run_fix(cat, host, "app.pdf_readers")
+    left = {f.name for f in (host.home / folder).iterdir()}
+    assert res.ok and "bookmarks" in left and "input-history" not in left and ("history" in left) is not bool(history_file)
+
+
+@pytest.mark.parametrize("text, status", [("", Status.PASS), ("something else\n", Status.UNKNOWN)])
+def test_a_plain_commands_file_empty_or_of_another_form(cat, tmp_path, text, status):
+    host = make_host(tmp_path, home_files={".local/share/zathura/input-history": text})
+    assert detect(cat, "app.pdf_readers", make_scan(host)).status is status
+    assert not planned(cat, host, "app.pdf_readers")[0].actions

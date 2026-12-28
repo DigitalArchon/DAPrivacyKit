@@ -442,7 +442,9 @@ class CupsSpool(Check):
 # opened in bookmarks.sqlite (the sqlite database, its default; tested with zathura 0.5, its tables read in the source
 # of 0.5.11, 2026.10.4 and 2026.12.22): fileinfo has each document and the page it was left at, jumplist the places
 # jumped between in each, history the commands typed (":open …"); beside them, in the same file, the user's own
-# bookmarks and quickmarks. The older plain database keeps the first two in a history file of its own.
+# bookmarks and quickmarks. The older plain database keeps the first two in a file called history, and the commands in
+# one called input-history, a line each (its source, 0.4.9 and 0.5.0). A command is written as it is typed and a document
+# as it is closed, so either can be there without the other.
 OKULAR_FLATPAK = "org.kde.okular"
 ZATHURA_HISTORY = ("fileinfo", "jumplist", "history")
 ZATHURA_MARKS = ("bookmarks", "quickmarks")
@@ -450,10 +452,12 @@ ZATHURA_MARKS = ("bookmarks", "quickmarks")
 
 @dataclass
 class ZathuraStore:
-    """One of Zathura's history files. `docs`: how many documents it remembers, None when that couldn't be read, which
-    is never none: `problem` says why, and the fix leaves the file alone."""
+    """One of Zathura's history files. `docs`: how many documents it remembers, None when what it holds couldn't be
+    read, which is never none: `problem` says why, and the fix leaves the file alone. `commands`: how many commands and
+    searches typed in it."""
     path: Path
     docs: int | None
+    commands: int = 0
     marks: int = 0                  # bookmarks and quickmarks of the user's in the same file (they stay)
     tables: tuple[str, ...] = ()    # the history tables it has; () for the plain file, which is history alone
     problem: str = ""
@@ -470,11 +474,13 @@ def _zathura_database(db: Path) -> ZathuraStore:
         return ZathuraStore(db, None, problem="it isn't in the form this check expects (it has no fileinfo table)")
     files = " UNION ".join(f"SELECT file FROM {t}" for t in ("fileinfo", "jumplist") if t in tables)
     marks = " + ".join(f"(SELECT count(*) FROM {t})" for t in ZATHURA_MARKS if t in tables) or "0"
-    # one query, so both numbers are of the same moment
-    counted = sqlite_rows(db, f"SELECT (SELECT count(*) FROM ({files})), {marks}", optional=True)
+    typed = "(SELECT count(*) FROM history)" if "history" in tables else "0"
+    # one query, so the numbers are of the same moment
+    counted = sqlite_rows(db, f"SELECT (SELECT count(*) FROM ({files})), {typed}, {marks}", optional=True)
     if not counted:
         return ZathuraStore(db, None, problem="it couldn't be read")
-    return ZathuraStore(db, counted[0][0], counted[0][1], tuple(t for t in ZATHURA_HISTORY if t in tables))
+    docs, commands, kept = counted[0]
+    return ZathuraStore(db, docs, commands, kept, tuple(t for t in ZATHURA_HISTORY if t in tables))
 
 
 def zathura_stores(scan: Scan) -> list[ZathuraStore]:
@@ -482,7 +488,7 @@ def zathura_stores(scan: Scan) -> list[ZathuraStore]:
     another, and nothing of itself."""
     out = []
     for loc in scan.paths.data("zathura", flatpak=["org.pwmt.zathura"]):
-        for name in ("bookmarks.sqlite", "history"):
+        for name in ("bookmarks.sqlite", "history", "input-history"):
             path = loc.path / name
             try:
                 if not stat.S_ISREG(path.stat().st_mode):
@@ -500,11 +506,12 @@ def zathura_stores(scan: Scan) -> list[ZathuraStore]:
             except Unreadable:
                 out.append(ZathuraStore(path, None, problem="it couldn't be read"))
                 continue
-            docs = len(re.findall(r"^\[", text, re.M))
-            if not docs and re.search(r"^\s*[^#\s]", text, re.M):
+            # a group for each document; or a line for each command, starting as Zathura has it start
+            entries = len(re.findall(r"^\[" if name == "history" else r"^[:/?]", text, re.M))
+            if not entries and re.search(r"^\s*[^#\s]", text, re.M):
                 out.append(ZathuraStore(path, None, problem="it isn't in the form this check expects"))
                 continue
-            out.append(ZathuraStore(path, docs))
+            out.append(ZathuraStore(path, entries) if name == "history" else ZathuraStore(path, 0, commands=entries))
     return out
 
 
@@ -516,6 +523,7 @@ class PdfReaders(Check):
         locs = scan.paths.data("okular/docdata", flatpak=[OKULAR_FLATPAK])
         stores = zathura_stores(scan)
         zdocs, unread = sum(z.docs or 0 for z in stores), [z for z in stores if z.docs is None]
+        typed = sum(z.commands for z in stores)
         evince = installed(scan.host, "evince", "atril", "papers")
         if not locs and not stores and not evince:
             return absent("Okular, Zathura, Evince, Atril and Papers aren't in use.")
@@ -524,7 +532,8 @@ class PdfReaders(Check):
         if locs:
             ev.append(Evidence.count("Okular per-document records", total))
         if len(stores) > len(unread):
-            ev.append(Evidence.count("Documents Zathura remembers", zdocs))
+            ev += [Evidence.count("Documents Zathura remembers", zdocs),
+                   Evidence.count("Commands and searches typed in Zathura", typed)]
         ev += [Evidence.path("Zathura's history that couldn't be checked", scan.host.display(z.path)) for z in unread]
         notes = [Note("info", "Evince, Atril and Papers use GVFS metadata",
                       "Their reading positions are stored in GVFS metadata, which has its own check.",
@@ -537,9 +546,13 @@ class PdfReaders(Check):
                 f"{scan.host.display(z.path)}: {z.problem}, so what it remembers isn't known, and the fix leaves it "
                 "alone." for z in unread)))
         found = (["Okular"] if total else []) + (["Zathura"] if zdocs else [])
-        if found:
-            return failed(f"{' and '.join(found)} remember{'s' if len(found) == 1 else ''} the documents you've opened "
-                          "and where you stopped.", *ev, notes=notes, partial=bool(unread))
+        said = [f"{' and '.join(found)} remember{'s' if len(found) == 1 else ''} the documents you've opened and where "
+                "you stopped."] if found else []
+        if typed:
+            said.append("Zathura remembers the commands and searches typed in it, which can name documents and what you "
+                        "looked for in them.")
+        if said:
+            return failed(" ".join(said), *ev, notes=notes, partial=bool(unread))
         if unread:
             return unknown("Couldn't check which documents Zathura remembers.", *ev, notes=notes)
         return passed("The PDF readers the app reads keep no per-document history.", *ev, notes=notes)
@@ -1170,6 +1183,7 @@ def path_shadows(scan: Scan) -> tuple[list[Path], list[LoginItem]]:
 @register
 class LoginItems(Check):
     id = "app.login_items"
+    inventory = True
 
     def detect(self, scan: Scan) -> Outcome:
         host = scan.host
@@ -1183,7 +1197,6 @@ class LoginItems(Check):
         early, shadows = path_shadows(scan)
         everything = autostart + units + cron + scripts + shadows
         yours = [i for i in everything if i.yours]
-    inventory = True
         ev = [Evidence.val(i.item, i.what) for i in yours[:40]]
         if len(yours) > 40:
             ev.append(Evidence.count("More of yours", len(yours) - 40))

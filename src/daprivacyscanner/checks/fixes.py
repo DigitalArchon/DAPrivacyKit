@@ -1141,7 +1141,7 @@ def pdf_readers(check, scan, outcome):
             effects.append("Okular forgets where you stopped reading each document. Its Open Recent list is cleared "
                            "with the other KDE apps' lists (app.kde_recent_files).")
     stores = zathura_stores(scan)
-    listed = [z for z in stores if z.docs]
+    listed = [z for z in stores if z.docs or z.commands]
     if listed and running(scan, "zathura"):
         blockers.append("Close Zathura first.")
     elif listed:
@@ -1152,10 +1152,12 @@ def pdf_readers(check, scan, outcome):
             shown = scan.host.display(z.path)
             step = ClearRows(z.path, z.tables, "Zathura's list of the documents you opened, where you were in each and "
                              "the commands typed in it", "your bookmarks and quickmarks stay", shown) if z.tables else \
-                DeleteFiles(z.path.parent, [z.path], "Zathura's document history", scan.host.display(z.path.parent))
+                DeleteFiles(z.path.parent, [z.path], "Zathura's document history" if z.docs else
+                            "the commands typed in Zathura", scan.host.display(z.path.parent))
             a.append(step.unless(InUse("Zathura", names=("zathura",))))
         marks = sum(z.marks for z in listed)
-        effects.append("Zathura forgets the documents you opened and the page each was left at." + (
+        effects.append("Zathura forgets the documents you opened, the page each was left at, and the commands and searches "
+                       "typed in it." + (
             f" The bookmarks and quickmarks you made ({marks}) stay, and each names its document." if marks else "") +
             ' `set database "null"` in zathurarc stops it keeping any of it, bookmarks included.')
     effects += [f"{scan.host.display(z.path)} is left alone: {z.problem}." for z in stores if z.docs is None]
