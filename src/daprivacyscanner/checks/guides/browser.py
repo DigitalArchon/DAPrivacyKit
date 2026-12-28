@@ -36,7 +36,7 @@ def _chromium_flagged(scan, outcome, bad) -> set[str]:
 @guide("br.history_retention")
 def history_retention(check, scan, outcome):
     from .._util import read_json
-    from ..browser import (_browsers, _ff_clears_history, chromium_exit_history, chromium_policy, exit_list_version,
+    from ..browser import (_browsers, _ff_clears_history, chromium_exit_history, chromium_policy, policy_version,
                            ff_clear_on_shutdown_decides, ff_history_pref, ff_major, ff_policies)
     locked: list[str] = []
     partial: dict[MozProfile, dict[str, bool]] = {}
@@ -93,7 +93,7 @@ def history_retention(check, scan, outcome):
             continue
         keeping_browsers.add(d.label)
         categories = policy.get("ClearBrowsingDataOnExitList", [])
-        version = exit_list_version(d)
+        version = policy_version(d)
         if policy.get("AllowDeletingBrowserHistory") is False:
             manual.append(f"{d.label}: an administrator has disabled history deletion.")
         elif not isinstance(categories, list) or any(t not in CLEAR_ON_EXIT for t in categories):
@@ -402,7 +402,7 @@ def site_permissions(check, scan, outcome):
         review.append(f"{p.label} ({_permission_summary(perms)}): Settings → Privacy & Security → "
                       "Permissions; Camera, Microphone and Location each have a Settings… button listing the sites. "
                       "Select one and choose Remove Website.")
-    chromium, asking, located = [], set(), set()
+    chromium, asking, located, listed = [], set(), set(), set()
     for d in chromium_dirs(scan.paths):
         profiles = chromium_profiles(d)
         for prof in profiles:
@@ -415,7 +415,9 @@ def site_permissions(check, scan, outcome):
                           f"{_content_page(d.browser, 'location')}; remove a site with the bin icon beside it.")
             if any(v != BLOCK for v in defaults.values()):
                 asking.add(d.label)               # sites can still ask for one of them (or have it without asking)
-            if defaults.get("location") != BLOCK:
+            if "location" in perms.listed_all:
+                listed.add(d.label)               # a default is only for the sites no list names: it would change nothing
+            elif defaults.get("location") != BLOCK:
                 located.add(d.label)
         if profiles:
             chromium.append(d)
@@ -437,13 +439,18 @@ def site_permissions(check, scan, outcome):
         names = ", ".join(sorted({d.browser for d in chromium}))
         geo = chromium_policy_options(check, scan, {"DefaultGeolocationSetting": 2}, "Block location requests",
                                       skip=lambda d: d.label not in located,
-                                      side_effects=["No site can use your location while this stands, those you allowed "
+                                      side_effects=["Sites can't use your location while this stands, those you allowed "
                                                     "before included: the browser still remembers them, and they can "
-                                                    "again once this is reverted."])
+                                                    "again once this is reverted.",
+                                                    "Sites that another policy on this computer allows your location still "
+                                                    "can: this blocks only those no policy allows."])
         steps.append(Step(f"{names}: stop sites from asking",
                           "On each settings page above, choose \"Don't allow sites to use your camera\" (and the same "
                           "for the microphone and location)." + (" Location can also be blocked by a policy, for every "
-                                                                 "account on this computer:" if geo else ""),
+                                                                 "account on this computer:" if geo else "")
+                          + (f" In {', '.join(sorted(listed))}, a policy on this computer allows every site your location, "
+                             "which blocking it here wouldn't change: only whoever looks after that file can."
+                             if listed else ""),
                           options=geo, done=not asking))
     return Guide(check.id, "Review the sites that can use your camera, microphone or location",
                  "A site you allowed once can use them again whenever it is open, without asking" + (

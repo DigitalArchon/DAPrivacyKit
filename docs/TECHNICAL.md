@@ -428,6 +428,14 @@ Remembered isn't the same as allowed now: once a Chromium policy sets the defaul
 "ask" too) or turns the camera or microphone off, the browser ignores what its profiles remember for it, and only the
 sites a policy names can use it. The check and its guide say both numbers, and only those that can be used now make a
 finding; the rest are in a note, for they work again if the policy goes (`SitePerms.usable`).
+A Chromium list is one of patterns, not of sites, and `SitePattern` reads them as Chromium does: a scheme, a host and a
+port, each any when it is left out, a default port that is written being that port only, and of several that cover a site
+the one that says the most about it (host, then port, then scheme), in whichever list. Only a rule for every scheme, host
+and port is a default; one that allows every https site is still said as every site, since a page needs https to ask.
+`tests/samples/chromium/` holds what a real Chromium answered under 60 sets of them. The two lists for location came with
+Chromium 144: an older one is judged without them, and where the version can't be told (`policy_version`: Brave, Edge, Opera
+and Vivaldi number their own) and the lists would change the answer, it is couldn't tell. The option that blocks location sets
+the default, so what a list allows stays allowed, as it says; it isn't offered where a list allows every site.
 
 SQLite queries open the source database as immutable when it has no WAL records. With a nonempty write-ahead
 log, the reader copies both files into a private directory on tmpfs, checks that their identities, sizes and

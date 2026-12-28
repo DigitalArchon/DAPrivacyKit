@@ -2512,7 +2512,9 @@ checks:
         / geolocation entries with setting 1; defaults in profile.default_content_setting_values (1 allow, 2
         block); the DefaultGeolocationSetting policy. The managed policies'' own sites are added, one in both counted
         once: VideoCaptureAllowedUrls, AudioCaptureAllowedUrls, PreciseGeolocationAllowedForUrls (Chromium 144; * is
-        every site), less those GeolocationBlockedForUrls refuses; VideoCaptureAllowed and AudioCaptureAllowed false, and
+        every site), less those GeolocationBlockedForUrls refuses (144 too: an older browser goes by neither, and one
+        whose Chromium version can''t be told is unknown where they would change the answer). The lists are of patterns, the
+        most specific deciding (checks/browser.py, SitePattern). VideoCaptureAllowed and AudioCaptureAllowed false, and
         DefaultMediaStreamSetting 2, block the rest. What the profile remembers has no effect under any of these, nor
         under a DefaultGeolocationSetting or DefaultMediaStreamSetting of any value (Chromium ignores it then): it is
         still shown, with how many can be used now, and only those are a finding'
@@ -2526,7 +2528,8 @@ checks:
       permissions.default.camera/microphone/geo = 2 while the browser is closed (the same as the "Block new
       requests" box in Firefox's permission settings); Chromium-family browsers installed natively, the
       DefaultGeolocationSetting = 2 policy through the helper (location only: the policies that stop camera and
-      microphone requests stop the sites allowed in the browser too).
+      microphone requests stop the sites allowed in the browser too). It is a default: sites another policy allows by
+      its list keep it, and where such a list allows every site the option isn't offered.
     remedy: >
       Websites you once allowed can use your camera, microphone or location again without asking. Guide…
       shows where each browser lists them so you can remove the ones you don't need, and can stop sites

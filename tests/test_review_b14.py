@@ -448,8 +448,9 @@ def test_what_chrome_remembers_counts_only_where_its_policies_let_it(cat, tmp_pa
     from test_site_permissions import CHECK
     host = make_host(tmp_path, files={CHROME_POLICIES: json.dumps(policy)})
     keys = {"camera": "media_stream_camera", "microphone": "media_stream_mic", "location": "geolocation"}
-    chrome(host.home, prefs={"profile": {"content_settings": {"exceptions": {
+    prof = chrome(host.home, prefs={"profile": {"content_settings": {"exceptions": {
         keys[k]: {f"{s},*": {"setting": 1} for s in sites} for k, sites in remembered.items()}}}})
+    (prof.parent / "Last Version").write_text("159.0.0.0")
     o = detect(cat, CHECK, make_scan(host))
     row = ev(o)["Google Chrome, Default"] + ";"
     assert said in row

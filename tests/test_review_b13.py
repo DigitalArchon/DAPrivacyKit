@@ -651,7 +651,7 @@ def test_sites_a_chromium_policy_allows(cat, tmp_path, policy, summary, everyone
     from test_checks_telemetry_browser import chrome
     from test_site_permissions import CHECK
     host = make_host(tmp_path, files={CHROME_POLICIES: json.dumps(policy)})
-    chrome(host.home)
+    (chrome(host.home).parent / "Last Version").write_text("159.0.0.0")
     o = detect(cat, CHECK, make_scan(host))
     assert o.status is (Status.FAIL if summary else Status.PASS) and o.findings == {"site_default_allow": everyone}
     if summary:

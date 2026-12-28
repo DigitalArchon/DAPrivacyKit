@@ -6,7 +6,7 @@ from __future__ import annotations
 import html
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Mapping
 
@@ -602,8 +602,8 @@ ON_EXIT_BROWSERS = {"brave", "brave_origin", "helium"}        # browsers.yaml id
 CHROMIUM_NUMBERED = frozenset({"chrome", "chromium", "ungoogled_chromium", "cromite", "helium"})
 
 
-def exit_list_version(d: BrowserDir) -> tuple[int, ...] | None:
-    """The Chromium version that says how ClearBrowsingDataOnExitList applies in this folder; None where it can't."""
+def policy_version(d: BrowserDir) -> tuple[int, ...] | None:
+    """The Chromium version that says which policies this folder's browser applies, and how; None where it can't."""
     return chromium_version(d) if CHROMIUM_NUMBERED & set(d.ids) else None
 
 
@@ -617,7 +617,7 @@ def chromium_exit_history(d: BrowserDir, prefs: dict, policy: dict) -> tuple[boo
         return browser_exit_prefs and dig(prefs, *BRAVE_ON_EXIT.format(key).split(".")) is True
 
     effective: bool | None = True if policy.get("SyncDisabled") is True else None
-    if categories and (version := exit_list_version(d)):
+    if categories and (version := policy_version(d)):
         effective = version[0] >= 115 or (version[0] >= 89 and effective is True)
     default_cookies = policy.get("DefaultCookiesSetting", dig(prefs, "profile", "default_content_setting_values", "cookies"))
     cookies = (enabled("cookies") or default_cookies == 4 or
@@ -1023,40 +1023,114 @@ class SitePerms:
     managed: Mapping[str, int]              # of `counts`, those a policy on this computer allows
     usable: Mapping[str, int | None]        # of `counts`, those that can use it as the policies stand
     asks: frozenset[str] = frozenset()      # those for which a policy has every other site ask, remembered or not
+    unsure: frozenset[str] = frozenset()    # those a policy lists sites for, where whether the browser follows it would
+    #                                         change the answer and couldn't be told: `usable` is the fewest it can be
+    listed_all: frozenset[str] = frozenset()    # those a policy's list allows every site, whatever the default is
 
     @property
     def held_back(self) -> int:
         """Permissions the profile remembers that a policy on this computer keeps from working."""
-        return sum(n - k for name, n in self.counts.items() if n is not None and (k := self.usable[name]) is not None)
+        return sum(n - k for name, n in self.counts.items()
+                   if n is not None and (k := self.usable[name]) is not None and name not in self.unsure)
 
 
 def _site(origin: str) -> str:
-    """A site as a permission or a policy names it ("https://a.example:443,*", "https://a.example/",
-    "https://a.example^userContextId=2"), in one form, so that the same one named twice counts once."""
-    s = origin.split(",")[0].split("^")[0].strip().lower()
+    """A site as Firefox names it, in its database ("https://a.example^userContextId=2") or in a policy
+    ("https://a.example:443/"), in one form, so that the same one named twice counts once. Firefox's name one origin
+    each, so a default port says nothing; Chromium's are patterns, where it does (SitePattern)."""
+    s = origin.split("^")[0].strip().lower()
     scheme, sep, rest = s.partition("://")
     if not sep:
-        scheme, rest = "", s
-    host = rest.split("/")[0].removesuffix(":*").removesuffix({"https": ":443", "http": ":80"}.get(scheme, ":*"))
-    return f"{scheme}://{host}" if scheme not in ("", "*") else host
+        return s
+    return f"{scheme}://" + rest.split("/")[0].removesuffix({"https": ":443", "http": ":80"}.get(scheme, ""))
 
 
 def _policy_sites(value) -> set[str]:
     return {_site(v) for v in value if isinstance(v, str) and v.strip()} if isinstance(value, list) else set()
 
 
-def _covers(pattern: str, site: str) -> bool:
-    """Whether a policy's pattern takes in a site, both as _site gives them. Chromium's patterns: "[*.]" before a name
-    is the name and every one under it, "*" every one, and a scheme or port left out is any."""
-    scheme, _, host = pattern.rpartition("://")
-    site_scheme, _, site_host = site.rpartition("://")
-    if scheme and scheme != site_scheme:
-        return False
-    if not re.search(r":\d+$", host):
-        site_host = re.sub(r":\d+$", "", site_host)
-    if host.startswith("[*.]"):
-        return site_host == host[4:] or site_host.endswith("." + host[4:])
-    return host in ("*", site_host)
+# schemes whose sites have no port, and which Chromium's patterns take only with a name (kNonWildcardDomainNonPortSchemes)
+PORTLESS = ("chrome-extension", "chrome-search", "chrome", "chrome-untrusted", "devtools", "isolated-app")
+
+
+@dataclass(frozen=True)
+class SitePattern:
+    """The sites a rule of Chromium's is for, in its policies and in what its profiles remember alike
+    (content_settings_pattern.cc): a scheme, a host and a port, "" being any. A port that is given is that one only,
+    a default one too: "https://a.example:443" says nothing of a.example's port 8443."""
+    scheme: str = ""
+    host: str = ""                  # a file's path, for file://
+    port: str = ""
+    under: bool = False             # "[*.]": the host and every name under it
+
+    @classmethod
+    def read(cls, text: str) -> SitePattern | None:
+        """None for one that Chromium ignores as no pattern ("https://*.a.example": a "*" is the whole host)."""
+        scheme, sep, rest = text.partition("://")
+        scheme, rest = (scheme.lower(), rest) if sep else ("", text)
+        if scheme == "*":
+            scheme = ""
+        if re.search(r"\s", text):
+            return None
+        if scheme == "file":
+            return cls(scheme, "" if rest == "/*" else rest) if re.fullmatch(r"/[^*]+|/\*", rest) else None
+        m = re.fullmatch(r"(\[[^\]]*\][^:/]*|[^:/]*)(?::(\*|[0-9]*))?(/.*)?", rest)
+        if m is None or not m[1] or scheme not in ("", "http", "https", *PORTLESS):
+            return None
+        under = m[1].startswith("[*.]")
+        host, port = m[1].removeprefix("[*.]").lower().rstrip("."), "" if m[2] in (None, "*") else m[2]
+        if m[1] in ("*", "[*.]"):
+            host = ""
+        elif not host:
+            return None
+        if "*" in host or (under and re.search(r"^[.\[]|(^|\.)([0-9]+|0x[0-9a-f]*)$", host)) or \
+                (scheme in PORTLESS and (not host or under or m[2])):
+            return None
+        return cls(scheme, _ascii_host(host), port, under and bool(host))
+
+    def covers(self, other: SitePattern) -> bool:
+        """Whether every site of the other's is one of this one's."""
+        if self.scheme not in ("", other.scheme) or self.port not in ("", other.port):
+            return False
+        if self.host in ("", other.host):
+            return not self.host or self.under or not other.under
+        return self.under and "/" not in other.host and other.host.endswith("." + self.host)
+
+    @property
+    def rank(self) -> tuple:
+        """Of several that cover a site, Chromium goes by the one whose host says the most, then the port, then the
+        scheme, whichever of its lists it is in (ContentSettingsPattern::Compare)."""
+        return bool(self.host) and not self.under, len(self.host), bool(self.port), bool(self.scheme)
+
+
+EVERY_SITE = SitePattern()
+# What stands for the web at large: a rule that covers it is one for any site there is (these permissions are only for
+# https pages and this computer's own), though it need not be one for http://localhost
+ANY_HTTPS = SitePattern("https", "", "443")
+
+
+def _ascii_host(host: str) -> str:
+    """The name as Chromium keeps it ("xn--bcher-kva.example"); as given where Python's older rules would make another
+    name of it, which then matches nothing."""
+    if host.isascii():
+        return host
+    try:
+        name = host.encode("idna").decode("ascii")
+        return name if name.encode("ascii").decode("idna") == host else host
+    except UnicodeError:
+        return host
+
+
+def _patterns(value) -> set[SitePattern]:
+    """The patterns of a policy's list, less those Chromium ignores. It trims each, and one may end in ",*" (on whichever
+    page it is)."""
+    return {p for v in value if isinstance(v, str) and (p := SitePattern.read(v.strip().removesuffix(",*").rstrip()))} \
+        if isinstance(value, list) else set()
+
+
+def _rule(rules: Mapping[SitePattern, int], site: SitePattern) -> SitePattern | None:
+    """The rule that decides for a site, None where none does."""
+    return max((r for r in rules if r.covers(site)), key=lambda r: r.rank, default=None)
 
 
 def firefox_site_permissions(scan: Scan, p: MozProfile) -> SitePerms:
@@ -1111,6 +1185,47 @@ CHROMIUM_SITE_POLICIES = {
     "camera": ("VideoCaptureAllowedUrls", "", "VideoCaptureAllowed", "DefaultMediaStreamSetting"),
     "microphone": ("AudioCaptureAllowedUrls", "", "AudioCaptureAllowed", "DefaultMediaStreamSetting"),
     "location": ("PreciseGeolocationAllowedForUrls", "GeolocationBlockedForUrls", "", "DefaultGeolocationSetting")}
+LOCATION_LISTS_FROM = 144       # the version its two lists for location came with (supported_on); the default is as old as 10
+
+
+@dataclass(frozen=True)
+class _Reading:
+    """One permission in one profile, as the policies stand."""
+    count: int
+    usable: int | None          # None: what the profile remembers couldn't be read, and would count
+    managed: int
+    default: int
+    asks: bool
+    listed_all: bool
+
+
+def _site_reading(name: str, policy: dict, own: set[SitePattern] | None, preset: int, lists: bool) -> _Reading:
+    """The sites a profile remembers (`own`, None unread) and its default, under the policies: with their lists of sites,
+    or as a browser that doesn't know those would have it."""
+    urls, refused, switch, default = CHROMIUM_SITE_POLICIES[name]
+    ruled = policy.get(default) if policy.get(default) in (ALLOW, BLOCK, CHROMIUM_ASK) else None
+    allowed, blocked = (_patterns(policy.get(urls)), _patterns(policy.get(refused))) if lists else (set(), set())
+    if name != "location":
+        allowed.discard(EVERY_SITE)                     # the capture policies don't take it: it allows nothing
+        ruled = BLOCK if policy.get(switch) is False else None if ruled == ALLOW else ruled      # they have no such value
+    rules = {EVERY_SITE: ruled} if ruled is not None else {}
+    listed = dict.fromkeys(allowed, ALLOW) | dict.fromkeys(blocked, BLOCK)      # in both lists, it is refused: that one
+    rules |= listed                                                             # is applied last
+    managed = {p for p, v in listed.items() if v == ALLOW}
+    extra, works = 0, 0                                 # of the profile's own, those no policy names as allowed too
+    for site in own or ():
+        by = _rule(rules, site)
+        if by in managed and by.host and not by.under:
+            continue
+        extra += 1
+        # what the profile remembers counts only where no policy decides for the site
+        works += by is None or rules[by] == ALLOW
+    web = _rule(rules, ANY_HTTPS)
+    web_default, rest = preset if web is None else rules[web], rules.get(EVERY_SITE, preset)
+    return _Reading(extra + len(managed),
+                    works + len(managed) if own is not None or EVERY_SITE in rules else None, len(managed),
+                    ALLOW if web_default == ALLOW else BLOCK if web_default == rest == BLOCK else 0,
+                    rules.get(EVERY_SITE) == CHROMIUM_ASK, web in managed)
 
 
 def chromium_site_permissions(scan: Scan, d: BrowserDir, prof: Path) -> SitePerms:
@@ -1120,36 +1235,31 @@ def chromium_site_permissions(scan: Scan, d: BrowserDir, prof: Path) -> SitePerm
     prefs = (None if unread else read_json(scan.host, prof / "Preferences")) or {}
     exceptions = dig(prefs, "profile", "content_settings", "exceptions", default={}) or {}
     policy = chromium_policy(scan, d)
-    counts: dict[str, int | None] = {}
-    usable: dict[str, int | None] = {}
-    defaults, managed, asks = {}, {}, set()
+    version = policy_version(d)
+    readings: dict[str, _Reading] = {}
+    unsure = set()
     for name, _, key, _ in SITE_PERMISSIONS:
         sites = exceptions.get(key) if isinstance(exceptions, dict) else None
-        own = {_site(k) for k, v in (sites if isinstance(sites, dict) else {}).items()
-               if isinstance(v, dict) and v.get("setting") == ALLOW}
-        value = dig(prefs, "profile", "default_content_setting_values", key, default=0)
-        urls, refused, switch, default = CHROMIUM_SITE_POLICIES[name]
-        allowed, blocked = _policy_sites(policy.get(urls)), _policy_sites(policy.get(refused))
-        allowed -= blocked                              # in both lists, it is refused: that one is applied last
-        ruled = policy.get(default) if policy.get(default) in (ALLOW, BLOCK, CHROMIUM_ASK) else None
-        if name != "location":
-            allowed.discard("*")                        # the capture policies don't take it: it allows nothing
-            ruled = BLOCK if policy.get(switch) is False else None if ruled == ALLOW else ruled      # they have no such value
-        if any(s.rpartition("://")[2] == "*" for s in blocked):
-            ruled = BLOCK                               # every site but those allowed by name
-        if any(s.rpartition("://")[2] == "*" for s in allowed):
-            ruled = ALLOW                               # every site
-        if ruled is not None:
-            value = ruled
-        if ruled == CHROMIUM_ASK:
-            asks.add(name)
-        # what the profile remembers counts only where no policy decides for every site
-        works = own if ruled == ALLOW else {s for s in own if ruled is None and not any(_covers(b, s) for b in blocked)}
-        counts[name] = None if unread else len(own | allowed)
-        usable[name] = len(works | allowed) if ruled is not None or not unread else None
-        managed[name] = len(allowed)
-        defaults[name] = value if value in (ALLOW, BLOCK) else 0
-    return SitePerms(counts, defaults, managed, usable, frozenset(asks))
+        own = None if unread else {             # one in a form the app doesn't know still counts
+            SitePattern.read(k.split(",")[0]) or SitePattern(host=k)
+            for k, v in (sites if isinstance(sites, dict) else {}).items() if isinstance(v, dict) and v.get("setting") == ALLOW}
+        preset = dig(prefs, "profile", "default_content_setting_values", key, default=0)
+        lists = name != "location" or version is None or version[0] >= LOCATION_LISTS_FROM
+        r = _site_reading(name, policy, own, preset, lists)
+        if name == "location" and version is None:
+            # shown as if it didn't go by the lists, and sure only of what holds either way
+            known, r = r, _site_reading(name, policy, own, preset, False)
+            if known.usable is not None and r.usable is not None and \
+                    (known.usable, known.default == ALLOW) != (r.usable, r.default == ALLOW):
+                unsure.add(name)
+                r = replace(r, usable=min(r.usable, known.usable),
+                            default=r.default if known.default == ALLOW or r.default != ALLOW else 0)
+        readings[name] = r
+    return SitePerms({k: None if unread else r.count for k, r in readings.items()},
+                     {k: r.default for k, r in readings.items()}, {k: r.managed for k, r in readings.items()},
+                     {k: r.usable for k, r in readings.items()},
+                     frozenset(k for k, r in readings.items() if r.asks), frozenset(unsure),
+                     frozenset(k for k, r in readings.items() if r.listed_all))
 
 
 def _permission_summary(perms: SitePerms) -> str:
@@ -1160,7 +1270,9 @@ def _permission_summary(perms: SitePerms) -> str:
         if by_policy:
             part += f" ({'' if by_policy == n else f'{by_policy} '}by a policy)"
         k = perms.usable.get(name)
-        if n is not None and k is not None and k < n:
+        if name in perms.unsure:
+            part += ", but a policy also lists sites for it, and whether this browser goes by that list couldn't be told"
+        elif n is not None and k is not None and k < n:
             which = "which can't" if n == 1 else f"{f'only {k}' if k else 'none'} of which can"
             whom = "it" if n == 1 else "the others" if k else "them"
             part += f", {which} use it " + (f"without asking now (a policy has {whom} ask each time)" if name in perms.asks
@@ -1183,7 +1295,7 @@ class SitePermissions(ProfileCheck):
     id = "br.site_permissions"
 
     def judge(self, scan: Scan, firefox, chromium) -> Outcome:
-        ev, allowed, managed, held, everyone, unread = [], 0, 0, 0, [], []
+        ev, allowed, managed, held, everyone, unread, unsure = [], 0, 0, 0, [], [], []
         rows = [(p.label, firefox_site_permissions(scan, p)) for p in firefox]
         rows += [(f"{d.label}, {prof.name}", chromium_site_permissions(scan, d, prof))
                  for d, profiles in chromium for prof in profiles]
@@ -1198,11 +1310,19 @@ class SitePermissions(ProfileCheck):
                 everyone.append(label)
             if None in perms.counts.values():
                 unread.append(label)
+            if perms.unsure:
+                unsure.append(label)
         notes = []
         if unread:
             notes.append(Note("limitation", "Saved permissions couldn't be read",
                               f"{', '.join(unread)}: the sites the profile remembers couldn't be read (permissions.sqlite "
                               "in a Firefox profile), so they aren't counted."))
+        if unsure:
+            notes.append(Note("limitation", "A policy's sites for location couldn't be judged",
+                              f"{', '.join(unsure)}: a policy on this computer lists sites that may or may not use your "
+                              f"location. Browsers built on Chromium {LOCATION_LISTS_FROM} or later go by such a list, and "
+                              "which one this is built on couldn't be told from its files. The browser's own page "
+                              "chrome://policy shows it: a policy it doesn't know is marked as unknown there."))
         if managed:
             notes.append(Note("info", f"{managed} set by a policy", MANAGED_SITES))
         it, they = ("it", "it works") if held == 1 else ("them", "they work")
@@ -1215,16 +1335,19 @@ class SitePermissions(ProfileCheck):
         findings = {"site_default_allow": bool(everyone)}
         if everyone:
             return failed(f"Every website can use the camera, microphone or location without asking in "
-                          f"{', '.join(everyone)}.", *ev, findings=findings, notes=notes, partial=bool(unread))
+                          f"{', '.join(everyone)}.", *ev, findings=findings, notes=notes, partial=bool(unread or unsure))
         if allowed:
             are = "are" if allowed > 1 else "is"
             how = f"{are} remembered" if not managed else f"{are} set by a policy on this computer" if managed == allowed \
                 else f"{are} remembered, {managed} of them set by a policy on this computer"
             return failed(f"{allowed} permission{'s' if allowed > 1 else ''} for websites to use your camera, microphone "
                           f"or location {how}." + (f" {held} more can't be used while a policy stands." if held else ""),
-                          *ev, findings=findings, notes=notes, partial=bool(unread))
+                          *ev, findings=findings, notes=notes, partial=bool(unread or unsure))
         if unread:
             return unknown("Couldn't check all saved camera, microphone and location permissions.", *ev, notes=notes)
+        if unsure:
+            return unknown(f"Couldn't tell which websites can use your location without asking in {', '.join(unsure)}: a "
+                           "policy lists some, and whether the browser goes by it isn't known.", *ev, notes=notes)
         return passed("No website is allowed to use your camera, microphone or location without asking" + (
             f": the {f'{held} permissions' if held > 1 else 'one permission'} a browser remembers can't be used while a "
             "policy on this computer stands." if held else "."), *ev, findings=findings, notes=notes)
