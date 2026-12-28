@@ -231,3 +231,10 @@ def test_a_leak_test_with_an_unknown_vpn_doesnt_say_there_is_none(cat, tmp_path,
     assert out.status is Status.UNKNOWN and "no VPN" not in out.summary and resolver in out.summary
     assert T.run(cat, "net.dns_leak", silent_routes(tmp_path / "off"), T.leak_net(resolver),
                  vpn_active=False).status is Status.PASS
+
+
+@pytest.mark.parametrize("port_of, outside", [("incusbr0", ["enp3s0"]), ("virbr0", ["enp3s0"]), ("br0", ["br0"]), ("bond0", ["bond0"])])
+def test_a_card_in_a_containers_bridge_lets_the_network_in(tmp_path, port_of, outside):
+    """It was left out as a part of the bridge, and the bridge as a container's: the network came in by neither."""
+    host = links(make_host(tmp_path), "lo", f"enp3s0:up>{port_of}", f"{port_of}:up", "vnet0:unknown>virbr0")
+    assert network.outside_links(host) == outside

@@ -261,19 +261,26 @@ def firewalld_field(text: str, name: str) -> list[str]:
 
 def outside_links(host: Host) -> list[str]:
     """This computer's interfaces something can come in by from a network now: not its own, its containers' and virtual
-    machines', nor a VPN's; nor one with no cable or network on it, or that is part of a bridge or a bond (what comes in
-    by it comes in by that one, which is listed). One whose state can't be read is."""
+    machines', nor a VPN's; nor one with no cable or network on it, or that is part of a bridge or a bond that is listed
+    itself (what comes in by it comes in by that one; a network card in a container's or a virtual machine's bridge lets
+    the network into that). One whose state can't be read is."""
     tunnels = vpn_links(host)
 
-    def out_of_use(name: str) -> bool:
-        base = f"/sys/class/net/{name}"
+    def idle(name: str) -> bool:
         try:
-            state = host.sys_path(f"{base}/operstate").read_text().strip()
+            state = host.sys_path(f"/sys/class/net/{name}/operstate").read_text().strip()
         except (OSError, ValueError):
             state = ""
-        return state in ("down", "lowerlayerdown", "notpresent") or os.path.lexists(host.sys_path(f"{base}/master"))
-    return [i for i in _ifaces(host) if i != "lo" and i not in tunnels and not HOST_ONLY_IFACES.match(i)
-            and not VPN_IFACES.match(i) and not out_of_use(i)]
+        return state in ("down", "lowerlayerdown", "notpresent")
+
+    def part_of(name: str) -> str:
+        try:
+            return os.path.basename(os.readlink(host.sys_path(f"/sys/class/net/{name}/master")))
+        except (OSError, ValueError):
+            return ""
+    found = [i for i in _ifaces(host) if i != "lo" and i not in tunnels and not HOST_ONLY_IFACES.match(i)
+             and not VPN_IFACES.match(i) and not idle(i)]
+    return [i for i in found if part_of(i) not in found]
 
 
 def firewalld_zone_reach(text: str) -> tuple[str, list[str]]:
