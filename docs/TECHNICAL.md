@@ -2517,14 +2517,19 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
   lists it (`_inside`). Whom the comments and tracked changes in a document name neither lists, and mat2 0.13 to 0.15
   leaves many of them in its copy (every comment of an OpenDocument file; a Word one's changes of formatting, moved text and
   changes in footnotes, headers and footers; the folder Excel saved a workbook in, a personal view's owner; who may edit a
-  part of a text; a user's own folder in a link, a field, a mail merge or a picture's description; a book's author in its
-  contents; and everything of a document in another one, its properties too): `authors.py` reads them with Python's own
+  part of a text; a user's own folder in a link, a field, a formula, a mail merge or a picture's description; a scenario's
+  "Created by"; a book's author in its contents; and everything of a document in another one, its properties too): `authors.py` reads them with Python's own
   readers, by XML namespace, never by the prefix a file happens to use, in a document by itself, in an archive (six deep at
-  most) and in another document. What programs write for nobody ("Unknown Author", "Author", openpyxl: `NOBODY`) isn't a name; a
+  most) and in another document. How a user's folder is written (`USERS_FOLDER`: Windows, its short names, Linux, a stick, a
+  Mac's old and new, a server's share) is looked for with web addresses taken out, `/home/` being part of many, and not Public or
+  Shared; a folder that names nobody (Excel's `D:\Reports\`) is said to be a folder, not a person. What programs write for nobody ("Unknown Author", "Author", openpyxl: `NOBODY`) isn't a name; a
   printer's name is listed and doesn't count against a copy, for LibreOffice writes one in every document. Not looked for, and said in
   the manual: a document's own text, its macros and variables, comments in a book's code. Each part is read as a stream, up to
   512 MB unpacked, 512 MB of archives inside others is held at once, 120 seconds in all, Stop looked at every 64 KB, a tar
-  archive's headers up to 1 MB (Python's reader takes a name as long as the file says, gigabytes, in one piece); what isn't read to
+  archive's headers up to 1 MB (Python's reader takes a name as long as the file says, gigabytes, in one piece). A file of 100 KB can
+  unpack to one tag of 500 MB, a million of them in one another, as many names of tags or a list of as many files, each of which took
+  gigabytes or stopped every other thread: a tag is read up to 16 MB, 2,000 deep, 50,000 names in a part, 16 MB of zip archives'
+  lists of files; a long value is looked through in pieces, and a declared default for an attribute, which each tag would repeat, ends it. What isn't read to
   its end, whatever Python raised over it, is said of that file, the others are read, and its copy isn't a clean one. A file locked with a password says it wasn't read. Cleaned copies are written with mat2 (cleaning is mat2
   only, since exiftool can't clean every format). The user chooses files, folders or both (`collect`): a
   folder is walked sorted, without following links or entering another mount (`/proc/self/mounts`), hidden

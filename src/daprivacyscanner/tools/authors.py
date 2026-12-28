@@ -1,5 +1,5 @@
 """Who a document names, and doesn't say on its face: the authors of comments and tracked changes in OpenDocument and
-Office files, the folder Excel saves a workbook in, the user's folder in a link, a field or a picture's description.
+Office files, the folder Excel saves a workbook in, the user's folder in a link, a field, a formula or a picture's description.
 exiftool lists none of these, nor does mat2, and mat2 (0.13 to 0.15) leaves many of them in its cleaned copy (tried,
 2026-12-28): every comment in an OpenDocument file; in a Word one a change of formatting, a moved text, and any change in a
 footnote, a header or a footer; Excel's folder and who refreshed a pivot table; and all there is in a document that is
@@ -7,8 +7,8 @@ in another one (a workbook in a letter), its properties too.
 
 Read here with Python's own readers, for the kinds of file mat2 opens: a document by itself, or in an archive or another
 document, however it is named there. What a tag is called goes by its XML namespace, never by the prefix a file gives it
-(a `dcterm:creator` is a `dc:creator` where the file says so: the review of e5c0dfc). All of it is bounded (MOST_XML,
-MOST_NESTED, MOST_HEADER, DEEPEST, the time given): what couldn't be read to its end, for whatever reason, is said of that
+(a `dcterm:creator` is a `dc:creator` where the file says so: the review of e5c0dfc). All of it is bounded (the MOST_…
+below, DEEPEST, the time given), for a file of 100 KB can unpack to a tag of 500 MB or a million of them in one another: what couldn't be read to its end, for whatever reason, is said of that
 file, and its cleaned copy isn't called clean then. What it doesn't look for: names in a document's own text, in
 its macros and variables, in the comments of a book's code, in a picture or an object of another kind of program."""
 
@@ -25,12 +25,19 @@ import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any, Callable
+from urllib.parse import unquote
 from xml.parsers import expat
 
 MOST_XML = 512 << 20                # of one part of a document, unpacked (87 MB in a workbook of 2 million cells; about 18 MB a second)
 MOST_NESTED = 512 << 20             # of the documents and archives inside one another, held in memory at once
 MOST_HEADER = 1 << 20               # of one entry of a tar archive: its name, and what else it says of itself
 DEEPEST = 6                         # archives in archives
+MOST_FILES = 200_000                # in an archive, and those in it
+MOST_LISTING = 16 << 20             # of the lists of files of zip archives, taken together (about 120,000 files): Python makes 10 times that of it
+MOST_TAG = 16 << 20                 # of one tag with all it says (a drawing's outline, a picture in one): expat reads it whole
+MOST_DEEP = 2000                    # tags in one another
+MOST_KINDS = 50_000                 # of tags and attributes, by name, in one part: Python and expat keep each
+MOST_TEXT = 1 << 20                 # of a formula, a field's code or a description; of a name, 5,000 are read
 MOST_NAMES = 200                    # of one file: enough to say it isn't clean, and to show
 PIECE = 1 << 16                     # read at a time: stopping is looked at in between
 SEP = " "                           # between a namespace and a name, as expat gives them: a namespace has none
@@ -41,22 +48,42 @@ KINDS = re.compile(r"\.(docx|xlsx|pptx|od[cfgipst]|epub|zip|tar|t(gz|az|z|bz2?|x
 XML = (".xml", ".rels", ".rdf", ".psmdcp")  # the parts of a document that are: rels, what it links to; psmdcp, its properties
 # what each says, as the app lists it
 COMMENT, CHANGE, USER, FOLDER, PLACE = "comment by", "change by", "user", "folder it was saved in", "folder it names"
+SCENARIO = "scenario by"
 PRINTER = "printer it was set up for"       # listed; no reason not to call a copy clean (LibreOffice writes one in many)
-# a user's own folder in a path of this computer's or of a server's, not in a web address (https://site/home/news):
-# C:\Users\jane, file:///home/jane, ../../home/jane, \\server\homes\jane; or a person's own part of Microsoft's cloud, where
-# Office saves too. Nothing in it repeats without a limit where another repeat follows: Python runs nothing else meanwhile
-USERS_FOLDER = re.compile(r"""(?:(?<![\w/\\:.])|file:/{0,4})(?:[a-z]:)?[/\\]{1,4}(?:Users|home|Documents\ and\ Settings)[/\\]{1,4}[^/\\"'|<>]+
-    |^(?:\.\.[/\\]{1,4}){1,40}(?:Users|home)[/\\]{1,4}[^/\\"'|<>]+
-    |(?:(?<![\w/\\:.])\\{2,4}|file:/{2,5})[^/\\\s"']{1,255}[/\\]{1,4}(?:Users|homes?|profiles?)[/\\]{1,4}[^/\\"'|<>]+
-    |https://[\w-]{1,63}-my\.sharepoint\.com/personal/[^/"'|<>]+|https://d\.docs\.live\.net/[0-9a-f]+""", re.I | re.X)
+# a user's own folder in a path of this computer's or of a server's: C:\Users\jane, its short name of Windows XP's
+# (C:\DOCUME~1\jane), file:///home/jane, ../../home/jane, a stick of theirs (/media/jane/STICK, /run/media/jane/STICK),
+# \\server\homes\jane, \\server\users$\jane, smb://jane@server, a share as GNOME mounts it, "Macintosh HD:Users:jane:…" as Office for
+# Mac wrote it until 2011. Not Public and the others that are nobody's, and nothing in a web address (_WEB): https://site/home/news.
+# Nothing in it repeats without a limit where another repeat follows: Python runs nothing else meanwhile
+_IN, _NAME = r"[/\\]{1,4}", r"""[^/\\"'|<>]+"""
+_NOBODYS = r"""(?!(?:Public|Shared|Default|Default\ User|All\ Users)(?:[/\\"'|<>]|$))"""
+USERS_FOLDER = re.compile(rf"""(?:(?<![\w/\\:.])|file:/{{0,4}}|\\\\\?\\)(?:[a-z]:)?{_IN}(?:var{_IN}|Volumes{_IN}[^/\\"'|<>]{{1,255}}{_IN})?
+            (?:Users|home|Documents\ and\ Settings|DOCUME~\d){_IN}{_NOBODYS}{_NAME}
+    |^(?:\.\.{_IN}){{1,40}}(?:[a-z]:{_IN}|var{_IN})?(?:Users|home|Documents\ and\ Settings|DOCUME~\d){_IN}{_NOBODYS}{_NAME}
+    |(?:(?<![\w/\\:.])|file:/{{0,4}}){_IN}(?:run{_IN})?media{_IN}{_NAME}{_IN}{_NAME}{_IN}
+    |^(?:\.\.{_IN}){{2,40}}(?:run{_IN})?media{_IN}{_NAME}{_IN}{_NAME}{_IN}
+    |(?:(?<![\w/\\:.])\\{{2,4}}|file:[/\\]{{2,7}}|(?:smb|sftp|ssh|nfs|afp|fish|davs?|ftps?)://)[^/\\\s"']{{1,255}}{_IN}
+            (?:[^/\\"'|<>]{{1,255}}{_IN})?(?:Users|homes?|profiles?)\$?{_IN}{_NOBODYS}{_NAME}
+    |(?:smb|sftp|ssh|afp|fish|davs?|ftps?)://[^/@\s"'|<>]{{1,255}}@[^/\s"'|<>]+|/gvfs/[a-z-]{{1,20}}:[^/"'|<>]+
+    |:Users:(?!Shared:)[^:/\\"'|<>]+""", re.I | re.X)
+# a person's own part of Microsoft's cloud, where Office saves too; and any other address of the web
+_CLOUD = re.compile(r"""https://[\w-]{1,63}-my\.sharepoint\.com/personal/[^/"'|<>]+|https://d\.docs\.live\.net/[0-9a-f]+""", re.I)
+_WEB = re.compile(r"""\bhttps?:(?:\\?/){2}[^\s"'<>|]*""", re.I)
+_PASSWORD = re.compile(r"(://[^/@:]*:)[^/@]*@")
+_OVERLAP = 1 << 11
+# what LibreOffice writes with a scenario, in the language it is used in: "Created by NAME, on 12/28/2026"
+_MADE_BY = re.compile(r"(.{1,300}?\S), \S{1,20} \d{1,4}(?:[./-] ?|\D )\d{1,2}(?:[./-] ?|\D )\d{1,4}")
 # of Office files (the tag's name, the attribute's): who, wherever that isn't an "author" or "initials" of a tag
 WHO = {("fileSharing", "userName"), ("pivotCacheDefinition", "refreshedBy"), ("scenario", "user"), ("header", "userName"),
        ("userInfo", "name"), ("cmAuthor", "name"), ("person", "displayName"), ("author", "name"), ("permStart", "ed")}
 # of a document's properties, where nothing else lists them (one in another document): whose name it is, in the tag's text
 PROPERTIES = frozenset({"lastModifiedBy", "Manager", "Company", "initial-creator", "printed-by"})
-WHOSE = re.compile(r"author|name|user|mail|owner|manager|company|\bby\b", re.I)     # a property the user made up, by its name
+# a property the user made up, by its name; not the name of a file, or of a label (Microsoft's MSIP_Label_…_Name: "General")
+WHOSE = re.compile(r"author|user|mail|owner|manager|company|\bby\b|^name$|(?:full|first|last|sur|nick|display|client|customer|person)[ _-]?name", re.I)
+FORMULAS = frozenset({"f", "definedName", "formula", "formula1", "formula2"})     # Excel's, in a tag's text
+SVG = "urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"        # an OpenDocument picture's title and description
 # a page of a book, as mat2 leaves one that is called .xml
-PAGE_AUTHOR = re.compile(rb"""<meta\b(?=[^>]*\bname\s*=\s*["'](?:dc\.|dcterms\.)?(?:author|creator)["'])[^>]*\bcontent\s*=\s*["']([^"'>]+)""", re.I)
+PAGE_AUTHOR = re.compile(rb"""<meta\b(?=[^<>]*\bname\s*=\s*["'](?:dc\.|dcterms\.)?(?:author|creator)["'])[^<>]*\bcontent\s*=\s*["']([^"'<>]+)""", re.I)
 # what programs write where nobody's name is set, or Office where names were removed: nobody
 NOBODY = frozenset({"author", "unknown author", "unknown", "unbekannter autor", "auteur inconnu", "autor desconocido", "autore sconosciuto",
                     "onbekende auteur", "autor desconhecido", "microsoft office user", "microsoft office", "openpyxl", "xlsxwriter",
@@ -76,15 +103,18 @@ class _Cut(Exception):
 
 
 class _Bounded:
-    """What tarfile reads an archive through: never more at once than an entry's header may need (it reads a name as long as
-    a file says it is, gigabytes, at once), and going forward piece by piece, so that it can be stopped."""
+    """What tarfile reads an archive through: no more for an entry's header than one may need (it reads a name as long as
+    a file says it is, gigabytes, at once or, since 2026, in pieces it puts together), and going forward piece by piece, so
+    that it can be stopped."""
 
     def __init__(self, f: IO[bytes], go_on: Callable[[], None], packed: bool):
         self.f, self.go_on, self.packed = f, go_on, packed
+        self.left = MOST_HEADER                 # of the entry that comes next (_Reader.tar)
 
     def read(self, n: int = -1) -> bytes:
         self.go_on()
-        if not 0 <= n <= MOST_HEADER:
+        self.left -= n
+        if n < 0 or self.left < 0:
             raise _Cut()
         return self.f.read(n)
 
@@ -101,6 +131,28 @@ class _Bounded:
         return self.f.tell()
 
 
+class _Listed:
+    """What zipfile reads an archive through: its list of files comes in one piece, as long as the archive says it is, and
+    becomes ten times that in memory. `left`: what may be read at once until it is there, then None."""
+
+    def __init__(self, f: IO[bytes], left: int):
+        self.f, self.read_in_all = f, 0
+        self.left: int | None = left
+        self.seek, self.tell = f.seek, f.tell
+
+    def read(self, n: int = -1) -> bytes:
+        if self.left is None:
+            return self.f.read(n)
+        got = self.f.read(self.left + 1 if n is None or n < 0 else min(n, self.left + 1))
+        if len(got) > self.left:
+            raise _Cut()
+        self.read_in_all += len(got)
+        return got
+
+    def seekable(self) -> bool:
+        return True
+
+
 def _tar(f: IO[bytes], go_on: Callable[[], None]) -> tarfile.TarFile:
     """The tar archive in `f`, unpacked as it is read where it is packed."""
     head = f.read(6)
@@ -114,7 +166,7 @@ def _tar(f: IO[bytes], go_on: Callable[[], None]) -> tarfile.TarFile:
 class _Reader:
     def __init__(self, seconds: float, check: Callable[[], None]):
         self.until, self.check = time.monotonic() + seconds, check
-        self.held = 0
+        self.held = self.listed = 0
         self.out = Inside()
         self.ending: BaseException | None = None    # what `check` raised: the one thing that ends the reading of all of it
 
@@ -140,8 +192,26 @@ class _Reader:
         return real
 
     def place(self, text: str, part: str) -> None:
-        if ("/" in text or "\\" in text) and (found := USERS_FOLDER.search(text)):
-            self.add(PLACE, found.group(0), part)
+        """Lists the first folder of a user's that `text`, a link or a formula say, names."""
+        if "/" not in text and "\\" not in text and ":Users:" not in text:
+            return
+        for at in range(0, len(text), PIECE):       # a piece at a time, a little of the next with it
+            if at:
+                self.go_on()
+            piece = text[at:at + PIECE + _OVERLAP]
+            found = _CLOUD.search(piece)
+            if not found:
+                if "://" in piece or ":\\/" in piece:
+                    piece = _WEB.sub(" ", piece)
+                found = USERS_FOLDER.search(unquote(piece) if "%" in piece else piece)
+            if found and (found.end() < len(found.string) or at + PIECE + _OVERLAP >= len(text)):     # else whole in the next piece
+                self.add(PLACE, _PASSWORD.sub(r"\1…@", found.group(0)), part)
+                return
+
+    def name(self, name: str) -> None:
+        if len(self.out.names) >= MOST_FILES:
+            raise _Cut()
+        self.out.names.append(name)
 
     def missed(self, part: str, why: BaseException) -> None:
         """A part that couldn't be read to its end, whatever Python's readers raised over it: said of that part, and the
@@ -158,7 +228,10 @@ class _Reader:
         head = f.read(4)
         f.seek(0)
         if head[:2] == b"PK":
-            with zipfile.ZipFile(f) as z:
+            listed: Any = _Listed(f, MOST_LISTING - self.listed)
+            with zipfile.ZipFile(listed) as z:
+                self.listed += listed.read_in_all
+                listed.left = None
                 self.zip(z, part, depth)
         else:
             with _tar(f, self.go_on) as t:
@@ -173,7 +246,7 @@ class _Reader:
             if info.is_dir():
                 continue
             name = f"{part}/{info.filename}" if part else info.filename
-            self.out.names.append(name)
+            self.name(name)
             low = info.filename.lower()
             # its properties: exiftool and mat2 read those of a document that is the file itself, and nothing else does
             own = low == "meta.xml" or low.startswith("docprops/")
@@ -193,15 +266,23 @@ class _Reader:
                 self.missed(name, e)
 
     def tar(self, t: tarfile.TarFile, part: str, depth: int) -> None:
-        for member in t:
+        bounded: Any = t.fileobj
+        seen: list[Any] = getattr(t, "members", [])
+        while True:
             self.go_on()
+            bounded.left = MOST_HEADER
+            member = t.next()
+            seen.clear()                        # it keeps every entry it has seen
+            if member is None:
+                return
             if not member.isfile():
                 continue
             name = f"{part}/{member.name}" if part else member.name
-            self.out.names.append(name)
+            self.name(name)
             try:
                 f = t.extractfile(member)
                 if f is not None:
+                    bounded.left = member.size + MOST_HEADER    # its contents: read a piece at a time (nested)
                     self.nested(f, name, depth)
             except Exception as e:  # noqa: BLE001 - said of this file (missed)
                 self.missed(name, e)
@@ -248,23 +329,30 @@ class _Reader:
         around = USER                           # an OpenDocument creator's: of the comment or the change it is in
         named = True                            # whether the last creator had a name: the initials of nobody are nobody's
         said: list[str] = []
-        until, done = "", None                  # the tag whose text is being read, and what to do with it
+        until, done, most = "", None, 0         # the tag whose text is being read, what to do with it, and how much of it is
+        code: list[str] = []                    # of a Word field: it can be in several pieces
+        deep = 0
         properties = "docProps/" in part or part.endswith(("meta.xml", ".psmdcp"))
         whose = False                           # in a property the user made up that says whose something is
 
         def text(data: str) -> None:
-            if sum(map(len, said)) < 5000:
+            nonlocal most
+            if most > 0:
                 said.append(data)
+                most -= len(data)
 
-        def read(tag: str, then: Callable[[str], object]) -> None:
-            nonlocal until, done
-            until, done = tag, then
+        def read(tag: str, then: Callable[[str], object], at_most: int = 5000) -> None:
+            nonlocal until, done, most
+            until, done, most = tag, then, at_most
             said.clear()
             p.CharacterDataHandler = text
 
         def start(tag: str, attrs: dict[str, str]) -> None:
-            nonlocal around, named, whose
+            nonlocal around, named, whose, deep
             space, _, name = tag.rpartition(SEP)
+            deep += 1
+            if deep > MOST_DEEP:
+                raise _Cut()
             if attrs:
                 attributes(space, name, attrs)
             if until:
@@ -283,16 +371,33 @@ class _Reader:
             elif name == "author" and "spreadsheetml" in space:
                 read(tag, lambda who: self.person(COMMENT, who, part))
             elif name in ("instrText", "delInstrText"):         # a field's code, which isn't shown
-                read(tag, lambda code: self.place(code, part))
+                read(tag, field, MOST_TEXT)
+            elif name == "fldChar" and code:
+                field_ends()
+            elif office and name in FORMULAS or name in ("title", "desc") and space == SVG:
+                read(tag, lambda said: self.place(said, part), MOST_TEXT)
             elif name == "docAuthor" or name == "DisplayName" and "customXml/" in part or properties and name in PROPERTIES:
                 read(tag, lambda who: self.person(USER, who, part))
             elif name == "property" and properties:
-                whose = bool(WHOSE.search(attrs.get("name", "")))
+                whose = says_whose(attrs.get("name", ""))
             elif whose and name in ("lpwstr", "lpstr", "bstr") or properties and name == "user-defined" and any(
-                    k.endswith("name") and WHOSE.search(v) for k, v in attrs.items()):
+                    k.endswith("name") and says_whose(v) for k, v in attrs.items()):
                 read(tag, lambda who: self.person(USER, who, part))
             elif name == "config-item" and "PrinterName" in attrs.values():
                 read(tag, printer)
+
+        def says_whose(name: str) -> bool:
+            return bool(WHOSE.search(name.rpartition("_")[2] if name.startswith("MSIP_Label_") else name)) and not (
+                name.startswith("MSIP_Label_") and name.endswith("_Name"))
+
+        def field(piece: str) -> None:
+            code.append(piece)
+            if len(code) > 1000 or len(piece) > PIECE:
+                field_ends()
+
+        def field_ends() -> None:
+            self.place("".join(code), part)
+            code.clear()
 
         def printer(name: str) -> None:
             if name.strip() != "Generic Printer":
@@ -310,9 +415,10 @@ class _Reader:
                     self.add(FOLDER, value, part)
                     continue
                 self.place(value, part)
-                if not office:
-                    if name == "scenario" and a == "comment":   # "Created by NAME, on DATE"
-                        self.add(COMMENT, value, part)
+                if name == "scenario" and a == "comment" and (made := _MADE_BY.match(value)):
+                    self.add(SCENARIO, made.group(1), part)
+                elif not office:
+                    continue
                 elif a == "author" or (name, a) in WHO:
                     what = USER if a != "author" else CHANGE if "wordprocessingml" in space and name != "comment" else COMMENT
                     nameless = not self.person(what, value, part) or nameless
@@ -324,7 +430,8 @@ class _Reader:
                         self.person(CHANGE if "wordprocessingml" in space and name != "comment" else COMMENT, value, part)
 
         def end(tag: str) -> None:
-            nonlocal around, until, whose
+            nonlocal around, until, whose, deep
+            deep -= 1
             name = tag.rpartition(SEP)[2]
             if name in ("annotation", "change-info"):
                 around = USER
@@ -336,8 +443,15 @@ class _Reader:
                 done("".join(said))
 
         def entity(*_args) -> None:
-            raise _Cut()                        # no document of these kinds declares one: not read any further
-        p.StartElementHandler, p.EndElementHandler, p.EntityDeclHandler = start, end, entity
+            raise _Cut()                        # no document of these kinds declares any: not read any further
+
+        def prefix(name: str | None, _uri: str | None) -> None:
+            prefixes.add(name or "")
+            if len(prefixes) > MOST_KINDS:
+                raise _Cut()
+        prefixes: set[str] = set()
+        p.StartElementHandler, p.EndElementHandler, p.StartNamespaceDeclHandler = start, end, prefix
+        p.EntityDeclHandler = p.AttlistDeclHandler = entity     # (an attribute's default is there again in each tag)
         size = 0
         while True:
             self.go_on()
@@ -349,7 +463,10 @@ class _Reader:
                 raise _Cut()
             p.Parse(piece, not piece)
             if not piece:
+                field_ends()
                 return
+            if size - p.CurrentByteIndex > MOST_TAG or len(p.intern) > MOST_KINDS:
+                raise _Cut()
 
 
 def look(path: Path, seconds: float, check: Callable[[], None] = lambda: None) -> Inside:

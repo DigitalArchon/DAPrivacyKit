@@ -143,8 +143,10 @@ LISTING_TIME = 120.0                             # seconds what is in a document
 # what to do about a name mat2 leaves, by what it is listed as (authors.py). LibreOffice saves a workbook without the
 # folder Excel had written in it (tried, 24.2)
 ADVICE = {authors.COMMENT: "accept its tracked changes and delete its comments", authors.CHANGE: "accept its tracked changes and "
-          "delete its comments", authors.FOLDER: "save it again with LibreOffice", authors.PLACE: "change the links, fields and "
-          "picture descriptions in it that name a folder of yours"}
+          "delete its comments", authors.FOLDER: "save it again with LibreOffice", authors.PLACE: "change the links, fields, "
+          "formulas and picture descriptions in it that name a folder of yours", authors.SCENARIO: "clear the comments of its "
+          "scenarios (their Properties, in LibreOffice's Navigator)"}
+FOLDERS = (authors.FOLDER, authors.PLACE)
 EXIFTOOL_SKIP_TAGS = {"SampleTime", "SampleDuration", "SourceFile", "FileType", "FileTypeExtension", "MIMEType",
                       "ExifByteOrder", "ImageWidth", "ImageHeight", "EncodingProcess", "BitsPerSample", "ColorComponents", "YCbCrSubSampling",
                       "CurrentIPTCDigest"}
@@ -193,7 +195,9 @@ class FileMeta:
         left = self.telling()
         if left:
             todo = list(dict.fromkeys(ADVICE[it.key] for it in self.items if it.key in ADVICE))
-            return f"Its cleaned copy still says {says(left)}: mat2 couldn't remove all of it" + (
+            folders = all(it.key in FOLDERS for it in self.items if it.group == "people")
+            said = says(left, {"people": "a folder it was saved in or links to"} if folders else {})
+            return f"Its cleaned copy still says {said}: mat2 couldn't remove all of it" + (
                 f" ({' and '.join(todo)}, then clean it again)" if todo else "")
         if self.error:
             return "What its cleaned copy still carries couldn't be checked (" + self.error.rstrip(". ") + ")"
@@ -681,9 +685,9 @@ def _tmp_beside(folder: Path, runtime: str | None = None):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def says(groups: list[str]) -> str:
-    """What `FileMeta.telling` found, in words: "where it was made and who made it"."""
-    words = [SAYS[g] for g in groups]
+def says(groups: list[str], instead: dict[str, str] | None = None) -> str:
+    """What `FileMeta.telling` found, in words: "where it was made and who made it". `instead`: other words for a group."""
+    words = [(instead or {}).get(g) or SAYS[g] for g in groups]
     return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
 
 

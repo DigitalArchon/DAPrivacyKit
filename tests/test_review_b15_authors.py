@@ -9,6 +9,7 @@ import io
 import json
 import os
 import shutil
+import struct
 import tarfile
 import time
 import tracemalloc
@@ -30,6 +31,7 @@ OFFICE, TEXT = "urn:oasis:names:tc:opendocument:xmlns:office:1.0", "urn:oasis:na
 DC, META = "http://purl.org/dc/elements/1.1/", "urn:oasis:names:tc:opendocument:xmlns:meta:1.0"
 WORD = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 SHEET = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+DRAWN = "urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"
 SHOW = "http://schemas.openxmlformats.org/presentationml/2006/main"
 
 
@@ -97,7 +99,14 @@ DOCUMENTS = {
     "a linked section.odt": (odf("<{t}:section-source href='../../home/" + WHO + "/part.odt'/>"), "folder it names"),
     "a server's.odt": (odf("<{t}:section-source href='\\\\server\\homes\\" + WHO + "\\part.odt'/>"), "folder it names"),
     "a cloud's.docx": (ooxml("word/_rels/document.xml.rels", f"<R Target='https://acme-my.sharepoint.com/personal/{WHO}/Documents/x.xlsx'/>"), "folder it names"),
-    "a scenario.ods": (odf("<{t}:scenario comment='Created by " + WHO + ", on 12/28/2026'/>"), "comment by"),
+    "a scenario.ods": (odf("<{t}:scenario comment='Created by " + WHO + ", on 12/28/2026'/>"), "scenario by"),
+    "a scenario in German.ods": (odf("<{t}:scenario comment='Erstellt von " + WHO + ", am 28.12.2026, 21:04:05'/>"), "scenario by"),
+    "a field in pieces.docx": (word("word/document.xml", "<{w}:fldChar {w}:fldCharType='begin'/><{w}:instrText> INCLUDETEXT \"C:\\\\Us</{w}:instrText>"
+                                    "<{w}:instrText>ers\\\\{who}\\\\part.docx\" </{w}:instrText><{w}:fldChar {w}:fldCharType='separate'/>"), "folder it names"),
+    "a field in pieces, not ended.docx": (word("word/document.xml", "<{w}:instrText>\"/ho</{w}:instrText><{w}:instrText>me/{who}/a\"</{w}:instrText>"), "folder it names"),
+    "a formula.xlsx": (ooxml("xl/worksheets/sheet1.xml", f'<c xmlns="{SHEET}"><f>HYPERLINK("file:///home/{WHO}/x.ods","open")</f></c>'), "folder it names"),
+    "a name for cells.xlsx": (ooxml("xl/workbook.xml", f"<workbook><definedName name='a'>'C:\\Users\\{WHO}\\[x.xlsx]Sheet1'!A1</definedName></workbook>"), "folder it names"),
+    "a picture's description.odt": (packed({"content.xml": f"<f xmlns:s='{DRAWN}'><s:desc>C:\\Users\\{WHO}\\a.png</s:desc></f>"}), "folder it names"),
     "a description.odt": (packed({"content.xml": "<x/>", "manifest.rdf": f"<R xmlns:dc='{DC}'><dc:creator>{WHO}</dc:creator></R>"}), "user"),
     "its properties elsewhere.docx": (ooxml("package/services/metadata/core-properties/8f1c.psmdcp", f"<c xmlns:dc='{DC}'><dc:creator>{WHO}</dc:creator></c>"), "user"),
     "a book.epub": (packed({"META-INF/container.xml": "<x/>", "toc.ncx": f"<ncx><docAuthor><text>{WHO}</text></docAuthor></ncx>"}), "user"),
@@ -109,6 +118,14 @@ CLEAN = {
     "an empty part.odt": packed({"content.xml": "<x/>", "Configurations2/accelerator/current.xml": ""}),
     "plain.docx": word("word/document.xml", "<{w}:p>by {who}, the text says</{w}:p>"),
     "a link.docx": ooxml("word/_rels/document.xml.rels", "<R Target='https://example.org/home/news'/>"),
+    "a link, further on.docx": ooxml("word/_rels/document.xml.rels", "<x><R Target='https://a.example.org/#/home/overview'/><R Target='http://b.example.org/login?next=/home/news'/></x>"),
+    "a web page's formula.xlsx": ooxml("xl/worksheets/sheet1.xml", '<c><f>HYPERLINK("https://example.org/?a=/home/news","open")</f><f>SUM(A1:B2)/2</f></c>'),
+    "a sample picture.docx": word("word/document.xml", "<{w}:d descr='C:\\Users\\Public\\Pictures\\Koala.jpg'/><{w}:d descr='/Users/Shared/a.png'/>"),
+    "its own pictures.pptx": ooxml("ppt/slides/_rels/slide1.xml.rels", "<x><R Target='../media/image1.png'/><R Target='/ppt/media/image1.png'/></x>"),
+    "a scenario in one's own words.ods": odf("<{t}:scenario comment='Best case, 5 % growth'/><{t}:scenario comment='Created by , on 12/28/2026'/>"),
+    "a scenario in one's own words.xlsx": ooxml("xl/worksheets/sheet1.xml", "<x><scenario name='a' comment='Best case, 5 % growth'/></x>"),
+    "a citation.docx": word("word/document.xml", '<{w}:instrText>ADDIN ZOTERO_ITEM "uris":["http://zotero.org/users/123/items/A"],"u":"http:\\/\\/zotero.org\\/users\\/123"</{w}:instrText>'
+                            .replace('{w}', '\0').replace('{', '{{').replace('}', '}}').replace('\0', '{w}')),
     "where names were removed.docx": word("word/comments.xml", "<{w}:comment {w}:author='Author' {w}:initials='A'/><{w}:ins {w}:author='Unknown Author'/>"),
     "a program's.xlsx": ooxml("xl/comments1.xml", f'<comments xmlns="{SHEET}"><authors><author>openpyxl</author><author>tc={{A1B2-0}}</author></authors></comments>'),
     "nobody's.odt": odf(COMMENTED.replace(WHO, "Unknown Author").replace("<{t}:p>", "<meta:creator-initials>UA</meta:creator-initials><{t}:p>")),
@@ -170,6 +187,46 @@ def test_the_properties_of_a_document_in_another(tmp_path, name, text):
     assert got.people == [("user", WHO, f"word/embeddings/sheet.xlsx/{name}")] and got.unread == ""
 
 
+def test_a_label_isnt_a_name(tmp_path):
+    """Microsoft's sensitivity labels are properties: their own name, "General", was listed as a user."""
+    def props(**named):
+        return "<Properties>" + "".join(f"<property name='{k}'><lpwstr>{v}</lpwstr></property>" for k, v in named.items()) + "</Properties>"
+    label = {"MSIP_Label_0a1b_Name": "General", "MSIP_Label_0a1b_SiteId": "7", "Project name": "Alpha", "Filename": "a.xlsx"}
+    assert look(tmp_path, "a.docx", properties("docProps/custom.xml", props(**label))).people == []
+    owned = look(tmp_path, "b.docx", properties("docProps/custom.xml", props(**label, MSIP_Label_0a1b_Owner=WHO)))
+    assert [who for _, who, _ in owned.people] == [WHO]
+
+
+@pytest.mark.parametrize("path, found", [
+    (r"Macintosh HD:Users:jane:Desktop:photo.png", ":Users:jane"), (r"C:\DOCUME~1\jane\LOCALS~1\Temp\a.jpg", r"C:\DOCUME~1\jane"),
+    (r"file:///C:\Documents%20and%20Settings\jane\a.xls", r"file:///C:\Documents and Settings\jane"),
+    ("../../../C:/Documents%20and%20Settings/jane/a.xls", "../../../C:/Documents and Settings/jane"),
+    ("../../media/jane/STICK/report.ods", "../../media/jane/STICK/"), ("file:///run/media/jane/STICK/a.ods", "file:///run/media/jane/STICK/"),
+    (r"\\fs01\users$\jane\a.xlsx", r"\\fs01\users$\jane"), (r"file:///\\fs01\users$\jane\a.xlsx", r"file:///\\fs01\users$\jane"),
+    (r"\\wsl.localhost\Ubuntu\home\jane\a", r"\\wsl.localhost\Ubuntu\home\jane"), (r"\\?\C:\Users\jane\a", r"\\?\C:\Users\jane"),
+    ("/var/home/jane/a", "/var/home/jane"), ("/Volumes/Macintosh HD/Users/jane/a", "/Volumes/Macintosh HD/Users/jane"),
+    ("smb://server/homes/jane/a", "smb://server/homes/jane"), ("sftp://jane:secret@nas/a", "sftp://jane:…@nas"),
+    ("file:///run/user/1000/gvfs/smb-share:server=nas,user=jane/a", "/gvfs/smb-share:server=nas,user=jane"),
+    ("ms-excel:ofe|u|https://acme-my.sharepoint.com/personal/jane/a.xlsx", "https://acme-my.sharepoint.com/personal/jane"),
+    (r"see https://example.org/home/x and C:\Users\jane\a", r"C:\Users\jane"),
+    ("x" * (authors.PIECE - 9) + r" C:\Users\jane\a", r"C:\Users\jane"), ("x" * (authors.PIECE + 2037) + r" C:\Users\Public\a", None),
+    (r"C:\Users\Public", None), ("https://example.org/a?b=C:/x", None), ("mailto:jane@example.org", None), ("ftp://ftp.example.org/users.txt", None)], ids=lambda v: str(v)[-40:])
+def test_how_a_users_folder_is_written(tmp_path, path, found):
+    value = path.replace("&", "&amp;").replace("|", "&#124;")
+    got = look(tmp_path, "a.docx", ooxml("word/_rels/document.xml.rels", f"<R Target='{value}'/>"))
+    assert [(what, who) for what, who, _ in got.people] == ([(authors.PLACE, found)] if found else []) and not got.unread
+
+
+def test_a_folder_isnt_called_a_person(tmp_path):
+    """"Its cleaned copy still says who made it", of a workbook saved in D:\\Reports."""
+    def meta(*items):
+        return M.FileMeta(tmp_path / "a.xlsx", [M.Item(key, "x", "people") for key in items]).not_clean()
+    assert "still says a folder it was saved in or links to: " in meta(authors.FOLDER) and "with LibreOffice" in meta(authors.FOLDER)
+    assert "a folder it was saved in or links to" in meta(authors.PLACE, authors.FOLDER)
+    assert "still says who made it" in meta(authors.FOLDER, authors.USER)
+    assert "Navigator" in meta(authors.SCENARIO) and "tracked changes" not in meta(authors.SCENARIO)
+
+
 def test_a_printer_is_listed_and_no_reason_to_refuse_a_copy(tmp_path):
     data = packed({"content.xml": "<x/>", "settings.xml": "<c><config-item name='PrinterName'>Jane's HP</config-item></c>"})
     h = make_host(tmp_path, home_files={"papers/a.odt": ""}, env={"XDG_RUNTIME_DIR": str(tmp_path)})
@@ -217,6 +274,84 @@ def test_an_odd_archive_takes_neither_memory_nor_time(tmp_path, data, seconds):
     most, took = tracemalloc.get_traced_memory()[1], time.monotonic() - began
     tracemalloc.stop()
     assert got.unread and most < 24 << 20 and took < 10
+
+
+def many_said(n: int) -> bytes:
+    """A zip archive whose list names one small file `n` times."""
+    whole = packed({"a": b""})
+    listed, end = whole.index(b"PK\x01\x02"), whole.index(b"PK\x05\x06")
+    entry = whole[listed:end]
+    return whole[:listed] + entry * n + b"PK\x05\x06" + struct.pack("<4H2LH", 0, 0, 0, 0, len(entry) * n, listed, 0)
+
+
+def part_of(text: bytes) -> bytes:
+    return ooxml("word/document.xml", b"<x>" + text + b"</x>")
+
+
+@pytest.mark.parametrize("make", [
+    lambda: part_of(b"<a>" * 1_000_000), lambda: part_of(b"<a b='/" + b"x" * (40 << 20) + b"'/>"), lambda: part_of(b"<!--" + b"x" * (40 << 20) + b"-->"),
+    lambda: part_of(b"".join(b"<a%d/>" % i for i in range(300_000))), lambda: part_of(b"".join(b"<a xmlns:b%d='u'/>" % i for i in range(300_000))),
+    lambda: ooxml("word/document.xml", b"<!DOCTYPE x [<!ATTLIST a b CDATA '" + b"/a" * (1 << 20) + b"'>]><x>" + b"<a/>" * 100_000 + b"</x>"),
+    lambda: packed({"in.zip": many_said(500_000)})],
+    ids=["tags in tags", "a long value", "a long comment", "many names", "many prefixes", "a value for each", "a long list of files"])
+def test_a_small_file_that_unpacks_to_much_takes_little(tmp_path, make):
+    """300 KB held every other thread of the app for 20 seconds, Stop's too, or took 4 GB of memory."""
+    data = make()
+    assert len(data) < 3 << 20
+    longest, last = 0.0, time.monotonic()
+
+    def check():
+        nonlocal longest, last
+        now = time.monotonic()
+        longest, last = max(longest, now - last), now
+    tracemalloc.start()
+    got = look(tmp_path, "a.zip", data, check=check)
+    most = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert got.unread and most < 100 << 20 and longest < 5
+
+
+def test_a_page_of_unfinished_tags_takes_no_time():
+    began = time.monotonic()
+    for text in (b"<meta " * 11_000, b"<meta name=" * 6_000, b"<meta name='author' " * 3_300, b"<meta" + b" name = 'author'" * 4_000):
+        authors.PAGE_AUTHOR.findall(text)
+    assert time.monotonic() - began < 2
+
+
+def test_a_long_value_is_looked_through_in_pieces(tmp_path):
+    """So that Stop is heard: nothing else runs while a pattern is searched for."""
+    asked = 0
+
+    def check():
+        nonlocal asked
+        asked += 1
+    got = look(tmp_path, "a.docx", part_of(b"<a b='" + b"x" * (4 << 20) + b" /home/jane/a'/>"), check=check)
+    assert [who for _, who, _ in got.people] == ["/home/jane"] and asked > 100
+
+
+def test_an_archive_of_very_many_files_is_read_only_so_far(tmp_path, monkeypatch):
+    monkeypatch.setattr(authors, "MOST_FILES", 50)
+    many = {f"{i}.txt": "x" for i in range(60)}
+    assert look(tmp_path, "a.zip", packed({"b.odt": odf(COMMENTED), **many})).unread
+    assert not look(tmp_path, "b.zip", packed(dict(list(many.items())[:50]))).unread
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w") as t:
+        for i in range(60):
+            t.addfile(tarfile.TarInfo(f"{i}.txt"), io.BytesIO())
+    assert look(tmp_path, "a.tar", data.getvalue()).unread
+
+
+def test_entries_with_long_names_are_all_read(tmp_path):
+    """What an entry's header may take is counted for each: many of them, each within it, are an ordinary archive."""
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w") as t:
+        for i in range(40):
+            t.addfile(tarfile.TarInfo(f"{i}" + "/abcdefgh" * 6000 + ".txt"), io.BytesIO())
+        info = tarfile.TarInfo("last.odt")
+        info.size = len(odf(COMMENTED))
+        t.addfile(info, io.BytesIO(odf(COMMENTED)))
+    got = look(tmp_path, "a.tar", data.getvalue())
+    assert not got.unread and [who for _, who, _ in got.people] == [WHO]
 
 
 def test_what_goes_wrong_in_one_part_leaves_the_others_read(tmp_path):

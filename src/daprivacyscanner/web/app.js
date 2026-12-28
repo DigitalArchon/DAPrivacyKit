@@ -2099,7 +2099,7 @@ async function openHistory() {
       { label: "Export everything…", onclick: () => openExport("everything") },
       { label: "Forget reverted and old entries", onclick: (close) => forget(false) },
       { label: "Forget everything", kind: "danger", onclick: (close) => {
-        modal({ title: "Forget all history?", body: h("p", {}, "The changes stay as they are; they just can't be reverted from here any more, and the backups of the files they changed are deleted. The saved results of the last scan are deleted too: they stay on this page until the next scan, and aren't saved again."),
+        modal({ title: "Forget all history?", body: h("p", {}, "The changes stay as they are; they just can't be reverted from here any more, and the backups of the files they changed are deleted. The saved results of the last scan are deleted too: they stay on this page until the next scan, and aren't saved again. Results of an online test you run before that aren't saved either."),
           buttons: [{ label: "Keep it" }, { label: "Forget everything", kind: "danger", onclick: (c2) => { c2(); void forget(true); } }] });
       } },
       { label: "Close", kind: "primary" }] });
@@ -2876,7 +2876,7 @@ async function openMetadata(data, paths = []) {
         singles.slice(0, 50).map(r => h("div", { class: "orow" }, h("code", {}, nameText(r.name)), " → ", h("code", {}, nameText(r.output_name)),
           open(r.path.slice(0, r.path.lastIndexOf("/")) || "/")))) : null,
       leaky.length ? h("div", { class: "warnbox small" }, `${plural(leaky.length, "cleaned copy still says", "cleaned copies still say")} `
-        + "where it was made, who made it, the device, a title, comment or description, or what a camera recorded along "
+        + "where it was made, who made it, a folder of theirs, the device, a title, comment or description, or what a camera recorded along "
         + "with the video (its position, second by second): mat2 couldn't remove all of it. Look before you share them.",
         pagedList(leaky, r => metaRow(r.remaining, { path: r.output }))) : null,
       unchecked.length ? h("div", { class: "warnbox small" }, `${plural(unchecked.length, "cleaned copy", "cleaned copies")} `

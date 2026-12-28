@@ -343,7 +343,8 @@ made that History had no entry for appears as **Recovered**, and can be reverted
   message names the later fix, and **Revert that one first, then this** does both, in order.
 - Deletions (caches, history) can't be reverted. They are listed as such.
 - **Forget reverted and old entries** or **Forget everything** clears History and its backups. The second deletes the
-  saved report too: the page shows it until the next scan, and nothing of it is saved again.
+  saved report too: the page shows it until the next scan, and nothing of it is saved again. The results of an online test
+  you run before that scan aren't saved either.
 - History also offers to remove the administrator helper.
 
 ---
@@ -449,7 +450,7 @@ Tick the files to clean (all of them are ticked at first, except those mat2 can'
 The result says what is still in the copies, those that still say where, who, which device or a title or
 comment, or still hold what a camera recorded along with a video (often its position), first, and **Open the folder** shows them.
 The names of whoever commented on a document, or changed it with changes tracked, often stay in its copy, for the program that
-cleans it leaves them, and so may the name of a folder of yours (`C:\Users\Jane`) that a link, a picture's description or Excel
+cleans it leaves them, and so may the name of a folder of yours (`C:\Users\Jane`) that a link, a formula, a picture's description or Excel
 itself wrote down: the app says so, with what to do about it. Accept the changes and delete the comments in the document, say, then
 clean it again. It doesn't look at what the document itself says, nor in its macros and variables.
 A copy that couldn't be checked afterwards (the program that reads it failed or isn't installed, or it is a video
