@@ -17,6 +17,7 @@ says so."""
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import stat
@@ -24,6 +25,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .. import trees
 from ..host import Host, unescape_mount
 from ..procnames import comm
 
@@ -411,83 +413,49 @@ def _overwrite(fd: int, size: int) -> int:
     return written
 
 
-def _chmod_entry(name: str, dir_fd: int, mode: int, folder: bool, dev: int) -> None:
-    """The entry `name` in the folder `dir_fd` given `mode`, never through a link: os.chmod(name, dir_fd=…) looks the
-    name up again and follows a link that was put there since it was checked (the review of 2026-11-12). Opened without
-    following links (O_NOFOLLOW) and changed by its descriptor (fchmod); one the user can't read, as when a file is made
-    unreadable, is opened as a path only (O_PATH, which needs no permission on it) and changed through
-    /proc/self/fd, which is that descriptor's own file, never a name looked up again. Either way only when it is still a
-    folder (or a regular file) on the RAM disk's device; else OSError."""
-    kind = stat.S_ISDIR if folder else stat.S_ISREG
-    flags = os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK | (os.O_DIRECTORY if folder else 0)
-    try:
-        fd, by_path = os.open(name, os.O_RDONLY | flags, dir_fd=dir_fd), False
-    except PermissionError:
-        fd, by_path = os.open(name, os.O_PATH | flags, dir_fd=dir_fd), True
-    try:
-        st = os.fstat(fd)
-        if not kind(st.st_mode) or st.st_dev != dev:
-            raise OSError(f"{name} isn't what it was a moment ago")
-        if by_path:
-            os.chmod(f"/proc/self/fd/{fd}", mode)
-        else:
-            os.fchmod(fd, mode)
-    finally:
-        os.close(fd)
-
-
 def wipe(path: Path, device: int | None = None, delete: bool = True) -> Wipe:
     """Overwrite the contents of every regular file under `path` with zeros, then delete everything
     in it. Only on the folder's own device (the RAM disk), never through a link, never in another filesystem
-    mounted inside it; folders and files the user made unreadable or read-only are made writable first (they
-    are the user's)."""
+    mounted inside it, and however deep it goes (trees.descend); folders and files the user made unreadable or read-only
+    are made writable first (they are the user's)."""
     root = Path(path)
     dev = os.stat(root, follow_symlinks=False).st_dev if device is None else device
     w = Wipe()
-    for top, dirs, files, dfd in os.fwalk(root, follow_symlinks=False):
-        for d in list(dirs):
+
+    def overwrite(dfd: int, names: list[str]) -> list[str]:
+        below = []
+        for name in os.listdir(dfd):                      # every one: a cap left the rest deleted, not overwritten
             try:
-                st = os.stat(d, dir_fd=dfd, follow_symlinks=False)
-                if st.st_dev != dev or not stat.S_ISDIR(st.st_mode):
-                    dirs.remove(d)                        # a link, or another filesystem mounted inside: not ours
-                elif stat.S_IMODE(st.st_mode) & 0o700 != 0o700:
-                    _chmod_entry(d, dfd, stat.S_IMODE(st.st_mode) | 0o700, True, dev)
-            except OSError:
-                dirs.remove(d)
-        for f in files:                                   # every one: a cap left the rest deleted, not overwritten
-            try:
-                st = os.stat(f, dir_fd=dfd, follow_symlinks=False)
+                st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
             except OSError:
                 continue
-            if not stat.S_ISREG(st.st_mode) or st.st_dev != dev:
+            if st.st_dev != dev:
+                continue                                  # another filesystem mounted inside: not ours
+            if stat.S_ISDIR(st.st_mode):
+                below.append(name)
+                if stat.S_IMODE(st.st_mode) & 0o700 != 0o700:
+                    with contextlib.suppress(OSError):    # one that stays shut is among those not gone into
+                        trees.chmod_entry(name, dfd, stat.S_IMODE(st.st_mode) | 0o700, True, dev)
+                continue
+            if not stat.S_ISREG(st.st_mode):
                 continue                                  # links, sockets, pipes: nothing to overwrite
             try:
                 if not st.st_mode & stat.S_IWUSR:
-                    _chmod_entry(f, dfd, stat.S_IMODE(st.st_mode) | stat.S_IWUSR, False, dev)
-                fd = os.open(f, os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
+                    trees.chmod_entry(name, dfd, stat.S_IMODE(st.st_mode) | stat.S_IWUSR, False, dev)
+                fd = os.open(name, os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
             except OSError:
-                w.failed.append(os.path.join(os.path.relpath(top, root), f))
+                w.failed.append("/".join([*names, name]))
                 continue
             try:
                 if os.fstat(fd).st_dev == dev and stat.S_ISREG(os.fstat(fd).st_mode):
                     w.bytes += _overwrite(fd, os.fstat(fd).st_size)
                     w.files += 1
             except OSError:
-                w.failed.append(os.path.join(os.path.relpath(top, root), f))
+                w.failed.append("/".join([*names, name]))
             finally:
                 os.close(fd)
-    # deepest first, and on its own device only: shutil.rmtree went into a filesystem mounted inside it (a vault, a
-    # share, a drive) and deleted the user's files there
-    for _, dirs, files, dfd in os.fwalk(root, topdown=False, follow_symlinks=False) if delete else ():
-        for name in files + dirs:
-            try:
-                st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
-                if st.st_dev != dev:
-                    continue                              # another filesystem mounted inside, and what is in it
-                if stat.S_ISDIR(st.st_mode):
-                    os.rmdir(name, dir_fd=dfd)
-                else:
-                    os.unlink(name, dir_fd=dfd)
-            except OSError:
-                pass
+        return below
+    w.failed += trees.descend(root, overwrite, dev=dev)
+    if delete:                                            # once all is overwritten
+        trees.empty(root, dev)
     return w

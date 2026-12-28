@@ -661,7 +661,7 @@ You see:
 **Discard the trial** removes everything of it. A trial shows what a program does while you watch, not what
 it would do next week. The program can still read what the system tells any program about the computer: the
 kernel's command line (which often names your disks' ids), an id that stays the same until a restart, the
-processor. Hiding them would stop programs that start a sandbox of their own, as GNOME's thumbnails and the
+processor, and the names of the servers whose shares are mounted. Hiding them would stop programs that start a sandbox of their own, as GNOME's thumbnails and the
 web pages in GNOME apps do. The list of what is mounted where also gives the real path of its home folder,
 which is in your cache folder for a trial on the disk, or in your home folder for a Box, and names your
 account. Of your settings it sees only what programs read — fonts, certificates, the desktop's defaults and

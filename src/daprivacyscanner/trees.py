@@ -1,0 +1,185 @@
+"""A folder of the app's own and everything in it, gone through and deleted however deep it goes.
+
+A program on trial, a browser or a Box can make a folder inside a folder thousands of times over. os.fwalk and
+shutil.rmtree keep a descriptor open for every level they are in, so at about a thousand (a process's usual limit) both
+gave up part of the way: ~/TempBrowser stayed open with its files as they were, and a discarded trial stayed (the review
+of 0.1.0b14). `descend` keeps KEPT descriptors at most: deeper than that it comes back up through "..", and only when
+that is the folder it went down from.
+
+Never through a link, and never onto another filesystem mounted inside (a vault, a share, a drive)."""
+
+from __future__ import annotations
+
+import os
+import stat
+from pathlib import Path
+from typing import Callable
+
+KEPT = 32                                   # levels whose folder stays open on the way down
+# a folder opened as itself: never through a link, so what is done in it is done there and nowhere else
+O_DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+def chmod_entry(name: str, dir_fd: int, mode: int, folder: bool, dev: int) -> None:
+    """The entry `name` in the folder `dir_fd` given `mode`, never through a link: os.chmod(name, dir_fd=…) looks the
+    name up again and follows a link that was put there since it was checked (the review of 2026-11-12). Opened without
+    following links (O_NOFOLLOW) and changed by its descriptor (fchmod); one the user can't read, as when a file is made
+    unreadable, is opened as a path only (O_PATH, which needs no permission on it) and changed through
+    /proc/self/fd, which is that descriptor's own file, never a name looked up again. Either way only when it is still a
+    folder (or a regular file) on the filesystem `dev`; else OSError."""
+    kind = stat.S_ISDIR if folder else stat.S_ISREG
+    flags = os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK | (os.O_DIRECTORY if folder else 0)
+    try:
+        fd, by_path = os.open(name, os.O_RDONLY | flags, dir_fd=dir_fd), False
+    except PermissionError:
+        fd, by_path = os.open(name, os.O_PATH | flags, dir_fd=dir_fd), True
+    try:
+        st = os.fstat(fd)
+        if not kind(st.st_mode) or st.st_dev != dev:
+            raise OSError(f"{name} isn't what it was a moment ago")
+        if by_path:
+            os.chmod(f"/proc/self/fd/{fd}", mode)
+        else:
+            os.fchmod(fd, mode)
+    finally:
+        os.close(fd)
+
+
+def _same(fd: int, who: tuple[int, int]) -> bool:
+    st = os.fstat(fd)
+    return (st.st_dev, st.st_ino) == who
+
+
+def descend(root: Path, enter: Callable[[int, list[str]], list[str]],
+            leave: Callable[[int, str], None] | None = None, dev: int | None = None) -> list[str]:
+    """Goes through `root` and the folders below it on its filesystem (`dev` when given), one at a time. `enter(fd,
+    names)` is called in each as it is reached, `names` the way there from `root`, and answers the names of the folders
+    in it to go into; `leave(fd, name)` in the folder above, once everything below `name` is done. Returns the folders
+    that couldn't be gone into, or were moved away meanwhile."""
+    fd = os.open(root, O_DIR)
+    missed: list[str] = []
+    # per level above: its descriptor (-1 where it was closed: KEPT), which folder it is, what is left to do in it
+    above: list[tuple[int, tuple[int, int], list[str]]] = []
+    names: list[str] = []
+    try:
+        st = os.fstat(fd)
+        dev = st.st_dev if dev is None else dev
+        who, todo = (st.st_dev, st.st_ino), list(enter(fd, names))
+        while todo or above:
+            if todo:
+                name = todo.pop()
+                try:
+                    sub = os.open(name, O_DIR, dir_fd=fd)
+                except OSError:
+                    missed.append("/".join([*names, name]))
+                    continue
+                st = os.fstat(sub)
+                if st.st_dev != dev:
+                    os.close(sub)
+                    continue
+                if len(above) < KEPT:
+                    above.append((fd, who, todo))
+                else:
+                    above.append((-1, who, todo))
+                    os.close(fd)
+                fd, who = sub, (st.st_dev, st.st_ino)
+                names.append(name)
+                todo = list(enter(fd, names))
+                continue
+            up, who, todo = above.pop()
+            if up < 0:
+                try:
+                    up = os.open("..", O_DIR, dir_fd=fd)
+                    if not _same(up, who):
+                        os.close(up)
+                        up = -1
+                except OSError:
+                    pass
+                if up < 0:                              # moved or deleted meanwhile: on from the nearest still open
+                    missed.append("/".join(names))
+                    while up < 0:
+                        up, who, todo = above.pop()
+                        names.pop()
+                    os.close(fd)
+                    fd = up
+                    names.pop()
+                    continue
+            os.close(fd)
+            fd = up
+            done = names.pop()
+            if leave is not None:
+                leave(fd, done)
+        return missed
+    finally:
+        os.close(fd)
+        for up, _who, _todo in above:
+            if up >= 0:
+                os.close(up)
+
+
+def _own_folder(name: str, fd: int, dev: int) -> bool | None:
+    """Whether `name` in `fd` is a folder on the filesystem `dev`, made its owner's to change (u+rwx) where it isn't;
+    None for one on another filesystem, or that can't be made so."""
+    try:
+        st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        if st.st_dev != dev:
+            return None
+        if not stat.S_ISDIR(st.st_mode):
+            return False
+        if stat.S_IMODE(st.st_mode) & 0o700 != 0o700:
+            chmod_entry(name, fd, stat.S_IMODE(st.st_mode) | 0o700, True, dev)
+        return True
+    except OSError:
+        return None
+
+
+def empty(folder: Path, dev: int | None = None) -> None:
+    """Everything in `folder` deleted, deepest first; what is on another filesystem mounted inside it stays, with the
+    folders on the way to it. Raises OSError only when `folder` itself can't be opened."""
+    own = os.stat(folder, follow_symlinks=False).st_dev if dev is None else dev
+
+    def enter(fd: int, _names: list[str]) -> list[str]:
+        below = []
+        for n in os.listdir(fd):
+            is_folder = _own_folder(n, fd, own)
+            if is_folder:
+                below.append(n)
+            elif is_folder is False:
+                try:
+                    os.unlink(n, dir_fd=fd)
+                except OSError:
+                    pass                                # the folder around it stays, and is seen to
+        return below
+
+    def leave(fd: int, name: str) -> None:
+        try:
+            os.rmdir(name, dir_fd=fd)
+        except OSError:
+            pass
+    descend(folder, enter, leave, own)
+
+
+def delete(folder: Path) -> bool:
+    """`folder`, one of the app's own, deleted with everything in it, a program's read-only and unreadable folders too
+    (Go's module cache, a tarball's, a program's own chmod), which stayed for good: a Box couldn't be reverted
+    ("couldn't be removed completely"), nor its backup forgotten, nor a trial on the disk discarded. Whether nothing of
+    it is left; a link in its place is left alone."""
+    try:
+        above = os.open(folder.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    try:
+        st = os.stat(folder.name, dir_fd=above, follow_symlinks=False)
+        if not stat.S_ISDIR(st.st_mode) or not _own_folder(folder.name, above, st.st_dev):
+            return False
+        empty(folder, st.st_dev)
+        os.rmdir(folder.name, dir_fd=above)
+        return True
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(above)

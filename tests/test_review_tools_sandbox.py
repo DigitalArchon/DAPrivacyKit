@@ -268,7 +268,7 @@ def test_dns_over_tcp_is_let_through_only_where_pasta_s_forwarder_takes_it(tmp_p
 def proc_tree(host, *names):
     for name in names:
         p = host.root / "proc" / name
-        if name in ("bus", "scsi", "driver"):
+        if name in ("bus", "scsi", "fs", "asound", "driver"):
             (p / "x").mkdir(parents=True, exist_ok=True)
         else:
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -280,13 +280,15 @@ def test_proc_masks_cover_the_disks_swap_input_devices_and_drivers(host, tmp_pat
     given), /proc/bus/input/devices (a Bluetooth device's hardware address, serial numbers), /proc/partitions,
     /proc/scsi (the disks' models) and /proc/swaps were readable inside. Covered: by empty files, or an empty folder
     made read-only; /proc/driver only while the card isn't given (NVIDIA's driver reads its files there)."""
-    proc_tree(host, "partitions", "swaps", "bus", "scsi", "driver")
+    proc_tree(host, "partitions", "swaps", "diskstats", "mdstat", "bootconfig", "bus", "scsi", "fs", "asound", "driver")
     m = S.proc_masks("/src", host=host)
     binds = [(m[i + 1], m[i + 2]) for i, a in enumerate(m) if a == "--ro-bind"]
     assert binds == [("/src/cmdline", "/proc/cmdline"), ("/src/boot_id", "/proc/sys/kernel/random/boot_id"),
-                     ("/src/partitions", "/proc/partitions"), ("/src/swaps", "/proc/swaps")]
+                     ("/src/partitions", "/proc/partitions"), ("/src/swaps", "/proc/swaps"),
+                     ("/src/diskstats", "/proc/diskstats"), ("/src/mdstat", "/proc/mdstat"),
+                     ("/src/bootconfig", "/proc/bootconfig")]
     covered = [m[i + 1] for i, a in enumerate(m) if a == "--tmpfs"]
-    assert covered == ["/proc/bus", "/proc/scsi", "/proc/driver"]
+    assert covered == ["/proc/bus", "/proc/scsi", "/proc/fs", "/proc/asound", "/proc/driver"]
     assert [m[i + 1] for i, a in enumerate(m) if a == "--remount-ro"] == covered
     assert "/proc/driver" not in S.proc_masks("/src", gpu=True, host=host)
     # only what this kernel has: bubblewrap can't make a mount point in /proc

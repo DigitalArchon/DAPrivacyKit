@@ -16,7 +16,8 @@ import tempfile
 import time
 from pathlib import Path
 
-from .fix import ACTION_KINDS, IRREVERSIBLE_KINDS, ROOT_KINDS, fsync_dir, make_writable
+from . import trees
+from .fix import ACTION_KINDS, IRREVERSIBLE_KINDS, ROOT_KINDS, fsync_dir
 from .history import locked, title_kept
 from .host import Host
 from .paths import PathResolver
@@ -561,7 +562,6 @@ class UndoLog:
         another copy of the app), nor its backups. Returns how many went. Changes made by forgotten entries stay as
         they are; they just can't be reverted from here any more, and their root changes' ids are kept (only the ids)
         so the helper's record of them isn't taken up again as changes History doesn't know (reconcile)."""
-        import shutil
         cutoff = time.time() - older_than_days * 86400
         keep, gone, forgotten = [], 0, []
         with locked(self.dir):
@@ -571,8 +571,7 @@ class UndoLog:
                 drop = state != APPLYING and (everything or state == "reverted"
                                               or (state in ("failed", INTERRUPTED) and not left) or e["applied"] < cutoff)
                 if drop:
-                    make_writable(self.backup_dir(e["id"]))      # a Box's program kept there, read-only folders and all
-                    shutil.rmtree(self.backup_dir(e["id"]), ignore_errors=True)
+                    trees.delete(self.backup_dir(e["id"]))       # a Box's program kept there, read-only folders and all
                     forgotten += [r["change_id"] for r in e["records"]
                                   if r["kind"] in ROOT_KINDS and r.get("change_id") and not r.get("reverted")]
                     gone += 1
@@ -589,8 +588,7 @@ class UndoLog:
                     stray = []
                 for p in stray:
                     if p.is_dir() and not p.is_symlink():
-                        make_writable(p)
-                        shutil.rmtree(p, ignore_errors=True)
+                        trees.delete(p)
                     else:
                         p.unlink(missing_ok=True)
                 try:

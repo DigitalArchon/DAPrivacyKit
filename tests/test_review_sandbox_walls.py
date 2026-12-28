@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from daprivacyscanner import trees
 from daprivacyscanner.host import CommandResult, FakeRunner, Host
 from daprivacyscanner.tools import dnsfilter as D
 from daprivacyscanner.tools import ramdisk as R
@@ -353,20 +354,20 @@ def test_the_wipe_s_chmod_never_follows_a_link(tmp_path):
     dev = os.fstat(dfd).st_dev
     try:
         with pytest.raises(OSError):
-            R._chmod_entry("swapped", dfd, 0o600, False, dev)
+            trees.chmod_entry("swapped", dfd, 0o600, False, dev)
         assert outside.stat().st_mode & 0o777 == 0o400
         # a file the user made unreadable, and a folder they closed: changed by their own descriptors
         (disk / "secret").write_text("x")
         (disk / "secret").chmod(0)
-        R._chmod_entry("secret", dfd, 0o200, False, dev)
+        trees.chmod_entry("secret", dfd, 0o200, False, dev)
         assert (disk / "secret").stat().st_mode & 0o777 == 0o200
         (disk / "shut").mkdir(mode=0)
-        R._chmod_entry("shut", dfd, 0o700, True, dev)
+        trees.chmod_entry("shut", dfd, 0o700, True, dev)
         assert (disk / "shut").stat().st_mode & 0o777 == 0o700
         with pytest.raises(OSError):
-            R._chmod_entry("secret", dfd, 0o700, True, dev)                  # not a folder any more: refused
+            trees.chmod_entry("secret", dfd, 0o700, True, dev)                  # not a folder any more: refused
         with pytest.raises(OSError):
-            R._chmod_entry("shut", dfd, 0o700, True, dev + 1)                # another filesystem's
+            trees.chmod_entry("shut", dfd, 0o700, True, dev + 1)                # another filesystem's
     finally:
         os.close(dfd)
         (disk / "shut").chmod(0o700)

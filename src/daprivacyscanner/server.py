@@ -3002,14 +3002,14 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
                 await asyncio.to_thread(trial.stop, make_host(), app.state.trial)
         return {"trial": trial_view()}
 
-    def discard_trial() -> None:
+    def discard_trial() -> str:
+        """What to say when something of it couldn't be removed, else ""."""
         from .tools import trial
         if app.state.trial_preparing is not None:      # one being prepared goes too (its folder removed as it stops)
             app.state.trial_preparing.set()
         t, app.state.trial = app.state.trial, None
         trial.CURRENT = None
-        if t is not None:
-            trial.discard(make_host(), t)
+        return trial.discard(make_host(), t) if t is not None else ""
 
     app.state.discard_trial = discard_trial
 
@@ -3017,8 +3017,8 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
     async def tools_trial_discard():
         """Ends it if it runs and removes its folder (overwritten first when it is in memory)."""
         async with trial_lock:
-            await in_thread(discard_trial, name="trial-discard")      # overwriting gigabytes in memory takes a while
-        return {"trial": None}
+            left = await in_thread(discard_trial, name="trial-discard")   # overwriting gigabytes in memory takes a while
+        return {"trial": None, "left": left}
 
     # Boxes (the catalogue's app.boxes): set up through the guide, reverted from History. Here: the list with each
     # Box's runs in numbers, and starting one as its menu entry does (the launcher's own process, which doesn't

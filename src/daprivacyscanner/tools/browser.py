@@ -2161,9 +2161,15 @@ def close_disk(host: Host, helper: Callable[[], object]) -> str:
             finally:
                 t.join()                                # never unmounted under the overwrite
                 owner.release(host, DISK)               # its mark went with the wipe: the lock's file goes too
-        if "error" in wiped:
-            raise wiped["error"]
-        w = wiped["w"]
+        w, error = wiped.get("w"), wiped.get("error")
+        if error is not None and not isinstance(error, OSError):
+            raise error
+        if h is None and w is None:
+            note_left_open(host, "its files couldn't all be overwritten, and it couldn't be unmounted without "
+                                 "administrator access, so some are still in it")
+            return (f"~/{DISK} stays open: its files couldn't all be overwritten ({error.strerror or type(error).__name__}), "
+                    "and it couldn't be unmounted without administrator access. Close it in the app's Tools panel later, "
+                    "or restart the computer.")
         if h is None:
             note_left_open(host, "its files were overwritten and deleted, but it couldn't be unmounted without "
                                  "administrator access")
@@ -2171,6 +2177,9 @@ def close_disk(host: Host, helper: Callable[[], object]) -> str:
                     "access.")
         h.call("ramdisk_close", {"name": DISK})
         forget_left_open(host)
+        if w is None:                                   # unmounted all the same: its files are gone with it
+            return (f"~/{DISK} was closed, and its files are gone from it, but they couldn't all be overwritten first "
+                    f"({error.strerror or type(error).__name__}).")
         return f"~/{DISK} was closed: {w.files} file{'' if w.files == 1 else 's'} overwritten and deleted."
     finally:
         for fd in held:

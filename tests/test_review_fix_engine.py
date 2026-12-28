@@ -7,8 +7,9 @@ import json
 import os
 import stat
 
+from daprivacyscanner import trees
 from daprivacyscanner.fix import (CopyQTabSet, DeleteFiles, FixPlan, GSettingsSet, InUse, RootChange,
-                                  WriteFile, _write_atomic, apply_plan, make_writable, merge_back, revert_entry)
+                                  WriteFile, _write_atomic, apply_plan, merge_back, revert_entry)
 from daprivacyscanner.privileged import HelperError
 from daprivacyscanner.undo import UndoLog
 
@@ -401,7 +402,7 @@ def test_an_undo_log_that_cant_be_read_for_any_reason_is_kept_aside(tmp_path):
     assert log.entries() == [] and "can't be read" in log.damaged()
 
 
-def test_make_writable_never_follows_a_link(tmp_path):
+def test_deleting_a_tree_never_follows_a_link(tmp_path):
     outside = tmp_path / "outside"
     outside.mkdir(mode=0o500)
     tree = tmp_path / "tree"
@@ -409,9 +410,8 @@ def test_make_writable_never_follows_a_link(tmp_path):
     os.chmod(tree / "ro", 0o500)
     (tree / "link").symlink_to(outside)
     try:
-        make_writable(tree)
-        assert stat.S_IMODE((tree / "ro").stat().st_mode) == 0o700
-        assert stat.S_IMODE(outside.stat().st_mode) == 0o500
+        assert trees.delete(tree) and not tree.exists()
+        assert outside.is_dir() and stat.S_IMODE(outside.stat().st_mode) == 0o500
     finally:
         os.chmod(outside, 0o700)
 

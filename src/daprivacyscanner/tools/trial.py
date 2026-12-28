@@ -41,7 +41,6 @@ import fcntl
 import os
 import re
 import shlex
-import shutil
 import signal
 import stat
 import subprocess
@@ -51,7 +50,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from ..fix import make_writable
+from .. import trees
 from ..host import Host, Stopped, end_process
 from ..hostenv import host_env
 from . import activity, bait, homewatch, menu, pcap, ramdisk, sandbox, seccomp, wayland
@@ -288,18 +287,18 @@ def leftovers(host: Host) -> list[str]:
     return out
 
 
-def _remove(folder: Path, in_memory: bool) -> None:
+def _remove(folder: Path, in_memory: bool) -> bool:
+    """A trial's folder removed with everything in it, however the program left it; whether nothing of it is left."""
     if not folder.is_dir() or folder.is_symlink():
-        return
+        return True
     if in_memory:
         try:
             ramdisk.wipe(folder)                      # overwritten in place: its pages are memory (rule 8)
         except OSError:
             pass
-    else:
-        make_writable(folder)                     # read-only folders in it (Go's module cache, a tarball's)
-    shutil.rmtree(folder, ignore_errors=True)
+    gone = trees.delete(folder)
     _remove_base(folder.parent)
+    return gone
 
 
 def _remove_base(base: Path) -> None:
@@ -963,8 +962,9 @@ def memory_cap(host: Host) -> int:
 
 
 def limits(host: Host) -> list[str]:
-    """The scope's properties: how much memory and how many processes a trial may take."""
-    return [f"-pMemoryMax={memory_cap(host)}", f"-pTasksMax={TASKS_MAX}"]
+    """The scope's properties: how much memory and how many processes a trial may take, and no swap: MemoryMax leaves
+    it out, so a program that filled its share went on into swap, and what it held went to the disk."""
+    return [f"-pMemoryMax={memory_cap(host)}", "-pMemorySwapMax=0", f"-pTasksMax={TASKS_MAX}"]
 
 
 def probe_capped(host: Host) -> str | None:
@@ -1924,10 +1924,13 @@ def ended_words(code: int | None, stopped: bool, sig: str | None, capped: dict |
     return "ended by itself"
 
 
-def discard(host: Host, t: Trial) -> None:
-    """Ends the trial if it runs and removes everything of it: overwritten first when it is in memory."""
+def discard(host: Host, t: Trial) -> str:
+    """Ends the trial if it runs and removes everything of it: overwritten first when it is in memory. Answers what to
+    say when something of it couldn't be removed, else ""."""
     if t.state == "running":
         stop(host, t)
-    _remove(t.folder, t.where == "memory")
+    gone = _remove(t.folder, t.where == "memory")
     _let_go(t.folder)
     t.state = "discarded"
+    return "" if gone else (f"Not everything of the trial could be removed: some of {host.display(t.folder)} is still there. "
+                            "The app tries again when it next starts, or you can delete that folder yourself.")

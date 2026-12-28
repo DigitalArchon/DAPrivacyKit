@@ -23,6 +23,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import stat
 import time
 import uuid
@@ -30,6 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, ClassVar
 
+from . import trees
 from .history import Busy
 from .host import Host, unescape_mount
 from .nm import NmUnread, nm_get, nm_show
@@ -90,41 +92,6 @@ def _shown(path: str) -> str:
 
 
 MOUNT_TABLE = "/proc/self/mounts"           # what DeleteFiles reads to keep out of other filesystems (tests replace it)
-# a folder opened as itself: never through a link, so what is done in it is done there and nowhere else
-_O_DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-
-
-def make_writable(folder: Path) -> None:
-    """Every folder under `folder` made its owner's to change (u+rwx), so that shutil.rmtree can delete what is in it:
-    it can't in a read-only folder (Go's module cache, a tarball's, a program's own chmod), and a copy that keeps its
-    folders' modes (a Box's program, a trial on the disk) stayed for good: a Box couldn't be reverted ("couldn't be
-    removed completely"), nor its backup forgotten. For the app's own copies only. Never through a link, never onto
-    another filesystem."""
-    try:
-        dev = os.stat(folder, follow_symlinks=False).st_dev
-    except OSError:
-        return
-    for _top, dirs, _files, dfd in os.fwalk(folder, follow_symlinks=False):
-        for d in list(dirs):
-            # the folder itself, opened without following a link: os.chmod(dir_fd=) follows one, so a folder swapped for
-            # a link between the look and the change had what it points to made writable
-            try:
-                fd = os.open(d, _O_DIR, dir_fd=dfd)
-            except OSError:
-                dirs.remove(d)
-                continue
-            try:
-                st = os.fstat(fd)
-                if st.st_dev != dev:
-                    dirs.remove(d)
-                elif stat.S_IMODE(st.st_mode) & 0o700 != 0o700:
-                    os.fchmod(fd, stat.S_IMODE(st.st_mode) | 0o700)
-            except OSError:
-                dirs.remove(d)
-            finally:
-                os.close(fd)
-
-
 def remove_made_dirs(dirs: list[str]) -> list[str]:
     """The folders a fix made, removed again deepest first, each only while it is empty: one that holds
     anything added since stays, with everything in it, and the note says what (a folder that has become a
@@ -1828,7 +1795,7 @@ def _open_way(base: str, names: list[str]) -> int:
     fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     try:
         for name in names:
-            nxt = os.open(name, _O_DIR, dir_fd=fd)
+            nxt = os.open(name, trees.O_DIR, dir_fd=fd)
             os.close(fd)
             fd = nxt
     except BaseException:
@@ -1842,7 +1809,7 @@ def _remove_tree_at(dfd: int, name: str, dev: int) -> bool:
     link, a link unlinked itself, nothing on another filesystem (a folder mounted there stays, and so its parents).
     Whether all of it went."""
     try:
-        fd = os.open(name, _O_DIR, dir_fd=dfd)
+        fd = os.open(name, trees.O_DIR, dir_fd=dfd)
     except OSError:
         return False
     ok = True
@@ -1887,7 +1854,7 @@ def _tidy_at(fd: int, dev: int) -> None:
             if stat.S_ISLNK(st.st_mode):
                 os.unlink(name, dir_fd=fd)
             elif stat.S_ISDIR(st.st_mode) and st.st_dev == dev:
-                sub = os.open(name, _O_DIR, dir_fd=fd)
+                sub = os.open(name, trees.O_DIR, dir_fd=fd)
                 try:
                     _tidy_at(sub, dev)
                 finally:
@@ -2020,7 +1987,7 @@ class DeleteFiles(Action):
         cur = os.dup(fd)
         try:
             for name in names:
-                nxt = os.open(name, _O_DIR, dir_fd=cur)
+                nxt = os.open(name, trees.O_DIR, dir_fd=cur)
                 os.close(cur)
                 cur = nxt
                 if os.fstat(cur).st_dev != dev:
@@ -2443,7 +2410,6 @@ def _drop_unrecorded(backups: Path, records: list[dict]) -> None:
     """A failed attempt's backups that no record names, deleted, and its backup folder once empty: a step that failed
     after taking its copy (ssh-keygen failing once the plain copy of known_hosts was taken) left one that neither
     History, its 7 days nor forgetting ever saw, kept for good when the attempt had no entry."""
-    import shutil
     named = {r[k] for r in records for k in ("backup", "after_backup") if r.get(k)}
     try:
         found = list(backups.iterdir())
@@ -2453,8 +2419,7 @@ def _drop_unrecorded(backups: Path, records: list[dict]) -> None:
         if str(p) in named:
             continue
         if p.is_dir() and not p.is_symlink():
-            make_writable(p)
-            shutil.rmtree(p, ignore_errors=True)
+            trees.delete(p)
         else:
             p.unlink(missing_ok=True)
     try:
@@ -2861,7 +2826,6 @@ class CopyTree(Action):
         return shell(["rm", "-r", record["path"]])
 
     def apply(self, ctx: FixContext) -> dict:
-        import shutil
         if not self.source.is_dir() or self.source.is_symlink():
             raise FixError(f"{self.what} isn't there any more")
         backup = None
@@ -2874,9 +2838,8 @@ class CopyTree(Action):
             raise FixError(f"{self.display} is already there")
         try:
             shutil.copytree(self.source, self.dest, symlinks=True)
-        except OSError:
-            make_writable(self.dest)
-            shutil.rmtree(self.dest, ignore_errors=True)
+        except BaseException:                   # RecursionError too, for a tree deeper than copytree goes
+            trees.delete(self.dest)
             if backup is not None:
                 shutil.move(str(backup), str(self.dest))
             raise
@@ -2899,7 +2862,6 @@ class CopyTree(Action):
 
     @staticmethod
     def revert(record: dict, ctx: FixContext, force: bool = False) -> RevertResult:
-        import shutil
         p, backup = Path(record["path"]), Path(record["backup"]) if record.get("backup") else None
         if p.is_symlink():
             return RevertResult(False, f"{record['display']} is a link now: left as it is")
@@ -2911,9 +2873,7 @@ class CopyTree(Action):
                 return RevertResult(False, f"{record['display']} is a later copy, not this one: revert the later change "
                                            "first", True)
         if there:
-            make_writable(p)                    # the program's own read-only folders, copied with their modes
-            shutil.rmtree(p, ignore_errors=True)
-            if p.exists():
+            if not trees.delete(p):             # the program's own read-only folders too, copied with their modes
                 return RevertResult(False, f"{record['display']} couldn't be removed completely")
             did(shell(["rm", "-r", str(p)]))
         if backup is not None and backup.is_dir() and not backup.is_symlink():

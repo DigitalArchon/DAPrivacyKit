@@ -4702,6 +4702,7 @@ async function openTrial(reloadTools) {
   const take = (r) => {
     data = { ...data, trial: r.trial };
     if (r.stopped) toast("Stopped. Nothing of it was kept.", "info");
+    if (r.left) toast(r.left, "error", 15000);          // discarded, but not all of it could be removed
     render();
   };
   const call = async (path, payload, btn, busy) => {
@@ -4801,7 +4802,8 @@ function trialChoose(data, call) {
       h("li", {}, h("b", {}, "A trial shows what a program does while you watch, "), "not what it would do next week."),
       h("li", {}, h("b", {}, "It can still read what the system tells any program about this computer: "), "the kernel's "
         + "version and settings, its command line (which often names your disks' ids), an id that stays the same until "
-        + "the computer restarts, the processor and the disks' partitions. Hiding them would stop programs that start a "
+        + "the computer restarts, the processor, the disks' partitions, and the names of the servers whose shares are "
+        + "mounted. Hiding them would stop programs that start a "
         + "sandbox of their own, as GNOME's thumbnails and web pages in GNOME apps do. The list of what is mounted where "
         + "gives its folders' real paths too: that path is in your home folder (a Box's), or in your cache folder for a "
         + "trial on the disk, and it names your account. The id of the disk the system's programs come from, and those files' "

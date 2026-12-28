@@ -548,7 +548,7 @@ def test_a_trial_through_the_api(cat, host):
         assert [d["path"] for d in r["decoys"]] == ["~/.ssh/id_ed25519"] and r["decoys_planted"] == 34
         assert r["left"]["files"] == 1 and r["summary"]["places"][0]["files"] == [{"name": "~/.config/made", "did": "created, written"}]
         assert c.get("/api/tools", headers=H).json()["trial"] == "ended"
-        assert c.post("/api/tools/trial/discard", headers=H).json() == {"trial": None} and not folder.exists()
+        assert c.post("/api/tools/trial/discard", headers=H).json() == {"trial": None, "left": ""} and not folder.exists()
 
 
 def test_an_installed_app_and_a_flatpak_through_the_api(cat, host):

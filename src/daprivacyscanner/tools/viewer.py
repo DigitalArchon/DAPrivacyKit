@@ -593,15 +593,15 @@ def view(host: Host, folder: str, name: str, private: Path, spawn: Callable = su
     try:
         try:
             snap = transfer.snapshot(host, folder, name, check, stage=(stage, sfd), mode=0o400)
-        except transfer.TransferError:
+        except BaseException:
             shutil.rmtree(stage, ignore_errors=True)
             raise
     finally:
         os.close(sfd)
     ins, name_in, copy = snap.inspection, snap.name, snap.path
     flat, sync, filt, xephyr = None, None, None, None
-    own = own_folder(private)
     try:
+        own = own_folder(private)
         v = viewer_for(host, name, ins, name_in, str(stage))
         disp = sandbox.display(host, own, landlock=False)
         x11 = disp.kind == "x11" and not disp.network
@@ -634,7 +634,7 @@ def view(host: Host, folder: str, name: str, private: Path, spawn: Callable = su
             sync = marked_socket(host, disp, own)
             filt = sandbox.make_filter(seccomp.NESTING if v.nesting else seccomp.STRICT)
             cmd = argv(host, v, copy, name_in, own, disp, sync, filt)
-    except (ViewError, sandbox.SandboxError):
+    except BaseException as e:
         if sync is not None:
             os.close(sync)
         if filt is not None:
@@ -642,7 +642,9 @@ def view(host: Host, folder: str, name: str, private: Path, spawn: Callable = su
         if xephyr is not None:
             from .browser import _end_nested
             _end_nested(host, xephyr)
-        snap.remove()                                   # no viewer: the copy goes at once
+        snap.remove()                                   # no viewer: the copy goes at once, whatever stopped it
+        if isinstance(e, OSError):                      # a full RAM disk, above all: the copy and Xephyr stayed
+            raise ViewError(f"It couldn't be opened: {e.strerror or type(e).__name__}. Nothing of it was kept.") from None
         raise
     # what runs: bubblewrap's options from a descriptor (sandbox.sealed: the viewer can read its init's command line,
     # which would name the copy's path in the user's home) and none of the app's environment, under the keeper
