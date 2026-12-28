@@ -784,7 +784,7 @@ def test_the_online_tests_hold_administrator_access_while_they_use_it(cat, tmp_p
             time.sleep(0.01)
         result = job["results"]["tel.observed_traffic"]
         assert job["state"] == "done" and result["status"] != "unknown" and not result["partial"]
-        assert helper.watched == 5 and not helper.closed
+        assert helper.watched == 5              # each fails once it is closed; after the last, the idle end may come
         time.sleep(0.1)
         assert not c.get("/api/online/status", headers=H).json()["admin_active"]   # idle again once they are done
 
