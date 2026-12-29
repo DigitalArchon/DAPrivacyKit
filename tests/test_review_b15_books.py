@@ -74,6 +74,10 @@ NAMED = {
     "a property": page(f'<meta property="dcterms:creator" content="{WHO}"/>'), "microdata": page(f'<meta itemprop="author" content="{WHO}"/>'),
     "its text": page(f'<meta property="dcterms:creator">{WHO}</meta>'), "with a prefix": page().replace("<title>", f"<h:meta xmlns:h='x' name='author' content='{WHO}'/><title>"),
     "a link": page(f'<link rel="author" title="{WHO}" href="about.xhtml"/>'), "a link with others": page(f'<link rel="Author me" href="x" title="{WHO}"/>'),
+    "whose the rights are": page(f'<link rel="copyright" title="© 2026 {WHO}" href="c.xhtml"/>'), "by whom": page(f'<link rel="copyright" title="Copyright by {WHO}"/>'),
+    "whose the rights are, by mail": page(f'<link rel="copyright" title="Copyright" href="mailto:{WHO}@example.org"/>'),
+    "a page about them, elsewhere": page(f'<link rel="author" title="About the author" href="https://example.org/{WHO}"/>'),
+    "both of a link": page(f'<link rel="copyright author" title="{WHO}" href="c.xhtml"/>'),
     "a link by mail": page(f'<link rev="made" href="mailto:{WHO.replace(" ", ".")}@example.org"/>'.replace(WHO.replace(" ", "."), WHO)),
     "Dublin Core": page(f'<metadata><d:creator xmlns:d="{DC}">{WHO}</d:creator></metadata>'),
     "its terms": page(f'<metadata><d:creator xmlns:d="http://purl.org/dc/terms/">{WHO}</d:creator></metadata>'),
@@ -98,6 +102,11 @@ NOBODYS = {
     "no author": page('<meta name="viewport" content="width=600, user-scalable=no"/><meta charset="utf-8"/><link rel="stylesheet" title="By hand" href="a.css"/>'),
     "a program": page('<meta name="generator" content="Sigil 2.0"/><meta name="author" content=""/><meta name="author" content="Unknown"/>'),
     "a page about the author": page('<link rel="author" href="about.xhtml"/>', f"<p>by {WHO}</p>"),
+    # (as Sphinx writes them in every page of a book it makes)
+    "a page about the rights": page('<link rel="copyright" title="Copyright" href="copyright.xhtml"/>'),
+    "that page in another language": page('<link rel="copyright" title="Urheberrecht" href="#"/>'),
+    "a page about the book": page('<link rel="author" title="About these documents" href="about.xhtml"/><link rel="author" title="Authors" href="a.xhtml"/>'),
+    "a licence": page('<link rel="copyright" href="https://creativecommons.org/licenses/by/4.0/"/>'),
     "what it is about, and its publisher": page(
         '<meta itemprop="author" content=""/><meta itemprop="name" content="The Long Road"/><p itemprop="publisher"><meta itemprop="name" content="Long Books"/></p>'
         '<p itemprop="author"><b/></p><meta itemprop="name" content="A road"/><meta name="authoring-tool" content="Pages"/>'

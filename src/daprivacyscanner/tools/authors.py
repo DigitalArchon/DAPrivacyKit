@@ -109,6 +109,9 @@ _PRODUCED = re.compile(r"\bproducer$|\bdirector$", re.I)         # elsewhere tha
 _OF_A_PERSON = re.compile(r"(?:user|full|first|last|sur|nick|given|family|middle|additional|real|legal) ?name$", re.I)
 _MAIL = re.compile("mail(?: ?address(?:es)?)?$", re.I)
 _DISPLAYED = re.compile("^display ?name$", re.I)                    # somebody's, or anything's
+# what a page's <link> calls the page it leads to, and no name: Sphinx puts <link rel="copyright" title="Copyright"> in every page
+_ABOUT = re.compile(r"(?:about(?: (?:the|this|these|our|us|me|authors?)\b.*)?|(?:the )?(?:authors?|contributors?|credits|copyright))$", re.I)
+_RIGHTS = re.compile(r"©|\(c\)|\b\d{4}\b|\bby\b", re.I)
 _SPLIT, _NO_WORD = re.compile(r"(?<=[a-z0-9])(?=[A-Z])"), re.compile(r"[\W_]+")
 
 
@@ -683,7 +686,11 @@ class _Reader:
                 if name == "meta" and not until:
                     read(lambda who: self.person(PAGE, who, part))
             if name == "link" and (made or {"made", "me", *(("url", "same as", "email") if maker else ())} & {x.lower() for x in called}):
-                self.person(PAGE, said.get("title", "").strip() or elsewhere(said.get("href", "")), part)
+                title, to = said.get("title", "")[:MOST_CALLED].strip(), elsewhere(said.get("href", ""))
+                if any(_MADE_IT.search(x) and x.lower() != "copyright" for x in called) or not made:
+                    self.person(PAGE, "" if _ABOUT.match(title) else title, part) or self.person(PAGE, to, part)
+                else:                                   # whose rights: in words that say so; else a licence, or a page about them
+                    self.person(PAGE, title if _RIGHTS.search(title) else to if "@" in to else "", part)
             elif made:
                 self.person(PAGE, elsewhere(said.get("resource", "")) or elsewhere(said.get("itemid", "")), part)
             if name in ("ins", "del") and said.get("cite", "").lower().startswith("mailto:"):       # a change Word followed
