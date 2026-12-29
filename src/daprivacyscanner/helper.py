@@ -1794,7 +1794,7 @@ def _ufw_list() -> list[re.Match]:
     """Its rules, in the order they are asked: the first that is for a connection decides. Refused when it doesn't list
     them (an answer that isn't its list isn't no rules)."""
     said = _run(["ufw", "show", "added"])
-    if not said.lstrip().startswith("Added user rules"):
+    if not re.match(r"\s*Added user rules[^\n]*\n(?:ufw |\(None\))", said):
         raise Refused("ufw didn't list its rules")
     return list(_UFW_RULE.finditer(said))
 

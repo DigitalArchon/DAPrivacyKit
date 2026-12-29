@@ -220,8 +220,8 @@ class FakeSystem:
             if a[1] == "status":
                 return 0, f"Status: {'active' if self.ufw_active else 'inactive'}\n", ""
             if a[1:] == ["show", "added"]:
-                return 0, "Added user rules (see 'ufw status' for running firewall):\n" + "".join(
-                    f"ufw allow {r}\n" for r in self.ufw_rules), ""
+                return 0, "Added user rules (see 'ufw status' for running firewall):\n" + ("".join(
+                    f"ufw allow {r}\n" for r in self.ufw_rules) or "(None)\n"), ""
             if a[1] == "allow":
                 self.ufw_rules.append(a[2])
                 return 0, "Rules updated\n", ""

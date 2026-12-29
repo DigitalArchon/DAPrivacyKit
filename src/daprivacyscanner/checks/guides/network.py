@@ -570,26 +570,45 @@ def _firewalld_remote(scan, remote) -> tuple[list[str], list[str]]:
 def ufw_by_hand(ports: list[str]) -> list[str]:
     """The commands that turn ufw on with more ports let in than the app can (helper.UFW_PORTS), as the helper does it:
     `ufw allow` replaces the rule there is for a port, so the rules are looked at first. Nothing is changed where one
-    keeps a port closed, or may (a list or range of ports, an app's profile), or where ufw doesn't say whether it is on, and a
-    port let in already (limited, say) stays as it is. Set to be on and not loaded, ufw can't add a rule: it is turned off
-    first, and its settings put back as they were unless it is on in the end (a rule failed, `ufw enable` was declined)."""
+    keeps a port closed, or may (a list or range of ports, an app's profile), or where ufw doesn't list its rules or say whether it
+    is on, and a port let in already (limited, say) stays as it is. What it would do is asked before the first change
+    (`ufw enable` asks after the rules are in). Set to be on and not loaded, ufw can't add a rule: it is turned off first. When
+    it can't be done to the end, the rules it added are taken out again and ufw's settings put back; those that can't be are
+    named, with the command for each; and none is taken out while ufw is on through this, or may be: one could be the connection's."""
     script = "\n".join([
         'export LC_ALL=C',
         f'ports="{" ".join(ports)}"',
-        'rules=$(ufw show added) && conf=$(cat /etc/ufw/ufw.conf) || exit 1',
+        'no() { echo "Nothing was changed: $1"; exit 1; }',
+        'rules=$(ufw show added) && conf=$(cat /etc/ufw/ufw.conf) || no "ufw or its settings could not be read."',
+        'list="^Added user rules[^[:cntrl:]]*[[:cntrl:]](ufw |[(]None[)])"',
+        '[[ $rules =~ $list ]] || no "ufw did not list its rules."',
         'case $(ufw status) in "Status: active"*) on=1;; "Status: inactive"*) on=;;',
-        '  *) echo "Nothing was changed: ufw does not say whether it is on."; exit 1;; esac',
+        '  *) no "ufw does not say whether it is on.";; esac',
         'rule() { echo "$rules" | grep -E "^ufw ($1)( log| log-all)? ($2)( comment .*)?\\$"; }',
         'may="[0-9]+[:,][^ ]*|to any.*|[^[:alnum:]].*|[[:alpha:]][^ ]*"',
         'for p in $ports; do may="$may|${p%/*}(/${p#*/})?"; done',
-        'if rule "deny|reject" "$may"; then',
-        '  echo "Nothing was changed: the rules above keep ports closed, yours perhaps among them."; exit 1',
-        'fi',
-        'end() { case $(ufw status) in "Status: active"*) ;; "Status: inactive"*) echo "$conf" >/etc/ufw/ufw.conf; echo "ufw is not on.";;',
-        '  *) echo "ufw does not say whether it is on now: sudo ufw status";; esac; }',
-        '[ $on ] || { trap end EXIT; ufw --force disable; } || exit 1',
-        'for p in $ports; do rule "allow|limit" "${p%/*}(/${p#*/})?" >/dev/null || ufw allow $p || exit 1; done',
-        '[ $on ] || ufw enable'])
+        'rule "deny|reject" "$may" && no "the rules above keep ports closed, yours perhaps among them."',
+        'new=; for p in $ports; do rule "allow|limit" "${p%/*}(/${p#*/})?" >/dev/null || new="$new $p"; done',
+        '[ $on ] && also= || also=", and turn ufw on"',
+        'echo "Let in${new:- no other port}$also? Type y for yes:"; read -r yes',
+        '[ "$yes" = y ] || no "that was not a y."',
+        'end() {',
+        '  trap "" INT HUP TERM; [ $ok ] && return',
+        '  case $on/$(ufw status) in 1/*|/"Status: inactive"*)',
+        '    for p in $added; do ufw delete allow $p >/dev/null 2>&1; done',
+        '    [ $on ] || echo "$conf" >/etc/ufw/ufw.conf;; esac',
+        '  rules=$(ufw show added); left=',
+        '  for p in $added; do [[ $rules =~ $list ]] && ! rule allow $p >/dev/null || left="$left $p"; done',
+        '  [ "$left" ] && echo "It was not done to the end. To take out the rules it added:" || echo "It was not done: your rules are as they were."',
+        '  for p in $left; do echo "  sudo ufw delete allow $p"; done',
+        '  case $(ufw status) in "Status: active"*) echo "ufw is on.";; "Status: inactive"*) echo "ufw is not on.";;',
+        '  *) echo "ufw does not say whether it is on now: sudo ufw status";; esac',
+        '}',
+        'trap end EXIT; ok=; added=',
+        '[ $on ] || ufw --force disable || exit 1',
+        'for p in $new; do added="$added $p"; ufw allow $p || exit 1; done',
+        '[ $on ] || ufw --force enable || exit 1',
+        'case $(ufw status) in "Status: active"*) ok=1;; *) exit 1;; esac'])
     return ["sudo ufw show added     # your rules so far", f"sudo bash -c '\n{script}\n'"]
 
 
@@ -663,7 +682,8 @@ def firewall_off(check, scan, outcome):
         by_hand = [*([masked[1]] if masked else []), *ufw_by_hand(every),
                    *(["sudo systemctl enable --now ufw"] if unit or masked else [])]
         steps.append(Step("Turn on ufw", f"To let in more than the {most} ports the app can: look at the rules you have first. The "
-                          "second command then lets in each port that no rule of yours is for, and turns ufw on. It stops, "
+                          "second command then lets in each port that no rule of yours is for, and turns ufw on. It says which ports "
+                          "those are and asks first, and takes the rules it added out again if ufw can't be turned on. It stops, "
                           "changing nothing, when one of your rules (deny or reject) keeps some of them closed, or may: it shows "
                           "that rule, and you decide whether to remove it (sudo ufw delete, then the rule as shown after ufw) or, "
                           "if it is for other ports, let yours in one by one (sudo ufw allow PORT/tcp, then sudo ufw enable)."

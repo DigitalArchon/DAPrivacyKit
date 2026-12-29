@@ -1,5 +1,6 @@
 """What the review of 7acb1d8 found around ufw: commands to run by hand that replaced a rule the helper keeps, ENABLED taken
-for no because one read of it failed, and a masked ufw.service said to be on for good."""
+for no because one read of it failed, and a masked ufw.service said to be on for good. And that of d98ddb0: rules the commands had
+added stayed when they didn't get to their end, and an answer that isn't ufw's list was taken for no rules."""
 
 from __future__ import annotations
 
@@ -20,40 +21,58 @@ from test_review_b15_network import listening, turn_on
 
 MANY = ["22/tcp", *(f"{p}/tcp" for p in range(8000, 8020))]                 # one more than the app lets in
 
+FEW = MANY[:7]                                                              # enough for what goes wrong on the way: 22, 8000-8005
+
 # ufw 0.36.2 as far as these commands go: one rule for each port, replaced by `allow` (backend_iptables.py, set_rule)
-FAKE_UFW = r'''#!%s -I
+FAKE_UFW = r'''#!%s -IS
 import json, re, sys
 path, a = %r, sys.argv[1:]
 s = json.load(open(path))
 conf = path[:-4] + "conf"
 say = (lambda en, de: print(en)) if __import__("os").environ.get("LC_ALL") == "C" else lambda en, de: print(de)
-if s["fails"] and " ".join(a).startswith(s["fails"]):
-    sys.exit("ERROR: problem running")
-if a == ["show", "added"]:
+s["ran"].append(" ".join(a))
+json.dump(s, open(path, "w"))
+fails = any(re.match(f, " ".join(a).removeprefix("--force ")) for f in s["fails"]) and "ERROR: problem running"
+if fails and a[0] != "allow" and not (a[-1] == "enable" and s["half"]):
+    sys.exit(fails)
+if a == ["show", "added"] and s["shows"] is not None:
+    print(end=s["shows"])
+elif a == ["show", "added"]:
     print("Added user rules (see 'ufw status' for running firewall):", *(s["rules"] or ["(None)"]), sep="\n")
 elif a == ["status"]:
     say("Status: active", "Status: Aktiv") if s["on"] else say("Status: inactive", "Status: Inaktiv")
 elif a[:1] == ["allow"]:
     if not s["on"] and "ENABLED=yes" in open(conf).read():
         sys.exit("ERROR: problem running")                      # it takes itself for loaded
+    if fails and not s["half"]:
+        sys.exit(fails)
     rule = re.compile(r"ufw \w+( log| log-all)? " + re.escape(a[1]) + "( comment .*)?")
     s["rules"] = [f"ufw allow {a[1]}" if rule.fullmatch(r) else r for r in s["rules"]]
     s["rules"] += [f"ufw allow {a[1]}"] * (f"ufw allow {a[1]}" not in s["rules"])
+elif a[:2] == ["delete", "allow"]:
+    if not s["on"] and "ENABLED=yes" in open(conf).read():
+        sys.exit("ERROR: problem running")
+    if "ufw " + " ".join(a[1:]) not in s["rules"]:
+        sys.exit("Could not delete non-existent rule")
+    s["rules"].remove("ufw " + " ".join(a[1:]))
 elif a[-1:] in (["enable"], ["disable"]):
-    if a[0] == "enable" and not s["on"] and s["declined"]:
-        sys.exit(print("Aborted"))
+    if a[0] == "enable" and not s["on"]:
+        sys.exit("it would ask here, with the rules in already")
     s["on"] = a[-1] == "enable"
     open(conf, "w").write("LOGLEVEL=low\nENABLED=" + ("yes" if s["on"] else "no") + "\n")
 else:
     sys.exit("what? " + " ".join(a))
 json.dump(s, open(path, "w"))
+sys.exit(fails or 0)
 '''
 
 
-def by_hand(tmp_path, rules, ports=MANY, on=False, enabled=False, declined=False, fails="", lang="C.UTF-8"):
-    """The guide's own commands, run with this ufw and a sudo that only runs: (ufw's rules, whether it is on, what was said)."""
+def by_hand(tmp_path, rules, ports=MANY, on=False, enabled=False, answer="y\n", fails=(), half=False, shows=None, lang="C.UTF-8"):
+    """The guide's own commands, run with this ufw and a sudo that only runs: (ufw's rules, whether it is on, what was said).
+    `fails`: the calls of ufw that do, `half` when what they were for is done; `shows`: what it says for its rules."""
     (tmp_path / "bin").mkdir()
-    (tmp_path / "ufw.json").write_text(json.dumps({"rules": rules, "on": on, "declined": declined, "fails": fails}))
+    (tmp_path / "ufw.json").write_text(json.dumps({
+        "rules": rules, "on": on, "fails": [fails] if isinstance(fails, str) else fails, "half": half, "shows": shows, "ran": []}))
     (tmp_path / "ufw.conf").write_text("# kept\nENABLED=yes\nLOGLEVEL=low\n" if enabled else "# kept\nENABLED=no\nLOGLEVEL=low\n")
     for name, text in (("ufw", FAKE_UFW % (sys.executable, str(tmp_path / "ufw.json"))), ("sudo", '#!/bin/sh\nexec "$@"\n')):
         (tmp_path / "bin" / name).write_text(text)
@@ -62,7 +81,7 @@ def by_hand(tmp_path, rules, ports=MANY, on=False, enabled=False, declined=False
     said = ""
     for command in ufw_by_hand(ports):
         assert "'" not in command.removeprefix("sudo bash -c '").rstrip("'")        # or the shell would end it there
-        r = subprocess.run(["bash", "-c", command.replace("/etc/ufw", str(tmp_path))], capture_output=True, text=True, timeout=30, env=env)
+        r = subprocess.run(["bash", "-c", command.replace("/etc/ufw", str(tmp_path))], capture_output=True, text=True, timeout=30, env=env, input=answer)
         said += r.stdout + r.stderr
     s = json.loads((tmp_path / "ufw.json").read_text())
     return s["rules"], s["on"], said
@@ -182,22 +201,105 @@ def test_by_hand_it_is_on_in_the_end_whatever_the_language(tmp_path, on, enabled
     assert "ENABLED=yes" in (tmp_path / "ufw.conf").read_text()
 
 
-@pytest.mark.parametrize("on, enabled", [(True, True), (False, True), (False, False)])
-@pytest.mark.parametrize("fails", ["status", "show added", "allow 8000", "enable", "declined"])
-def test_by_hand_ufw_is_left_as_it_was_when_it_cant_be_turned_on(tmp_path, on, enabled, fails):
-    """Set to come on at the next start and not loaded, it was turned off first, and stayed so."""
-    before = (tmp_path / "ufw.conf", "# kept\nENABLED=yes\nLOGLEVEL=low\n" if enabled else "# kept\nENABLED=no\nLOGLEVEL=low\n")
-    rules, now, said = by_hand(tmp_path, ["ufw limit 22/tcp"], on=on, enabled=enabled, **{"declined": True} if fails == "declined" else {"fails": fails})
-    assert now is on and before[0].read_text() == before[1]
-    if fails in ("status", "show added"):
-        assert rules == ["ufw limit 22/tcp"] and ("Nothing was changed: ufw does not say" in said) is (fails == "status")
-    elif not on:
-        assert "ufw is not on." in said
+STATES = pytest.mark.parametrize("on, enabled", [(True, True), (False, True), (False, False)])
+MINE = ["ufw limit 22/tcp", "ufw allow 8003/udp", "ufw allow 9000/tcp comment 'mine'"]
+
+
+def as_it_was(tmp_path, enabled) -> bool:
+    return (tmp_path / "ufw.conf").read_text() == f"# kept\nENABLED={'yes' if enabled else 'no'}\nLOGLEVEL=low\n"
+
+
+def changes(tmp_path) -> list[str]:
+    ran = json.loads((tmp_path / "ufw.json").read_text())["ran"]
+    return [r for r in ran if r not in ("show added", "status")]
+
+
+@STATES
+@pytest.mark.parametrize("answer", ["n\n", "", "\n", "Y es\n", "sudo systemctl enable --now ufw\n"])
+def test_by_hand_it_asks_before_the_first_change(tmp_path, on, enabled, answer):
+    """`ufw enable` was what asked, with twenty rules added by then, and they stayed."""
+    rules, now, said = by_hand(tmp_path, MINE, FEW, on=on, enabled=enabled, answer=answer)
+    assert rules == MINE and now is on and as_it_was(tmp_path, enabled) and changes(tmp_path) == []
+    assert "Nothing was changed" in said and "Let in 8000/tcp 8001/tcp" in said and " 22/tcp" not in said.split("Let in")[1]
+    assert ("and turn ufw on?" in said) is not on
+
+
+@STATES
+@pytest.mark.parametrize("half", [False, True])
+@pytest.mark.parametrize("fails", ["allow 8000", "allow 8005", "allow 22", "enable", "disable"])
+def test_by_hand_ufw_is_left_as_it_was_when_it_cant_be_done(tmp_path, on, enabled, fails, half):
+    """Set to come on at the next start and not loaded, it was turned off first, and stayed so; and the rules added by then
+    stayed. `half`: ufw did it, and says it failed."""
+    rules, now, said = by_hand(tmp_path, MINE, FEW, on=on, enabled=enabled, fails=fails, half=half)
+    if on and fails in ("enable", "disable") or fails == "allow 22":         # not needed, or there already
+        assert now and rules == MINE + [f"ufw allow {p}" for p in FEW[1:]] and "It was not done" not in said
+    elif half and fails == "enable":                                        # on: a connection could need one of the rules
+        assert now and rules == MINE + [f"ufw allow {p}" for p in FEW[1:]]
+        assert said.count("  sudo ufw delete allow 80") == 6 and "It was not done to the end" in said and "ufw is on." in said
+    else:
+        assert rules == MINE and now is on and as_it_was(tmp_path, enabled)
+        assert "your rules are as they were" in said and ("ufw is on." if on else "ufw is not on.") in said and "sudo ufw delete" not in said
+
+
+@STATES
+def test_by_hand_what_cant_be_taken_out_is_named(tmp_path, on, enabled):
+    rules, now, said = by_hand(tmp_path, MINE, FEW, on=on, enabled=enabled, fails=["allow 8005", "delete allow 800[13]"])
+    assert rules == [*MINE, "ufw allow 8001/tcp", "ufw allow 8003/tcp"] and now is on and as_it_was(tmp_path, enabled)
+    assert [x for x in said.splitlines() if "delete" in x] == ["  sudo ufw delete allow 8001/tcp", "  sudo ufw delete allow 8003/tcp"]
+
+
+@STATES
+@pytest.mark.parametrize("shows", ["", "\n", "Regeln:\n", "Added user rules (see 'ufw status' for running firewall):\n",
+                                   "Added user rules (see 'ufw status' for running firewall):\nWARN: x\n", "WARN: Added user rules:\n(None)\n",
+                                   "ERROR: Added user rules\nufw allow 1\n", "(None)\n", "ufw allow 9/tcp\n"])
+def test_an_answer_that_isnt_its_list_isnt_taken_for_no_rules(tmp_path, ufw, monkeypatch, on, enabled, shows):  # noqa: F811
+    """With an empty answer the rule that keeps SSH closed was replaced by one that lets it in."""
+    before = ["ufw deny 22/tcp"]
+    rules, now, said = by_hand(tmp_path, before, FEW, on=on, enabled=enabled, shows=shows)
+    assert rules == before and now is on and as_it_was(tmp_path, enabled) and changes(tmp_path) == []
+    assert "Nothing was changed: ufw did not list its rules" in said
+    s, run = ufw(rules=["deny 22/tcp"], active=on, enabled=enabled), helper._run
+    monkeypatch.setattr(helper, "_run", lambda argv, **kw: shows if argv == ["ufw", "show", "added"] else run(argv, **kw))
+    reply = request("ufw_enable", allow=["22/tcp"])
+    assert not reply["ok"] and "didn't list its rules" in reply["error"] and s.rules == before and s.ufw_active is on
+
+
+@STATES
+@pytest.mark.parametrize("fails", ["status", "show added"])
+def test_by_hand_nothing_is_begun_when_ufw_cant_be_asked(tmp_path, on, enabled, fails):
+    rules, now, said = by_hand(tmp_path, MINE, FEW, on=on, enabled=enabled, fails=fails)
+    assert rules == MINE and now is on and as_it_was(tmp_path, enabled) and changes(tmp_path) == [] and "Nothing was changed: ufw " in said
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_by_hand_with_all_of_them_let_in_already(tmp_path, on):
+    rules, now, said = by_hand(tmp_path, before := [f"ufw allow {p}" for p in MANY], on=on, enabled=on)
+    assert now and rules == before and "Let in no other port" in said
+
+
+@STATES
+def test_by_hand_stopped_halfway_it_is_left_as_it_was(tmp_path, on, enabled):
+    """Ctrl+C goes to what runs, and to the shell."""
+    stop = tmp_path / "bin" / "stop"
+    before = subprocess.run
+    def run(argv, **kw):                                                     # noqa: E301 - `ufw allow 8005` stops the shell that runs it
+        ufw = tmp_path / "bin" / "ufw"
+        if not stop.exists():
+            stop.write_text(ufw.read_text())
+            ufw.write_text("#!/bin/sh\n[ \"$1 $2\" = \"allow 8005/tcp\" ] && { kill -INT $PPID; exit 130; }\n"
+                           f"exec {sys.executable} -IS {stop} \"$@\"\n")
+        return before(argv, **kw)
+    subprocess.run = run
+    try:
+        rules, now, said = by_hand(tmp_path, MINE, FEW, on=on, enabled=enabled)
+    finally:
+        subprocess.run = before
+    assert rules == MINE and now is on and as_it_was(tmp_path, enabled) and "your rules are as they were" in said
 
 
 def test_the_guide_shows_them_with_what_to_look_at(cat, tmp_path, monkeypatch):
     _, _, step = turn_on(cat, tmp_path, monkeypatch, listening([22, *range(8000, 8020)]))
-    assert step.commands == ufw_by_hand(MANY) and "look at the rules you have first" in step.text
+    assert step.commands == ufw_by_hand(MANY) and "look at the rules you have first" in step.text and "asks first" in step.text
     assert not any(c.startswith("sudo ufw allow") for c in step.commands)
 
 
