@@ -877,7 +877,8 @@ keeps, gives the commands for all of them, and refuses an option that would leav
   the connection from outside (sslh, a web terminal): at which port isn't known, and nothing is promised. With firewalld, whose zone doesn't let WireGuard's port in, it is refused with the commands.
   A remote desktop on this computer alone is taken to be used through SSH, which is an assumption and worded as one ("so one made that way
   isn't cut"). xrdp's ports are those of the first `port=` in xrdp.ini, which can be several, where something listens there (it may have been
-  changed since xrdp started: then the port isn't known); GNOME's Remote Login (`--system`) is another
+  changed since xrdp started: then the port isn't known). By vsock alone (`vsock://-1:3389`, Hyper-V's enhanced session) it needs none: that
+  is from the machine a virtual one runs on, past any firewall in it. GNOME's Remote Login (`--system`) is another
   account's, whose sockets have no name here, and moves on from 3389 where that is taken. Not counted among what stops: what Docker publishes
   at the very address a port is reached at, which its own rules let in before ufw's, and what listens on Tailscale's own address. One it publishes
   on 127.0.0.1 doesn't keep another program's on the network open; and where a container and a program have the same port, each at its own address
@@ -980,7 +981,9 @@ VPN's only when that network is a VPN company's own (the one in use here, or the
 `public_dns` in vpn-providers.yaml), or when this computer's DNS settings all go into the tunnel: a hosting network
 or a public DNS service that the VPN comes out in can be the one the router asks, too, and then it is unknown. A resolver on this computer
 (dnsmasq, unbound, AdGuard Home: at 127.0.0.1, at this computer's own address on the network, or in a container; `_resolver_by`) has settings of its own for
-whom it asks, which aren't read: that is unknown too, here and in net.vpn_leaks, also where it is the custom DNS server a VPN's app is set to. A
+whom it asks, which aren't read: that is unknown too, here and in net.vpn_leaks. Not with a VPN whose own app blocks what goes around its tunnel
+(`leak_protection`): Mullvad's firewall lets this computer's traffic and its containers' out through the tunnel alone, so wherever that resolver
+sends them, lookups stay in it; that whom it asks isn't known is said in a note. A
 server's address may have its link behind it (`fe80::1%2`, by number, as systemd-resolved writes it), which counts before the route. A leak that is known is said all the same, with a line that the rest couldn't
 be told: an unknown never hides it. In an ordinary provider's
 network the routes have to go into the tunnel as well (a VPN of one's own, at home or at work, comes out in an ordinary provider's

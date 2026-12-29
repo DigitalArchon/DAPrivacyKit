@@ -1351,9 +1351,11 @@ class VpnLeaks(Check):
                               f"({', '.join(chosen)}): lookups go there outside the tunnel, as its settings ask, and "
                               "whatever that server sends them on to sees them unless it uses a VPN or encryption of "
                               "its own.", *ev, notes=notes)
-            if local:                           # (its custom DNS server, a Pi-hole in a container say)
-                return unknown(f"{mine.name} is connected, but the DNS server it is set to ({local[0]}) is a program on this computer, and whom "
-                               "that one asks is in its own settings. The online DNS leak test shows whose resolvers they reach.", *ev, notes=notes)
+            if local:                           # (its custom DNS server, a Pi-hole in a container say, or the user's own dnscrypt-proxy)
+                notes.insert(0, Note("info", "A program on this computer answers lookups",
+                                     f"Whom the one at {local[0]} asks is in its own settings. {mine.name}'s app lets it out through the tunnel "
+                                     "alone while it is connected, so whoever it asks on the internet sees the VPN's address, not yours. The "
+                                     "online DNS leak test shows whose resolvers they are."))
             return passed(f"{mine.name} is connected, and its app keeps DNS lookups inside the tunnel.", *ev, notes=notes)
         problems = []
         if leaking or outside:

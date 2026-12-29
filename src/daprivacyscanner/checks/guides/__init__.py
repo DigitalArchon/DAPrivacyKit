@@ -240,11 +240,16 @@ def _reachable(listeners) -> list:
                                                or s.host_part in ("[::1]", "::1"))]
 
 
-def _xrdp_ports(scan: Scan) -> list[str]:
-    """By the first port= of xrdp.ini: 3389, tcp://:3389, tcp://.:3389 (this computer alone), tcp6://…, several with a space between."""
+def _xrdp_ports(scan: Scan) -> tuple[list[str], bool]:
+    """By the first port= of xrdp.ini: 3389, tcp://:3389, tcp://.:3389 (this computer alone), tcp6://…, several with a space between. And
+    whether it takes connections by none, only from the machine this virtual one runs on (vsock://-1:3389, or use_vsock with a number
+    alone: Hyper-V's enhanced session): nothing `ss -tuln` lists, and no firewall here is in its way."""
     text = read_text(scan.host, scan.host.sys_path("/etc/xrdp/xrdp.ini")) or ""
     m = re.search(r"^[ \t]*port[ \t]*=(.*)$", text, re.M | re.I)
-    return [f"{p.group(1)}/tcp" for one in re.split(r"[\s,]+", m.group(1) if m else "") if (p := re.search(r"(?:^|:)(\d+)$", one))]
+    all_ = [x for x in re.split(r"[\s,]+", m.group(1) if m else "") if x]
+    by_number = bool(re.search(r"^[ \t]*use_vsock[ \t]*=[ \t]*(?:true|yes|on|1)\b", text, re.M | re.I))
+    outside = [x for x in all_ if not (x.lower().startswith("vsock:") or by_number and x.isdigit())]
+    return [f"{p.group(1)}/tcp" for x in outside if (p := re.search(r"(?:^|:)(\d+)$", x))], bool(all_) and not outside
 
 
 def _came_by(scan: Scan, client: str, server: str) -> str:
@@ -259,7 +264,7 @@ def _came_by(scan: Scan, client: str, server: str) -> str:
     addresses = net.address_interfaces(scan.host)
     back = client.partition("%")[2] or route_link(scan.host, client) or ""
     at = (addresses or {}).get(server.partition("%")[0], "")
-    return at if at in net.tunnel_links(scan.host, addresses) else back
+    return at if back != "lo" and at in net.tunnel_links(scan.host, addresses) else back    # (from here to the VPN's address: from here)
 
 
 def _system_grd(host) -> bool:
@@ -308,7 +313,7 @@ def remote_access(scan: Scan) -> list[RemoteAccess]:
     procs, own = processes(scan.host), processes(scan.host, own=True)
     by_ssh = any(p in procs for p in ("sshd", "sshd-session", "dropbear"))             # (OpenSSH 9.8's, one for each connection)
     if env.get("XRDP_SESSION") or "xrdp" in procs:
-        configured, session, label = _xrdp_ports(scan), bool(env.get("XRDP_SESSION")), "xrdp (remote desktop)"
+        (configured, by_none), session, label = _xrdp_ports(scan), bool(env.get("XRDP_SESSION")), "xrdp (remote desktop)"
 
         def at(s) -> bool:
             return s.process == "xrdp" or f"{s.port}/{s.proto}" in (configured or ["3389/tcp"])
@@ -318,7 +323,7 @@ def remote_access(scan: Scan) -> list[RemoteAccess]:
             known, label = ["22/tcp"] if ssh_here else [], f"{label}, through SSH"
         elif not known and not here and scan.context.listeners is None:     # (it listens elsewhere until it is started again, where that was changed)
             known = configured
-        out.append(RemoteAccess("xrdp", label, tuple(known), unknown=not known and (session or not here), session=session, families=over(known),
+        out.append(RemoteAccess("xrdp", label, tuple(known), unknown=not known and not by_none and (session or not here), session=session, families=over(known),
                                 taken="SSH" in label))
     seen: dict[str, RemoteAccess] = {}
     for comm, prog in REMOTE_PROGRAMS.items():

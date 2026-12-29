@@ -303,6 +303,15 @@ def test_xrdp_on_this_computer_alone_is_reached_through_ssh(options, ini, listen
     assert ("so the connection isn't cut" in said) is (not unknown and not through) and ("one made that way isn't cut" in said) is (not unknown and through)
 
 
+@pytest.mark.parametrize("ini, unknown", [("port=vsock://-1:3389", False), ("port=VSOCK://-1:3389 vsock://-1:3390\nuse_vsock=false", False), ("port=3389\nuse_vsock=true", False),
+                                          ("port=3389\nuse_vsock=false", True), ("port=vsock://-1:3389 tcp://:3390", True), ("port=unix:///run/xrdp.socket", True), ("port=", True),
+                                          ("port=tcp://:3389\nuse_vsock=true", True), ("bitmap_cache=true", True)])
+def test_a_session_from_the_machine_a_virtual_one_runs_on_needs_no_port(options, ini, unknown):
+    """Hyper-V's enhanced session: nothing of it is in `ss -tuln`, so "its port couldn't be found", and no firewall could be turned on."""
+    step, said, why = options(policies(), [Listener("tcp", "0.0.0.0", 631)], XRDP, procs=["bash", "xrdp"], more={"/etc/xrdp/xrdp.ini": f"[Globals]\n{ini}\n"})
+    assert ("couldn't be found" in why) is unknown is bool(why) and step.options[0].plan.actions[0].args["allow"] == []
+
+
 def test_xrdp_that_only_runs_here_stops_nothing(options):
     """Nobody comes in by it now, and on this computer alone nothing is to be let in for it."""
     step, said, why = options(policies(), [Listener("tcp", "127.0.0.1", 3389)], procs=["xrdp", "sshd"])
@@ -433,11 +442,13 @@ def test_the_port_a_container_has_for_a_vpn_of_its_own_isnt_this_computers(optio
         assert not any(o.recommended for o in step.options)
 
 
-@pytest.mark.parametrize("client, server", [("127.0.0.1", "127.0.0.1"), ("::1", "::1"), ("::ffff:127.0.0.1", "::ffff:127.0.0.1"), ("10.0.0.1", "10.0.0.1")])
-@pytest.mark.parametrize("tunnel", ["", "wg0"])
-def test_a_session_by_way_of_a_program_here_is_promised_nothing(options, client, server, tunnel):
-    """sslh takes SSH at 443 and passes it on: 22 was let in, 443 closed, and "the connection isn't cut"."""
-    ways = {("ip", "route", "get", "10.0.0.1"): "local 10.0.0.1 dev lo src 10.0.0.1 uid 1000\n    cache <local>\n"}
-    step, said, why = options(policies(), [Listener("tcp", "*", 22), Listener("tcp", "0.0.0.0", 443)], {"SSH_CONNECTION": f"{client} 5000 {server} 22"}, addresses=ADDRESSES, tunnel=tunnel, commands=ways)
+@pytest.mark.parametrize("client, server", [("127.0.0.1", "127.0.0.1"), ("::1", "::1"), ("::ffff:127.0.0.1", "::ffff:127.0.0.1"), ("10.0.0.1", "10.0.0.1"),
+                                            ("10.8.0.1", "10.8.0.1"), ("10.0.0.1", "10.8.0.1"), ("2001:db8::1", "2001:db8::1")])
+@pytest.mark.parametrize("tunnel, ipv6", [("", "yes"), ("wg0", "yes"), ("", "no")])
+def test_a_session_by_way_of_a_program_here_is_promised_nothing(options, client, server, tunnel, ipv6):
+    """sslh takes SSH at 443 and passes it on: 22 was let in, 443 closed, and "the connection isn't cut". Nor where SSH's server listens on
+    the VPN's address alone; and how that program is reached, over IPv4 or IPv6, isn't how it passes it on."""
+    ways = {("ip", "route", "get", a): f"local {a} dev lo src {a} uid 1000\n    cache <local>\n" for a in ("10.0.0.1", "10.8.0.1", "2001:db8::1")}
+    step, said, why = options(policies(ipv6=ipv6), [Listener("tcp", "*", 22), Listener("tcp", "0.0.0.0", 443)], {"SSH_CONNECTION": f"{client} 5000 {server} 22"}, addresses=ADDRESSES, tunnel=tunnel, commands=ways)
     assert not why and "so the connection isn't cut" not in said and "SSH is used from this computer itself, by way of another program" in said
     assert "These stop being reachable: 443/tcp" in said and not any(o.recommended for o in step.options) and ("through a VPN (wg0)" in said) is bool(tunnel)

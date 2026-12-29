@@ -171,18 +171,35 @@ def test_a_routers_own_address_is_told_by_the_number_of_its_link(cat, tmp_path, 
 
 
 @pytest.mark.parametrize("server, route, status", [
-    ("172.17.0.2", "172.17.0.2 dev docker0 src 172.17.0.1\n", Status.UNKNOWN), ("192.168.122.10", "192.168.122.10 dev virbr0 src 192.168.122.1\n", Status.UNKNOWN),
-    ("127.0.0.1", "local 127.0.0.1 dev lo\n", Status.UNKNOWN), ("192.168.1.20", HERE, Status.UNKNOWN),
+    ("172.17.0.2", "172.17.0.2 dev docker0 src 172.17.0.1\n", "here"), ("192.168.122.10", "192.168.122.10 dev virbr0 src 192.168.122.1\n", "here"),
+    ("127.0.0.1", "local 127.0.0.1 dev lo\n", "here"), ("192.168.1.20", HERE, "here"),
     ("192.168.1.1", "192.168.1.1 dev wlp0s20f3\n", Status.WARN), ("10.2.0.1", "10.2.0.1 dev wg0-mullvad\n", Status.PASS)])
-def test_a_custom_dns_server_that_is_on_this_computer_isnt_inside_the_tunnel(cat, tmp_path, server, route, status):
-    """Mullvad's app, set to a Pi-hole in a container here: "its app keeps DNS lookups inside the tunnel", whatever that one sends them on to."""
+def test_a_custom_dns_server_that_is_on_this_computer_is_said_beside_what_mullvads_app_blocks(cat, tmp_path, server, route, status):
+    """Mullvad's app, set to a Pi-hole in a container here: its firewall lets that one out through the tunnel alone (its forward chain as its
+    output one: only the tunnel, and no lookup but to the server that was set), and whom it asks is in its settings: said, once "inside the
+    tunnel" and nothing else, once as if where they go weren't known."""
     import test_vpn_dns as V
     from conftest import detect, ev, make_scan
     link = V.RESOLVECTL_ROUTED.replace("Link 5 (wg0)", "Link 5 (wg0-mullvad)").replace("10.2.0.1", server)
     out = detect(cat, "net.vpn_leaks", make_scan(V.mullvad(tmp_path, link, commands={f"ip route get {server}": route})))
-    assert out.status is status and ("inside the tunnel" in out.summary) is (status is Status.PASS)
-    if status is Status.UNKNOWN:
-        assert f"the DNS server it is set to ({server}) is a program on this computer" in out.summary and ev(out)["Lookups answered by a program on this computer"] == server
+    assert out.status is (Status.PASS if status == "here" else status) and ("inside the tunnel" in out.summary) is (status is not Status.WARN)
+    said = [x for x in out.notes if x.title == "A program on this computer answers lookups"]
+    assert len(said) == (status == "here") == ("Lookups answered by a program on this computer" in ev(out))
+    assert not said or f"the one at {server} asks is in its own settings" in said[0].text
+
+
+@pytest.mark.parametrize("how", ["global", "global, all of it", "resolv.conf"])
+def test_the_users_own_resolver_beside_mullvads_app_isnt_the_one_the_app_is_set_to(cat, tmp_path, how):
+    """dnscrypt-proxy at 127.0.0.1, set in resolved.conf or resolv.conf: "the DNS server Mullvad VPN is set to is a program on this computer"."""
+    import test_vpn_dns as V
+    from conftest import detect, make_scan
+    links = V.RESOLVECTL_ROUTED.replace("Link 5 (wg0)", "Link 5 (wg0-mullvad)")
+    own = "Global\n         Protocols: -LLMNR -mDNS\n  resolv.conf mode: stub\nCurrent DNS Server: 127.0.0.1\n       DNS Servers: 127.0.0.1\n"
+    own += "        DNS Domain: ~.\n\n" if "all" in how else "\n"
+    files = {"/etc/resolv.conf": "nameserver 127.0.0.1\n", "/etc/nsswitch.conf": "hosts: files dns\n"} if how == "resolv.conf" else {}
+    out = detect(cat, "net.vpn_leaks", make_scan(V.mullvad(tmp_path, own + links[links.index("Link "):], files=files,
+                                                          commands={"ip route get 127.0.0.1": "local 127.0.0.1 dev lo\n"})))
+    assert out.status is Status.PASS and "inside the tunnel" in out.summary and "it is set to" not in " ".join(x.text for x in out.notes)
 
 
 def test_a_catch_all_on_a_link_without_a_server_catches_nothing(cat, tmp_path):
