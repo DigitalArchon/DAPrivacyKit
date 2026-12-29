@@ -226,7 +226,6 @@ def test_with_few_descriptors_left(tmp_path, depth):
             there.mkdir(parents=True, exist_ok=True)
             (there / "draft").write_bytes(b"private")
             seen = os.open(there / "draft", os.O_RDONLY)
-            taken = []
             while os.dup(seen) < 200:                           # (whatever is open below that: none is free but these)
                 pass
             try:
