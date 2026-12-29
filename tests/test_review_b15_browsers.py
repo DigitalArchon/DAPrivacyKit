@@ -105,6 +105,57 @@ def test_nor_does_it_hide_what_else_is_there(cat, tmp_path):
     assert r.status is Status.FAIL
 
 
+ON = {"p3a": {"enabled": True}, "stats": {"reporting_enabled": True}}
+
+
+@pytest.mark.parametrize("state, status, says", [
+    ({"user_experience_metrics": {"reporting_enabled": "x"}, "brave": ON}, Status.FAIL, "P3A analytics, daily usage ping on; couldn't tell (usage statistics"),
+    ({"user_experience_metrics": {"reporting_enabled": False}, "brave": {**ON, "p3a": {"enabled": "x"}}}, Status.FAIL, "daily usage ping on; couldn't tell (P3A"),
+    ({"user_experience_metrics": {"reporting_enabled": True}, "brave": "x"}, Status.FAIL, "usage statistics and crash reports on; couldn't tell (P3A analytics, daily usage ping: "),
+    ({"brave": {"p3a": {"enabled": 1}, "stats": {"reporting_enabled": 1}}}, Status.UNKNOWN, "couldn't tell (P3A analytics, daily usage ping: "),
+    ({"brave": {"p3a": [1], "stats": {"reporting_enabled": False}}}, Status.UNKNOWN, "couldn't tell (P3A analytics: "),
+    ({"brave": {"p3a": {"enabled": False}, "stats": {"reporting_enabled": False}}}, Status.PASS, "off"),
+    ({"brave": {"p3a": {"enabled": False}}}, Status.FAIL, "daily usage ping on"), ([1], Status.UNKNOWN, "couldn't tell (usage statistics and crash reports, P3A")])
+def test_one_odd_setting_of_braves_hides_no_other(cat, tmp_path, state, status, says):
+    """What reads as on was said to be unknown, after another that couldn't be told; and 1, which is no True, was taken for off."""
+    host = make_host(tmp_path)
+    chrome(host.home, {}, {}, root=BRAVE).parent.joinpath("Local State").write_text(json.dumps(state))
+    r = run(cat, host, "tel.browser_telemetry")
+    assert r.status is status and ev(r)["Brave"].startswith(says) and r.partial is ("couldn't" in says)
+
+
+def test_a_telemetry_finding_beside_a_browser_that_couldnt_be_read_is_partial(cat, tmp_path):
+    host = make_host(tmp_path)
+    chrome(host.home, {}, {"user_experience_metrics": {"reporting_enabled": True}}, root=".config/chromium")
+    chrome(host.home).parent.joinpath("Local State").write_text("[1]")
+    r = run(cat, host, "tel.browser_telemetry")
+    assert r.status is Status.FAIL and r.partial
+
+
+COOKIES = {"browser": {"clear_data": {"browsing_history_on_exit": True, "cookies_on_exit": "x"}}}
+
+
+@pytest.mark.parametrize("prefs, policy, status", [
+    (COOKIES, {}, Status.UNKNOWN), (nest("profile|default_content_setting_values|cookies", "x") | nest("browser|clear_data|browsing_history_on_exit", True), {}, Status.UNKNOWN),
+    (nest("profile|default_content_setting_values|cookies", "x") | nest("browser|clear_data|browsing_history_on_exit", True), {"DefaultCookiesSetting": 1}, Status.PASS),
+    (nest("browser|clear_data|browsing_history_on_exit", True), {}, Status.PASS), (COOKIES, {"DefaultCookiesSetting": 4}, Status.PASS)])
+def test_history_is_cleared_and_of_cookies_nothing_is_known(cat, tmp_path, prefs, policy, status):
+    host = make_host(tmp_path, files={"/etc/brave/policies/managed/it.json": json.dumps(policy)})
+    chrome(host.home, prefs, root=BRAVE)
+    r = run(cat, host, "br.history_retention")
+    said = ev(r)["Brave, Default"]
+    assert r.status is status and ("couldn't be told" in said) is ("couldn't be told" in r.summary) is (status is Status.UNKNOWN)
+    assert ("cookies and site data kept" in said) is (status is Status.PASS and 4 not in policy.values())
+
+
+def test_third_party_cookies_are_blocked_by_one_setting_and_the_other_is_odd(cat, tmp_path):
+    for n, prefs in enumerate(({"block_third_party_cookies": True, "cookie_controls_mode": "x"}, {"block_third_party_cookies": "x", "cookie_controls_mode": 1})):
+        host = make_host(tmp_path / str(n))
+        chrome(host.home, {"profile": prefs})
+        r = run(cat, host, "br.tracking_protection")
+        assert r.status is Status.UNKNOWN and any("isn't in the form" in n.title for n in r.notes)
+
+
 def test_a_policy_that_decides_leaves_nothing_untold(cat, tmp_path):
     policy = {"DefaultMediaStreamSetting": 2, "DefaultGeolocationSetting": 2, "BlockThirdPartyCookies": True, "HttpsOnlyMode": "force_enabled",
               "WebRtcIPHandling": "disable_non_proxied_udp"}
@@ -149,6 +200,10 @@ def test_braves_search_suggestions_are_looked_at(cat, tmp_path, prefs, status):
     ({"account_info": [{"x": 1}], "google": {"services": {"account_id": "123"}}}, CHROME, "account"),
     ({"account_info": [{"x": 1}], "google": {"services": {"account_id": ""}}}, ".config/microsoft-edge", "signed_in"),
     ({"account_info": [{"x": 1}], "google": {"services": {"account_id": 5}}}, CHROME, "untold"),
+    # it syncs, whatever would be kept in the account without that; and how a sync is encrypted is no matter where there is none
+    ({"account_info": [{"x": 1}], "sync": {"requested": True, "selected_types_per_account": 3}}, CHROME, "readable"),
+    ({"account_info": [{"x": 1}], "sync": {"cached_passphrase_type": "4"}}, CHROME, "account"),
+    ({"account_info": [{"x": 1}], "sync": {"selected_types_per_account": 3}}, CHROME, "untold"),
     ({"sync": {"requested": True, "cached_passphrase_type": "4"}}, CHROME, "untold"), ({"sync": {"requested": True, "cached_passphrase_type": 4}, "account_info": 1}, CHROME, "passphrase"),
     ({"helium": {"private_sync": {"configuration": [1]}}}, ".config/net.imput.helium", "untold")])
 def test_which_account_a_browser_is_signed_in_to(tmp_path, prefs, root, state):

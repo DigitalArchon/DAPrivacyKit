@@ -7,12 +7,14 @@ import posixpath
 import re
 import tomllib
 import urllib.parse
+from pathlib import Path
+from typing import Any
 
 from .. import ini
 from ..host import FormatChanged, Unreadable
 from ..model import Evidence, Note, Outcome
 from . import Check, Scan, register
-from ._util import (absent, children, chromium_dirs, chromium_profiles, dig, failed, firefox_prefs,
+from ._util import (absent, children, chromium_dirs, chromium_profiles, failed, firefox_prefs,
                     format_changed_note, installed, mozilla_profiles, passed, read_settings, read_text, sqlite_count, systemctl_state,
                     unknown, warned)
 
@@ -270,6 +272,19 @@ def mozilla_telemetry_on(app: str, prefs: dict, policies: dict, unsure: list[str
     return out
 
 
+def _in_local_state(file: Path, state: dict | None, *keys: str) -> bool | None:
+    """What a Chromium-family browser's Local State says of a setting: on, off, or None where it says nothing. FormatChanged for
+    anything else, and for a file that isn't one (`state` None): that is said of this setting alone, and hides no other."""
+    at: Any = state
+    for n, key in enumerate(keys, 1):
+        if state is not None and key not in at:
+            return None
+        if state is None or not isinstance(at[key], bool if n == len(keys) else dict):
+            raise FormatChanged(file, f"{'.'.join(keys)} isn't kept as this version knows it")
+        at = at[key]
+    return at
+
+
 @register
 class BrowserTelemetry(Check):
     id = "tel.browser_telemetry"
@@ -281,6 +296,7 @@ class BrowserTelemetry(Check):
         chromium = [(d, chromium_profiles(d)) for d in chromium_dirs(scan.paths)]
         # an installed browser the app doesn't know, or one not used yet, is said, as the profile checks do
         notes, unread, _ = coverage(scan, firefox, chromium)
+        changed = False                                     # a setting of any of them that couldn't be told
         for p in firefox:
             open_question: list[str] = []
             what = list(mozilla_telemetry_on(p.app, firefox_prefs(host, p.path), ff_policies(scan, p),
@@ -298,14 +314,15 @@ class BrowserTelemetry(Check):
                 state = read_settings(host, d.root.path / "Local State")
             except FormatChanged as e:
                 state, odd = {}, e
+            unread_all, local = odd is not None, d.root.path / "Local State"
             reports = "usage statistics and crash reports"
             if policy.get("MetricsReportingEnabled") is not False:
-                v = dig(state, "user_experience_metrics", "reporting_enabled")
-                if v is True:
-                    what.append(reports)
-                elif odd or v not in (None, False) or not isinstance(state.get("user_experience_metrics", {}), dict):
+                try:
+                    if _in_local_state(local, None if unread_all else state, "user_experience_metrics", "reporting_enabled"):
+                        what.append(reports)
+                except FormatChanged as e:
                     not_known.append(reports)
-                    odd = odd or FormatChanged(d.root.path / "Local State", "what it says of usage statistics isn't kept as this version knows it")
+                    odd = odd or e
             if d.browser.startswith("Brave"):
                 # both are on unless turned off in Brave Browser, or by its policy (which the guide offers): the policy
                 # wins over the profile's own switch. Brave Origin's P3A is off by default (p3a_service.cc registers
@@ -314,11 +331,13 @@ class BrowserTelemetry(Check):
                                           ("daily usage ping", ("stats", "reporting_enabled"), "BraveStatsPingEnabled")):
                     if policy.get(name) is False:
                         continue
-                    v = dig(state, "brave", *keys)
-                    if odd or v not in (None, True, False):
+                    try:
+                        v = _in_local_state(local, None if unread_all else state, "brave", *keys)
+                    except FormatChanged as e:
                         not_known.append(label)
-                        odd = odd or FormatChanged(d.root.path / "Local State", f"what it says of its {label} isn't kept as this version knows it")
-                    elif v is True or (v is None and d.browser == "Brave"):
+                        odd = odd or e
+                        continue
+                    if v is True or (v is None and d.browser == "Brave"):
                         what.append(label)
                     elif v is None and name == "BraveP3AEnabled" and d.browser.startswith("Brave Origin"):
                         pass                                          # off by default in Brave Origin
@@ -326,9 +345,11 @@ class BrowserTelemetry(Check):
                         not_known.append(label)
                         ev.append(Evidence.val(f"{d.label} {label}", "browser default (not confirmed for this edition)"))
             why = "its settings aren't kept as this version knows them" if odd else "its default isn't known"
-            ev.append(Evidence.val(d.label, ", ".join(what) + " on" if what else "off" if not not_known else
-                                   f"couldn't tell ({', '.join(not_known)}: {why})"))
+            untold = f"couldn't tell ({', '.join(not_known)}: {why})"
+            ev.append(Evidence.val(d.label, "; ".join([", ".join(what) + " on", *([untold] if odd else [])]) if what else
+                                   "off" if not not_known else untold))
             if odd:
+                changed = True
                 notes.append(format_changed_note(host, odd))
             if what:
                 on.append(d.browser)
@@ -339,7 +360,7 @@ class BrowserTelemetry(Check):
                 unknown("Couldn't check the installed browser: the app doesn't know where it keeps its settings.",
                         notes=notes)
         if on:
-            return failed(f"Browser telemetry is on: {', '.join(sorted(set(on)))}.", *ev, notes=notes, partial=unread)
+            return failed(f"Browser telemetry is on: {', '.join(sorted(set(on)))}.", *ev, notes=notes, partial=unread or changed)
         if unsure:
             return unknown(f"Couldn't tell whether {', '.join(unsure)} send{'s' if len(unsure) == 1 else ''} "
                            "telemetry.", *ev, notes=notes)

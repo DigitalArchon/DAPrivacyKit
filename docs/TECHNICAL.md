@@ -412,8 +412,8 @@ what was left, it had every setting at its default, which was a false pass in on
 A file that can be read and isn't in the form it should be is told apart from one that says nothing, profile by profile
 (`_util.read_settings`: an object, or FormatChanged). For Chromium browsers `chromium_prefs` gives the preferences with
 only the ones asked for that are of their kind (`PREFS_FORM`; one of another kind is one Chromium itself ignores) and
-the names of those that aren't: such a profile is never a pass, and never ends the check for the other browsers. What
-the others show stays a finding, marked partial. Policy files are read as Chromium reads them (its source, 2026-12):
+the names of those that aren't: such a profile is never a pass, unless something else decides what the setting would (a policy), and never
+ends the check for the other browsers. What the others show, and what its own other settings do, stays a finding, marked partial. Policy files are read as Chromium reads them (its source, 2026-12):
 every file in the managed folder whatever its name, with comments and trailing commas, the last by name winning, and a
 file it can't read either left out. Who is signed in to Chrome itself is `google.services.account_id`; the accounts
 listed beside it can be signed in to a Google website only.

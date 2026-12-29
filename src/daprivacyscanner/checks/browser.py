@@ -930,7 +930,7 @@ class HistoryRetention(ProfileCheck):
     id = "br.history_retention"
 
     def judge(self, scan: Scan, firefox, chromium) -> Outcome:
-        ev, keeping, unsure = [], [], []
+        ev, keeping, unsure, half = [], [], [], []
         odd: list[tuple[str, FormatChanged]] = []
         installed = installed_ids(scan) if chromium else set()
         for p in firefox:
@@ -963,21 +963,28 @@ class HistoryRetention(ProfileCheck):
                                            "this browser applies it with sync enabled is unknown"))
                     unsure.append(f"{d.label}, {prof.name}")
                     continue
+                # whether cookies go too, where that isn't known (a policy for them says it, whatever the profile does)
+                by_profile = untold - ({_DEFAULTS + "cookies"} if isinstance(policy.get("DefaultCookiesSetting"), int) else set())
+                cookies_untold = not cookies and any(k.endswith((".cookies", ".cookies_on_exit")) for k in by_profile)
                 if by_policy:
-                    state = "cleared when it closes (policy)"
+                    state = "cleared when it closes (policy)" + (f"; whether that is so for cookies {NOT_TOLD}" if cookies_untold else "")
                 elif clears and cookies:
                     state = "history, cookies and site data cleared when it closes"
+                elif clears and cookies_untold:
+                    state = f"history cleared when it closes; whether it clears cookies {NOT_TOLD}"
                 elif clears:
                     state = "history cleared when it closes, cookies and site data kept"
                 elif cookies:
                     state = f"cookies cleared when it closes{' (policy)' if policy.get('DefaultCookiesSetting') == 4 else ''}, history {kept}"
-                elif untold:
+                elif cookies_untold:
                     state = f"history {kept}; whether it clears cookies {NOT_TOLD}"
                 else:
                     state = f"history {kept}, cookies and site data until they expire"
                 ev.append(Evidence.val(f"{d.label}, {prof.name}", state))
                 if not clears:
                     keeping.append(f"{d.label}, {prof.name}")
+                elif cookies_untold:
+                    half.append(f"{d.label}, {prof.name}")
         notes = _odd_notes(scan, odd)
         notes += [Note("info", "How long it is kept",
                       "Firefox-based browsers keep history until you clear it; Chromium-based ones delete what is older "
@@ -989,7 +996,10 @@ class HistoryRetention(ProfileCheck):
         if unsure:
             return unknown(f"Couldn't tell whether {', '.join(unsure)} clear{'s' if len(unsure) == 1 else ''} history "
                            "as it closes.", *ev, notes=notes)
-        return passed("Browsers clear history when they close.", *ev)
+        if half:
+            return unknown(f"Browsers clear history when they close. Whether {', '.join(half)} clear{'s' if len(half) == 1 else ''} "
+                           "cookies and site data too couldn't be told.", *ev, notes=notes)
+        return passed("Browsers clear history when they close.", *ev, notes=notes)
 
 
 @register
@@ -1024,7 +1034,7 @@ class TrackingProtection(ProfileCheck):
                     blocked = mode != 0
                 else:
                     blocked = dig(prefs, "profile", "block_third_party_cookies") is True or mode == 1
-                if untold and (brave or not blocked):
+                if untold:                              # (whichever of the two it is, what the browser does isn't known)
                     ev.append(Evidence.val(f"{d.label}, {prof.name}", NOT_TOLD))
                     unsure.append(f"{d.label}, {prof.name}")
                     continue
@@ -1041,7 +1051,7 @@ class TrackingProtection(ProfileCheck):
             return warned("Firefox uses custom tracking protection settings.", *ev, notes=notes, partial=bool(odd))
         if unsure:
             return unknown(f"Couldn't tell how strict tracking protection is in {', '.join(unsure)}.", *ev, notes=notes)
-        return passed("Tracking protection is strict.", *ev)
+        return passed("Tracking protection is strict.", *ev, notes=notes)
 
 
 @register
@@ -1800,9 +1810,11 @@ def chromium_sync_state(d: BrowserDir, prefs: dict) -> tuple[str, str]:
     return "signed_in", "signed in, sync not set up (what the browser keeps in the account couldn't be told)"
 
 
-SYNC_HOW = {"sync.cached_passphrase_type", "sync.encryption_bootstrap_token_per_account", "sync.selected_types_per_account",
-            "google.services.account_id"}
-SYNC_PREFS = ("account_info", "google.services.consented_to_sync", "sync.has_setup_completed", "sync.requested", *sorted(SYNC_HOW))
+# what else tells how it is, once that it syncs, or that things are kept in the account, is known
+SYNC_HOW = {"readable": {"sync.cached_passphrase_type", "sync.encryption_bootstrap_token_per_account"},
+            "account": {"sync.selected_types_per_account", "google.services.account_id"}}
+SYNC_PREFS = ("account_info", "google.services.consented_to_sync", "sync.has_setup_completed", "sync.requested",
+              *sorted(set().union(*SYNC_HOW.values())))
 
 
 def sync_states(scan: Scan, odd: list[tuple[str, FormatChanged]] | None = None) -> list[SyncState]:
@@ -1821,7 +1833,7 @@ def sync_states(scan: Scan, odd: list[tuple[str, FormatChanged]] | None = None) 
                                                                          else []), odd=odd)
             state, detail = chromium_sync_state(d, prefs)
             # what is there still tells that it syncs; not how it is encrypted, or what else it keeps, where that is odd
-            if untold and state not in ("e2e", "passphrase") and (state in ("off", "signed_in") or untold & SYNC_HOW):
+            if untold & SYNC_HOW.get(state, untold) and state not in ("e2e", "passphrase"):
                 state, detail = "untold", NOT_TOLD
             out.append(SyncState(f"{d.label}, {prof.name}", d.browser, state, detail))
     return out
