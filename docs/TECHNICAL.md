@@ -390,7 +390,8 @@ Secure Boot checking the boot loader and keys of the machine's own). A system fo
 of a `sys_path` in the check modules), and a command's output is taken with `_util.output`, None when it failed. A
 command that timed out, or one that couldn't reach what it asks, raises `host.NoAnswer` where an empty answer would
 read as harmless: `systemctl_state` (its 45 callers compared "" with "active" or "enabled", so Bluetooth passed and
-whoopsie and abrtd read as off) and `resolved_links` (an empty answer read as nothing announced); the runner makes it
+whoopsie and abrtd read as off) and `resolved_links` (an empty answer read as nothing announced; without a system bus there is no systemd-resolved, unless it was
+running or resolv.conf names it: a container's may be the computer's); the runner makes it
 couldn't check ("something it asks didn't answer"), never a pass. The online VPN IPv6 test is couldn't tell, not a
 pass, when the IPv6 address service times out, answers with an error or can't be asked (a reset, its certificate, its name):
 only an error that says IPv6 goes nowhere (`_cant_leave`), or no route for it at all, shows that: "permission denied" and "no route
@@ -691,12 +692,13 @@ SSH server and xrdp can't be turned off from inside their own session; SSH keys 
 ufw on lets the remote ports in (ufw_enable's allow list; over IPv4 alone where ufw leaves IPv6 out); firewalld is started only when each zone a connection can come
 by lets it in (`_firewalld_now`, read from its files: `/etc/firewalld` first, then `/usr/lib/firewalld`), and no rule of the administrator's there, no policy to this computer (`HOST`; `ANY` is every zone, and not this computer) and
 no direct rule may turn it away (for a relay, no policy for what this computer sends). Which zone that is goes as firewalld has it: one given the other end's address (`_firewalld_by_source`) before the
-network card's, and the default one for a card with none. A card's is NetworkManager's `connection.zone`, of a connection of any kind (a bridge's and WireGuard's counted for nothing; only of the connection in use, where that is known, and for a VPN's
+network card's (either, where a zone has an `ingress-priority`, 2.0 on), and the default one for a card with none. A card's is NetworkManager's `connection.zone`, of a connection of any kind (a bridge's and WireGuard's counted for nothing; only of the connection in use, where that is known, and for a VPN's
 tun0 the VPN connection's, which nmcli lists with the card below it), or the files' where there is no NetworkManager; where they differ, or it isn't known, it can be any of them. What is known to be for others alone stops nothing: a list
 of addresses to block, another card's zone, and that the default zone lets no SSH in when nobody comes by it. SSH kept to the home network, by a rule for its addresses (`_firewalld_lets`) or a zone of its own, was refused, and the command
 given opened it to everyone. Else the step gives the `firewall-offline-cmd` commands that do so first and start it, in one line joined by `&&`, or show what to look at. What is let in is a port only where the default zone lets nobody in by it.
-Where some are, by a rule, a policy or another zone, and in any other zone or policy, it is the connection's own address
-(a rule before all others, `priority="-32768"`; a port let in is asked after those that turn away): a port opened SSH to a zone made to keep others out. No rule helps against a direct one, which is asked first: that is said with them. A port that a zone,
+Where some are, by a rule, a policy or a zone that is for some alone, whoever is connected now, and in any other zone or policy, it is the connection's own address
+(a rule before all others, `priority="-32768"`; a port let in is asked after those that turn away): a port opened SSH to a zone made to keep others out. No rule helps against a direct one, which is asked first: that is said with them; what one does counts against it unless it is known to let on
+or to leave it to the next (`_firewalld_direct`). Where firewalld's settings can't be read, that `--add-port` is for everyone is said with it. What is let in for some and used by nobody now stays as it is. A port that a zone,
 a policy or a rule sends on (`_firewalld_sent`: `<forward-port>`, for IPv4 alone without an address of IPv6 to go to, or in the rule's own version) is let in by no rule, as something else answers there: the commands
 take that out first, and say what that means, but in a rule it is the user's to find. (43 settings, over each version of IP, tried on firewalld 2.5.2: the notes' `lab/firewalld.py`.) A zone that can't be read is said, never passed over. A remote desktop program of another account's whose
 port can't be told refuses both firewalls. What `ss` says is another program's socket is never taken for one of these, whatever its port
@@ -887,22 +889,26 @@ keeps, gives the commands for all of them, and refuses an option that would leav
   machine is used through (`used`: the ports, and over SSH the other end's address, this one's and the card, where the address and the way back
   both say so; none of it is kept), and the helper holds each rule of ufw's own files against it (`_ufw_turns_away`; `ufw show added` lists
   the rules for IPv6 alone after the others, whatever their place). One that blocks it, or may where the other end isn't known, stops it before
-  anything changes: every rule in the way is named, up to the first that is sure to decide, with the commands that let the connection in before them (`ufw prepend`), those that take them out, and those for turning ufw on by hand.
+  anything changes: every rule in the way is named, those behind the one that decides too, as that one may be taken out, up to one that is sure to let it in, with the commands that let the connection in before them (`ufw prepend`), those that take them out, and those for turning ufw on by hand.
   That last is said once, of all that is in the way together (`_ufw_cut`): said of the first rule alone, or of a port for IPv4 alone, it was true, and the next rule cut the connection.
   So does a connection no rule lets in at all, over each version of IP it can be by. Where that rule is for the very same address and port, only taking it out helps: ufw takes the
   two for one, and "skips" the other; so a rule of the user's that lets the address in, behind the one that doesn't, is deleted before it is put first. Where the address isn't known, the commands have ADDRESS in both
   places, for the user to fill in: with every address there is for the port, they took out those of other computers. Every port the connection
   needs is in the advice (WireGuard's beside SSH's), `sudo ufw disable` comes first where ufw is set to be on and isn't loaded, and what is to be done in order is joined by `&&`:
   after a `;` the rest ran though the first had failed. A port the user lets some in by before the rule that closes it to all others (`allow from 192.168.1.0/24`, then `deny 22`) is
-  left as it is: taking the rule out, as was advised, opened it to everyone (`_ufw_chosen`). So is one a rule names for some alone, with none that closes it (`_ufw_for_some`): `ufw allow` would open it to all. Where whether the connection is among those isn't known, nothing is changed and both ways are said. Lines the user wrote in before.rules or after.rules are
+  left as it is: taking the rule out, as was advised, opened it to everyone (`_ufw_chosen`). So is one a rule names for some alone, with none that closes it (`_ufw_for_some`): `ufw allow` would open it to all. And
+  a port whose every use now comes in by a rule for some, whatever the port (`allow from 192.168.1.0/24`, `allow in on tailscale0`), gets no rule of its own. Where whether the connection is among those isn't known, nothing is changed and both ways are said. Lines the user wrote in before.rules or after.rules are
   named where they may turn that connection away (`_ufw_before`). The chains are put together as ufw's start does (`_ufw_chains`, ufw-init-functions of 0.36.2): both files are loaded before its own rules are asked, at the
-  end of ufw-before-input, and what `-A INPUT` adds comes after all of those, so it lets nothing in that a line before it turns away, and turns nothing away that a rule lets in. They are followed, the user's own too, and a line
+  end of ufw-before-input, and what `-A INPUT` adds comes after all of those, so it lets nothing in that a line before it turns away, and turns nothing away that a rule lets in. What goes out, by a relay, goes on
+  to ufw-after-output and the lines of OUTPUT. What answers in a connection is asked about as well (`_ufw_back`: from the port here to whoever is connected, in a connection that is there): ufw's own line for it is near the
+  start of ufw-before-output, so only what is before that counts, and what the tables raw and mangle say, where it has none; who answers a relay isn't known, so there only a line that is for it whoever it is. A policy of `DROP` in one
+  of those tables is one more line at the end of its chain (ufw sets the ones of filter itself). They are followed, the user's own too, and a line
   that can't be for the connection is passed over (another protocol, port, address, card or version of IP: turning pings off is common; and packets no connection has). Whatever the helper doesn't know counts against it: a condition may be
-  so (`_ufw_line`; a `!` is for the next that asks alone), a target may turn it away (NFQUEUE, ufw-skip-to-policy-input) unless it is one of those that go on (`_UFW_GOES_ON`), and a before.init or after.init that ufw runs may add any
+  so (`_ufw_line`; a `!` is for the next that asks alone), a target may turn it away (NFQUEUE, ufw-skip-to-policy-input) unless it is one of those that go on (`UFW_GOES_ON`), and a before.init or after.init that ufw runs may add any
   rule. One that leaves ufw-before-input early (`RETURN`, or `--goto` a chain that ends) goes past the rule that lets it in. One that sends the port on
   (`-j REDIRECT`, `DNAT`, `NETMAP`: the table nat, as ufw's manual has it for forwarding) counts as one that turns it away: something else answers there once ufw is on, whatever lets the port in.
-  ufw's files are read as ufw does, through a link too (`_ufw_file`). The script for doing it by hand goes by the lines alone, but for pings, another protocol, and a line
-  that sends another port alone on (80 to 8080): it stops at more than the app does.
+  ufw's files are read as ufw does, through a link too (`_ufw_file`). The script for doing it by hand (`lines` in it, in awk) goes by the lines alone, without their comments, but for pings, another protocol, what answers
+  behind ufw's own line for it, and a line that sends another port alone on (80 to 8080): it stops at more than the app does, and at any rule for some that lets in a port in use, by its number, a list, a range or an app.
   Where the kernel has no IPv6 (`/proc/sys/net/ipv6`), ufw makes no rule for it, and none is asked for. The rules are read up to 16 MB (`UFW_MOST`): a long
   list of blocked addresses was "too large" at 256 KB. The commands for doing it by hand stop at any such rule. A relay's connection goes out, to where isn't known: any rule that keeps something from going out may be for it.
   (67 rules on each IP version tried on ufw 0.36.2, each with a new connection from the other computer afterwards: the notes' `lab/ufw-narrow.py`; and 2,000
@@ -2283,8 +2289,10 @@ no sandbox is given) and an `flock` on a file of that token's name in the runtim
 however the copy ends. Only the owner closes it when it quits and empties its TempOutboxes; Close and overwrite…
 works from any copy, and its mark goes first, so a disk opened there later is nobody's until claimed; where the disk stays open after that (a file saved
 meanwhile, no administrator access), the mark is put back (`browser.stays_open`), or quitting would leave it open with what is in it and say nothing. So quitting waits
-for all of a close under way (`changing()`), the question for the password withdrawn, then closes it itself: in between it was nobody's. Where it doesn't wait to the end (told to
-hurry, or for longer than `CHANGES_WAIT`), the note for the next start says that it was still being closed. `~/RAMDisk`, which quitting doesn't close, is closed to the end of that where
+for all of a close under way (`changing()`), the question for the password withdrawn (once for each request: a helper busy with something else reads them only later), then closes it itself: in between
+it was nobody's, and where it was looked at just then it is closed again. Where it doesn't wait to the end (told to
+hurry, or for longer than `CHANGES_WAIT`), the note for the next start says that it was still being closed; whatever else ends the close, an error nobody thought of too, leaves a note, unless the
+disk is closed or one is there already. Once told to hurry, a prompt that comes up afterwards is withdrawn as well, and a helper that is busy isn't waited for (`Privileged.hurried`). `~/RAMDisk`, which quitting doesn't close, is closed to the end of that where
 administrator access is open already, and else stays open, emptied. The mark is there whole or not at all
 (`owner._write_mark`: written without a name, then linked): one half written was taken for nobody's, and two copies were told that the disk was theirs. A disk whose
 owner has ended is taken over by the next copy that shows the browser panel, never by a copy that only quits.
