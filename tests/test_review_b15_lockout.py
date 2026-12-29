@@ -21,9 +21,12 @@ from test_review_b15_rules import AWAY, FILES, HERE, MINE, OUT, SSH, SSHD, UNTOL
 from test_review_b15_ufw import FEW, by_hand
 
 FOUR, SIX = "allow tcp 22 0.0.0.0/0 any 0.0.0.0/0 in", "allow tcp 22 ::/0 any ::/0 in"
-STOCK = "*filter\n-A ufw-before-input -m conntrack --ctstate INVALID -j ufw-logging-deny\n-A ufw-before-input -m conntrack --ctstate INVALID -j DROP\n" \
+STOCK = "*filter\n-A ufw-before-input -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT\n-A ufw-before-output -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT\n" \
+        "-A ufw-before-input -m conntrack --ctstate INVALID -j ufw-logging-deny\n-A ufw-before-input -m conntrack --ctstate INVALID -j DROP\n" \
         "-A ufw-not-local -m limit --limit 3/min --limit-burst 10 -j ufw-logging-deny\n-A ufw-not-local -j DROP\nCOMMIT\n"
-STOCK6 = "*filter\n-A ufw6-before-input -m rt --rt-type 0 -j DROP\n-A ufw6-before-output -m rt --rt-type 0 -j DROP\n-A ufw6-before-input -m conntrack --ctstate INVALID -j DROP\nCOMMIT\n"
+STOCK6 = "*filter\n-A ufw6-before-input -m rt --rt-type 0 -j DROP\n-A ufw6-before-output -m rt --rt-type 0 -j DROP\n" \
+         "-A ufw6-before-input -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT\n-A ufw6-before-output -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT\n" \
+         "-A ufw6-before-input -m conntrack --ctstate INVALID -j DROP\nCOMMIT\n"
 
 
 def kept(root, *tuples, name="user.rules"):  # noqa: F811
@@ -312,7 +315,8 @@ RDP = use("3389/tcp", "", "", "")
 
 @pytest.mark.parametrize("rules, allow, used, named, sure", [
     (["deny from 203.0.113.0/24", "deny from 10.0.0.0/8"], ["3389/tcp"], [RDP], ["deny from 203.0.113.0/24", "deny from 10.0.0.0/8"], False),
-    (["deny in on wlan0", "deny from 10.0.0.0/8", "deny from 10.0.0.2"], ["22/tcp"], [use(card="")], ["deny in on wlan0", "deny from 10.0.0.0/8"], True),       # (none after the one that decides)
+    # (what is after the one that decides too: that one taken out, as it says to, the next one cut the connection)
+    (["deny in on wlan0", "deny from 10.0.0.0/8", "deny from 10.0.0.2"], ["22/tcp"], [use(card="")], ["deny in on wlan0", "deny from 10.0.0.0/8", "deny from 10.0.0.2"], True),
     (["deny out 25", "deny out 5938"], [], [OUT], ["deny out to any port 25", "deny out to any port 5938"], False),
     (["deny from 10.0.0.2 to any port 22 proto tcp", "deny from 10.0.0.0/24"], ["22/tcp", "3389/tcp"], [HERE, RDP], ["deny from 10.0.0.2 to any port 22 proto tcp", "deny from 10.0.0.0/24"], True),
     (["deny from 203.0.113.0/24", "deny out 5938"], ["5938/tcp"], [{**RDP, "port": "5938/tcp"}, OUT], ["deny from 203.0.113.0/24", "deny out to any port 5938"], False)])
@@ -490,7 +494,7 @@ def test_ufws_files_kept_elsewhere_are_read(ufw, root, tmp_path):  # noqa: F811
     (["-A ufw-before-input -s ! 10.0.0.0/8 -j DROP"], HERE, []), (["-A ufw-before-input -s 10.0.0.9,10.0.0.2 -j DROP"], HERE, [0]), (["-A ufw-before-input -s 10.0.0.9 -j DROP"], UNTOLD, [0]),
     (["-A ufw-before-input -d 10.0.0.7 -j DROP"], HERE, []), (["-A ufw-before-input -s nas.lan -j DROP"], HERE, [0]), (["-A ufw-before-input -s 10.0.0.2 -j ACCEPT", "-A ufw-before-input -j DROP"], HERE, []),
     (["-A ufw-before-input -s 10.0.0.2 -m limit --limit 3/min -j ACCEPT", "-A ufw-before-input -j DROP"], HERE, [1]), (["-A ufw-before-input -j DROP", "-I ufw-before-input -s 10.0.0.2 -j ACCEPT"], HERE, []),
-    (["-A ufw-before-input -s 10.0.0.2 -j DROP", "-I ufw-before-input 4 -s 10.0.0.2 -j ACCEPT"], HERE, [0]), (["-A ufw-before-input -m conntrack --ctstate NEW -j DROP"], HERE, [0]),
+    (["-A ufw-before-input -s 10.0.0.2 -j DROP", "-I ufw-before-input 5 -s 10.0.0.2 -j ACCEPT"], HERE, [0]), (["-A ufw-before-input -m conntrack --ctstate NEW -j DROP"], HERE, [0]),
     (["-A ufw-before-input -j a", "-A a -s 10.0.0.2 -j RETURN", "-A a -j DROP"], HERE, []), (["-A ufw-before-input -j a", "-A a -s 10.0.0.9 -j RETURN", "-A a -j DROP"], HERE, [2]),
     (["-A ufw-before-input -j a", "-A a -j b", "-A b -j a", "-A b -j DROP"], HERE, [3]), (["-A ufw-before-input -m addrtype --dst-type LOCAL -j DROP"], HERE, [0]),
     (["-A ufw-before-input -m comment --comment \"not -p udp\" -j DROP"], HERE, [0]), (["-A ufw-before-input -m comment --comment \"it's -j DROP\" -j LOG --log-prefix \"-j DROP\""], HERE, []),

@@ -203,7 +203,7 @@ def test_by_hand_it_isnt_either(tmp_path):
                                        ("allow out to 10.0.0.1 port 22 proto tcp", False))):
         (tmp_path / str(n)).mkdir()
         rules, on, said = by_hand(tmp_path / str(n), [f"ufw {rule}"], [*FEW, "22/tcp"])
-        assert on is not stops and ("the rules above let 22/tcp in for some alone: letting it in here would open it to all." in said) is stops
+        assert on is not stops and ("the rules above let 22/tcp in for some alone, or may: letting it in here would open it to all." in said) is stops
         assert not stops or rules == [f"ufw {rule}"] and f"ufw {rule}\nNothing was changed" in said
 
 

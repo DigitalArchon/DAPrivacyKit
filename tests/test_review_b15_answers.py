@@ -1,0 +1,168 @@
+"""What the fourth readers found in the firewalls (2026-12-29): what answers in a connection and what goes out weren't looked at to the end, rules behind the one that
+decides weren't named, and what a user's own rule lets in for some was opened to all."""
+
+from __future__ import annotations
+
+import pytest
+
+from daprivacyscanner.checks.guides import network
+from test_review_b14_helper import request, write
+from test_review_b15_helper import root, ufw  # noqa: F401 - fixtures
+from test_review_b15_lockout import STOCK, STOCK6
+from test_review_b15_narrow import AFTER
+from test_review_b15_rules import HERE, OUT, UNTOLD, V6, use
+from test_review_b15_ufw import FEW, by_hand
+
+GOES_OUT = "*filter\n:ufw-after-output - [0:0]\nCOMMIT\n"
+FIRST = "-A ufw-before-input -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT\n"
+RDP = use("3389/tcp")
+
+
+def both(tmp_path, monkeypatch, ufw, root, used, before=STOCK, after=AFTER):  # noqa: F811
+    """What the helper says, and the commands to do it by hand, of the same files: (what it said, "" where ufw is on; the same)."""
+    import test_review_b15_ufw
+    for folder in (root / "etc/ufw", tmp_path):
+        folder.mkdir(parents=True, exist_ok=True)
+        for name, text in (("before.rules", before), ("before6.rules", STOCK6), ("after.rules", after)):
+            (folder / name).write_text(text)
+    s = ufw(rules=["allow 22/tcp"])
+    r = request("ufw_enable", allow=["22/tcp"], used=used)
+    assert r["ok"] is s.ufw_active
+    monkeypatch.setattr(test_review_b15_ufw, "ufw_by_hand", lambda ports, unit=None: network.ufw_by_hand(ports, unit, used))
+    _, on, said = by_hand(tmp_path, [], FEW)
+    return r.get("error", ""), "" if on else said
+
+
+# ------------------------------------------------------------------ before.rules: what goes out, and what answers
+
+@pytest.mark.parametrize("before, after, used, line", [
+    # what this computer connects out by (a relay): ufw-after-output and the lines of OUTPUT come after ufw's own, which let nothing in there
+    (STOCK, GOES_OUT.replace("COMMIT", "-A ufw-after-output -p tcp --dport 443 -j REJECT\nCOMMIT"), OUT, "-A ufw-after-output -p tcp --dport 443 -j REJECT"),
+    (STOCK.replace("COMMIT", "-A OUTPUT -p tcp --dport 443 -j DROP\nCOMMIT"), AFTER, OUT, "-A OUTPUT -p tcp --dport 443 -j DROP"),
+    (STOCK.replace("COMMIT", "-A OUTPUT -p tcp --dport 443 -j DROP\nCOMMIT"), AFTER, HERE, ""),
+    (STOCK, GOES_OUT.replace("COMMIT", "-A ufw-after-output -j DROP\nCOMMIT"), HERE, ""), (STOCK, AFTER.replace("COMMIT", "-A ufw-after-input -j DROP\nCOMMIT"), HERE, ""),
+    # what answers whoever is connected: before ufw's own line for it, and in the tables where it has none
+    (STOCK.replace(FIRST, FIRST + "-A ufw-before-output -d 10.0.0.0/8 -j DROP\n"), AFTER, HERE, "-A ufw-before-output -d 10.0.0.0/8 -j DROP"),
+    (STOCK.replace(FIRST, FIRST + "-A ufw-before-output -p tcp --sport 22 -j REJECT\n"), AFTER, HERE, "-A ufw-before-output -p tcp --sport 22 -j REJECT"),
+    (STOCK.replace("COMMIT", "-A ufw-before-output -d 10.0.0.0/8 -j DROP\nCOMMIT"), AFTER, HERE, ""), (STOCK.replace("COMMIT", "-I OUTPUT -o eth0 -j DROP\nCOMMIT"), AFTER, HERE, "-I OUTPUT -o eth0 -j DROP"),
+    (STOCK + "*mangle\n-A OUTPUT -d 10.0.0.2 -j DROP\nCOMMIT\n", AFTER, HERE, "-A OUTPUT -d 10.0.0.2 -j DROP"), (STOCK + "*raw\n-A OUTPUT -s 10.0.0.1 -j DROP\nCOMMIT\n", AFTER, HERE, "-A OUTPUT -s 10.0.0.1 -j DROP"),
+    (STOCK + "*mangle\n-A POSTROUTING -p tcp -m tcp --tcp-flags SYN,ACK SYN,ACK -j DROP\nCOMMIT\n", AFTER, HERE, "-A POSTROUTING -p tcp -m tcp --tcp-flags SYN,ACK SYN,ACK -j DROP"),
+    (STOCK + "*mangle\n-A OUTPUT -m conntrack --ctstate ESTABLISHED -j DROP\nCOMMIT\n", AFTER, HERE, "-A OUTPUT -m conntrack --ctstate ESTABLISHED -j DROP"),
+    # ... which nat isn't asked about
+    (STOCK + "*nat\n-A OUTPUT -d 10.0.0.2 -j DNAT --to 10.0.0.9\n-A POSTROUTING -j MASQUERADE\nCOMMIT\n", AFTER, HERE, ""),
+    # the policies of the other tables (ufw sets filter's own)
+    (STOCK + "*mangle\n:INPUT DROP [0:0]\nCOMMIT\n", AFTER, HERE, ":INPUT DROP [0:0]"), (STOCK + "*raw\n:PREROUTING DROP [0:0]\nCOMMIT\n", AFTER, HERE, ":PREROUTING DROP [0:0]"),
+    (STOCK + "*mangle\n-P OUTPUT DROP\nCOMMIT\n", AFTER, OUT, "-P OUTPUT DROP"), (STOCK + "*mangle\n:INPUT ACCEPT [0:0]\n:FORWARD DROP [0:0]\nCOMMIT\n", AFTER, HERE, ""),
+    (STOCK.replace("*filter\n", "*filter\n:INPUT DROP [0:0]\n"), AFTER, HERE, ""), (STOCK, AFTER + "*mangle\n:POSTROUTING DROP [0:0]\nCOMMIT\n", HERE, ":POSTROUTING DROP [0:0]")])
+def test_what_goes_out_and_what_answers(tmp_path, monkeypatch, ufw, root, before, after, used, line):  # noqa: F811
+    helper, hand = both(tmp_path, monkeypatch, ufw, root, [used], before, after)
+    assert bool(helper) is bool(hand) is bool(line)
+    assert not line or f"so nothing was changed: {line} (in /etc/ufw/" in helper and f"{line}\nNothing was changed" in hand
+
+
+@pytest.mark.parametrize("lines, named", [
+    (["-A ufw-before-output -p tcp -m conntrack --ctstate NEW -j DROP"], False), (["-A ufw-before-output -m conntrack --ctstate INVALID -j DROP"], False),
+    (["-A ufw-before-output -p tcp --syn -j DROP"], True), (["-A ufw-before-output -p tcp --tcp-flags SYN,ACK,FIN,RST SYN -j DROP"], False),     # (--syn isn't read: it may be)
+    (["-A ufw-before-output -p tcp --dport 22 -j DROP"], False), (["-A ufw-before-output -p tcp --dport 443 -j DROP"], False), (["-A ufw-before-output -p tcp --dport 5000 -j DROP"], True),
+    (["-A ufw-before-output -p tcp --dport 1000:2000 -j DROP"], True), (["-A ufw-before-output -p tcp --sport 23 -j DROP"], False), (["-A ufw-before-output -p tcp -m multiport --sports 21,22 -j DROP"], True),
+    (["-A ufw-before-output -p udp --sport 22 -j DROP"], False), (["-A ufw-before-output -d 10.0.0.9 -j DROP"], False), (["-A ufw-before-output -s 10.0.0.9 -j DROP"], False),
+    (["-A ufw-before-output -o wlan0 -j DROP"], False), (["-A ufw-before-output -o eth0 -j DROP"], True), (["-A ufw-before-output -m addrtype --dst-type LOCAL -j DROP"], False),
+    (["-A ufw-before-output -m addrtype --dst-type UNICAST -j DROP"], True), (["-A ufw-before-output -m owner --uid-owner 0 -j DROP"], True), (["-A ufw-before-output -d 10.0.0.2 -j ACCEPT", "-A ufw-before-output -j DROP"], False),
+    (["-A ufw-before-output -s 10.0.0.0/8 -j RETURN", "-A ufw-before-output -j DROP"], False),             # (it isn't sent off by a rule that lets in: there is none for it)
+    ([":x - [0:0]", "-A ufw-before-output -j x", "-A x -d 10.0.0.2 -j DROP"], True)])
+def test_what_answers_is_asked_as_itself(ufw, root, lines, named):  # noqa: F811
+    """From the port here to whoever is connected, in a connection that is there: not as the one that made it."""
+    write(root, "/etc/ufw/before.rules", STOCK.replace(FIRST, FIRST + "\n".join(lines) + "\n"))
+    write(root, "/etc/ufw/before6.rules", STOCK6)
+    s = ufw(rules=["allow 22/tcp"])
+    r = request("ufw_enable", allow=["22/tcp"], used=[HERE])
+    assert r["ok"] is s.ufw_active is not named
+    assert not named or f"so nothing was changed: {lines[-1]} (in /etc/ufw/before.rules). If" in r["error"]
+
+
+@pytest.mark.parametrize("line, stops", [("-A ufw-before-input -j DROP", True), ("-A ufw-before-input -s 203.0.113.0/24 -j DROP", False), ("-A ufw-before-input -m set --match-set bad src -j DROP", False),
+                                         ("-A ufw-before-input -p tcp --sport 443 -j DROP", False), ("-A ufw-before-input -m conntrack --ctstate NEW -j DROP", False)])
+def test_what_answers_a_relay(ufw, root, line, stops):  # noqa: F811
+    """Whoever that is isn't known: only a line that is for it whoever it is."""
+    write(root, "/etc/ufw/before.rules", STOCK.replace(FIRST, line + "\n" + FIRST))
+    write(root, "/etc/ufw/before6.rules", STOCK6)
+    s = ufw(rules=[])
+    assert request("ufw_enable", allow=[], used=[OUT])["ok"] is s.ufw_active is not stops
+
+
+@pytest.mark.parametrize("line", ["-A ufw-before-input -m conntrack --ctstate INVALID,NEW -j DROP", '-A ufw-before-input -m comment --comment "not -p udp here" -j DROP',
+                                  '-A ufw-before-input -s 10.0.0.0/8 -j DROP -m comment --comment "as --ctstate INVALID "'])
+def test_by_hand_a_comment_or_a_list_hides_nothing(tmp_path, monkeypatch, ufw, root, line):  # noqa: F811
+    helper, hand = both(tmp_path, monkeypatch, ufw, root, [HERE], STOCK.replace("COMMIT", line + "\nCOMMIT"))
+    assert f"{line} (in /etc" in helper and f"{line}\nNothing was changed" in hand
+    # ... and what one says does nothing
+    assert both(tmp_path / "2", monkeypatch, ufw, root, [HERE], STOCK.replace("COMMIT", '-A ufw-before-input -m comment --comment "-j DROP" -j LOG\nCOMMIT')) == ("", "")
+
+
+# ------------------------------------------------------------------ ufw's own rules: those behind the one that decides, and what is let in already
+
+def test_what_is_left_once_the_rule_is_out(ufw, root):  # noqa: F811
+    """"Or take the rule out": the next one turned it away, or none let it in."""
+    ufw(rules=["deny from 10.0.0.2", "deny from 10.0.0.0/8"])
+    said = request("ufw_enable", allow=["22/tcp"], used=[HERE])["error"]
+    assert "nothing was changed: deny from 10.0.0.2; deny from 10.0.0.0/8. If you need" in said and "take the rules out: sudo ufw delete deny from 10.0.0.2 && sudo ufw delete deny from 10.0.0.0/8. " in said
+    ufw(rules=["allow from 10.9.0.0/16 to any port 22 proto tcp", "deny from 10.0.0.2"])
+    said = request("ufw_enable", allow=["22/tcp"], used=[HERE])["error"]
+    assert "take the rule out: sudo ufw delete deny from 10.0.0.2. None of ufw's rules lets in what this computer is used through now (22/tcp) either. " in said
+    assert said.endswith("turn ufw on yourself: sudo ufw prepend allow from 10.0.0.2 to any port 22 proto tcp && sudo ufw enable")
+    # one that a rule lets in before it is none
+    ufw(rules=["deny from 10.0.0.0/8", "allow from 10.0.0.2", "deny in on eth0"])
+    said = request("ufw_enable", allow=["22/tcp"], used=[HERE])["error"]
+    assert "nothing was changed: deny from 10.0.0.0/8. If" in said and "in on eth0" not in said and "either" not in said
+
+
+@pytest.mark.parametrize("rules, used, added", [
+    (["allow from 10.0.0.0/8"], [HERE], []), (["allow in on eth0"], [HERE, V6], []), (["limit from 10.0.0.2 proto tcp"], [HERE], []), (["allow from 10.0.0.0/8"], [HERE, V6], ["22/tcp"]),
+    (["allow from 10.0.0.0/8"], [], ["22/tcp"]), (["allow from 10.0.0.0/8"], [UNTOLD], ["22/tcp"]), (["allow from 10.0.0.0/8"], [HERE, RDP], []), (["allow from 10.0.0.0/8"], [RDP], ["22/tcp"]),
+    (["allow from 10.0.0.0/8 to any port 3389"], [HERE, RDP], ["22/tcp"]), (["allow from 10.9.0.0/16"], [HERE], ["22/tcp"])])
+def test_what_is_let_in_already_isnt_opened_to_all(ufw, root, rules, used, added):  # noqa: F811
+    """`ufw allow from 192.168.1.0/24`, connected from there: SSH was let in from everywhere as well."""
+    write(root, "/etc/default/ufw", "IPV6=yes\n")
+    s = ufw(rules=rules)
+    r = request("ufw_enable", allow=["22/tcp", *(["3389/tcp"] if RDP in used else [])], used=used)
+    assert r["ok"] and s.ufw_active and s.rules[len(rules):] == [f"ufw allow {p}" for p in added]
+    assert bool(r["result"]["warnings"]) is ("22/tcp" not in added or RDP in used)
+
+
+@pytest.mark.parametrize("rule, stops", [
+    ("allow from 10.0.0.0/8 to any port 20:25 proto tcp", True), ("allow from 10.0.0.0/8 to any port 80,22 proto tcp", True), ("allow from 10.0.0.0/8 to any port 80,443 proto tcp", False),
+    ("allow from 10.0.0.0/8 to any port 1714:1764 proto tcp", False), ("limit in on eth0 log to any port 22,80 proto tcp comment 'x'", True), ("allow from 10.0.0.0/8 to any port 20:25 proto udp", False),
+    ("allow from 10.0.0.0/8 to any app OpenSSH", True), ("allow from any port 5000 to any port 22", True), ("allow from 10.0.0.0/8 to 10.0.0.1 port 22", True), ("allow to 10.0.0.1 port 22 proto tcp", True),
+    ("allow to any", False), ("allow to any proto tcp", False), ("allow from 10.0.0.0/8", True), ("allow in on tailscale0", True), ("allow from 10.0.0.0/8 proto udp", False), ("allow out on eth0", False),
+    ("route allow in on eth0 out on eth1", False)])
+def test_by_hand_neither(tmp_path, monkeypatch, rule, stops):
+    import test_review_b15_ufw
+    monkeypatch.setattr(test_review_b15_ufw, "ufw_by_hand", lambda ports, unit=None: network.ufw_by_hand(ports, unit, [HERE]))
+    rules, on, said = by_hand(tmp_path, [f"ufw {rule}"], [*FEW, "22/tcp"])
+    assert on is not stops and ("let 22/tcp in for some alone, or may" in said and f"ufw {rule}\nNothing was changed" in said) is stops
+
+
+# ------------------------------------------------------------------ what can't be read is said in words
+
+@pytest.mark.parametrize("line", ["-I ufw-before-input \u00b2 -j DROP", '-A ufw-before-input -p tcp --tcp-flags "SYN,ACK SYN" -j DROP', "-A ufw-before-input -p tcp --tcp-flags"])
+def test_an_odd_line_is_no_error(ufw, root, line):  # noqa: F811
+    write(root, "/etc/ufw/before.rules", STOCK.replace("COMMIT", line + "\nCOMMIT"))
+    write(root, "/etc/ufw/before6.rules", STOCK6)
+    ufw(rules=["allow 22/tcp"])
+    r = request("ufw_enable", allow=["22/tcp"], used=[HERE])
+    assert r["ok"] or "so nothing was changed: " in r["error"]
+
+
+def test_a_source_that_is_a_name(ufw, root):  # noqa: F811
+    s = ufw(rules=["deny from 10.0.0.0/8"])
+    s.keep = lambda: None
+    write(root, "/etc/ufw/user.rules", "*filter\n### RULES ###\n\n### tuple ### allow tcp 22 0.0.0.0/0 any nas.lan in\n### tuple ### deny any any 0.0.0.0/0 any 10.0.0.0/8 in\n")
+    assert "ufw has a rule of yours" in request("ufw_enable", allow=["22/tcp"], used=[HERE])["error"]
+
+
+def test_chains_in_one_another_without_end(ufw, root):  # noqa: F811
+    lines = [f":c{n} - [0:0]" for n in range(1500)] + ["-A ufw-before-input -j c0"] + [f"-A c{n} -j c{n + 1}" for n in range(1499)]
+    write(root, "/etc/ufw/before.rules", STOCK.replace("COMMIT", "\n".join(lines) + "\nCOMMIT"))
+    write(root, "/etc/ufw/before6.rules", STOCK6)
+    ufw(rules=["allow 22/tcp"])
+    assert request("ufw_enable", allow=["22/tcp"], used=[HERE])["error"].startswith("ufw's rules couldn't be read (too many chains in one another, in /etc/ufw/before.rules)")

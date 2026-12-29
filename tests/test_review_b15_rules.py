@@ -107,7 +107,9 @@ def test_a_rule_for_some_that_is_asked_first(ufw, root, rule, here, untold, v6):
             assert ("sudo ufw prepend allow from " + (used["from"] or "ADDRESS") + " to any port 22 proto tcp" in r["error"]) is (
                 not (used["from"] and rule == f"deny from {used['from']} to any port 22 proto tcp"))
             assert f"take the rule out: sudo ufw delete {rule.split(' comment')[0]}. " in r["error"] and r["error"].endswith("turn ufw on yourself: sudo ufw allow 22/tcp && sudo ufw enable")
-        assert (s.ufw_active, s.rules) == ((False, [f"ufw {rule}"]) if says else (True, [f"ufw {rule}", "ufw allow 22/tcp"]))
+        # (what it is used through is let in by that rule already: 22/tcp isn't opened to everyone else)
+        there = (rule, used) in ((("allow from 10.0.0.0/8"), HERE), ("limit in on eth0", HERE), ("limit in on eth0", V6))
+        assert (s.ufw_active, s.rules) == ((False, [f"ufw {rule}"]) if says else (True, [f"ufw {rule}", *([] if there else ["ufw allow 22/tcp"])]))
     for quiet in ({"allow": ["22/tcp"], "used": []}, {"allow": ["22/tcp"]}):        # nobody comes in by anything: the rule is the user's to have
         s = ufw(rules=[rule])
         assert request("ufw_enable", **quiet)["ok"] and s.ufw_active
@@ -219,6 +221,9 @@ def test_by_hand_stops_at_such_a_rule_too(tmp_path, monkeypatch, rule, stops, ou
         monkeypatch.setattr(test_review_b15_ufw, "ufw_by_hand", lambda ports, unit=None, used=used: network.ufw_by_hand(ports, unit, used))
         (tmp_path / str(i)).mkdir()
         rules, on, said = by_hand(tmp_path / str(i), [f"ufw {rule}"], FEW)
+        if rule.startswith("allow") and HERE in (used or []):       # (let in by it already, perhaps: 22/tcp would be open to everyone else too)
+            assert not on and "let 22/tcp in for some alone, or may" in said and rules == [f"ufw {rule}"]
+            continue
         assert on is not stop and (rules == [f"ufw {rule}"]) is stop and ("turn some away" in said and f"ufw {rule}\n" in said) is stop
         (tmp_path / f"{i}on").mkdir()
         assert by_hand(tmp_path / f"{i}on", [f"ufw {rule}"], FEW, on=True)[0][1:] == [f"ufw allow {p}" for p in FEW]       # (on already, nothing is cut)

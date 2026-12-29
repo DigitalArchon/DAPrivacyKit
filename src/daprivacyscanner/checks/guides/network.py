@@ -865,15 +865,39 @@ def ufw_by_hand(ports: list[str], unit: list[str] | None = None, used: list[dict
     at_start = " && ".join(c.removeprefix("sudo ") for c in unit or ())
     enable = " && ".join(["sudo ufw enable", *(c if c.startswith("sudo ") else f"sudo {c}" for c in unit or ())])
     ways = ["input"] * any("port" in u for u in used or []) + ["output"] * any("out" in u for u in used or [])
-    # what is in before.rules for the other way, and for what this can't be
-    aside = [x for w in ("input", "output", "forward") if w not in ways for x in (w.upper(), f"ufw6?-before-(logging-)?{w}")]
-    aside += {"input": ["OUTPUT", "POSTROUTING"], "output": ["PREROUTING", "INPUT"]}[ways[0]] if len(ways) == 1 else []       # (of the table nat)
+    # what is in before.rules for the other way, and for what this can't be. (What answers whoever is connected goes out: `answers`)
+    aside = ["FORWARD", "ufw6?-(before|after)-(logging-)?forward", "ufw6?-after-(logging-)?input"]
+    aside += ["ufw6?-after-(logging-)?output"] if "output" not in ways else ["PREROUTING", "INPUT", "ufw6?-before-(logging-)?input"] if "input" not in ways else []
     own = "|".join([f"ports? +{p} " for p in dict.fromkeys(u["port"].split("/")[0] for u in used or [] if "port" in u)] + ["OUTPUT .*ports? +[0-9]+ "] * ("output" in ways))   # (which one it goes out to isn't known)
     protos = ["icmp", "icmpv6", "ipv6-icmp", "igmp", *(["udp"] if used and all((u.get("port") or "/").endswith("/tcp") for u in used) else [])]
     four = used and all(is_address(u.get("from") or "") and ":" not in u["from"] for u in used)
     files = " ".join(f"/etc/ufw/{x}{v}.rules" for v in ([""] if four else ["", "6"]) for x in ("before", "after"))     # (after.rules is loaded before ufw's own rules are)
     line, does = "^[^#]*(-[AIR]|--append|--insert|--replace) *", "(-j|--jump|-g|--goto)[ =]*"
-    theirs = f'{line}({"|".join(aside)}) |[^! ] +(-p|--protocol)[ =]*({"|".join(protos)})( |\\$)'
+    theirs = f'{line}({"|".join(aside)}) |[^! ] +(-p|--protocol)[ =]*({"|".join(protos)}) '
+    answers = f"{line}(OUTPUT|POSTROUTING|ufw6?-before-(logging-)?output) "
+    # each line as it is asked (t: its table, a: one that lets on what answers has been), without its comment: `--comment "not -p udp"`. k: 1 for one that sends on, 2 for one that turns away
+    awk = "\n".join([
+        r'    { s = \$0 \" \"; gsub(/--comment[ =]+(\"[^\"]*\"|\047[^\047]*\047|[^ \"\047]+)/, \"\", s) }',
+        r'    /^[*]/ { t = \$1 }',
+        r'    t != \"*filter\" && s ~ /^(:|(-P|--policy) +)(PREROUTING|INPUT|OUTPUT|POSTROUTING) +DROP/ && k == 2 { print; next }',
+        *([f'    s ~ /{answers}/ {{ if (t == \\"*nat\\" || t == \\"*filter\\" && s !~ /(^| )(-[IR]|--insert|--replace)/ && (a || s ~ /{line}OUTPUT /)) next }}',
+           r'    s ~ /ufw6?-before-output .*state [^ ]*ESTABLISHED[^ ]* +(-j|--jump) +ACCEPT/ { a = 1 }'] if "output" not in ways else []),
+        f'    s ~ /{theirs}/ || seen[\\$0]++ {{ next }}',
+        # (one that sends a port on: to that place, whatever lets it in. Not one for another port alone: 80 to 8080 is a common one)
+        f'    k == 1 && s ~ /{line}.*{does}({"|".join(helper.UFW_SENDS)})/ && (s ~ /{own}/ || s !~ /[^! ] +--(dport|destination-port)s? +[0-9]+ /)',
+        # (in a chain of one's own too; ufw's own lines are for what is broken, or isn't for this computer)
+        f'    k == 2 && s !~ /state INVALID |--rt-type 0 |ufw-not-local -j DROP/ && (s ~ /{line}.*{does}(DROP|REJECT|TARPIT|NFQUEUE|QUEUE|ufw6?-skip-to-policy|ufw6?-user-limit )/ ||',
+        f'      s ~ /{line}(INPUT|ufw6?-before-input) .*((-j|--jump)[ =]*RETURN|-g|--goto)/)'])
+    # a rule for some that lets the port in ($p, by its number, in a list, a range or an app), or every port where it is one in use (u)
+    some = "\n".join([
+        r'    { s = \$0; sub(/ comment .*/, \"\", s) }',
+        r'    s !~ /^ufw (allow|limit) ((log|log-all) )?(in on|from|to) / || s ~ / (to|from) any( proto [a-z]+)?\$/ && s !~ / (in on|from [^a]|to [^a])/ { next }',
+        r'    s ~ / proto / && s !~ \" proto \" q \"( |\$)\" { next }',
+        r'    s ~ / to [^ ]+ app / { print; next }',
+        r'    match(s, / to [^ ]+ port [0-9:,]+/) { l = substr(s, RSTART, RLENGTH); sub(/.* /, \"\", l); n = split(l, x, \",\")',
+        r'      for (i = 1; i <= n; i++) { m = split(x[i], y, \":\"); if (p + 0 >= y[1] + 0 && p + 0 <= y[m] + 0) { print; next } }; next }',
+        r'    u'])
+    in_use = " ".join(dict.fromkeys(u["port"] for u in used or [] if "port" in u))
     let_in = list(dict.fromkeys(f"sudo ufw prepend allow from {u['from'] if is_address(u['from']) else 'ADDRESS'} to any port {u['port'].replace('/', ' proto ')}"
                                 for u in used or [] if "port" in u))
     script = "\n".join([
@@ -898,14 +922,11 @@ def ufw_by_hand(ports: list[str], unit: list[str] | None = None, used: list[dict
            f'When none is any more, let the ports in one by one, then: {enable}"']
           if (turns := "|".join([*(["in on |((log|log-all) )?(from |to ([^a]|a[^n]))"] if any("port" in u for u in used or []) else []),
                                  *(["out "] if {"out": True} in (used or []) else [])])) else []),
-        # (one that sends a port on: to that place, whatever lets it in. Not one for another port alone: 80 to 8080 is a common one)
-        *([f'[ -z "$on" ] && sent=$(grep -hE -- "{line}.*{does}({"|".join(helper.UFW_SENDS)})" {files} 2>/dev/null | grep -vE -- "{theirs}") && '
-           f'{{ echo "$sent" | grep -E -- "{own}"; echo "$sent" | grep -vE -- "[^! ] +--(dport|destination-port)s? +[0-9]+ "; }} | sort -u | grep . && '
+        *([f'lines() {{ for v in ""{"" if four else " 6"}; do {{ cat /etc/ufw/before$v.rules; echo; cat /etc/ufw/after$v.rules; }} 2>/dev/null | awk -v k=$1 "\n{awk}"; done | grep .; }}',
+           '[ -z "$on" ] && lines 1 && '
            f'no "the rules above, in {files.replace(" ", ", ")}, send some of it on to another place before any other is asked, what you are connected through perhaps among them. '
            f'If none is for that, or none is any more, let the ports in one by one, then: {enable}"'] if ways else []),
-        # (in a chain of one's own too; ufw's own lines are for what is broken, or isn't for this computer)
-        *([f'[ -z "$on" ] && grep -hE -- "{line}.*{does}(DROP|REJECT|TARPIT|NFQUEUE|QUEUE|ufw6?-skip-to-policy|ufw6?-user-limit( |\\$))|{line}(INPUT|ufw6?-before-input) .*((-j|--jump)[ =]*RETURN|-g|--goto)" {files} 2>/dev/null | '
-           f'grep -vE -- "state INVALID|--rt-type 0|ufw-not-local -j DROP|{line}ufw6?-after-|{theirs}" && '
+        *(['[ -z "$on" ] && lines 2 && '
            f'no "the rules above, in {files.replace(" ", ", ")}, turn some away before any other is asked, what you are connected through perhaps among them. '
            f'If none is for that, or none is any more, let the ports in one by one, then: {enable}"',
            '[ -z "$on" ] && ls /etc/ufw/before.init /etc/ufw/after.init 2>/dev/null | while read -r f; do [ -x "$f" ] && echo "$f"; done | grep . && '
@@ -919,7 +940,8 @@ def ufw_by_hand(ports: list[str], unit: list[str] | None = None, used: list[dict
         f'{enable}. To have it for both, make it again first: sudo $(rule "allow|limit" "${{p%/*}}(/${{p#*/}})?" | head -n 1)"; }}',
         'new=; for p in $ports; do',
         '  rule "allow|limit" "${p%/*}(/${p#*/})?" >/dev/null || {',
-        '    echo "$rules" | grep -E "^ufw (allow|limit) (in on|from|to|log|log-all) .*port ${p%/*}( proto ${p#*/})?( |\\$)" && no "the rules above let $p in for some alone: letting it in here would open it to all.',
+        f'    case " {in_use} " in *" $p "*) u=1;; *) u=0;; esac',
+        f'    echo "$rules" | awk -v p="${{p%/*}}" -v q="${{p#*/}}" -v u=$u "\n{some}" | grep . && no "the rules above let $p in for some alone, or may: letting it in here would open it to all.',
         f'      To keep it so, see that they are for you too if you are connected by it, and let the other ports in one by one, then: {enable}"',
         '    new="$new $p"; continue; }',
         '  [ -z "$both" ] || whole ::/0 /etc/ufw/user6.rules IPv4 IPv6',
