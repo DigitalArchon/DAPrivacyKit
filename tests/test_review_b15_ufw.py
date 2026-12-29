@@ -537,7 +537,7 @@ def test_a_connection_over_ipv6_that_ufw_leaves_out(cat, tmp_path, monkeypatch, 
         assert bool(step.commands) is bool(step.text) is (len(ports) > 1 and not cut)
 
 
-@pytest.mark.parametrize("text, off", [("", True), ("IPV6=yes\n", False), ('IPV6="YES" # x\n', False), ("IPV6=no\nIPV6=yes\n", False), ("#IPV6=yes\n", True), ("IPV6=off\n", True),
+@pytest.mark.parametrize("text, off", [("", True), ("IPV6=yes\n", False), ('IPV6="YES"\n', False), ("IPV6=no\nIPV6=yes\n", False), ("#IPV6=yes\n", True), ("IPV6=off\n", True),
                                        ("IPV6=Yes\n", True), ("IPV6=yes\nIPV6=\n", True), ("DEFAULT_INPUT_POLICY=\"ACCEPT\"\nIPV6=no\n", True)])
 def test_ipv6_is_left_out_unless_it_says_yes(cat, tmp_path, monkeypatch, text, off):
     """ufw-init-functions: anything but yes and YES drops all of it. Only a "no" was taken for that, and the connection would have been cut."""

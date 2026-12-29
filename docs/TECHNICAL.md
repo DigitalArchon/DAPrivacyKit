@@ -860,9 +860,15 @@ keeps, gives the commands for all of them, and refuses an option that would leav
   xrdp, a remote desktop program, or SSH where only `SSH_TTY` is left). Where it could be IPv4 or IPv6, only IPv4 is promised, and a
   service that listens over IPv6 alone is named as one that stops being reachable. (All of this tried against ufw 0.36.2 on Ubuntu 26.04.)
   What ufw blocks by default, in and out, is read from `/etc/default/ufw` and then `ufw.conf`, as its start script does (a shell: the last
-  assignment counts, in single quotes, double or none; `helper.shell_setting`). A setting made by a command or from another one, one
-  missing, and a file that can't be read are said to be unknown, never taken for the package's own. Where what goes out is blocked, or may
-  be, that is said, and turning ufw on is refused to who comes in through a relay (TeamViewer, AnyDesk, RustDesk), which needs it.
+  assignment counts, in single quotes, double or none; `helper.shell_setting`). A file with anything but settings in it, a setting taken from
+  another one, and a file that can't be read are said to be unknown, never taken for the package's own. ufw's own program, which makes the
+  rules, reads the same files another way (`helper.ufw_setting`): with `IPV6='yes'`, `export IPV6=yes` or a comment behind it, its rules are for
+  IPv4 alone while its start script takes IPv6 for on, so IPv6 counts only where both say yes (`ufw_ipv6`); and with a policy it can't read it
+  doesn't start, which is said before. Where what goes out is blocked, or may
+  be, that is said, and turning ufw on is refused to who comes in through a relay (TeamViewer, AnyDesk, RustDesk, Chrome Remote Desktop), which needs it.
+  A connection through a VPN that others connect to this computer for needs that VPN's port: WireGuard's is let in with SSH's, and where the
+  port isn't known nothing is promised (`RemoteAccess.link`). Not counted among what stops: what Docker publishes, which its own rules let in
+  before ufw's, and what listens on Tailscale's own address.
   Rules for one address or one network card aren't looked at. `ENABLED` in ufw.conf that couldn't be read is neither yes nor
   no (`_ufw_set_on`): no change is begun, and a revert that can't read it, before or after, stays in the journal; one failed
   read of it was taken for no, and the revert left ufw off for the next start. With ufw.service masked, ufw isn't turned on

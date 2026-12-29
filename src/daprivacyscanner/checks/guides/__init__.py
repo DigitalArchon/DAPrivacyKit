@@ -15,6 +15,7 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable
 
+from ... import network as net
 from ...context import read_swaps
 from ...fix import FIREFOX_PROCESSES, FirefoxPref, FixPlan, RootChange
 from ...guide import Guide, Option, Step
@@ -190,7 +191,8 @@ VNC = ("5900-5909/tcp",)
 REMOTE_PROGRAMS = {
     **{comm: RemoteProgram("vnc", f"VNC ({comm})", VNC, "any")
        for comm in ("x11vnc", "wayvnc", "krfb", "x0vncserver", "w0vncserver", "Xvnc", "Xtigervnc", "X0tigervnc",
-                    "x0tigervncserve", "Xtightvnc", "vncserver-x11", "vncserver-x11-c")},
+                    "x0tigervncserve", "Xtightvnc", "vncserver-x11", "vncserver-x11-c", "vino-server")},
+    "krdpserver": RemoteProgram("krdp", "KDE's remote desktop", ("3389/tcp",), "any"),
     "gnome-remote-de": RemoteProgram("gnome-remote-desktop", "GNOME Remote Desktop", ("3389/tcp",), "fixed"),
     "nxd": RemoteProgram("nomachine", "NoMachine", ("4000/tcp", "4000/udp"), "any"),
     "nxserver.bin": RemoteProgram("nomachine", "NoMachine", ("4000/tcp", "4000/udp"), "any"),
@@ -201,6 +203,7 @@ REMOTE_PROGRAMS = {
     "anydesk": RemoteProgram("anydesk", "AnyDesk", ("7070/tcp",), "relay"),
     "teamviewerd": RemoteProgram("teamviewer", "TeamViewer", ("5938/tcp",), "relay"),
     "TeamViewer": RemoteProgram("teamviewer", "TeamViewer", ("5938/tcp",), "relay"),
+    **{comm: RemoteProgram("chrome-remote-desktop", "Chrome Remote Desktop", (), "relay") for comm in ("remoting_me2me_", "chrome-remote-d")},
 }
 
 
@@ -209,7 +212,8 @@ class RemoteAccess:
     """A way this machine is being used from another one, now: this session's own (SSH, xrdp, from the session's
     environment), or a remote desktop program running here. `ports`: the incoming ports it needs ("22/tcp"), which a
     firewall turned on must let in; `unknown`: it needs some, and which couldn't be told. `families`: the versions of IP the
-    connection can be over, one where that is known: a firewall can block all of one."""
+    connection can be over, one where that is known: a firewall can block all of one. `link`: the network interface it came in by,
+    where that is known: a VPN's needs what the VPN itself does."""
     name: str
     label: str
     ports: tuple[str, ...] = ()
@@ -217,6 +221,7 @@ class RemoteAccess:
     session: bool = False                   # this session came in through it
     families: frozenset[int] = frozenset({4, 6})
     relay: bool = False                     # it can come through its maker's servers, which this machine connects to
+    link: str = ""
 
 
 def _in_range(port: int, proto: str, spec: str) -> bool:
@@ -239,18 +244,20 @@ def _xrdp_port(scan: Scan) -> str | None:
 
 def remote_access(scan: Scan) -> list[RemoteAccess]:
     """Every way this machine is used from elsewhere now, with the incoming ports each needs. SSH: the port this
-    session came in on (SSH_CONNECTION's fourth field; 22 when only SSH_TTY says so). xrdp: its listener, else the
-    port in xrdp.ini. A remote desktop program running here: its own listening sockets (ss names a process for the
+    session came in on (SSH_CONNECTION's fourth field; 22 when only SSH_TTY says so and something listens there, else `unknown`).
+    xrdp: its listener, else the port in xrdp.ini. A remote desktop program running here: its own listening sockets (ss names a process for the
     user's own sockets only), else what listens on its usual ports; a program that needs incoming connections and
     runs as another account, with nothing on its usual ports, may listen elsewhere: `unknown`. One that goes through
     its maker's relay servers (TeamViewer, AnyDesk, RustDesk) needs no incoming port unless it listens for direct
-    connections. Whether it is over IPv4 or IPv6 is told by the other end's address, or by what listens on those ports."""
+    connections. One that takes connections on this computer alone, where SSH's server runs, is taken to be used through SSH, and needs its
+    port. Whether it is over IPv4 or IPv6 is told by the other end's address, or by what listens on those ports."""
     env = scan.host.environ
     out: list[RemoteAccess] = []
     reach = _reachable(scan.context.listeners)
 
     def over(ports) -> frozenset[int]:
         return frozenset().union(*(s.families for s in reach if f"{s.port}/{s.proto}" in ports)) or frozenset({4, 6})
+    ssh_here = any(s.port == 22 and s.proto == "tcp" for s in reach)
     if env.get("SSH_CONNECTION") or env.get("SSH_TTY") or env.get("SSH_CLIENT"):
         # SSH_CONNECTION: "client address, client port, server address, server port"; SSH_CLIENT, the older one,
         # has no server address
@@ -258,13 +265,17 @@ def remote_access(scan: Scan) -> list[RemoteAccess]:
         port = conn[3] if len(conn) == 4 else client[2] if len(client) == 3 else "22"
         ports = [f"{port if port.isdigit() else '22'}/tcp"]
         other = next(iter(conn or client), "").lower()          # (::ffff:10.0.0.2 is IPv4's)
-        families = over(ports) if not other else frozenset({6} if ":" in other and not other.startswith("::ffff:") else {4})
-        out.append(RemoteAccess("ssh", "SSH", tuple(ports), session=True, families=families))
+        # (from this computer itself: the end of a tunnel, over whichever that is)
+        families = over(ports) if not other else frozenset({4, 6}) if other == "::1" or other.startswith(("127.", "::ffff:127.")) \
+            else frozenset({6} if ":" in other and not other.startswith("::ffff:") else {4})
+        addresses = net.address_interfaces(scan.host) or {} if len(conn) == 4 else {}
+        out.append(RemoteAccess("ssh", "SSH", tuple(ports), session=True, families=families, unknown=not conn and not client and not ssh_here,
+                                link=addresses.get(conn[2].partition("%")[0].lower().removeprefix("::ffff:"), "") if addresses else ""))
     procs, own = processes(scan.host), processes(scan.host, own=True)
     if env.get("XRDP_SESSION") or "xrdp" in procs:
         ports = sorted({f"{s.port}/{s.proto}" for s in reach if s.process == "xrdp"}) \
-            or ([f"{s.port}/tcp" for s in reach if s.proto == "tcp" and s.port == 3389][:1]) \
-            or [p for p in (_xrdp_port(scan),) if p]
+            or [p for p in (_xrdp_port(scan),) if p] \
+            or ([f"{s.port}/tcp" for s in reach if s.proto == "tcp" and s.port == 3389][:1])
         known = [p for p in ports if p]
         out.append(RemoteAccess("xrdp", "xrdp (remote desktop)", tuple(known), unknown=not known,
                                 session=bool(env.get("XRDP_SESSION")), families=over(known)))
@@ -277,23 +288,27 @@ def remote_access(scan: Scan) -> list[RemoteAccess]:
         ports = mine or usual
         # the user's own program shows its sockets: none means it takes no connections. Another account's (a
         # system service) doesn't, and one whose port can be changed may be listening elsewhere; on its usual port
-        # on loopback only, it is reached through a tunnel (SSH's), which needs nothing more
+        # on loopback only, it is reached through a tunnel: SSH's, where its server runs
         local = any(_in_range(s.port, s.proto, spec) for s in scan.context.listeners or [] for spec in prog.ports)
         unknown = not ports and ((prog.how == "any" and comm not in own and not local)
                                  or (scan.context.listeners is None and prog.how != "relay"))
         prev = seen.get(prog.name)
+        label = prog.label if prev is None else prev.label
+        if not ports and local and prog.how != "relay" and "sshd" in procs and prev is None:
+            ports, unknown, label = ["22/tcp"], not ssh_here, f"{label}, through SSH"
         if prev is not None:
             ports = sorted(set(prev.ports) | set(ports))
             unknown = (prev.unknown or unknown) and not ports
-        seen[prog.name] = RemoteAccess(prog.name, prog.label if prev is None else prev.label, tuple(ports), unknown,
-                                       families=over(ports), relay=prog.how == "relay")
+        # (a relay's connection is one this computer made, over whichever)
+        seen[prog.name] = RemoteAccess(prog.name, label, tuple(ports), unknown, relay=prog.how == "relay",
+                                       families=frozenset({4, 6}) if prog.how == "relay" else over(ports))
     return out + list(seen.values())
 
 
 def remote_session(scan: Scan) -> set[str]:
     """How this machine is used from another one now: "ssh" (ssh sets SSH_CONNECTION in this session), "xrdp" (this
     session is xrdp's: xrdp-sesman sets XRDP_SESSION), and the remote desktop programs running here ("vnc",
-    "gnome-remote-desktop", "nomachine", "sunshine", "rustdesk", "anydesk", "teamviewer"). Turning off the service
+    "krdp", "gnome-remote-desktop", "nomachine", "sunshine", "rustdesk", "anydesk", "teamviewer", "chrome-remote-desktop"). Turning off the service
     that carries the session, or a firewall that doesn't let it in, would cut it mid-step, so such an option is
     blocked, or keeps it open (remote_access gives the ports)."""
     return {r.name for r in remote_access(scan) if r.session or r.name not in ("ssh", "xrdp")}

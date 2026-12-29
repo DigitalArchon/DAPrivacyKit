@@ -1838,16 +1838,36 @@ def _ufw_covers(rule: re.Match, port: str) -> bool | None:
 
 
 def shell_setting(text: str, key: str) -> str | None:
-    """What a file a shell reads has set `key` to by its end ("" when nothing does, or to nothing); None when that can't be told: it is
-    set by a command, from something else, or in a way this doesn't know."""
+    """What a file of settings that a shell reads has set `key` to by its end ("" when nothing does, or to nothing); None when that can't
+    be told: something in it is more than NAME=value on a line of its own, or this one's value is another's ($OTHER)."""
     said: str | None = ""
-    word = r"""(?:[^\s"'\\$`;&|<>()#~]|"[^"\\$`]*"|'[^']*'|(?<=\S)#)*"""        # (a # begins a comment only after a space)
+    word = r"""(?:[^\s"'\\$`;&|<>()#~]|\$\w+|"(?:[^"\\$`]|\$\w+)*"|'[^']*'|(?<=\S)#)*"""      # (a # begins a comment only after a space)
     for line in text.split("\n"):
-        if line.lstrip().startswith("#") or not re.search(rf"(?<![\w-]){key}(?![\w-])", line.partition(" #")[0]):
+        if not line.strip() or line.lstrip().startswith("#"):
             continue
-        plain = re.fullmatch(rf"[ \t]*(?:export[ \t]+)?{key}=({word})[ \t]*;?[ \t]*(?:(?<=[\s;])#.*)?", line)
-        said = re.sub(r"\"([^\"]*)\"|'([^']*)'", lambda m: m.group(1) or m.group(2) or "", plain.group(1)) if plain else None
+        plain = re.fullmatch(rf"[ \t]*(?:export[ \t]+)?(\w+)=({word})[ \t]*;?[ \t]*(?:(?<=[\s;])#.*)?", line)
+        if not plain:
+            return None
+        if plain.group(1) == key:
+            said = None if "$" in plain.group(2) else re.sub(r"\"([^\"]*)\"|'([^']*)'", lambda m: m.group(1) or m.group(2) or "", plain.group(2))
     return said
+
+
+def ufw_setting(text: str, key: str) -> str:
+    """The same as ufw's own program reads it (backend.py, 0.36.2), in small letters: only NAME=value or NAME="value", alone on its line."""
+    said = ""
+    for line in re.split(r"\r\n|\r|\n", text):
+        if re.match(r"\w+=\"?[\w-]+\"?", line):
+            name, value = line.strip().split("=")[:2]
+            said = value.lower().strip("\"'") if name.lower() == key.lower() else said
+    return said
+
+
+def ufw_ipv6(text: str) -> bool | None:
+    """Whether what ufw lets in is let in over IPv6 too, by its two files of settings: its own program makes the rules, and its start script
+    loads them, or blocks IPv6 whole. Each has to read a yes there, and not every way to write one is one to both."""
+    loads = shell_setting(text, "IPV6")                         # (the script takes nothing else for one)
+    return False if ufw_setting(text, "IPV6") != "yes" or loads not in ("yes", "YES", None) else True if loads else None
 
 
 def _ufw_for_ipv4_alone(port: str) -> bool:
@@ -1857,7 +1877,7 @@ def _ufw_for_ipv4_alone(port: str) -> bool:
         default, conf, kept = ((_read(p) or b"").decode("utf-8", "replace") for p in ("/etc/default/ufw", UFW_CONF, UFW_RULES[1]))
     except (Refused, OSError) as e:
         raise Refused(f"ufw's rules for IPv6 couldn't be read ({e if isinstance(e, Refused) else _why(e)})") from None
-    if not kept or shell_setting(f"{default}\n{conf}", "IPV6") not in ("yes", "YES", None):      # (it takes nothing else for one)
+    if not kept or ufw_ipv6(f"{default}\n{conf}") is False:
         return False
     let_in = re.findall(r"^### tuple ### (?:allow|limit)\S* (\w+) (\S+) ::/0 any ::/0(?: \S+ -)?(?: in)?(?: comment=\S*)?$", kept, re.M)
     return not any(ports == "any" and proto in ("any", port.split("/")[1])

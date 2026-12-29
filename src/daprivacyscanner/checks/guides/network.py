@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+from typing import NamedTuple
 
 from .. import No
 from ... import helper
@@ -11,7 +12,8 @@ from ... import network as net
 from ...fix import BluetoothSet, Command, GSettingsSet, NmSet, RootChange, WriteFile, bus_reload, shell
 from ...guide import Guide, Option, Step
 from .._util import human_size, installed, isfile, processes, read_text, removed_while_running, systemctl_state
-from . import (guide, option, evidence, unit_exists, service_off, dropin, flathub_install, install, remove, remote_access,
+from ..network import docker_published
+from . import (RemoteAccess, guide, option, evidence, unit_exists, service_off, dropin, flathub_install, install, remove, remote_access,
                remote_ports_text, remote_session)
 
 
@@ -594,7 +596,8 @@ def ufw_by_hand(ports: list[str], unit: list[str] | None = None) -> list[str]:
         'may="[0-9]+[:,][^ ]*|to any.*|[^[:alnum:]].*|[[:alpha:]][^ ]*"',
         'for p in $ports; do may="$may|${p%/*}(/${p#*/})?"; done',
         'rule "deny|reject" "$may" && no "the rules above keep ports closed, yours perhaps among them."',
-        'both=; [ $on ] || case $(IPV6=; { . /etc/default/ufw; . /etc/ufw/ufw.conf; } >/dev/null 2>&1; echo "$IPV6") in yes|YES) both=1;; esac',  # as ufw does
+        'both=; [ $on ] || case $(IPV6=; { . /etc/default/ufw; . /etc/ufw/ufw.conf; } >/dev/null 2>&1; echo "$IPV6") in yes|YES)',      # as ufw reads it: both ways
+        '  grep -hE "^IPV6=\\"?[[:alnum:]_-]" /etc/default/ufw /etc/ufw/ufw.conf | tail -n 1 | grep -Eiq "^IPV6=\\"?yes\\"?[[:space:]]*\\$" && both=1;; esac',
         'new=; for p in $ports; do',
         '  rule "allow|limit" "${p%/*}(/${p#*/})?" >/dev/null || { new="$new $p"; continue; }',
         '  [ -z "$both" ] || grep -Eq "^### tuple ### (allow|limit)[^ ]* (any|${p#*/}) ${p%/*} ::/0 any ::/0( in)?( comment=.*)?\\$" /etc/ufw/user6.rules ||',
@@ -629,28 +632,43 @@ def ufw_by_hand(ports: list[str], unit: list[str] | None = None) -> list[str]:
     return ["sudo ufw show added     # your rules so far", f"sudo bash -c '\n{script}\n'"]
 
 
-def _ufw_defaults(host) -> tuple[bool | None, bool | None, bool | None]:
-    """(whether ufw has rules for IPv6, whether it blocks what comes in by default, and what goes out), as its start script would have
-    it: that reads /etc/default/ufw, then ufw.conf, as a shell does, and takes nothing but yes or YES for a yes (0.36.2). None each where
-    that can't be told. As its package has them where the file isn't there (it stops then)."""
-    paths = [host.sys_path(p) for p in ("/etc/default/ufw", helper.UFW_CONF)]
-    texts = [read_text(host, p) for p in paths]
-    if any(t is None and os.path.lexists(p) for t, p in zip(texts, paths, strict=True)):
-        return None, None, None
-    if texts[0] is None:
-        return True, True, False
-    text = "\n".join(t or "" for t in texts)
-    ipv6 = helper.shell_setting(text, "IPV6")
-    incoming, outgoing = ({"DROP": True, "REJECT": True, "ACCEPT": False}.get(helper.shell_setting(text, f"DEFAULT_{x}_POLICY") or "")
-                          for x in ("INPUT", "OUTPUT"))
-    return None if ipv6 is None else ipv6 in ("yes", "YES"), incoming, outgoing
+class UfwDefaults(NamedTuple):
+    """What ufw will do by its own settings, None each where that can't be told."""
+    ipv6: bool | None = True                    # what it lets in is let in over IPv6 too
+    blocks_ipv6: bool | None = False            # it blocks IPv6 whole, out as well as in
+    incoming: bool | None = True                # it blocks what comes in and no rule is for
+    outgoing: bool | None = False               # ... and what goes out
+    wrong: str = ""                             # the setting its own program can't read, and then it doesn't start
+    places: tuple[str, str, str] = ("/etc/default/ufw",) * 3    # the file with the last word on IPv6, on what comes in, and what goes out
+
+
+def _ufw_defaults(host) -> UfwDefaults:
+    """By /etc/default/ufw, then ufw.conf: ufw reads them in that order, in two ways (helper.ufw_ipv6). As its package has them where the
+    first isn't there (it stops then)."""
+    paths = ("/etc/default/ufw", helper.UFW_CONF)
+    default, conf = (read_text(host, host.sys_path(p)) for p in paths)
+    if default is None and not os.path.lexists(host.sys_path(paths[0])):
+        return UfwDefaults()
+    unread = next((p for p, t in zip(paths, (default, conf), strict=True) if t is None and os.path.lexists(host.sys_path(p))), "")
+    if unread:
+        return UfwDefaults(None, None, None, None, "", (unread,) * 3)
+    text = f"{default}\n{conf or ''}"
+    keys = ("IPV6", "DEFAULT_INPUT_POLICY", "DEFAULT_OUTPUT_POLICY")
+    says = [helper.shell_setting(text, k) for k in keys]
+    incoming, outgoing = [{"DROP": True, "REJECT": True, "ACCEPT": False}.get(x or "") for x in says[1:]]
+    wrong = next((k for k in (*keys[1:], "DEFAULT_FORWARD_POLICY") if helper.ufw_setting(text, k) not in ("accept", "drop", "reject")), "")
+    return UfwDefaults(helper.ufw_ipv6(text), None if says[0] is None else says[0] not in ("yes", "YES"), incoming, outgoing, wrong,
+                       (paths["IPV6" in (conf or "")], paths["DEFAULT_INPUT" in (conf or "")], paths["DEFAULT_OUTPUT" in (conf or "")]))
 
 
 @guide("net.firewall_off")
 def firewall_off(check, scan, outcome):
     host = scan.host
     addresses = net.address_interfaces(host)
-    exposed = net.exposed(scan.context.listeners or [], net.ephemeral_range(host), addresses)
+    # (Tailscale's own rules let in what comes over it, before ufw's; the same socket's port on another address counts)
+    tailscale = re.compile(r"tailscale\d+$")
+    listeners = [s for s in scan.context.listeners or [] if not tailscale.match(s.interface or (addresses or {}).get(s.ip.lower(), ""))]
+    exposed = [s for s in net.exposed(listeners, net.ephemeral_range(host), addresses, with_silent=True) if net.silent(s) != "Tailscale"]
     steps = []
     has_ufw = isfile(host.sys_path("/usr/sbin/ufw")) or isfile(host.sys_path("/etc/ufw/ufw.conf"))
     has_firewalld = unit_exists(scan, "firewalld.service")
@@ -660,28 +678,32 @@ def firewall_off(check, scan, outcome):
                                          or systemctl_state(host, "is-enabled", "firewalld.service") == "enabled"
                                          or not has_ufw)
     if has_ufw and not firewalld_first:
-        ipv6, incoming, outgoing = _ufw_defaults(host)
+        ipv6, whole, incoming, outgoing, wrong, places = _ufw_defaults(host)
         no_ipv6 = ipv6 is not True              # ... or may: then it is taken for one that does
         v4 = " over IPv4" if no_ipv6 else ""
         effects = [{True: f"Incoming connections are blocked{v4}", False: f"ufw's default incoming policy is set to ACCEPT here, so it won't "
                     f"block anything{v4} until you run: sudo ufw default deny incoming",
-                    None: f"Whether incoming connections are blocked{v4} couldn't be told: /etc/default/ufw doesn't say so plainly "
+                    None: f"Whether incoming connections are blocked{v4} couldn't be told from {places[1]} "
                     "(DEFAULT_INPUT_POLICY)"}[incoming] + (f"; outgoing ones{v4} are unaffected." if incoming and outgoing is False else ".")]
         if outgoing is False and not incoming:
             effects.append(f"Outgoing connections{v4} are unaffected.")
         elif outgoing:
-            effects.append(f"ufw's default outgoing policy blocks here (DEFAULT_OUTPUT_POLICY in /etc/default/ufw): what this computer "
+            effects.append(f"ufw's default outgoing policy blocks here (DEFAULT_OUTPUT_POLICY in {places[2]}): what this computer "
                            f"connects to{v4}, websites and name lookups included, is blocked but for what your rules let out. To let "
                            "it all out: sudo ufw default allow outgoing.")
         elif outgoing is None:
-            effects.append(f"Whether outgoing connections{v4} are blocked too couldn't be told: /etc/default/ufw doesn't say so plainly "
+            effects.append(f"Whether outgoing connections{v4} are blocked too couldn't be told from {places[2]} "
                            "(DEFAULT_OUTPUT_POLICY). To let them all out: sudo ufw default allow outgoing.")
-        if no_ipv6:                             # ufw-init-functions: DROP for all three of ip6tables' chains, but on loopback
-            effects.append(("ufw is set to leave IPv6 out here (/etc/default/ufw doesn't say IPV6=yes), and then blocks it whole: nothing "
-                            "gets in or out over IPv6, whatever its rules say." if ipv6 is False else
-                            "Whether ufw leaves IPv6 out couldn't be told: /etc/default/ufw doesn't say IPV6=yes plainly. If it does, it blocks "
-                            "it whole: nothing gets in or out over IPv6, whatever its rules say.")
-                           + " If you use IPv6, put IPV6=yes in that file first.")
+        # ufw-init-functions: DROP for all three of ip6tables' chains, but on loopback
+        v6_why = f"{places[0]} doesn't say IPV6=yes" if whole else f"whether it does couldn't be told from {places[0]}" if whole is None else \
+            f"IPV6 in {places[0]} isn't written the one way all of ufw reads: IPV6=yes, alone on its line"
+        if no_ipv6:
+            effects.append((f"ufw is set to leave IPv6 out here ({v6_why}), and then blocks it whole: nothing "
+                            "gets in or out over IPv6, whatever its rules say." if whole else
+                            f"Whether ufw leaves IPv6 out couldn't be told from {places[0]}. If it does, it blocks "
+                            "it whole: nothing gets in or out over IPv6, whatever its rules say." if whole is None else
+                            f"ufw makes its rules for IPv4 alone here ({v6_why}): nothing it lets in gets in over IPv6.")
+                           + f" If you use IPv6, put IPV6=yes in {places[0]} first.")
         if has_firewalld:
             effects.append("firewalld is installed too, but off: leave it off. Two firewalls with different "
                            "defaults get in each other's way.")
@@ -696,6 +718,15 @@ def firewall_off(check, scan, outcome):
         # used from another machine now (SSH, a remote desktop): what that needs is let in by every option, or the
         # option is refused when it can't be told
         remote = remote_access(scan)
+        # what comes through a VPN needs what the VPN itself does: where others connect to this computer for it, its port
+        # (not the VPN this computer's own traffic goes out by: it connects to that one itself)
+        vpns = [t for t in net.vpn_links(host) if not tailscale.match(t)]
+        vpns = [t for t in vpns if t not in net.carrying_vpn_links(host, vpns)]
+        through = [t for t in vpns if any(r.link in ("", t) and r.ports for r in remote)]
+        peers = [s for s in exposed if net.silent(s)] if through else []
+        if peers:
+            remote.append(RemoteAccess("wireguard", "WireGuard, which it may come through", tuple(f"{s.port}/{s.proto}" for s in peers),
+                                       families=frozenset().union(*(net.families(listeners, s, addresses) for s in peers))))
         keep = list(dict.fromkeys(p for r in remote for p in r.ports))
         unknown = [r.label for r in remote if r.unknown]
         most = helper.UFW_PORTS
@@ -709,38 +740,59 @@ def firewall_off(check, scan, outcome):
                            f"({masked[1]}), then choose this again.")
         # what no port let in helps: then no commands for it either, they would cut the connection too
         lost_v6 = [r for r in remote if no_ipv6 and r.families == {6}]
-        relays = [r.label for r in remote if r.relay] if outgoing is not False else []
-        cut_off = bool(lost_v6 or relays)
+        relays = [r.label for r in remote if r.relay]
+        cut_off = bool(lost_v6 or relays and outgoing is not False or wrong)
+        if wrong:                               # (Missing policy for 'input', 0.36.2)
+            blocked.append(f"ufw doesn't start here: {wrong} isn't written in /etc/default/ufw the one way "
+                           f'its own program reads: {wrong}="DROP" (or ACCEPT, or REJECT), alone on its line. Put that right first.')
         if lost_v6:
             they = " and ".join(r.label for r in lost_v6)
             blocked.append((f"You are connected over IPv6 ({they})" if any(r.session for r in lost_v6) else
-                            f"This machine takes connections over IPv6 alone for {they}") + ", which ufw lets nothing in over here "
-                           "(/etc/default/ufw doesn't say IPV6=yes): turning it on would cut that connection off. Connect over IPv4, or put "
+                            f"This machine takes connections over IPv6 alone for {they}") + f", which ufw {'lets' if whole is not None else 'may let'} "
+                           f"nothing in over here ({v6_why}): turning it on would cut that connection off. Connect over IPv4, or put "
                            "IPV6=yes in that file first.")
-        elif len(keep) > most and not relays:   # none left out without a word: the connection could be one of those
+        elif len(keep) > most and not cut_off:  # none left out without a word: the connection could be one of those
             blocked.append(f"Remote access to this machine uses {len(keep)} ports, and the app can let {most} in at most: turning "
                            "ufw on could cut a connection off. Let them in first with the commands below, then turn it on with them.")
-        if relays:
+        if relays and outgoing is not False:
             blocked.append(f"This machine is being used remotely through {' and '.join(relays)}, which this computer connects out for, and ufw's "
                            f"default outgoing policy {'blocks' if outgoing else 'may block'} that: turning ufw on could cut that connection off. "
                            "Let what goes out through first: sudo ufw default allow outgoing.")
-        either = no_ipv6 and any(r.families != {4} for r in remote if r.ports)
-        kept = ([f"It keeps letting in what remote access here uses ({remote_ports_text(remote)})" + (
-                 ", over IPv4. If you are connected over IPv6, which couldn't be told, that connection is cut off." if either else
-                 ", so the connection isn't cut." if outgoing is False else
-                 ", so one made straight to this computer isn't cut. One that comes through a VPN can be, by what isn't let out.")]
-                if 0 < len(keep) <= most and not cut_off else [])
+        kept = []
+        either = no_ipv6 and any(r.families != {4} for r in remote if r.ports or r.relay)
+        if 0 < len(keep) <= most and not cut_off and not unknown:
+            but = [f"If you are connected over IPv6, which couldn't be told, that connection {'is' if whole is not None else 'may be'} cut off."] if either else []
+            if outgoing is not False:
+                but.append("One that comes through a VPN can be cut off, by what isn't let out.")
+            elif through and not peers:
+                but.append(f"One that comes through a VPN ({', '.join(through)}) can be cut off where others connect to this computer for that VPN: "
+                           "let its port in too, then.")
+            kept = [f"It keeps letting in what remote access here uses ({remote_ports_text(remote)})" + (
+                ", so the connection isn't cut." if not but else (", over IPv4. " if either else ", so one made straight to this computer isn't cut. ") + " ".join(but))]
+        elif either and not cut_off and not keep:
+            kept = [f"If {' or '.join(relays)} is connected over IPv6, which couldn't be told, that connection {'is' if whole is not None else 'may be'} cut off."]
         plain = (f"ufw allow {', '.join(keep[:most])}, then ufw --force enable" if keep else "ufw --force enable") + unit
-        reached = {(s.proto, s.port): net.families(scan.context.listeners or [], s, addresses) for s in exposed}
+        # what containers publish is let in by Docker's own rules, before ufw's are looked at (net.docker_bypass)
+        docker = docker_published(host) if exposed else set()
+        past = [s for s in exposed if s.port in (docker or ()) or s.process == "docker-proxy"]
+        if past:
+            kept.append(f"What containers publish stays reachable, whatever ufw blocks: {', '.join(s.label() for s in past)}.")
+        elif docker is None and exposed:
+            kept.append("What containers publish may stay reachable, whatever ufw blocks: which ports those are couldn't be listed.")
+        exposed = [s for s in exposed if s not in past]
+        reached = {(s.proto, s.port): net.families(listeners, s, addresses) for s in exposed}
         only_v6 = [s for s in exposed if no_ipv6 and reached[s.proto, s.port] == {6}]       # no rule keeps these
         if only_v6:
             kept.append(f"These are reached over IPv6 alone, and stop being reachable: {', '.join(s.label() for s in only_v6)}.")
         others = [s for s in exposed if s not in only_v6]
 
+        def named(what: list) -> str:
+            return ", ".join(s.label() + (f" ({net.silent(s)})" if net.silent(s) else "") for s in what)
+
         def stops(what: list) -> str:
             """Of what no rule lets in: nothing where ufw's own policy does."""
             return ("" if not what else ("These stop being reachable" if incoming else "Once you do, these stop being reachable" if incoming is False
-                                         else "If they are, these stop being reachable") + f": {', '.join(s.label() for s in what)}.")
+                                         else "If they are, these stop being reachable") + f": {named(what)}.")
         cut = [s for s in others if f"{s.port}/{s.proto}" not in keep]
         opts = [option(check, "Turn on ufw, still allowing your remote access" if keep and not cut_off else "Turn on ufw",
                        [RootChange("ufw_enable", {"allow": keep[:most]}, plain)],
@@ -749,7 +801,7 @@ def firewall_off(check, scan, outcome):
             allow = list(dict.fromkeys([*keep, *(f"{s.port}/{s.proto}" for s in others)]))[:most]
             still = [s for s in others if f"{s.port}/{s.proto}" in allow]
             lost = [s for s in others if s not in still]
-            opts.append(option(check, "Turn on ufw, still allowing " + ", ".join(s.label() for s in still),
+            opts.append(option(check, "Turn on ufw, still allowing " + named(still),
                                [RootChange("ufw_enable", {"allow": allow},
                                            f"ufw allow {', '.join(allow)}, then ufw --force enable" + unit)],
                                side_effects=effects + kept + (
