@@ -615,12 +615,14 @@ class Exit:
 # what no website on the internet sees anybody come from: what IANA's registries of special addresses say isn't reachable
 # globally (iana-ipv4-special-registry and iana-ipv6-special-registry, read 2026-12-28), and multicast. Written out here:
 # Python's is_global follows them too, but not the same edition in every version. Of IPv6, only 2000::/3 is given out for
-# the internet (not ::1, fe80::, fd00::, nor ::ffff:198.51.100.7, an IPv4 address written as one)
+# the internet (not ::1, fe80::, fd00::, nor ::ffff:198.51.100.7, an IPv4 address written as one), and not all of that: what IANA's list
+# of it (ipv6-unicast-address-assignments, read 2026-12-29) has as reserved, all of it that begins with a 3 among it: 3ffe::/16 was the
+# test network of the 1990s, and 3fff::/20 is for examples
 _NOT_PUBLIC4 = [ipaddress.ip_network(n) for n in (
     "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24",
     "192.88.99.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/3")]
 _PUBLIC6 = ipaddress.ip_network("2000::/3")
-_NOT_PUBLIC6 = [ipaddress.ip_network(n) for n in ("2001::/23", "2001:db8::/32", "3fff::/20")]
+_NOT_PUBLIC6 = [ipaddress.ip_network(n) for n in ("2001::/23", "2001:db8::/32", "2d00::/8", "2e00::/7", "3000::/4")]
 # inside those, and reachable: Teredo (2001::/32, a computer's way to IPv6 through IPv4), and what the registries name
 _PUBLIC_ALL_THE_SAME = [ipaddress.ip_network(n) for n in (
     "192.0.0.9/32", "192.0.0.10/32", "2001::/32", "2001:1::1/128", "2001:1::2/128", "2001:1::3/128", "2001:3::/32",
