@@ -3113,3 +3113,4 @@ while ($$(".modal").length) { $$(".modal .buttons button").at(-1).click(); await
 
 if (failures) { console.error(`${failures} front-end checks failed`); process.exit(1); }
 console.log("front-end: all checks passed");
+process.exit(0);                        // (the page's own timers would keep node here for another minute)
