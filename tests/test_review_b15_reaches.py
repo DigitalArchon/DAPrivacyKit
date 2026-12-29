@@ -10,7 +10,9 @@ from test_review_b15_mail import COMPANY, MAIL, found, ld, lds, page
 
 DC = 'xmlns:dc="http://purl.org/dc/elements/1.1/"'
 RDF = 'xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"'
+FOAF = 'xmlns="http://xmlns.com/foaf/0.1/"'
 TEL = "tel:+61255501234"
+ACCOUNT = "https://mastodon.example/@jane"
 UNREAD = object()                                       # it is said that the page couldn't all be told
 
 
@@ -57,6 +59,16 @@ def test_an_address_of_who_published_it(tmp_path, book, who):
     # and what is in it is read as it is anywhere, with what comes after that
     (published(f"<dc:creator>Jane Doe</dc:creator> {MAIL}"), ["Jane Doe", MAIL]), (published(f'<meta name="author" content="Jane Doe"/>{MAIL}'), ["Jane Doe", MAIL]),
     (published(f"<dc:publisher>Long Books</dc:publisher>{MAIL}"), [MAIL]),
+    # an account's page, and what a mail address seldom looks like
+    (published(ACCOUNT), [ACCOUNT]), (published("Long Books https://wa.me/61255501234"), ["Long Books https://wa.me/61255501234"]), (published("jane@localhost"), ["jane@localhost"]),
+    (published('"jane doe"@example.org'), ['"jane doe"@example.org']), (published("jane@[192.0.2.1]"), ["jane@[192.0.2.1]"]),
+    # said to be a company's: the address, what is in it, and the words
+    (published(f'<Organization {FOAF} rdf:about="{MAIL}"/>'), []), (published(f'<Organization {FOAF}><mbox rdf:resource="{MAIL}"/><name>Long Books, {MAIL}</name></Organization>'), []),
+    (published(f'<b typeof="schema:Organization">Long Books, {MAIL}</b>'), []), (published(f'<i typeof="foaf:Organization" resource="{MAIL}"/>'), []),
+    # and what isn't: somebody in one, what is after it, and somebody's in between
+    (published(f'<Organization {FOAF}><member><Person rdf:about="{MAIL}"/></member></Organization>'), [MAIL]), (published(f"<Organization {FOAF}/>{MAIL}"), [MAIL]),
+    (published(f'<Organization {FOAF}><member><Person>{MAIL}</Person></member></Organization>'), [MAIL]), (published(f'<Person {FOAF}><mbox rdf:resource="{MAIL}"/></Person>'), [MAIL]),
+    (published(f'<Organization {FOAF}><b>x</b></Organization><b rdf:resource="{MAIL}"/>'), [MAIL]),
     # not what comes after it
     (page(f"<dc:publisher {DC}>Long Books</dc:publisher>", f"<p>{MAIL}</p>"), [])])
 def test_the_text_of_dc_publisher(tmp_path, book, names):
@@ -64,7 +76,24 @@ def test_the_text_of_dc_publisher(tmp_path, book, names):
     assert found(tmp_path, book) == (names, "")
 
 
+def test_the_text_of_dc_publisher_is_read_whole_or_said_not_to_be(tmp_path):
+    """An address after the first 5,000 characters of it was passed over in silence."""
+    assert found(tmp_path, published("x " * 2400 + MAIL + " y" * 40)) == (["x " * 30 + MAIL + " y" * 30], "")
+    for much in ("x" * 5001 + f" {MAIL}", "<!-- -->".join("x" * 5002) + MAIL):
+        assert found(tmp_path, published(much)) == ([], "OPS/pages/intro.xml")
+
+
+@pytest.mark.parametrize("whose", ["publisher", "author"])
+@pytest.mark.parametrize("tag, to", [("meta", ACCOUNT), ("meta", "https://wa.me/61255501234"), ("link", ACCOUNT)])
+def test_an_account_is_somebodys_however_it_is_written(tmp_path, whose, tag, to):
+    assert found(tmp_path, page("", f'<p itemprop="{whose}" itemscope=""><{tag} itemprop="sameAs" {"href" if tag == "link" else "content"}="{to}"/></p>')) == ([to], "")
+
+
 @pytest.mark.parametrize("body", [
+    *(f'<div itemprop="publisher" itemscope=""><img src="{x}"/></div>' for x in ("logo@2x.min.png", "logo@2x.jxl", "logo@2x.heic", "logo@2x.apng", "logo@2x.jfif", "icons@v2.sprite.svg")),
+    *(f'<div itemprop="publisher" itemscope=""><link itemprop="logo" href="{x}"/></div>' for x in (
+        "https://cdn.example/bootstrap@5.x.min.css", "https://cdn.example/npm/@longbooks/logo.svg", "https://www.google.com/maps/place/Long+Books/@-33.8688,151.2093,17z")),
+    '<div itemprop="publisher" itemscope=""><meta itemprop="description" content="Books, see https://cdn.example/@books or not"/></div>',
     '<a rel="publisher" href="https://longbooks.example/"><img src="../images/logo@2x.png" alt="Long Books"/></a>', '<a rel="author" href="about.xhtml"><img src="../images/me@2x.webp" alt=""/></a>',
     '<div itemprop="publisher" itemscope=""><img itemprop="logo" src="logo@2x.png"/><b itemprop="name">Long Books</b></div>',
     '<div itemprop="author" itemscope="" itemtype="https://schema.org/Person"><img itemprop="image" src="face@3x.jpg"/><meta itemprop="description" content="Meet us @ the fair"/></div>',
@@ -75,16 +104,25 @@ def test_not_every_at_sign_is_an_address(tmp_path, body):
 
 @pytest.mark.parametrize("text, reaches", [
     ("jane@example.org", True), ("Long Books <jane.doe+books@mail.example.co.uk>", True), ("jürgen@müller.example", True), ("a@xn--mller-kva.example", True), ("a@example.xn--p1ai", True), ("MAILTO:x", True),
-    (" tel:1", True), ("https://jane@host.example/", True), ("jane@localhost", False), ("@jane", False), ("logo@2x.PNG", False), ("a@b.css?v=1", False), ("pkg@1.2.3", False), ("telephone: 1", False), ("", False),
+    (" tel:1", True), ("https://jane@host.example/", True), ("jane@localhost", True), ("jane@localhosts", False), ("jane@[2001:db8::1]", True), ('"jane doe"@example.org', True), ("@jane", False), ("logo@2x.PNG", False), ("a@b.css?v=1", False), ("pkg@1.2.3", False), ("telephone: 1", False), ("", False), ("logo@2x.min.png", False),
+    ("jane@example.org.", True), ("jane@example.org, or", True), ("jane@example.org/x", True),
     ("https://mastodon.example/@jane", False), ("a hotel: 5", False)])
 def test_what_reaches_somebody(text, reaches):
     assert bool(authors._REACHES.search(text)) is reaches
 
 
+@pytest.mark.parametrize("address, account", [
+    ("https://mastodon.example/@jane", True), ("//wa.me/61255501234", True), ("Books (https://t.me/jane)", True), ("https://example.org/@jane/story.html", True), ("https://example.org/@jane/me.png", True),
+    ("https://www.google.com/maps/@-33.86,151.2,17z", False), ("https://example.org/maps/@33.86,151.2,17z", False), ("https://cdn.example/npm/@books/a/logo.svg", False),
+    ("https://example.org/wa.me/", False), ("https://example.org/", False), ("https://example.org/@33.jane", True), ("https://example.org/@jane?x=a.js", True), ("https://example.org/@", False)])
+def test_what_is_an_account(address, account):
+    assert authors._reaches(address) is account
+
+
 def test_many_at_signs_take_no_time():
     import time
     began = time.monotonic()
-    for text in ("a" * 5000 + "@", "a@" * 2500, "a@" + "b." * 2500, "a.b-" * 1250):
+    for text in ("a" * 5000 + "@", "a@" * 2500, "a@" + "b." * 2500, "a.b-" * 1250, '"' * 5000, '"a' * 2500, "/@a." * 1250, "/@" + "a" * 5000, "//" * 2500):
         authors._REACHES.search(text)
         authors._ACCOUNT.search(text)
     assert time.monotonic() - began < 1
