@@ -189,15 +189,16 @@ _FILES = (r"(?:a?png|jpe?g|jfif|jxl|gif|webp|avif|hei[cf]|bmp|ico|tiff?|psd|eps|
 _SCHEMES = r"(?:mailto|acct|xmpp|sips?|im|matrix|tel|fax|sms(?:to)?|mms(?:to)?|skype|callto|facetime(?:-audio)?|whatsapp|viber|tg|sgnl):"
 # one that reaches somebody, by mail, telephone or an account of theirs, and no page about them; not every "@" is in one: logo@2x.min.png is a
 # picture for a sharp screen, site@1.2 a version, "Books@Work" a name. (Looked for in _plain text. After other words a scheme has what it is for
-# right behind it, but for a telephone number. One of a book's 13 digits, "mobile: 978-…", is none.)
+# right behind it, but for a telephone number. Who a mail address is of is looked for from its @ back: from each letter on, 4,000 of them took 5 ms. One of a book's 13 digits, "mobile: 978-…", is none.)
 _REACHES = re.compile(r"""^\s*""" + _SCHEMES + r"""|(?<![\w./+-])""" + _SCHEMES + r"""(?=\S)
     |(?:(?<![\w./+-])|(?<=\btel/)|(?<=\btel\./)|(?<=\bfax/)|(?<=phone/))
     (?:tel(?:e(?:ph|f)on[eo]?|efoon|efax)?|tlf|phone|ph|fax|mob(?:ile?)?|movil|cell|handy)(?:\s?(?:numbers?|nummer|nr|num|no))?\b[\s:.)]{0,4}
     (?!97[89](?:[\s-]?\d){10}(?!\d))\+?[(\d][\d\s()./-]{6,}
     |(?:^|[\s:("',;/])\+\d{1,3}[\s()./-]{0,3}(?:\d[\s()./-]{0,3}){6,13}(?!\d)
-    |(?:[\w.+%-]{1,64}|"[^"\n]{1,64}")(?:@|%40|\s?[([{]\s?at\s?[)\]}]\s?)(?!v?\d+\.(?:\d|x\b)|\d(?:\.\d)?x\.(?:ai|mov|zip)\b)
+    |(?:(?<=[\w.+%-])|(?<=[^"\n]"))(?:@|%40|\s?[([{]\s?at\s?[)\]}]\s?)(?!v?\d+\.(?:\d|x\b)|\d(?:\.\d)?x\.(?:ai|mov|zip)\b)
     (?:localhost\b|\[[\da-f.:]{3,45}\]|(?:[\w-]{1,63}(?:\.|\s?[([{]\s?dot\s?[)\]}]\s?)){1,8}(?!""" + _FILES + r""")
     (?:xn--[\w-]{1,59}|[^\W\d_]{2,24})(?![^\W_]|-\w|\.[^\W\d_]))""", re.I | re.X)
+_NOT_ASCII = re.compile(r"[^\x00-\x7f]+")
 _DASHES = "\u2010\u2011\u2012\u2013\u2014\u2015\u2212"
 _MAY_REACH = re.compile(r"[@:/%\d(\[{]|\.me\b", re.I)               # one of which is in all of these, and in those below: quick to look for
 # an account's page, by the @ before its name (https://mastodon.example/@jane): not a place on a map (/@-33.86,151.2,17z), nor a file of a package's,
@@ -968,7 +969,7 @@ class _Reader:
                 plainly = _plain(who)
                 for text, plain in ((who, plainly), (before + who, plain_before + plainly)) if before else ((who, plainly),):
                     if it := _found(plain):
-                        self.person(whom, text if len(text) < 200 else plain[max(0, it.start() - 60):it.end() + 60], part)     # (it is shown cut short)
+                        self.person(whom, text if len(text) < 200 else plain[max(0, it.start() - 80):it.end() + 60], part)     # (it is shown cut short)
                         before = plain_before = ""
                         return
                 before, plain_before = (before + who)[-300:], (plain_before + plainly)[-300:]
@@ -1239,8 +1240,12 @@ class _Reader:
 def _plain(text: str) -> str:
     """As the patterns for addresses want it: no accents or other marks on letters, nor what isn't seen (a soft hyphen, a space of no width), and one
     kind of dash."""
-    return text if text.isascii() else "".join(
-        "-" if x in _DASHES else x for x in unicodedata.normalize("NFKD", text) if unicodedata.category(x) not in ("Mn", "Mc", "Me", "Cf"))
+    return text if text.isascii() else _NOT_ASCII.sub(_plainer, unicodedata.normalize("NFKD", text))
+
+
+def _plainer(letters: re.Match[str]) -> str:
+    """(Those alone are looked at one by one: an address of 4,000 letters can have one of them)"""
+    return "".join("-" if x in _DASHES else x for x in letters[0] if unicodedata.category(x) not in ("Mn", "Mc", "Me", "Cf"))
 
 
 def _found(plain: str) -> re.Match[str] | None:
