@@ -166,6 +166,7 @@ _ORGANIZATION = re.compile(r"organi[sz]ation$|corporation$|business$|company$", 
 # and what a publisher that is no person can be as well; anything else (an Agent, a user) may be one
 _NO_PERSON = re.compile(r"universit(?:y|ies)$|institut(?:e|ion)$|librar(?:y|ies)$|college$|school$|museum$|association$|^ngo$|^brand$|store$|shop$"
                         r"|agency$|group$|club$|office$|" + _ORGANIZATION.pattern, re.I)
+_OF_IT = re.compile(r"member|employee|founder|maker$|creator|contributor|author|editor|director|staff|owner|chair|president|contactperson|^person", re.I)  # of a company's people
 _TRIPLES = re.compile(r"turtle|yaml|\bn3\b|n-triples|n-quads|\btrig\b|\brdf\b", re.I)     # other ways to write such data, which aren't read
 _IN_TRIPLES = re.compile("author|creator|contributor|editor|translator|illustrator|publisher|copyright|person|mail|maker|name", re.I)
 SUBJECTS = frozenset(map(str.lower, _SUBJECT))
@@ -175,20 +176,19 @@ _KNOWN_WORDS = re.compile(r"(?:(?:https?:)?//)?(?:(?:[\w-]{1,30}\.)?schema\.org(
 _ABSOLUTE = re.compile(r"(?!_:)[a-z][a-z0-9+.-]*:", re.I)      # an address on its own; any other is of the page it is in
 _SITE = re.compile(r"[a-z][a-z0-9+.-]*://[^/?#]*", re.I)           # a whole site's
 _UP = re.compile(r"^(?:(?:\.{0,2}/)+|\.{1,2}$)")                  # what one of the page's own site may start with, or be: ../, /, .
-_ORCID = re.compile(r"^https?://(?:www\.)?orcid\.org/", re.I)     # a person's, always
 # what the name of a file in a page or a site ends in, and no mail address
 _CODE = r"(?:css|scss|less|m?js|map|wasm|svgz?|woff2?|[ot]tf|eot)\b"
 _FILES = (r"(?:a?png|jpe?g|jfif|jxl|gif|webp|avif|hei[cf]|bmp|ico|tiff?|json|xml|x?html?|pdf|txt|mp[34]|m4[av]|og[agv]|wav|webm)\b|" + _CODE)
 # one that reaches somebody, by mail, telephone or an account of theirs, and no page about them; not every "@" is in one: logo@2x.min.png is a
-# picture for a sharp screen, site@1.2 a version, "Books@Work" a name
-_REACHES = re.compile(r"""^\s*(?:mailto|acct|xmpp|sips?|im|matrix|tel|sms|skype|callto|facetime(?:-audio)?|whatsapp|viber|tg|sgnl):
+# picture for a sharp screen, site@1.2 a version, "Books@Work" a name. (Among other words, as in "Long Books, tel:+61…", a space after it is prose)
+_REACHES = re.compile(r"""(?:^\s*|[\s"'(<\[,;](?=[\w-]{2,14}:\S))(?:mailto|acct|xmpp|sips?|im|matrix|tel|sms|skype|callto|facetime(?:-audio)?|whatsapp|viber|tg|sgnl):
     |(?:[\w.+%-]{1,64}|"[^"\n]{1,64}")@(?:localhost\b|\[[\da-f.:]{3,45}\]|(?:[\w-]{1,63}\.){1,8}(?!""" + _FILES + r""")
     (?:xn--[\w-]{1,59}|[^\W\d_]{2,24})(?![\w-]|\.\w))""", re.I | re.X)
 # and an account's page (https://mastodon.example/@jane; not a place on a map, /@-33.86,151.2,17z, nor a file of a package's, /npm/@name/logo.svg),
-# or a telephone number or a name to write to
-_ACCOUNT = re.compile(r"""/@(?!-?\d{1,3}\.\d+,|[^\s?\#]{1,300}\.""" + _CODE + r""")[\w.-]
-    |(?:^|[\s"'(<,;])(?:https?:)?//(?:(?:wa|t|m|signal)\.me|api\.whatsapp\.com)/""", re.I | re.X)
-_AN_ADDRESS = re.compile(r"\s*(?:https?:)?//\S+\s*", re.I)        # and nothing else
+# a telephone number or a name to write to, or a page that only a person has
+_ACCOUNT = re.compile(r"""/(?:@|%40)(?![-+]?\d{1,3}(?:\.\d+)?,[-+]?\d|[^\s/?\#]{1,100}/[^\s?\#]{0,300}\.""" + _CODE + r"""(?![^\s?\#"')>\]]))[\w.%-]
+    |(?:^|[\s"'(<,;:\[]|//)(?:www\.)?(?:(?:wa|t|m|signal|telegram)\.me|api\.whatsapp\.com|orcid\.org|bsky\.app/profile
+        |(?:\w{2,3}\.)?linkedin\.com/in)/[\w+?\#%-]""", re.I | re.X)
 # what such data may be wrapped in, from the outside in: the marks that hid it from old browsers or make a piece of it that isn't read as
 # XML, and those around these that make a comment of them (//, /**/). mat2 writes <![CDATA[ as text
 _HIDDEN = (("//", "//"), ("/*", "*/"), ("<!--", "-->"), ("//", "//"), ("<![CDATA[", "]]>"), ("*/", "/*"), ("//", "//"))
@@ -703,7 +703,7 @@ class _Reader:
                 followed.update((True, x) for x in (address, *sure))
                 there = known(address) if address else []
                 if address and not there and isinstance(one, (dict, int)):
-                    if _ORCID.search(address) or _reaches(address):
+                    if _reaches(address):
                         someone(one, of, False)
                     elif not _ABSOLUTE.match(address):
                         self.missed(part, _Cut())
@@ -874,6 +874,8 @@ class _Reader:
                 a = [_words(_last(x)) for x in (name if name[:1].isupper() else "", *its.get("typeof", "")[:MOST_CALLED].split()) if x]
                 if a:
                     kinds.append((deep, any(map(_NO_PERSON.search, a))))
+                elif _OF_IT.search(name):           # (somebody of the company around it)
+                    kinds.append((deep, False))
                 if a and kinds[-1][1]:
                     companies.update(_reaching(its, "resource", "about", "href"))
                     if len(companies) > MOST_REACHED:
@@ -1203,9 +1205,10 @@ def _reaches(address: str) -> bool:
 
 
 def _reaching(said: dict[str, str], *by: str) -> list[str]:
-    """The addresses among a tag's that reach somebody (a picture's, or any text, has "@" in it for other reasons)."""
+    """The addresses among a tag's that reach somebody (a picture's, or any text, has "@" in it for other reasons: of a text, one that is
+    addresses, and what they are for, alone)."""
     return [x.strip() for k in by if (x := said.get(k, "")[:MOST_CALLED]) and (_REACHES.search(x) or _ACCOUNT.search(x) and (
-        k not in ("src", "content") or k == "content" and _AN_ADDRESS.fullmatch(x)))]
+        k not in ("src", "content") or k == "content" and all(set("/@:") & set(word) for word in x.split())))]
 
 
 def look(path: Path, seconds: float, check: Callable[[], None] = lambda: None) -> Inside:

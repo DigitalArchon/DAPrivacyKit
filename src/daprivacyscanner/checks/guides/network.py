@@ -810,7 +810,8 @@ def _firewalld_remote(scan, remote) -> tuple[list[str], list[str]]:
         + (f" That doesn't help against {' and '.join('its direct rules, which it asks first' if o.kind == 'direct' else f'its policy {o.name}, for what goes out' for o in helpless)}: look at "
            "those before that with the commands below, and take out what is about yours." if helpless and (before or missing or unknown) else "")
         # (no rule for it helps: another place than the one it came to answers)
-        + (" What is sent on to another place can't be let in. The last command takes that out first (--remove-forward-port): to keep it, start firewalld from the machine itself."
+        + (" What is sent on to another place can't be let in. The last command takes that out first (--remove-forward-port), and the port is then this computer's own again, "
+           "for everyone its settings let in: to keep it sent on, start firewalld from the machine itself."
            if any(x for o in others for x in o.sent) else "")
         + (" A rule that sends it on to another place has to be taken out first (--remove-rich-rule, and the rule as it is listed)." if any("" in o.sent for o in others) else "")]
     offline = ["sudo", "firewall-offline-cmd"]

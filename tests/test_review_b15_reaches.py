@@ -13,6 +13,7 @@ RDF = 'xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"'
 FOAF = 'xmlns="http://xmlns.com/foaf/0.1/"'
 TEL = "tel:+61255501234"
 ACCOUNT = "https://mastodon.example/@jane"
+ORCID = "https://orcid.org/0000-0002-1825-0097"
 UNREAD = object()                                       # it is said that the page couldn't all be told
 
 
@@ -69,6 +70,13 @@ def test_an_address_of_who_published_it(tmp_path, book, who):
     (published(f'<Organization {FOAF}><member><Person rdf:about="{MAIL}"/></member></Organization>'), [MAIL]), (published(f"<Organization {FOAF}/>{MAIL}"), [MAIL]),
     (published(f'<Organization {FOAF}><member><Person>{MAIL}</Person></member></Organization>'), [MAIL]), (published(f'<Person {FOAF}><mbox rdf:resource="{MAIL}"/></Person>'), [MAIL]),
     (published(f'<Organization {FOAF}><b>x</b></Organization><b rdf:resource="{MAIL}"/>'), [MAIL]),
+    # among other words, without the address's beginning, or to a page that only a person has
+    *((published(x), [x]) for x in ("Long Books, tel:+61255501234", "Contact: skype:jane.smith", "Telegram: t.me/janesmith", "Telegram:https://t.me/janesmith", "[https://t.me/jane]", "wa.me/61255501234",
+                                    "https://www.wa.me/61255501234", "https://telegram.me/jane", "https://www.linkedin.com/in/jane-smith", "https://bsky.app/profile/jane.example", ORCID, "ORCID orcid.org/0000-0002-1825-0097")),
+    *((published(x), []) for x in ("A hotel:5 Main Street", "Books, tel: no", "https://www.linkedin.com/company/long-books", "https://example.org/wa.me", "Books of t.me", "https://not.me/jane", "https://at.me/jane")),
+    # and somebody of a company, whatever the tag around says
+    *((published(f'<Organization {FOAF}><{x} rdf:resource="{MAIL}"/></Organization>'), [MAIL]) for x in ("member", "employee", "founder", "maker")), (published(f'<Organization {FOAF}><member>{MAIL}</member></Organization>'), [MAIL]),
+    (published(f'<Organization {FOAF}><member rdf:resource="https://longbooks.example/"/><mbox rdf:resource="{MAIL}"/></Organization>'), []),
     # not what comes after it
     (page(f"<dc:publisher {DC}>Long Books</dc:publisher>", f"<p>{MAIL}</p>"), [])])
 def test_the_text_of_dc_publisher(tmp_path, book, names):
@@ -90,7 +98,9 @@ def test_the_text_of_dc_publisher_is_read_whole_or_said_not_to_be(tmp_path):
 
 
 @pytest.mark.parametrize("whose", ["publisher", "author"])
-@pytest.mark.parametrize("tag, to", [("meta", ACCOUNT), ("meta", "https://wa.me/61255501234"), ("link", ACCOUNT)])
+@pytest.mark.parametrize("tag, to", [("meta", ACCOUNT), ("meta", "https://wa.me/61255501234"), ("link", ACCOUNT), ("meta", "mastodon.example/@jane"), ("meta", f"{ACCOUNT} https://wa.me/61255501234"),
+                                     ("meta", "Telegram: https://t.me/jane"), ("meta", ORCID), ("link", ORCID), ("link", "https://www.youtube.com/@care.less"), ("meta", "https://mastodon.example/%40jane"),
+                                     ("link", "https://www.youtube.com/@%E5%B1%B1%E7%94%B0")])
 def test_an_account_is_somebodys_however_it_is_written(tmp_path, whose, tag, to):
     assert found(tmp_path, page("", f'<p itemprop="{whose}" itemscope=""><{tag} itemprop="sameAs" {"href" if tag == "link" else "content"}="{to}"/></p>')) == ([to], "")
 
@@ -98,7 +108,8 @@ def test_an_account_is_somebodys_however_it_is_written(tmp_path, whose, tag, to)
 @pytest.mark.parametrize("body", [
     *(f'<div itemprop="publisher" itemscope=""><img src="{x}"/></div>' for x in ("logo@2x.min.png", "logo@2x.jxl", "logo@2x.heic", "logo@2x.apng", "logo@2x.jfif", "icons@v2.sprite.svg")),
     *(f'<div itemprop="publisher" itemscope=""><link itemprop="logo" href="{x}"/></div>' for x in (
-        "https://cdn.example/bootstrap@5.x.min.css", "https://cdn.example/npm/@longbooks/logo.svg", "https://www.google.com/maps/place/Long+Books/@-33.8688,151.2093,17z")),
+        "https://cdn.example/bootstrap@5.x.min.css", "https://cdn.example/npm/@longbooks/logo.svg", "https://www.google.com/maps/place/Long+Books/@-33.8688,151.2093,17z", "https://www.google.com/maps/@33,151,17z",
+        "https://cdn.example/npm/%40longbooks/logo.svg?v=1")),
     '<div itemprop="publisher" itemscope=""><meta itemprop="description" content="Books, see https://cdn.example/@books or not"/></div>',
     '<a rel="publisher" href="https://longbooks.example/"><img src="../images/logo@2x.png" alt="Long Books"/></a>', '<a rel="author" href="about.xhtml"><img src="../images/me@2x.webp" alt=""/></a>',
     '<div itemprop="publisher" itemscope=""><img itemprop="logo" src="logo@2x.png"/><b itemprop="name">Long Books</b></div>',
@@ -120,7 +131,12 @@ def test_what_reaches_somebody(text, reaches):
 @pytest.mark.parametrize("address, account", [
     ("https://mastodon.example/@jane", True), ("//wa.me/61255501234", True), ("Books (https://t.me/jane)", True), ("https://example.org/@jane/story.html", True), ("https://example.org/@jane/me.png", True),
     ("https://www.google.com/maps/@-33.86,151.2,17z", False), ("https://example.org/maps/@33.86,151.2,17z", False), ("https://cdn.example/npm/@books/a/logo.svg", False),
-    ("https://example.org/wa.me/", False), ("https://example.org/", False), ("https://example.org/@33.jane", True), ("https://example.org/@jane?x=a.js", True), ("https://example.org/@", False)])
+    ("https://example.org/wa.me/", False), ("https://example.org/", False), ("https://example.org/@33.jane", True), ("https://example.org/@jane?x=a.js", True), ("https://example.org/@", False),
+    # a name that ends like a file's, and a story's: a package's file has a path after the name, and ends so
+    ("https://www.youtube.com/@care.less", True), ("https://www.tiktok.com/@jane.map/video/1", True), ("https://medium.com/@jane/learning-three.js-in-a-week", True), ("https://example.org/@jane.js?tab=1", True),
+    ("https://cdn.example/npm/@books/a/logo.svg?v=1", False), ("see (https://cdn.example/npm/@books/a.css)", False), ("https://cdn.example/npm/@books/a.css/x", True), ("https://cdn.example/@books%2Fa/logo.svg", False),
+    ("https://example.org/%40jane", True), ("https://example.org/@%6Aane", True), ("https://goo.gl/maps/@-33.8688,+151.2,17z", False), ("https://example.org/@33,jane", True),
+    ("https://orcid.org/0000-0002-1825-0097", True), ("https://orcid.org/", False), ("https://uk.linkedin.com/in/jane", True), ("https://t.me/", False)])
 def test_what_is_an_account(address, account):
     assert authors._reaches(address) is account
 
@@ -128,7 +144,8 @@ def test_what_is_an_account(address, account):
 def test_many_at_signs_take_no_time():
     import time
     began = time.monotonic()
-    for text in ("a" * 5000 + "@", "a@" * 2500, "a@" + "b." * 2500, "a.b-" * 1250, '"' * 5000, '"a' * 2500, "/@a." * 1250, "/@" + "a" * 5000, "//" * 2500):
+    for text in ("a" * 5000 + "@", "a@" * 2500, "a@" + "b." * 2500, "a.b-" * 1250, '"' * 5000, '"a' * 2500, "/@a." * 1250, "/@" + "a" * 5000, "//" * 2500, ("/@a/" + "a.css." * 48) * 17,
+                 "/@a/b." * 830, " tel:" * 1000, " tel: " * 830, " ab-cd:" * 700, " www." * 1000, "//au.linkedin.com/in" * 250):
         authors._REACHES.search(text)
         authors._ACCOUNT.search(text)
     assert time.monotonic() - began < 1

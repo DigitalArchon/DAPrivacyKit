@@ -267,7 +267,8 @@ another program in between.
   is stopped, a file chooser left open is closed, a password prompt nobody answers is withdrawn and the helper's
   long requests (a TRIM pass or fstrim, a listing, the traffic watch) are cancelled; then up to 10 seconds for the
   jobs and 120 for a fix, a revert or a set-up under way (never cut short: a change whose password prompt is
-  answered once quitting has begun is refused, `changing()`, so it is either waited for or never begun), the results
+  answered once quitting has begun is refused, `changing()`, so it is either waited for or never begun; a prompt that one under
+  way puts up meanwhile is withdrawn as well, the helper's told once for each request, as one that is busy reads nothing), the results
   of finished online tests that aren't saved yet are saved (`save_online`, `QUIT_SAVE_WAIT`, 5 s: their job does it as it
   ends, which a test under way can hold back after Stop now, when quitting no longer waits for it), then Remove
   metadata's working copies are removed, ~/TempBrowser is closed (asking for the password if it must, the owner's
@@ -697,7 +698,7 @@ given opened it to everyone. Else the step gives the `firewall-offline-cmd` comm
 Where some are, by a rule, a policy or another zone, and in any other zone or policy, it is the connection's own address
 (a rule before all others, `priority="-32768"`; a port let in is asked after those that turn away): a port opened SSH to a zone made to keep others out. No rule helps against a direct one, which is asked first: that is said with them. A port that a zone,
 a policy or a rule sends on (`_firewalld_sent`: `<forward-port>`, for IPv4 alone without an address of IPv6 to go to, or in the rule's own version) is let in by no rule, as something else answers there: the commands
-take that out first, and say what that means, but in a rule it is the user's to find. (31 settings, over each version of IP, tried on firewalld 2.5.2: the notes' `lab/firewalld.py`.) A zone that can't be read is said, never passed over. A remote desktop program of another account's whose
+take that out first, and say what that means, but in a rule it is the user's to find. (43 settings, over each version of IP, tried on firewalld 2.5.2: the notes' `lab/firewalld.py`.) A zone that can't be read is said, never passed over. A remote desktop program of another account's whose
 port can't be told refuses both firewalls. What `ss` says is another program's socket is never taken for one of these, whatever its port
 (`_may_be`): xrdp's named socket comes first, else what listens on the port in xrdp.ini, and where 3389 listens too, or instead, xrdp may not have been started
 again since that was changed, so the port isn't known (but for a second remote desktop, which has 3389 by right); SSH's is the
@@ -904,7 +905,7 @@ keeps, gives the commands for all of them, and refuses an option that would leav
   that sends another port alone on (80 to 8080): it stops at more than the app does.
   Where the kernel has no IPv6 (`/proc/sys/net/ipv6`), ufw makes no rule for it, and none is asked for. The rules are read up to 16 MB (`UFW_MOST`): a long
   list of blocked addresses was "too large" at 256 KB. The commands for doing it by hand stop at any such rule. A relay's connection goes out, to where isn't known: any rule that keeps something from going out may be for it.
-  (36 rules on each IP version tried on ufw 0.36.2, each with a new connection from the other computer afterwards: the notes' `lab/ufw-narrow.py`; and 2,000
+  (67 rules on each IP version tried on ufw 0.36.2, each with a new connection from the other computer afterwards: the notes' `lab/ufw-narrow.py`; and 2,000
   random sets of rules held against ufw's own program, with one to three connections at once, known to the app or not, and each way out followed as it is written until ufw was on; and 120,000 random
   before.rules held against a model of netfilter: of 41,800 that cut the connection, none was missed.)
   A connection that comes inside another one needs what brings that in (`_by_vpn`, for ufw and firewalld alike). Which it came by is told by
@@ -1032,8 +1033,8 @@ server in an app that rejects other lookups is judged by its route: Mullvad's fi
 Unknown too is a server set in such an app whose route can't be read, unless it is the provider's own in the tunnel
 (`app_servers_unsure`; `resolvers` in vpn-providers.yaml), in net.vpn_leaks, net.dns_unencrypted and net.dns_leak alike. `resolve` in nsswitch.conf says that
 systemd-resolved answers only where it runs (`resolved_answers`): Arch's has it as it comes. A `resolvectl status` that failed is no answer (unknown),
-not a computer without systemd-resolved: only where the command isn't there, or it says that the service isn't, or can't be started (`NOT_RESOLVED`), is
-it one; a link or delegate that went as it was being listed is asked about again, once. A DNS delegate (systemd 258: a file in dns-delegate.d, listed by
+not a computer without systemd-resolved: only where the command isn't there, or it says that the service isn't, or can't be started (`NOT_RESOLVED`), or there is
+neither a system bus (`NO_BUS`: a container) nor `/run/systemd/resolve`, is it one (what it said isn't repeated where a delegate's name is in it); a link or delegate that went as it was being listed is asked about again, once. A DNS delegate (systemd 258: a file in dns-delegate.d, listed by
 `resolvectl status` after the links) is a section of its own (`network.resolved_section`), whose servers are asked by the route to each, as the global ones are;
 they were taken for the last link's, a VPN's mostly. A leak that is known is said all the same, with a line that the rest couldn't
 be told: an unknown never hides it. In an ordinary provider's
@@ -2282,7 +2283,9 @@ no sandbox is given) and an `flock` on a file of that token's name in the runtim
 however the copy ends. Only the owner closes it when it quits and empties its TempOutboxes; Close and overwrite…
 works from any copy, and its mark goes first, so a disk opened there later is nobody's until claimed; where the disk stays open after that (a file saved
 meanwhile, no administrator access), the mark is put back (`browser.stays_open`), or quitting would leave it open with what is in it and say nothing. So quitting waits
-for all of a close under way (`changing()`), the question for the password withdrawn, then closes it itself: in between it was nobody's. The mark is there whole or not at all
+for all of a close under way (`changing()`), the question for the password withdrawn, then closes it itself: in between it was nobody's. Where it doesn't wait to the end (told to
+hurry, or for longer than `CHANGES_WAIT`), the note for the next start says that it was still being closed. `~/RAMDisk`, which quitting doesn't close, is closed to the end of that where
+administrator access is open already, and else stays open, emptied. The mark is there whole or not at all
 (`owner._write_mark`: written without a name, then linked): one half written was taken for nobody's, and two copies were told that the disk was theirs. A disk whose
 owner has ended is taken over by the next copy that shows the browser panel, never by a copy that only quits.
 
@@ -2834,9 +2837,10 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
   a `<link>` too, a list in a `rel`) isn't followed, and where a name that isn't shown, or such an address of theirs, is in that place, in what the book is about as well, the part counts as not read; so it does where
   one says of itself what it made (`rev="author"`). A name in a tag that says it is a company's is that company's, but where that part of it is somebody else's as well (`itemref`). Two places are taken for the same by the end of their
   addresses that way, but for the ones that reach somebody (`_REACHES`: `mailto:`, `tel:`, `skype:` and the like, a mail address, not every @: a picture is called logo@2x.min.png; and the page of
-  an account, `_ACCOUNT`: `/@jane`, wa.me, but no package's file or place on a map): such an address of who made or published
+  an account, `_ACCOUNT`: `/@jane`, wa.me, ORCID and the like, among other words too, but no package's file, which has a path after the name, nor a place on a map; an account written as
+  any page is, `twitter.com/jane`, can't be told from a company's, and `/@longbooks` is listed though it may be one's): such an address of who made or published
   the page is listed itself, from JSON-LD's `@id`, a tag's `resource`, `itemid`, `src`, `href` or `content`, and `<dc:publisher>`, its text between any tags in it (longer than 5,000 characters between two, the part counts as not read) and what its own tag refers to (`rdf:resource`),
-  unless a company is said to have the very same one, or it is in what is said to be a company's there (`<Organization>`, `typeof`), and not in a person's in it;
+  unless a company is said to have the very same one, or it is in what is said to be a company's there (`<Organization>`, `typeof`), and not in a person's in it, or in what it says of somebody of its own (`_OF_IT`: `<member>`, `<founder>`);
   a link that says nothing of the kind is left alone. The rest are compared by their ends (`_place`: `/people/7/` and `https://example.org/people/7`), which can hold back a page for nothing, and never passes one over. Of
   those places a number is kept, not what they are called, for 200,000 at most (`MOST_PLACES`). The links in it (`LINKS`, `data-…`, `on…`) go to other parts of the book or of a
   site (`/home/news`), which are passed over there and nowhere else (`_OF_A_SITE`), unless a folder in one is of those only a home
