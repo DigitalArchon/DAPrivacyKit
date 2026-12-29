@@ -184,8 +184,7 @@ def test_a_boot_drive_that_isnt_connected(tmp_path):
     h = computer(tmp_path / "closed", DISKS, [SYSTEM, n("sdb", "disk", ch=[n("sdb1", fs="crypto_LUKS")])], ROOT, files=files)
     (h.root / "dev/disk/by-uuid").mkdir(parents=True)
     os.symlink("../../sda2", h.root / "dev/disk/by-uuid/CD-34")
-    with pytest.raises(RT.Refused, match="/etc/fstab names and isn't mounted now"):
-        RT.disks(h)
+    assert offered(h) == set() and "/boot, not mounted now, perhaps: it can be in something on this drive" in RT.blocked(RT.find(h, "sdb"))
 
 
 # ------------------------------------------------------------------ where the home folder is

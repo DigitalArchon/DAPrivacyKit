@@ -40,7 +40,7 @@ import shlex
 from dataclasses import dataclass, field
 
 from .. import blockdev
-from ..backing import Backing, PERHAPS, UNSEEN, Place, left_out, system_point
+from ..backing import Backing, INSIDE, PERHAPS, UNSEEN, Place, left_out, system_point
 from ..blockdev import Mount
 from ..guide import Guide, Step
 from ..host import Host, Unreadable
@@ -130,6 +130,11 @@ def blocked(d: Disk) -> str:
         return (f"A filesystem on this drive ({', '.join(unseen)}) is in use where the app can't see it: in a container or a sandboxed app, or "
                 "by what started this computer. Close those, or restart the computer, and choose the drive again. If it is still in use "
                 "after that, the running system needs it: erase it from another computer, or from a live USB.")
+    inside = [s.partition(PERHAPS)[0] for s in d.system if s.endswith(PERHAPS + INSIDE)]
+    if inside and all(PERHAPS in s for s in d.system):      # (nor unmount)
+        return (f"This drive may hold a part of the running system ({', '.join(d.system)}): an encrypted volume, a RAID or a volume group, say. "
+                f"Open that, or mount {_listed([s.partition(',')[0] for s in inside])}, and choose the drive again. If the computer does without "
+                "it, take its line out of /etc/fstab (or its unit out of systemd's).")
     if d.system and all(PERHAPS in s for s in d.system):
         points = " ".join(f"sudo umount {shlex.quote(p)};" for p in d.mounted).rstrip(";")
         return (f"This drive may hold a part of the running system ({', '.join(d.system)}). If it doesn't, unmount it"
@@ -363,7 +368,7 @@ def _needed(d: Disk, host: Host, devices: list[blockdev.Device], where: Backing)
         if on and on <= {d.name}:
             continue                            # all of it is on this drive
         whose = f"{f[0]}, an encrypted volume{_apart(on, d)}, is opened with a "
-        which = blockdev.kernel_name(host, where.as_node(f[1])) or f[1]
+        which = where.volume_is(f)
         if not empty:                           # (a header has a name, and a blank drive nothing that has one)
             for option in _header_options(f):
                 if where.place(option).lost and (which, option) not in told:
