@@ -76,6 +76,11 @@ def test_the_text_of_dc_publisher(tmp_path, book, names):
     assert found(tmp_path, book) == (names, "")
 
 
+@pytest.mark.parametrize("element", ["source", "title", "relation", "description"])
+def test_another_element_that_says_where_it_is_from_is_no_publisher(tmp_path, element):
+    assert found(tmp_path, page(f"<dc:{element} {DC}>Letters to {MAIL}</dc:{element}>")) == ([], "")
+
+
 def test_the_text_of_dc_publisher_is_read_whole_or_said_not_to_be(tmp_path):
     """An address after the first 5,000 characters of it was passed over in silence."""
     names, unread = found(tmp_path, published("x " * 2400 + MAIL + " y" * 40))

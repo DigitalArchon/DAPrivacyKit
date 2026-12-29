@@ -406,6 +406,9 @@ def test_a_port_that_firewalld_sends_on(firewalld, files, why, steps, says):
 
 def test_where_the_address_isnt_known_a_port_that_is_sent_on_may_be_its(firewalld):
     unknown = {"SSH_TTY": "/dev/pts/0"}
+    for away in ('<rule family="ipv6"><drop/></rule>', '<rule family="ipv6"><source address="fd00::/8"/><drop/></rule>'):       # (nor over which version of IP it is)
+        assert "has rules that turn some connections away" in firewalld({f"{MINE}public.xml": ZONE.format(away)}, env=unknown)[0]
+        assert firewalld({f"{MINE}public.xml": ZONE.format(away)}) == ("", [])
     assert firewalld({f"{MINE}public.xml": ZONE.format('<forward-port port="22" protocol="tcp" to-addr="fd00::9"/>')}, env=unknown)[1][-1] == \
         OFFLINE + "--zone=public --remove-forward-port=port=22:proto=tcp:toaddr=fd00::9 && " + START
     six = {"SSH_CONNECTION": "2001:db8::2 5 2001:db8::1 22"}
@@ -446,6 +449,14 @@ def test_one_that_is_sent_on_and_one_that_is_turned_away(ufw, root):  # noqa: F8
     write(root, "/etc/ufw/before6.rules", STOCK6)
     ufw(rules=["allow 22/tcp"])
     assert "ufw asks rules you wrote yourself before all others, and they may turn away, or send on to another place, what this" in request("ufw_enable", allow=["22/tcp"], used=[HERE])["error"]
+
+
+def test_without_ufws_rules_for_ipv6_there_are_none(ufw, root):  # noqa: F811
+    write(root, "/etc/default/ufw", "IPV6=yes\n")
+    s = ufw(rules=["allow 22/tcp"])
+    path = root / "etc/ufw/user6.rules"
+    path.unlink(missing_ok=True)
+    assert request("ufw_enable", allow=["22/tcp"], used=[HERE])["ok"] and s.ufw_active
 
 
 def test_ufws_files_kept_elsewhere_are_read(ufw, root, tmp_path):  # noqa: F811
