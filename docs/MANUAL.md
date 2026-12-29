@@ -451,11 +451,11 @@ The result says what is still in the copies, those that still say where, who, wh
 comment, or still hold what a camera recorded along with a video (often its position), first, and **Open the folder** shows them.
 The names of whoever commented on a document, or changed it with changes tracked, often stay in its copy, for the program that
 cleans it leaves them, and so may the name of a folder of yours (`C:\Users\Jane`) that a link, a formula, a picture's description or Excel
-itself wrote down, and the author in the head of a book's pages (EPUB): the app says so, with what to do about it. Accept the changes
+itself wrote down, and the author in the head of a book's pages (EPUB), or in the data they carry for search engines: the app says so, with what to do about it. Accept the changes
 and delete the comments in the document, say, then clean it again. It doesn't look at what the document itself says, nor in its macros
-and variables, nor at the comments in the code of a book or a link in its pages like
-`/home/jane/x.png`, which can be a part of a web site, nor for a link to the author (`<link rel="author">`) in a web page saved on
-its own.
+and variables, nor at the scripts in a book's pages, the comments in their code or a link in them like
+`/home/jane/x.png`, which can be a part of a web site, nor, in a web page saved on its own, for a link to the author
+(`<link rel="author">`) or data for search engines, which often names who wrote it.
 A copy that couldn't be checked afterwards (the program that reads it failed or isn't installed, or it is a video
 inside an archive) is listed with the reason and not counted as clean: look at it before you share it. Hidden files and folders
 (names starting with a dot) are left out unless you tick **Include hidden files**; links aren't followed,

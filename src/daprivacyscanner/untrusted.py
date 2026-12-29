@@ -7,7 +7,7 @@ imports nothing of the app's, has its own copy of the walk (helper._loads)."""
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, Callable
 
 MAX_DEPTH = 200
 
@@ -33,11 +33,11 @@ def nests_deeper(data: Any, limit: int = MAX_DEPTH) -> bool:
     return False
 
 
-def loads(text: str | bytes | bytearray) -> Any:
+def loads(text: str | bytes | bytearray, pairs: Callable[[list[tuple[str, Any]]], Any] | None = None) -> Any:
     """json.loads, refusing (TooDeep) what nests past MAX_DEPTH, whether the parser itself gave up (RecursionError)
-    or not."""
+    or not. `pairs`: json's object_pairs_hook."""
     try:
-        data = json.loads(text)
+        data = json.loads(text, object_pairs_hook=pairs)
     except RecursionError:
         raise TooDeep(f"it nests far deeper than {MAX_DEPTH} levels") from None
     if nests_deeper(data):

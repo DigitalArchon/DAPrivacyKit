@@ -2597,18 +2597,23 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
   changes in footnotes, headers and footers; the folder Excel saved a workbook in, a personal view's owner; who may edit a
   part of a text; a user's own folder in a link, a field, a formula, a mail merge or a picture's description; a scenario's
   "Created by"; the author a book's contents or pages name, in a page called `.xml` all of it and in the others a `<link
-  rel="author">`; and everything of a document in another one, its properties too): `authors.py` reads them with Python's own
+  rel="author">` and the data it carries for search engines; and everything of a document in another one, its properties too): `authors.py` reads them with Python's own
   readers, by XML namespace, never by the prefix a file happens to use, in a document by itself, in an archive (six deep at
   most) and in another document. How a user's folder is written (`USERS_FOLDER`: Windows, its short names, Linux, a stick, a
   Mac's old and new, a server's share) is looked for with web addresses taken out, `/home/` being part of many, and not Public or
   Shared; a folder that names nobody (Excel's `D:\Reports\`) is said to be a folder, not a person. What programs write for nobody ("Unknown Author", "Author", openpyxl: `NOBODY`) isn't a name; a
   printer's name is listed and doesn't count against a copy, for LibreOffice writes one in every document. Not looked for, and said in
-  the manual: a document's own text, its macros and variables, comments in a book's code, a `<link rel="author">` of an HTML file
-  outside a book. A book's page is read as the XML it has to be, whatever its encoding, how far down its author stands and however
+  the manual: a document's own text, its macros and variables, the code of a book's pages and the comments in it, and of an HTML file
+  outside a book a `<link rel="author">` and data for programs. A book's page is read as the XML it has to be, whatever its encoding, how far down its author stands and however
   its name is written (`auth&#111;r`), with the HTML entities it doesn't declare passed over (`UseForeignDTD`), also in one that says it stands
   alone, and those it declares itself read where they are no longer than what stands for them (a space, a dash), so that they can't
   unpack to more than the page; one that isn't XML to its end wasn't read (mat2 0.13 writes such a page for one that declares
-  entities: its cleaned copy is broken, and held back). The links in it (`LINKS`, `data-…`, `on…`) go to other parts of the book or of a
+  entities: its cleaned copy is broken, and held back). Data for programs in it (`<script type="application/ld+json">` and other JSON,
+  1 MB in each) is read as such (`_Reader.data`): a key that says who made something (`author`, `givenName`, `reviewedBy`: `_DATA_MADE`),
+  whatever address, prefix or word of its own it is written with (`@context`, never fetched), what a reference to it (`@id`) stands
+  for, and anybody called a `Person` who isn't whom it is `about`. Where that can't be told, the part counts as not read and its copy is
+  held back: JSON that isn't, a key given twice, a list of words elsewhere on the web that isn't one of those known to call an author so
+  (`_KNOWN_WORDS`), and other ways to write such data (Turtle and the like) that have the word in them. The links in it (`LINKS`, `data-…`, `on…`) go to other parts of the book or of a
   site (`/home/news`), which are passed over there and nowhere else (`_OF_A_SITE`), unless a folder in one is of those only a home
   folder has (`/home/jane/Pictures/`); what else such a link names (`file:`, `C:\Users\`) counts as anywhere. Each part is read as a stream, up to
   512 MB unpacked, 512 MB of archives inside others is held at once, 120 seconds in all, Stop looked at every 64 KB, a tar

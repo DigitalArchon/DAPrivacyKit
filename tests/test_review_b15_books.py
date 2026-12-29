@@ -1,8 +1,10 @@
 """What the review of 7acb1d8 found in cleaned books: the author in the head of a page was looked for in its first 64 KB, by a
-pattern over its bytes. mat2 leaves the pages called .xml as they are, and in the others what isn't a <meta>."""
+pattern over its bytes. mat2 leaves the pages called .xml as they are, and in the others what isn't a <meta>. And of d98ddb0:
+the data a page carries for search engines (JSON-LD) names its author too."""
 
 from __future__ import annotations
 
+import json
 import os
 
 import pytest
@@ -27,7 +29,39 @@ def book(text: str | bytes, name="OPS/pages/intro.xml", **more) -> bytes:
     return packed({"mimetype": "application/epub+zip", "META-INF/container.xml": BOX, "content.opf": OPF % (DC, ""), name: text, **more})
 
 
+def ld(data, kind="application/ld+json", around="%s") -> str:
+    """A page with data for programs in its head."""
+    text = data if isinstance(data, str) else json.dumps(data)
+    return page(f'<script type="{kind}">{around % text.replace("&", "&amp;").replace("<", "&lt;")}</script>')
+
+
+ORG = "https://schema.org"
+PERSON = {"@type": "Person", "name": WHO}
+DATA = {n: ld({"@context": ORG, "@type": "Book", "name": "The Long Road", **more}) for n, more in {
+    "the review's": {"author": PERSON}, "a name": {"author": WHO}, "of several": {"author": [{"@type": "Person", "name": ""}, PERSON]},
+    "in a list": {"author": {"@list": [WHO]}}, "in a language": {"author": {"@value": WHO, "@language": "en"}},
+    "in languages": {"creator": {"name": {"en": WHO, "de": WHO}}}, "an address": {"author": {"@type": "Person", "name": "", "email": f"mailto:{WHO}@example.org"}},
+    "a page of theirs": {"author": {"@id": f"https://example.org/{WHO}"}}, "in parts": {"contributor": {"givenName": "", "familyName": WHO}},
+    "unknown, with an address": {"author": {"name": "Unknown", "email": f"{WHO}@example.org"}}, "a translator": {"translator": WHO},
+    "who published it themselves": {"publisher": PERSON}, "deep in it": {"hasPart": [{"@type": "Chapter", "isPartOf": {"x": [[{"author": WHO}]]}}]},
+    "the owner": {"copyrightHolder": {"@type": "Organization", "legalName": WHO}}, "who reviewed it": {"reviewedBy": WHO},
+    "the whole address": {"http://schema.org/author": WHO}, "and with a prefix": {"schema:author": WHO}, "and a number sign": {"http://example.org/ns#creator": WHO},
+}.items()} | {
+    "somewhere else in it": ld({"@context": ORG, "@graph": [{"@type": "Book", "author": {"@id": "#a"}}, {"@id": "#a", "@type": "Organization", "name": WHO}]}),
+    "of a word of its own": ld({"@context": [ORG, {"w": "schema:author"}], "w": WHO}),
+    "of one that stands for another": ld({"@context": {"s": "http://schema.org/", "w": {"@id": "v"}, "v": "s:author"}, "w": WHO}),
+    "of a prefix cut in two": ld({"@context": {"s": "http://schema.org/auth"}, "s:or": WHO}),
+    "a type of its own": ld({"@context": {"P": "http://schema.org/Person", "is": "@type"}, "editor": {"is": "P", "name": WHO}}),
+    "a list of things": ld([{"@context": ORG, "@type": "WebPage"}, {"@context": "http://schema.org/", "author": WHO}]),
+    "other data": ld({"page": {"meta": {"authorName": WHO}}}, "application/json"), "no kind of its own": ld({"author": WHO}, "Application/LD+JSON; charset=utf-8"),
+    **{f"in a piece of its own {n}": ld({"author": WHO}, around=around) for n, around in enumerate((
+        "\n//<![CDATA[\n%s\n//]]>\n", "/*<![CDATA[*/%s/*]]>*/", "<![CDATA[%s]]>", "\n//&lt;![CDATA[\n%s\n//]]&gt;\n", "/*&lt;![CDATA[*/%s/*]]&gt;*/"))},
+    "hidden from old browsers": ld({"author": WHO}, around="<!--\n%s\n-->"), "in the body of it": page("", ld({"author": WHO}).split("title>")[2].split("</head")[0]),
+    "after one that names nobody": ld({"name": "x"}).replace("</head>", ld({"author": WHO}).split("title>")[2].split("</head")[0] + "</head>")}
 NAMED = {
+    **DATA, "a content that isn't shown": page("", f'<span property="dc:creator" content="{WHO}">J.</span>'),
+    "a link's": page(f'<link property="dc:creator" content="{WHO}" href="a.xhtml"/>'),
+    "a person's, in RDFa": page("", f'<div property="schema:author" typeof="Person"><meta property="schema:name" content="{WHO}"/></div>'),
     "plain": page(META), "utf-16": page(META, decl='<?xml version="1.0" encoding="utf-16"?>').encode("utf-16"),
     "utf-16, unsaid": page(META, decl="").encode("utf-16"), "latin": page(META, decl='<?xml version="1.0" encoding="windows-1252"?>').encode("cp1252"),
     "far down": page("<style>" + "a" * 70_000 + "</style>" + META), "very far down": page("<style>" + "a" * 5_000_000 + "</style>" + META),
@@ -55,6 +89,12 @@ NAMED = {
     "schema.org": page("", f'<div itemprop="author" itemscope="" itemtype="http://schema.org/Person"><p><meta itemprop="name" content="{WHO}"/></p></div>'),
     "XHTML 1.1": page(META, "<p>&nbsp;</p>", kind='<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd">')}
 NOBODYS = {
+    "data that names nobody": ld({"@context": [ORG, {"n": "schema:name", "x": None}], "@type": ["Book", "Thing"], "n": "By hand", "author": {
+        "@type": "Person", "name": "Unknown"}, "creator": [], "contributor": None, "publisher": {"@type": "Organization", "name": "Long Books"}, "x": [1, 2.5, True]}),
+    "and whom it is about": ld({"@context": ORG, "about": {"@type": "Person", "name": "Napoleon"}, "character": [{"@type": "Person", "name": "Emma"}]}),
+    "no data": ld("") + "", "code": page('<script>var author = "x";</script><script type="text/javascript">/* {"author": "x"} */</script>'),
+    "other data that names nobody": ld("@prefix s: &lt;http://schema.org/> .".replace("&lt;", "<"), "text/turtle"),
+    "a content of another kind": page("", '<span property="schema:datePublished" content="2026-12-28">today</span>'),
     "no author": page('<meta name="viewport" content="width=600, user-scalable=no"/><meta charset="utf-8"/><link rel="stylesheet" title="By hand" href="a.css"/>'),
     "a program": page('<meta name="generator" content="Sigil 2.0"/><meta name="author" content=""/><meta name="author" content="Unknown"/>'),
     "a page about the author": page('<link rel="author" href="about.xhtml"/>', f"<p>by {WHO}</p>"),
@@ -95,6 +135,41 @@ def test_a_page_that_names_nobody(tmp_path, name):
         "<!ENTITY a SYSTEM 'file:///etc/passwd'>", "<!ENTITY % a 'b'>", "<!ATTLIST p a CDATA 'b'>", "".join(f"<!ENTITY a{n} 'b'>" for n in range(2001))))], ids=range(15))
 def test_a_page_that_couldnt_be_read_to_its_end_is_said(tmp_path, bad):
     assert look(tmp_path, "a.epub", book(bad)).unread == "OPS/pages/intro.xml"
+
+
+@pytest.mark.parametrize("data", [
+    '{"author": ', "{author: 'x'}", '{"author": "x"} {}', '{"author": "x", "author": ""}', "[" * 100_000, "[" * 201 + "]" * 201, '{"n": "%s"}' % ("x" * (authors.MOST_TEXT + 200_000)),
+    {"@context": "https://example.org/words.jsonld", "w": WHO}, {"@context": {"@import": "https://example.org/words.jsonld"}, "w": WHO},
+    {"@context": {"w": {"@id": "schema:author", "@container": "@index"}}, "w": {WHO: {}}}, {"@context": [{"w": "a"}, {"w": "schema:author"}], "w": ""},
+    {"@context": {"a": "b", "b": "a"}, "a": ""}], ids=range(12))
+def test_data_in_a_page_that_cant_be_told_is_said(tmp_path, data):
+    """Never fetched, and the rest of the page is read; what is too long ends the reading of it."""
+    text = ld(data).replace("</head>", META + "</head>")
+    got = look(tmp_path, "a.epub", book(text))
+    assert got.unread == "OPS/pages/intro.xml"
+    assert [who for _, who, _ in got.people] == ([] if len(text) > authors.MOST_TEXT else [WHO])
+
+
+@pytest.mark.parametrize("kind", ["text/turtle", "application/n-triples", "text/n3", "application/trig", "application/rdf+xml"])
+def test_other_ways_to_write_such_data_are_no_clean_page(tmp_path, kind):
+    got = look(tmp_path, "a.epub", book(ld(f'[] <http://schema.org/author> "{WHO}" .', kind)))
+    assert (got.people, got.unread) == ([], "OPS/pages/intro.xml")
+
+
+@pytest.mark.parametrize("to", [*LINKS[:-1], *FOLDERS], ids=lambda t: t[-60:])
+def test_a_folder_of_somebodys_in_the_data_of_a_page(tmp_path, to):
+    got = look(tmp_path, "a.epub", book(ld({"@context": ORG, "url": [{"x": to}]})))
+    assert ([what for what, _, _ in got.people], got.unread) == ([authors.PLACE] if to in FOLDERS else [], "")
+
+
+@pytest.mark.parametrize("data", [
+    {"author": [WHO + str(n) for n in range(60_000)]}, {str(n): {"author": n, "@id": "x"} for n in range(25_000)},
+    '{"author": ' * 199 + "[%s]" % ",".join(["1"] * 400_000) + "}" * 199, {"@context": {str(n): f"x:{n + 1}" for n in range(40_000)}, "1": "x"}], ids=range(4))
+def test_much_data_in_a_page_is_read_within_its_time(tmp_path, data):
+    import time
+    start = time.monotonic()
+    got = look(tmp_path, "a.epub", book(ld(data)), seconds=3)
+    assert time.monotonic() - start < 6 and len(got.people) <= authors.MOST_NAMES
 
 
 @pytest.mark.parametrize("ext", ["xhtml", "ncx"])
@@ -168,7 +243,8 @@ def test_its_properties_are_read_where_nothing_else_does(tmp_path):
     assert [who for _, who, _ in look(tmp_path, "a.zip", packed({"a.epub": data})).people] == [WHO]
 
 
-CASES = {"utf-16": False, "far down": False, "a numeric reference": False, "a link": False, "no author": True, "a program": True}
+CASES = {"utf-16": False, "far down": False, "a numeric reference": False, "a link": False, "the review's": False, "somewhere else in it": False,
+         "data that names nobody": True, "no author": True, "a program": True}
 
 
 @pytest.mark.parametrize("name, clean", CASES.items(), ids=CASES)

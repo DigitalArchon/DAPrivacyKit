@@ -3,7 +3,8 @@ Office files, the folder Excel saves a workbook in, the user's folder in a link,
 exiftool lists none of these, nor does mat2, and mat2 (0.13 to 0.15) leaves many of them in its cleaned copy (tried,
 2026-12-28): every comment in an OpenDocument file; in a Word one a change of formatting, a moved text, and any change in a
 footnote, a header or a footer; Excel's folder and who refreshed a pivot table; the author in the head of a book's page
-(all of it in a page called .xml, a <link rel="author"> in the others); and all there is in a document that is in another
+(all of it in a page called .xml; in the others a <link rel="author"> and what a page says for search engines, as JSON-LD: the
+review of d98ddb0); and all there is in a document that is in another
 one (a workbook in a letter), its properties too.
 
 Read here with Python's own readers, for the kinds of file mat2 opens: a document by itself, or in an archive or another
@@ -25,9 +26,11 @@ import time
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import IO, Any, Callable
+from typing import IO, Any, Callable, Iterator
 from urllib.parse import unquote
 from xml.parsers import expat
+
+from .. import untrusted
 
 MOST_XML = 512 << 20                # of one part of a document, unpacked (87 MB in a workbook of 2 million cells; about 18 MB a second)
 MOST_NESTED = 512 << 20             # of the documents and archives inside one another, held in memory at once
@@ -94,6 +97,19 @@ LINKS = frozenset({"href", "src", "srcset", "cite", "action", "formaction", "pos
                    "manifest", "about", "resource", "style"})
 _OF_A_SITE = re.compile(r"""(?<![\w/\\:.])(?:(?:\.\./){1,40}|/)(?:home|Users|media)/(?![^/\s"'|<>]{1,255}/(?-i:Desktop|Documents|Downloads|Pictures|Music|Videos
             |Movies|Library|Dropbox|OneDrive|\.\w{1,40})/)[^\s"'|<>,;)]*""", re.I | re.X)
+# the same in the data a page carries for programs in a <script> (JSON-LD, mostly in the words of https://schema.org), where words are
+# written together (givenName, reviewedBy: a space is put between them first); and whom such data tells about, not who made it
+_DATA = re.compile("json", re.I)
+_DATA_MADE = re.compile(MADE.pattern + r"|(?:given|family|real|legal)[ _-]?name|\beditor$|translator|illustrator|narrator|maintainer|byline"
+                        r"|copyright ?holder|accountable ?person|attributed ?to", re.I)
+_SUBJECT = frozenset({"about", "mentions", "character", "subject"})
+_TRIPLES = re.compile(r"turtle|\bn3\b|n-triples|n-quads|\btrig\b|\brdf\b", re.I)     # other ways to write such data, which aren't read
+# lists of words somewhere on the web, never fetched: of these it is known that an author is called so in them
+_KNOWN_WORDS = re.compile(r"(?:(?:https?:)?//)?(?:(?:[\w-]{1,30}\.)?schema\.org(?:[/#].*)?|www\.w3\.org/ns/(?:(?:pub|wp)-context|anno\.jsonld)"
+                          r"|readium\.org/webpub-manifest/context\.jsonld)", re.I | re.S)
+# what such data may be wrapped in, from the outside in: the marks that hid it from old browsers or make a piece of it that isn't read as
+# XML, and those around these that make a comment of them (//, /**/). mat2 writes <![CDATA[ as text
+_HIDDEN = (("//", "//"), ("/*", "*/"), ("<!--", "-->"), ("//", "//"), ("<![CDATA[", "]]>"), ("*/", "/*"), ("//", "//"))
 MOST_ENTITIES = 2000                # that a page declares itself (HTML has 253)
 _STANDALONE = re.compile(rb"""^((?:\xef\xbb\xbf)?<\?xml[^>]{1,200}?standalone\s*=\s*)(["'])yes\2""")
 # what programs write where nobody's name is set, or Office where names were removed: nobody
@@ -112,6 +128,13 @@ class Inside:
 
 class _Cut(Exception):
     """Too large, too deep or too long to read to the end."""
+
+
+def _once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """One object of a page's data: with the same key twice, all but the last would be left out."""
+    if len(found := dict(pairs)) < len(pairs):
+        raise _Cut()
+    return found
 
 
 class _Bounded:
@@ -163,6 +186,10 @@ class _Listed:
 
     def seekable(self) -> bool:
         return True
+
+
+def _listed(x: Any) -> list[Any]:
+    return x if isinstance(x, list) else [x]
 
 
 def _tar(f: IO[bytes], go_on: Callable[[], None]) -> tarfile.TarFile:
@@ -335,6 +362,95 @@ class _Reader:
 
     # ---- one part of a document
 
+    def data(self, text: str, part: str) -> None:
+        """Lists who made a page, or its book, by the data it carries for programs, `text`. Raises where that can't be told."""
+        text = text.strip()
+        for mark, its_end in _HIDDEN if text[:1] in ("/", "<") else ():
+            text = text.removeprefix(mark).removesuffix(its_end).strip()
+        if not text:
+            return
+        data = untrusted.loads(text, _once)
+        words: dict[str, str] = {}              # what the data itself says a key of its own stands for: {"w": "schema:author"}
+        said: dict[str, list[Any]] = {}         # what it says of the things it gives an address or a number (@id)
+
+        def word(key: str) -> str:
+            """What a key or a type is called in the end: author, of http://schema.org/author, schema:author or {"w": "schema:author"}."""
+            for _ in range(20):
+                before, colon, after = key.partition(":")
+                if words.get(key, key) != key:
+                    key = words[key]
+                elif colon and before in words and not after.startswith("//"):
+                    key = words[before] + after
+                else:
+                    return key[-300:].rstrip("/#").replace("#", "/").replace(":", "/").rpartition("/")[2]
+            raise _Cut()
+
+        def everything() -> Iterator[Any]:
+            todo, n = [data], 0
+            while todo:
+                n += 1
+                if n % 1000 == 0:
+                    self.go_on()
+                yield (item := todo.pop())
+                todo.extend(reversed(item.values() if isinstance(item, dict) else item if isinstance(item, list) else ()))
+
+        for item in everything():
+            for words_of in _listed(item.get("@context")) if isinstance(item, dict) else ():
+                if isinstance(words_of, str) and not _KNOWN_WORDS.fullmatch(words_of.strip()):
+                    raise _Cut()                        # it says elsewhere what its words mean
+                for key, means in words_of.items() if isinstance(words_of, dict) else ():
+                    if key == "@import" or isinstance(means, dict) and not {*_listed(means.get("@container"))} <= {
+                            None, "@list", "@set", "@language"}:
+                        raise _Cut()                    # (or keys that are no words, but names)
+                    means = (means.get("@id") or means.get("@reverse")) if isinstance(means, dict) else means
+                    if isinstance(means, str) and key[:1] != "@" and words.setdefault(key, means) != means:
+                        raise _Cut()
+        for item in everything():
+            if isinstance(item, dict) and len(item) > 1:
+                for key, value in item.items():
+                    if word(key) == "@id" and isinstance(value, str):
+                        said.setdefault(value, []).append(item)
+
+        def someone(who: Any, look_up: bool = True) -> None:
+            for one in _listed(who):
+                self.go_on()
+                if isinstance(one, dict) and look_up and len(one) == 1 and [*map(word, one)] == ["@id"]:
+                    known = said.get(str(*one.values()), [])
+                    for item in known:
+                        someone(item, False)
+                    if known:
+                        continue
+                names: list[str] = []
+                rest: list[str] = []                    # an address, a number, whatever is there where there is no name
+                todo = [(one, isinstance(one, str))]
+                while todo:
+                    item, named = todo.pop()
+                    if isinstance(item, str):
+                        (names if named else rest).append(item)
+                    elif isinstance(item, list):
+                        todo.extend((x, named) for x in reversed(item))
+                    elif isinstance(item, dict):
+                        todo.extend((x, named or "name" in word(key).lower()) for key, x in reversed(item.items())
+                                    if word(key) not in ("@type", "type", "@context", "@language", "@direction"))
+                any(self.person(PAGE, x, part) for x in (*names, *rest))
+
+        todo: list[tuple[Any, bool]] = [(data, True)]
+        while todo:
+            item, made = todo.pop()
+            if isinstance(item, str):
+                self.place(item, part, True)
+            elif isinstance(item, list):
+                todo.extend((x, made) for x in reversed(item))
+            elif isinstance(item, dict):
+                called = {key: word(key) for key in item if key != "@context"}
+                if made and any(isinstance(x, str) and word(x).lower() == "person"
+                                for key, name in called.items() if name in ("@type", "type") for x in _listed(item[key])):
+                    someone(item, False)
+                for key, name in reversed(called.items()):
+                    if _DATA_MADE.search(re.sub(r"(?<=[a-z])(?=[A-Z])", " ", name)):
+                        someone(item[key])
+                    todo.append((item[key], made and name not in _SUBJECT))
+
     def xml(self, f: IO[bytes], part: str, office: bool, page: bool = False) -> None:
         """Lists whom one part names. `page`: it is a book's."""
         p = expat.ParserCreate(namespace_separator=SEP)
@@ -345,7 +461,7 @@ class _Reader:
         around = whom                           # an OpenDocument creator's: of the comment or the change it is in
         named = True                            # whether the last creator had a name: the initials of nobody are nobody's
         said: list[str] = []
-        until, done, most = "", None, 0         # the tag whose text is being read, what to do with it, and how much of it is
+        until, done, most = 0, None, 0          # how deep the tag is whose text is being read, what to do with it, and how much of it is
         whole = False                           # whether more than that is a part that couldn't be read, or is no name anyway
         code: list[str] = []                    # of a Word field: it can be in several pieces
         deep = 0
@@ -361,9 +477,9 @@ class _Reader:
             elif whole:
                 raise _Cut()
 
-        def read(tag: str, then: Callable[[str], object], at_most: int = 5000) -> None:
+        def read(then: Callable[[str], object], at_most: int = 5000) -> None:
             nonlocal until, done, most, whole
-            until, done, most, whole = tag, then, at_most, at_most == MOST_TEXT
+            until, done, most, whole = deep, then, at_most, at_most == MOST_TEXT
             said.clear()
             p.CharacterDataHandler = text
 
@@ -375,53 +491,69 @@ class _Reader:
                 raise _Cut()
             if attrs:
                 attributes(space, name, attrs)
-            if page and not maker and MADE.search(attrs.get("itemprop", "")):
+            if page and not maker and any(MADE.search(attrs.get(k, "")) for k in ("itemprop", "property")):
                 maker = deep
+            if page and (attrs or name.lower() == "script"):
+                in_page(name.lower(), {key.rpartition(SEP)[2].lower(): value for key, value in attrs.items()})
             if until:
                 return
-            if page and name.lower() in ("meta", "link"):
-                in_head(tag, name.lower(), {key.rpartition(SEP)[2].lower(): value for key, value in attrs.items()})
-            elif name == "annotation":
+            if name == "annotation":
                 around, named = COMMENT, True
             elif name == "change-info":
                 around, named = CHANGE, True
             elif name == "creator" and space in (DC, TERMS):
                 what = around
-                read(tag, lambda who: creator(what, who))
+                read(lambda who: creator(what, who))
             elif name == "contributor" and space in (DC, TERMS):
-                read(tag, lambda who: self.person(whom, who, part))
+                read(lambda who: self.person(whom, who, part))
             elif name in ("creator-initials", "sender-initials"):
                 if named:
                     what = around
-                    read(tag, lambda who: self.person(what, who, part))
+                    read(lambda who: self.person(what, who, part))
             elif name == "author" and "spreadsheetml" in space:
-                read(tag, lambda who: self.person(COMMENT, who, part))
+                read(lambda who: self.person(COMMENT, who, part))
             elif name in ("instrText", "delInstrText"):         # a field's code, which isn't shown
-                read(tag, field, MOST_TEXT)
+                read(field, MOST_TEXT)
             elif name == "fldChar" and code:
                 field_ends()
             elif office and name in FORMULAS and "/math" not in space or name in ("title", "desc") and space == SVG:
-                read(tag, lambda said: self.place(said, part), MOST_TEXT)
+                read(lambda said: self.place(said, part), MOST_TEXT)
             elif name == "docAuthor" or name == "DisplayName" and "customXml/" in part or properties and name in PROPERTIES:
-                read(tag, lambda who: self.person(whom, who, part))
+                read(lambda who: self.person(whom, who, part))
             elif name == "property" and properties:
                 whose = says_whose(attrs.get("name", ""))
             elif whose and name in ("lpwstr", "lpstr", "bstr") or properties and name == "user-defined" and any(
                     k.endswith("name") and says_whose(v) for k, v in attrs.items()):
-                read(tag, lambda who: self.person(USER, who, part))
+                read(lambda who: self.person(USER, who, part))
             elif name == "config-item" and "PrinterName" in attrs.values():
-                read(tag, printer)
+                read(printer)
 
-        def in_head(tag: str, name: str, said: dict[str, str]) -> None:
-            """A <meta> or a <link> of a book's page, or of its contents and properties (<meta property="…">WHO</meta>)."""
-            if name == "link":
-                if {"author", "made"} & {*said.get("rel", "").lower().split(), *said.get("rev", "").lower().split()}:
-                    to = said.get("href", "")           # their own page or address; not a page of the book or the site
-                    self.person(PAGE, said.get("title", "").strip() or (
-                        to if "@" in to or re.match(r"\s*(?:https?:)?//", to, re.I) else ""), part)
-            elif any(MADE.search(said.get(k, "")) for k in ("name", "property", "itemprop", "http-equiv")) or maker and said.get("itemprop") == "name":
+        def in_page(name: str, said: dict[str, str]) -> None:
+            """A <meta>, a <link> or data for programs in a book's page, or in its contents and properties (<meta property="…">
+            WHO</meta>), and whatever else has a content that isn't shown. Code isn't looked at."""
+            if name == "link" and {"author", "made"} & {*said.get("rel", "").lower().split(), *said.get("rev", "").lower().split()}:
+                to = said.get("href", "")               # their own page or address; not a page of the book or the site
+                self.person(PAGE, said.get("title", "").strip() or (
+                    to if "@" in to or re.match(r"\s*(?:https?:)?//", to, re.I) else ""), part)
+            if (name == "meta" or "content" in said) and (
+                    any(MADE.search(said.get(k, "")) for k in ("name", "property", "itemprop", "http-equiv"))
+                    or maker and any(re.split("[/#:]", said.get(k, ""))[-1] == "name" for k in ("itemprop", "property"))):
                 self.person(PAGE, said.get("content", ""), part)
-                read(tag, lambda who: self.person(PAGE, who, part))
+                if name == "meta" and not until:
+                    read(lambda who: self.person(PAGE, who, part))
+            kind = said.get("type", "") if name == "script" else ""
+            if (_DATA.search(kind) or _TRIPLES.search(kind)) and not until:
+                read(lambda data: carried(data, bool(_DATA.search(kind))), MOST_TEXT)
+                p.CommentHandler = text                 # hidden from old browsers
+
+        def carried(data: str, read_here: bool) -> None:
+            try:
+                if read_here:
+                    self.data(data, part)
+                elif MADE.search(data):
+                    raise _Cut()
+            except Exception as e:  # noqa: BLE001 - said of this part, which is read on
+                self.missed(part, e)
 
         def says_whose(name: str) -> bool:
             return bool(WHOSE.search(name.rpartition("_")[2] if name.startswith("MSIP_Label_") else name)) and not (
@@ -476,9 +608,9 @@ class _Reader:
                 around = whom
             elif name == "property":
                 whose = False
-            if tag == until and done is not None:
-                p.CharacterDataHandler = None
-                until = ""
+            if until and deep < until and done is not None:
+                p.CharacterDataHandler = p.CommentHandler = None
+                until = 0
                 done("".join(said))
 
         entities = 0
