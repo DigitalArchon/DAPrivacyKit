@@ -396,6 +396,10 @@ def add_sysfs_facts(host: Host, devices: list[Device]) -> None:
                 d.unsure = True
     # and one that keeps its journal, or a part of its files, on a device of its own (XFS, ext4)
     mounts = all_mounts(host)
+    for d in devices:                                           # one that lsblk alone knows of: an ext4's journal is told all the same
+        for point in d.mountpoints if d.fstype else ():
+            if point.startswith("/") and point not in mounts:
+                mounts[point] = Mount(point, "", d.fstype or "", d.path)
     for mount in mounts.values():
         told = {all(d.encrypted for d in by_name[name]) if name in by_name else encrypts(host, k) if k else None
                 for k, name in further_devices(host, mount)}
@@ -456,8 +460,11 @@ def _journal_apart(host: Host, own: str) -> list[str | None]:
                 return []
             return [could[0] if len(could) == 1 and sys_block(host, could[0]) else None]
         return [name if sys_block(host, name) else None]
-    # none of those within a filesystem is its own, and it has a journal
-    return [apart[0] if len(apart) == 1 and thread.isdigit() and sys_block(host, apart[0]) else None] if apart else []
+    # none of those within a filesystem is its own. One with a thread has a journal, wherever: also where /proc shows neither the
+    # thread's name nor the list (hidepid, subset=pid), or a list it isn't in; so may one the kernel says nothing of its thread
+    if not apart and not thread and not host.sys_path(f"/sys/fs/ext4/{own}").is_dir():
+        return []
+    return [apart[0] if len(apart) == 1 and thread.isdigit() and sys_block(host, apart[0]) else None]
 
 
 def _not_listed_under(host: Host, kernel: str, listed: set[str]) -> set[bool | None]:

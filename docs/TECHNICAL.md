@@ -332,7 +332,8 @@ encrypted only when every one of them is; a member that couldn't be read or name
 leaves it unknown. So is a filesystem that writes to a further device (`blockdev.further_devices`): an XFS's log and
 real-time device, by its mount options, and an ext4's journal, which no option names: the kernel's list of the journals in
 use (/proc/fs/jbd2) and the name of the filesystem's own journal thread do, and where other users' processes are hidden the
-list alone, as far as it goes. A filesystem that isn't encrypted itself isn't "partly" encrypted for having one.
+list alone, as far as it goes. A journal thread there is (`journal_task` in /sys/fs/ext4) says there is a journal: where neither
+says on which device (`hidepid`, `subset=pid`), that is unknown, never "within the filesystem". A filesystem that isn't encrypted itself isn't "partly" encrypted for having one.
 Mount points come from the kernel's table where lsblk gave none (`blockdev.add_mount_points`). A drive that encrypts itself (Opal) can't be seen: the
 finding says so. `multi_user` counts systemd-homed's accounts (UIDs 60001–60513) and is unknown, with a note, where
 nsswitch.conf takes accounts from SSSD, LDAP, winbind or NIS (they aren't listed) and only one local account is found.
@@ -832,8 +833,10 @@ keeps, gives the commands for all of them, and refuses an option that would leav
   what the profile's own file says now counts only once `ufw app update` was run, and was taken for them for a day; where they
   can't be read, or are for IPv4 alone, the port gets its own rule beside it. The commands for doing it by hand do the same (`ufw_by_hand`, tested beside the
   helper against the same rules); they listed an `ufw allow` for each port, which replaced both (the review of 2026-12-28).
-  They stop where ufw doesn't say whether it is on, ask it in English (`Status: active` is translated), and put ufw.conf back
-  unless it is on in the end.
+  They stop where ufw doesn't say whether it is on or doesn't list its rules (an empty answer was taken for no rules), ask it in
+  English (`Status: active` is translated), and say what they would do and ask before the first change: `ufw enable` asks when the
+  rules are in already. When they don't get to their end (a rule fails, Ctrl+C), the rules they added are taken out and ufw.conf is
+  put back, and those that can't be are named with the command for each. None is taken out while ufw is on through them: the connection could need it.
   Rules for one address or one network card aren't looked at. `ENABLED` in ufw.conf that couldn't be read is neither yes nor
   no (`_ufw_set_on`): no change is begun, and a revert that can't read it, before or after, stays in the journal; one failed
   read of it was taken for no, and the revert left ufw off for the next start. With ufw.service masked, ufw isn't turned on

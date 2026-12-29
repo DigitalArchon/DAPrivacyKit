@@ -215,6 +215,33 @@ def test_a_journal_on_a_volume_whose_name_ends_in_a_number(cat, tmp_path, task, 
     assert said(cat, h) == (status, status)
 
 
+@pytest.mark.parametrize("mounts", [True, False])
+@pytest.mark.parametrize("task, comm, used, status", [
+    ("292", None, None, UNKNOWN), ("292", None, (), UNKNOWN), ("292", None, ("sda9-8",), UNKNOWN), ("292", "kworker/0:1", None, UNKNOWN),
+    ("292", "", ("sda9-8",), UNKNOWN), (None, None, None, UNKNOWN), (None, None, ("sda9-8",), UNKNOWN), (None, None, ("dm-0-8",), PASS),
+    ("<none>", None, None, PASS), ("<none>", None, ("sda9-8",), PASS), ("292", "jbd2/dm-0-8", None, PASS), ("292", None, ("dm-0-8",), PASS),
+    ("292", "jbd2/sdb1", None, FAIL), ("292", None, ("sdb1", "sda9-8"), FAIL)])
+def test_a_journal_that_is_somewhere_isnt_taken_for_none(cat, tmp_path, task, comm, used, status, mounts):
+    """Where /proc shows neither the name of its thread nor the list of journals (hidepid, subset=pid), or a list it isn't in,
+    both checks passed with it on a plain partition (the review of d98ddb0)."""
+    h = computer(tmp_path, DISKS, drives(second=n("sdb", "disk", ch=[n("sdb1", fs="jbd")])), "22 1 253:0 / / rw - ext4 /dev/mapper/cr rw\n",
+                 dm=CR)
+    if not mounts:
+        for f in ("proc/mounts", "proc/self/mountinfo", "proc/self/mounts"):
+            (h.root / f).unlink(missing_ok=True)
+    (h.root / "sys/fs/ext4/dm-0").mkdir(parents=True)
+    if task is not None:
+        (h.root / "sys/fs/ext4/dm-0/journal_task").write_text(task + "\n")
+    if comm is not None:
+        (h.root / "proc/292").mkdir()
+        (h.root / "proc/292/comm").write_text(comm + "\n")
+    if used is not None:
+        (h.root / "proc/fs/jbd2").mkdir(parents=True)
+    for name in used or ():
+        (h.root / "proc/fs/jbd2" / name).mkdir()
+    assert said(cat, h) == (status, status)
+
+
 @pytest.mark.parametrize("comm, used", [("jbd2/nvme0n1p12", ("nvme0n1p12", "sda1-8")), ("jbd2/nvme0n1p12", ("nvme0n1p12",)), ("jbd2/nvme0n1p12-longer", ())])
 def test_a_long_name_is_made_out(tmp_path, comm, used):
     disks = {**DISKS, "nvme0n1": ["nvme0n1p12", "nvme0n1p12-longer"]}
