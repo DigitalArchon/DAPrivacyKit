@@ -391,7 +391,7 @@ def test_quitting_closes_the_browsers_ramdisk_unless_the_browser_runs(host, monk
     monkeypatch.setattr(R, "users_of", lambda host, path: [])
     monkeypatch.setattr(B, "running", lambda host, b: [])
     msg = B.close_disk(host, Helper)
-    assert calls == [("ramdisk_close", {"name": "TempBrowser"})] and "1 file overwritten" in msg
+    assert calls == [("ramdisk_close", {"name": "TempBrowser", "emptied": True})] and "1 file overwritten" in msg
     assert not (disk / "tor-browser/page.html").exists()
 
 

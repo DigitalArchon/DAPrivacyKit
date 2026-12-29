@@ -43,7 +43,7 @@ import time
 import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 from .. import blockdev
 from ..host import Host
@@ -605,8 +605,7 @@ def download(host: Host, net, b: Browser, job: dict, stop: Callable[[], bool]) -
     job.update(phase=f"Asking {urllib.parse.urlsplit(b.index).hostname} for the latest version")
     version, binary, sig = release(net, b, plat)
     job["version"] = version
-    dest = root(host) / DOWNLOADS
-    dest.mkdir(mode=0o700, exist_ok=True)
+    dest = _dir(host, DOWNLOADS)
     archive = dest / Path(urllib.parse.urlsplit(binary).path).name
     files = ((sig, archive.with_name(archive.name + ".asc"), "signature"), (binary, archive, "archive"))
 
@@ -623,9 +622,7 @@ def download(host: Host, net, b: Browser, job: dict, stop: Callable[[], bool]) -
                 raise BrowserError(f"The {what} couldn't be downloaded ({_failed(r)}).")
             os.replace(part, path)
     except BaseException:
-        for _, path, _ in files:
-            for p in (path, path.with_name(path.name + ".part")):
-                p.unlink(missing_ok=True)
+        _drop(host, [n for _, path, _ in files for n in (path.name, path.name + ".part")])
         raise
     return archive
 
@@ -666,13 +663,11 @@ def copy_in(host: Host, archive: Path, job: dict) -> Path:
     if not reachable(archive):
         raise BrowserError(f"{archive.name} didn't answer within {SHARE_WAIT:g} seconds: it is on a network share or a "
                            "drive that has gone away. Try again once it is back.")
-    dest = root(host) / DOWNLOADS
-    dest.mkdir(mode=0o700, exist_ok=True)
+    dest = _dir(host, DOWNLOADS)
     if archive.parent.resolve() == dest.resolve():
         return archive
     job.update(phase=f"Copying {archive.name} into ~/{DISK}", done=0, total=0)
-    for src in (archive.with_name(archive.name + ".asc"), archive):
-        (dest / src.name).unlink(missing_ok=True)       # nothing of an earlier copy stays, a signature included
+    _drop(host, [archive.name + ".asc", archive.name])  # nothing of an earlier copy stays, a signature included
     try:
         for src in (archive.with_name(archive.name + ".asc"), archive):
             try:
@@ -706,8 +701,7 @@ def copy_in(host: Host, archive: Path, job: dict) -> Path:
             finally:
                 os.close(fd)
     except BaseException:                               # stopped, refused: no copy is left in the RAM disk
-        for src in (archive.with_name(archive.name + ".asc"), archive):
-            (dest / src.name).unlink(missing_ok=True)
+        _drop(host, [archive.name + ".asc", archive.name])
         raise
     return dest / archive.name
 
@@ -1147,9 +1141,36 @@ def check_before_start(host: Host, b: Browser, net) -> None:
                              "unchecked_days": None})
 
 
-def _set_up_files(b: Browser, name: str) -> bool:
+def _set_up_file(b: Browser, name: str) -> bool:
     """A file a set-up of `b` writes into .downloads: its archive or signature, or either half-downloaded."""
     return b.archive_name(name.removesuffix(".part").removesuffix(".asc"))
+
+
+@contextlib.contextmanager
+def _downloads(host: Host) -> Iterator[int | None]:
+    """.downloads, opened as the folder in the RAM disk that it is; None where there is none, or something else is there: a
+    folder of the user's mounted on it, or a link to one, had its own Tor Browser archives deleted as a set-up's
+    (review of 2026-12-29)."""
+    fds: list[int] = []
+    try:
+        with contextlib.suppress(OSError, transfer.TransferError):
+            fds.append(transfer._disk(host))
+            fds.append(transfer._into(fds[0], DOWNLOADS))
+        yield fds[1] if len(fds) == 2 else None
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
+def _drop(host: Host, names: list[str]) -> list[str]:
+    """The files of those names in .downloads removed; which there were."""
+    gone = []
+    with _downloads(host) as fd:
+        for name in names if fd is not None else ():
+            with contextlib.suppress(OSError):
+                os.unlink(name, dir_fd=fd)
+                gone.append(name)
+    return gone
 
 
 def tidy_leftovers(host: Host) -> list[str]:
@@ -1162,15 +1183,13 @@ def tidy_leftovers(host: Host) -> list[str]:
     base, removed = root(host), []
     for b in BROWSERS.values():
         staging = base / f".{b.folder}.unpacking"
-        try:
-            files = [p for p in (base / DOWNLOADS).iterdir() if _set_up_files(b, p.name)]
-        except OSError:
-            files = []
+        with _downloads(host) as fd:
+            files = [n for n in os.listdir(fd) if _set_up_file(b, n)] if fd is not None else []
         if not (staging.exists() or staging.is_symlink()) and not files:
             continue
         key = f"browser-{b.id}"
-        fd = None if owner.held_here(key) else owner.hold(host, key)
-        if fd is None:
+        lock = None if owner.held_here(key) else owner.hold(host, key)
+        if lock is None:
             continue                                    # a set-up under way, here or in another copy: its own
         try:
             if staging.is_symlink() or staging.is_file():
@@ -1180,13 +1199,12 @@ def tidy_leftovers(host: Host) -> list[str]:
                 ramdisk.wipe(staging)
                 staging.rmdir()
                 removed.append(staging.name)
-            for p in files:
-                p.unlink(missing_ok=True)
-                removed.append(f"{DOWNLOADS}/{p.name}")
         except OSError:
             pass
+        try:
+            removed += [f"{DOWNLOADS}/{n}" for n in _drop(host, files)]
         finally:
-            owner.let_go(fd)
+            owner.let_go(lock)
     return removed
 
 
@@ -1225,8 +1243,7 @@ def tidy(host: Host, archive: Path) -> None:
     """A downloaded archive and signature, unpacked or refused: removed to give their memory back
     (they are the project's public files, nothing of the user's). An archive the user chose stays."""
     if archive.parent == root(host) / DOWNLOADS:
-        for p in (archive, archive.with_name(archive.name + ".asc")):
-            p.unlink(missing_ok=True)
+        _drop(host, [archive.name, archive.name + ".asc"])
 
 
 # ------------------------------------------------------------------ its folders
@@ -2195,13 +2212,24 @@ def close_disk(host: Host, helper: Callable[[], object]) -> str:
             return (f"~/{DISK}'s files were overwritten and deleted, but it couldn't be unmounted without administrator "
                     "access.")
         from ..privileged import HelperError, HelperUnavailable
-        try:
-            h.call("ramdisk_close", ramdisk.closing(host, DISK, wiped.get("device", "")))
-        except (HelperError, HelperUnavailable) as e:                        # something was opened in it, or mounted over it, meanwhile
+        for left in (2, 1, 0):
+            try:
+                h.call("ramdisk_close", ramdisk.closing(host, DISK, wiped.get("device", ""), w is not None and w.empty))
+                break
+            except (HelperError, HelperUnavailable) as e:                    # something was opened in it, or mounted over it, meanwhile
+                refused, saved = e, isinstance(e, HelperError) and bool(e.data.get("saved"))
+            more = None
+            if saved and left:                          # while administrator access was asked for: it goes as the rest did
+                with contextlib.suppress(OSError, OutboxBusy):
+                    more = users_or_wipe(host, rd.path)[1]
+            if w is not None and more is not None:
+                w.files, w.empty = w.files + more.files, more.empty
+                continue
             note_left_open(host, ("its files were overwritten and deleted" if w is not None else "its files couldn't all be "
-                                  "overwritten") + ", but it couldn't be unmounted")
+                                  "overwritten") + ", but it couldn't be unmounted" +
+                           (": something was saved in it since" if saved else ""))
             return (f"~/{DISK} stays open: " + ("its files were overwritten and deleted" if w is not None else
-                    f"its files couldn't all be overwritten ({why})") + f", but it couldn't be unmounted ({e}). Close it in "
+                    f"its files couldn't all be overwritten ({why})") + f", but it couldn't be unmounted ({refused}). Close it in "
                     "the app's Tools panel later, or restart the computer.")
         forget_left_open(host)
         if w is None:                                   # unmounted all the same: its files are gone with it

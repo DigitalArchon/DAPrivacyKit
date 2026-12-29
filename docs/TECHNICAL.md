@@ -1135,7 +1135,9 @@ has no `tor/`.
 
 Every folder the app makes or uses under `~/TempBrowser` is reached by `browser._dir`: opened one
 component at a time with `O_NOFOLLOW | O_DIRECTORY`, and each must belong to the user and be on the RAM
-disk's device. A link planted by a browser (one that ran unsandboxed, say) is refused.
+disk's device. A link planted by a browser (one that ran unsandboxed, say) is refused. `.downloads` too, and what a set-up left
+there is removed by that folder's descriptor (`browser._drop`): a folder of the user's mounted there, or a link to one, had a Tor
+Browser archive of their own in it deleted, or written over (the review of 2026-12-29).
 
 ### 7.3 Step 1: the RAM disk
 
@@ -2262,7 +2264,13 @@ network isn't passed on.
    (a file bound over another) is that something's, and isn't counted among them.
 3. The helper unmounts it (never lazily: a lazy unmount would leave files reachable through whatever holds
    them; `EBUSY` is refused) and puts the folder back: removed if the helper made it, its old permissions
-   restored otherwise (from the state in /run, or after a reboot from the folder's own attribute).
+   restored otherwise (from the state in /run, or after a reboot from the folder's own attribute). Where the app left nothing in
+   it (`Wipe.empty`, `emptied` in the request), the helper looks once more just before, and refuses (`saved`) while there is
+   something other than the app's own marks (`RAMDISK_MARKS`): a file saved while the password was typed went with the disk, not
+   overwritten, and nobody was told; and since the kernel gives a device number again, another window's next RAM disk could be
+   unmounted for the first one. The panel says that something was saved, and leaves it; as the app quits, with nobody to ask, it is
+   overwritten as the rest was, three times at most. A file or folder that the user can't delete (made in it with `sudo`) doesn't
+   keep the disk open: it is said among those not overwritten.
 
 Overwriting is meaningful here (rule 8's exception) because a tmpfs's files are memory pages that a write
 replaces in place: the files still there when it closes. It doesn't reach what was deleted or replaced while it

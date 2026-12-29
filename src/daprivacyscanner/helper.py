@@ -66,8 +66,8 @@ Changes (each returns {"changed": bool, "change_id"}; the journal keeps what was
 
 The RAM disk (a tool: mounted on demand, nothing journalled, nothing written to /etc; a reboot ends it):
     ramdisk_open  {size_mb, noexec, name} mount the calling user's ~/RAMDisk or ~/TempBrowser (tmpfs, noswap where the kernel has it)
-    ramdisk_close {name, device}    unmount it (the app has overwritten its files first: those of `device`, and no other is
-                                    unmounted) and put the folder back
+    ramdisk_close {name, device, emptied} unmount it (the app has overwritten its files first: those of `device`, and no
+                                    other is unmounted, nor one with something in it again) and put the folder back
 
 Swap for a session (for the browser in memory: nothing journalled, nothing in /etc; a reboot turns it on):
     swap_off                        turn off every swap that reaches a disk (not zram without writeback), if
@@ -3338,15 +3338,35 @@ def ramdisk_open(args: dict) -> dict:
     return {"path": path, "size_mb": size, "noexec": noexec, "noswap": noswap}
 
 
+# what the app itself writes at a RAM disk's top, which may come back between its overwrite and the close: a window that
+# shows the browser panel meanwhile marks the disk as its own (tools/owner.TOKEN, tools/browser.UNINDEXED)
+RAMDISK_MARKS = {".daprivacyscanner-owner", ".trackerignore", ".nomedia"}
+
+
+def _holds_something(path: str) -> bool:
+    """Whether there is anything in the RAM disk at `path` but the app's own marks; also when that can't be read."""
+    try:
+        fd = os.open(_p(path), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            return bool(set(os.listdir(fd)) - RAMDISK_MARKS)
+        finally:
+            os.close(fd)
+    except OSError:
+        return True
+
+
 def ramdisk_close(args: dict) -> dict:
-    """{"name", "device"}: unmount the calling user's ~/RAMDisk or ~/TempBrowser (the app has overwritten its files first) and
+    """{"name", "device", "emptied"}: unmount the calling user's ~/RAMDisk or ~/TempBrowser (the app has overwritten its files first) and
     put the folder underneath back: removed if the helper made it, its permissions back otherwise. Refused
     while a program has a file open in it, and when what is there isn't the one the app overwrote ("device": its number, as
-    the mount table writes it); never a lazy unmount, which would leave the files reachable through what holds them."""
+    the mount table writes it) or has something in it again ("emptied": the app left nothing; "saved" in the answer); never
+    a lazy unmount, which would leave the files reachable through what holds them."""
     import errno
     _must_be_root()
     name, parts, state_file = _ramdisk(args)
-    device = args.get("device")
+    device, emptied = args.get("device"), args.get("emptied", False)
+    if emptied not in (True, False):
+        raise Refused("bad request")
     if device is not None and not (isinstance(device, str) and re.fullmatch(r"[0-9]{1,10}:[0-9]{1,10}", device)):
         raise Refused("bad request")
     uid, gid, home = _caller()
@@ -3365,6 +3385,8 @@ def ramdisk_close(args: dict) -> dict:
             raise Refused(f"something other than the RAM disk is mounted on ~/{name}")
         if not _ramdisk_seen(path, uid, device):
             raise Refused(f"something other than the RAM disk is mounted over ~/{name}, or over a folder above it: unmount that first")
+        if emptied and _holds_something(path):
+            raise Refused(f"something was saved in ~/{name} after its files were overwritten", {"saved": True})
         err = UMOUNT(_p(path))
         if err == errno.EBUSY:
             raise Refused(f"a program still has a file or folder open in ~/{name}: close it first")
@@ -7626,7 +7648,7 @@ def handle(line: str) -> dict:
         if _cut_short(e):
             e.data.setdefault("timed_out", True)
         return {"id": rid, "ok": False, "error": str(e), **({"ran": list(DID)} if DID else {}),
-                **{k: v for k, v in e.data.items() if k in ("change_id", "message", "declined", "stopped",
+                **{k: v for k, v in e.data.items() if k in ("change_id", "message", "declined", "stopped", "saved",
                                                              "timed_out")}}
     except json.JSONDecodeError:
         return {"id": None, "ok": False, "error": "bad request"}

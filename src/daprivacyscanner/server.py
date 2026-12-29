@@ -1875,8 +1875,13 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
                         "wiped": wiped}, status_code=403)
                 try:
                     with changing():
-                        await asyncio.to_thread(host.privileged.call, "ramdisk_close", ramdisk.closing(host, name, w.device))
+                        await asyncio.to_thread(host.privileged.call, "ramdisk_close",
+                                                ramdisk.closing(host, name, w.device, w.empty))
                 except HelperError as e:
+                    if e.data.get("saved"):             # it may be wanted: never overwritten without being asked again
+                        return JSONResponse({"error": f"~/{name} stays open: something was saved in it after its files were "
+                                             "overwritten and deleted, while administrator access was asked for. Take out what you "
+                                             "need of it, then close it again.", "wiped": wiped}, status_code=409)
                     return JSONResponse({"error": f"It couldn't be closed: {e}", "wiped": wiped}, status_code=400)
                 owner.release(host, name)
                 if name == ramdisk.BROWSER:             # why a quit left it open, if it did: no longer so

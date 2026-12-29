@@ -108,7 +108,7 @@ try:
         B.note_left_open = lambda host, why: got.update(left=why)
         helper, device = Helper(), R.device_of(os.open(disk, os.O_PATH))
         got["quit"] = B.close_disk(host, lambda: helper)
-        got["asked"] = helper.calls == [] or helper.asked == {"name": name, "device": device}
+        got["asked"] = helper.calls == [] or helper.asked == {"name": name, "device": device, "emptied": True}
     users, w = B.users_or_wipe(host, disk)
     got["wiped"] = w.files
 except OSError as e:

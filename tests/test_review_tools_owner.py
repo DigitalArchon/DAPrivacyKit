@@ -111,7 +111,7 @@ def test_a_disk_whose_owner_ended_is_taken_over_by_the_copy_showing_the_panel(ho
     h = Helper()
     assert B.close_disk(host, lambda: h) == ""          # quitting without having shown the panel: not this copy's
     assert owner.claim(host, "TempBrowser", disk)       # the panel was shown here
-    assert "closed" in B.close_disk(host, lambda: h) and h.calls == [("ramdisk_close", {"name": "TempBrowser"})]
+    assert "closed" in B.close_disk(host, lambda: h) and h.calls == [("ramdisk_close", {"name": "TempBrowser", "emptied": True})]
 
 
 def test_a_disk_closed_and_opened_again_by_another_copy_isnt_the_first_ones(host, other, monkeypatch):  # noqa: F811

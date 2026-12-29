@@ -256,10 +256,12 @@ def device_of(folder: int | Path) -> str:
     return f"{os.major(dev)}:{os.minor(dev)}"
 
 
-def closing(host: Host, name: str, device: str = "") -> dict:
-    """What the helper is asked to unmount: the one that was overwritten (`device`), and no other that is there by then."""
+def closing(host: Host, name: str, device: str = "", empty: bool = False) -> dict:
+    """What the helper is asked to unmount: the one that was overwritten (`device`), and no other that is there by then;
+    where nothing was left in it (`empty`), only while that is so. What was saved in it while the password was typed was
+    dropped as it was, and the kernel gives a number again: another window's next RAM disk had the first one's."""
     known = device and host.root == Path("/")             # a fixture's folder is on the disk of the tests
-    return {"name": name, **({"device": device} if known else {})}
+    return {"name": name, **({"device": device} if known else {}), **({"emptied": True} if empty else {})}
 
 
 def status(host: Host, name: str = NAME) -> Status:
@@ -497,6 +499,7 @@ class Wipe:
     failed: list[str] = field(default_factory=list)      # names that couldn't be overwritten
     linked: list[str] = field(default_factory=list)      # names of files left as they are: they have another name elsewhere
     device: str = ""                                      # of a whole RAM disk: which one was emptied (device_of)
+    empty: bool = False                                   # of a whole one: nothing at all was left in it
 
 
 def _overwrite(fd: int, size: int) -> int:
@@ -530,6 +533,7 @@ def wipe(folder: Path | int, device: int | None = None, delete: bool = True) -> 
     if isinstance(folder, int):
         w = _wipe(folder, os.fstat(folder).st_dev, delete, True)
         w.device = device_of(folder)
+        w.empty = not os.listdir(folder)                  # a folder of root's in it, made with sudo, can stay
         return w
     root = trees.open_folder(folder)
     try:

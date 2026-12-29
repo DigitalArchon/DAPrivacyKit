@@ -468,7 +468,7 @@ class PkexecHelper(Privileged):
         if reply.get("id") != rid:
             raise HelperError("unexpected reply from the helper")
         if not reply.get("ok"):
-            data = {k: reply[k] for k in ("change_id", "ran", "declined", "stopped", "timed_out") if k in reply}
+            data = {k: reply[k] for k in ("change_id", "ran", "declined", "stopped", "timed_out", "saved") if k in reply}
             raise (ConsentDeclined if reply.get("declined") else HelperError)(reply.get("error") or "the helper refused",
                                                                              data)
         return reply.get("result")
@@ -608,7 +608,7 @@ class FakePrivileged(Privileged):
             helper.ASK = saved
         if not reply["ok"]:
             raise (ConsentDeclined if reply.get("declined") else HelperError)(
-                reply["error"], {k: reply[k] for k in ("change_id", "ran", "declined", "stopped", "timed_out")
+                reply["error"], {k: reply[k] for k in ("change_id", "ran", "declined", "stopped", "timed_out", "saved")
                                  if k in reply})
         return reply["result"]
 

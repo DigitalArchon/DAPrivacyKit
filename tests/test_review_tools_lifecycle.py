@@ -118,14 +118,14 @@ def test_quitting_closes_tempbrowser_with_a_prompt_that_says_so(cat, host, monke
                      start_closing_helper=start_closing)
     msg = app.state.close_browser_disk()
     assert "was closed: 1 file overwritten" in msg and not sessions
-    assert len(closing) == 1 and closing[0].calls == [("ramdisk_close", {"name": "TempBrowser"})] and closing[0].closed
+    assert len(closing) == 1 and closing[0].calls == [("ramdisk_close", {"name": "TempBrowser", "emptied": True})] and closing[0].closed
     # administrator access open: no prompt at all, the session's helper closes it (and stays the session's)
     assert owner.claim(host, "TempBrowser", disk)                     # (the stand-in's close left it in the table)
     app = create_app("t0ken", cat, make_host=lambda: host, start_helper=start_session,
                      start_closing_helper=start_closing)
     assert app.state.admin.get(prompt=True) is sessions[0]
     assert "was closed" in app.state.close_browser_disk()
-    assert len(closing) == 1 and sessions[0].calls == [("ramdisk_close", {"name": "TempBrowser"})]
+    assert len(closing) == 1 and sessions[0].calls == [("ramdisk_close", {"name": "TempBrowser", "emptied": True})]
     assert not sessions[0].closed
 
 
@@ -230,7 +230,7 @@ def test_the_tempoutboxs_own_mat2_isnt_a_program_using_tempbrowser(cat, host, mo
     h = Helper()
     msg = B.close_disk(host, lambda: h)
     t.join()
-    assert "1 file overwritten" in msg and h.calls == [("ramdisk_close", {"name": "TempBrowser"})]
+    assert "1 file overwritten" in msg and h.calls == [("ramdisk_close", {"name": "TempBrowser", "emptied": True})]
     assert not (disk / "page.html").exists()
     (disk / "page.html").write_text("visited again")                   # opened again, and the page's Close
     assert owner.claim(host, "TempBrowser", disk)

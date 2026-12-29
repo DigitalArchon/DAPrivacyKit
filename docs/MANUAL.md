@@ -481,7 +481,8 @@ A folder in memory, `~/RAMDisk`, for work that shouldn't touch the disk.
    **Open**. Needs your password.
 2. Use `~/RAMDisk` like any folder.
 3. When you are done, click **Close and overwrite…**. The app overwrites every file in it, then removes it.
-   Restarting the computer also ends it.
+   Restarting the computer also ends it. A file saved in it while you type the password isn't lost: the RAM disk then stays open
+   and the app says so.
 
 If a program still has a file open there, closing is refused and names the program ("Close X first"). If
 something is mounted inside it (a vault, a network share, a drive), closing waits until you unmount it: its files
@@ -930,7 +931,8 @@ from one address; try again later.
 **Something is wrong on GNOME, Xfce or KDE Plasma 5.** Those desktops aren't supported; see section 1.
 
 **Closing a RAM disk is refused.** A program still uses a file in it: the message names the program;
-close it first. Or something is mounted inside it or over it: the message names that too; unmount it first.
+close it first. Or something is mounted inside it or over it: the message names that too; unmount it first. Or something was
+saved in it while you typed the password: take it out if you need it, then close again.
 
 ---
 
