@@ -129,6 +129,7 @@ def test_one_long_word_doesnt_stop_the_app(tmp_path, name):
             now = time.monotonic()
             gaps.append(now - last)
             last = now
+        gaps.append(time.monotonic() - last)            # (the last one, and the only one where it was over at once)
     t = threading.Thread(target=beat)
     t.start()
     try:

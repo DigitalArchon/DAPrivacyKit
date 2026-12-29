@@ -505,6 +505,7 @@ def test_a_long_link_is_read_a_piece_at_a_time(tmp_path, piece, attribute):
             now = time.monotonic()
             gaps.append(now - last)
             last = now
+        gaps.append(time.monotonic() - last)
     t = threading.Thread(target=beat)
     t.start()
     try:
