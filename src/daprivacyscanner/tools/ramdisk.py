@@ -597,6 +597,24 @@ def _overwrite(fd: int, size: int) -> int:
     return written
 
 
+def _all_zeros(fd: int, size: int) -> bool:
+    """Whether nothing but zeros is in the file now, holes too."""
+    pos = 0
+    while pos < size:
+        try:
+            start = os.lseek(fd, pos, os.SEEK_DATA)
+        except OSError:
+            break
+        end = os.lseek(fd, start, os.SEEK_HOLE)
+        while start < end:
+            there = os.pread(fd, min(CHUNK, end - start), start)
+            if there != ZEROS[:len(there)]:
+                return False
+            start += len(there) or end                    # (cut short meanwhile)
+        pos = end
+    return True
+
+
 def wipe(folder: Path | int, device: int | None = None, delete: bool = True, name: str = NAME) -> Wipe:
     """Overwrite the contents of every regular file under `folder` with zeros, then delete everything
     in it. Only on the folder's own device (the RAM disk), never through a link, never in anything
@@ -621,7 +639,8 @@ def wipe(folder: Path | int, device: int | None = None, delete: bool = True, nam
 def _wipe(root: int, dev: int, delete: bool, whole: bool, met: dict[int, tuple[int, int]] | None = None) -> Wipe:
     """`met` gets the number of all there is, each as it was once overwritten (trees.changed), and nothing else is deleted: what was
     saved after its folder was gone through, or in a file that had been overwritten already (as nano and a shell's > save: the
-    same file), was deleted without being overwritten, and without a word."""
+    same file), was deleted without being overwritten, and without a word. What was saved in one while it was being overwritten, behind
+    where that had got to, is seen by reading it again: its time is that of the overwriting, then."""
     w = Wipe()
     done: set[int] = set()                                # those overwritten, of a whole one: one with two names isn't twice
     # files with more than one name, by inode: how many names in all, and those met here
@@ -632,9 +651,17 @@ def _wipe(root: int, dev: int, delete: bool, whole: bool, met: dict[int, tuple[i
         if st.st_ino in done:                             # (what was saved in it since is seen to by `met`)
             return
         try:
-            if not st.st_mode & stat.S_IWUSR:
-                trees.chmod_entry(name, dfd, stat.S_IMODE(st.st_mode) | stat.S_IWUSR, False, dev)
-            fd = os.open(name, os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
+            if st.st_mode & 0o600 != 0o600:
+                try:
+                    trees.chmod_entry(name, dfd, stat.S_IMODE(st.st_mode) | 0o600, False, dev)
+                except OSError:                           # (one of root's that everybody can write to)
+                    if not st.st_mode & stat.S_IWUSR:
+                        raise
+            how = os.O_NOFOLLOW | os.O_NONBLOCK
+            try:
+                fd, readable = os.open(name, os.O_RDWR | how, dir_fd=dfd), True
+            except PermissionError:                       # one of root's that the user can write to, and no more
+                fd, readable = os.open(name, os.O_WRONLY | how, dir_fd=dfd), False
         except OSError:
             w.failed.append("/".join([*names, name]))
             return
@@ -645,8 +672,9 @@ def _wipe(root: int, dev: int, delete: bool, whole: bool, met: dict[int, tuple[i
                 w.files += 1
                 if met is not None:
                     done.add(st.st_ino)
-                    after = os.fstat(fd)                  # (of another size: it was saved in while it was being overwritten)
-                    met[st.st_ino] = trees.changed(after) if after.st_size == now.st_size else (-1, -1)
+                    after = os.fstat(fd)                  # (first: what is saved in it from here on gives it another time)
+                    as_left = after.st_size == now.st_size and (not readable or _all_zeros(fd, after.st_size))
+                    met[st.st_ino] = trees.changed(after) if as_left else (-1, -1)
         except OSError:
             w.failed.append("/".join([*names, name]))
         finally:

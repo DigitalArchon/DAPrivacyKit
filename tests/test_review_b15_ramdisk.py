@@ -274,6 +274,60 @@ def test_what_was_saved_in_the_same_one_since_goes_as_the_rest_did(tmp_path, how
     assert got["letter"] is None and got["said"] == "~/TempBrowser was closed: 2 files overwritten and deleted." and got["calls"] == 2
 
 
+MEANWHILE = """
+import json, mmap, os, stat, subprocess, sys
+from pathlib import Path
+from daprivacyscanner import trees
+from daprivacyscanner.tools import ramdisk as R
+disk, how = Path(sys.argv[1]), sys.argv[2]
+subprocess.run(["mount", "-t", "tmpfs", "-o", "size=20m,mode=0700", "tmpfs", disk], check=True)
+MB = 1 << 20
+with open(disk / "vault.img", "wb") as f:
+    f.seek(MB)                              # a hole on either side
+    f.write(b"x" * 4 * MB)
+    f.truncate(8 * MB)
+other = os.open(disk / "vault.img", os.O_RDWR)
+memory = mmap.mmap(other, 0)
+real, real_open, times = os.write, os.open, [0]
+def save():                                 # by another program, once the first two of its four MB are zeros
+    if how == "in memory":
+        memory[MB:MB + 4] = b"MINE"
+    elif how != "nothing":
+        os.pwrite(other, b"\\0" * 4 if how == "zeros" else b"MINE", {"in its hole": 5, "further on": 4 * MB, "at its end": 3 * MB - 4}.get(how, MB + 5))
+def write(fd, data):
+    n = real(fd, data)
+    times[0] += 1
+    if times[0] == 2:
+        save()
+    return n
+def cant_be_read(path, flags, *a, **k):     # one of root's that everybody can write to
+    if path == "vault.img" and flags & os.O_RDWR:
+        raise PermissionError(13, "Permission denied")
+    return real_open(path, flags, *a, **k)
+def not_ours(*_):
+    raise PermissionError(1, "Operation not permitted")
+os.write = write
+if how in ("closed to its owner", "one of root's"):
+    os.chmod(disk / "vault.img", 0 if how == "closed to its owner" else 0o222)
+if how == "one of root's":
+    os.open, trees.chmod_entry, how = cant_be_read, not_ours, "nothing"
+w = R.wipe(os.open(disk, os.O_RDONLY))
+os.write, os.open = real, real_open
+print(json.dumps({"there": os.listdir(disk), "went": w.went(), "why": w.left.why, "files": w.files, "failed": w.failed, "now": os.pread(other, 8 * MB, 0).strip(b"\\0").decode()}))
+"""
+
+
+@pytest.mark.parametrize("how", ["in place", "at its end", "in its hole", "in memory", "closed to its owner", "further on", "zeros", "nothing", "one of root's"])
+def test_what_was_saved_in_a_file_while_it_was_being_overwritten_isnt_deleted(tmp_path, how):
+    """A disk image's program saves in place, and its size stays the same: behind where the overwriting had got to, it was deleted as the
+    rest was, "overwritten and deleted". (What is saved further on is overwritten, as what was saved before.)"""
+    got = in_a_namespace(MEANWHILE, tmp_path, how)
+    kept = how not in ("further on", "zeros", "nothing", "one of root's")
+    assert (got["there"], got["now"], got["files"], got["failed"]) == ((["vault.img"], "MINE", 1, []) if kept else ([], "", 1, [])), got
+    assert got["went"] == ("its files were overwritten, but not all that is in it could be deleted" if kept else "its files were overwritten and deleted")
+    assert got["why"] == ("something was saved in it while its files were being overwritten" if kept else "")
+
+
 HELPER = """
 import json, os, subprocess, sys
 from pathlib import Path

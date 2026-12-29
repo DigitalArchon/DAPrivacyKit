@@ -2287,7 +2287,7 @@ network isn't passed on.
    (`f_fsid`, Linux 5.13 and later) beside its device number: the next RAM disk gets both the number and the mount number of the
    one just closed, every time (the review of 2026-12-29).
 2. `ramdisk.wipe` walks the tree with `trees.descend` (section 4: however deep it is, never through a link), only on
-   the tmpfs's own device (links and other filesystems mounted inside are skipped). Each regular file is opened `O_WRONLY |
+   the tmpfs's own device (links and other filesystems mounted inside are skipped). Each regular file is opened `O_RDWR |
    O_NOFOLLOW`, re-checked with `fstat`, and every data region (`SEEK_DATA` / `SEEK_HOLE`) is overwritten
    with zeros in place, then `fsync`ed. Then everything on that device is deleted, deepest first, never
    anything in another filesystem mounted inside. A folder or file the user closed (no write or search permission)
@@ -2303,7 +2303,9 @@ network isn't passed on.
    them; `EBUSY` is refused) and puts the folder back: removed if the helper made it, its old permissions
    restored otherwise (from the state in /run, or after a reboot from the folder's own attribute). The overwrite deletes only
    what it came by, each file as it left it (`trees.changed`: when it was last written to, and its size), since nano and a shell's `>` save in
-   the file that is there, which was deleted and said to be overwritten; and the app says what is left after it (`ramdisk.left_in`: nothing, mostly, or what was made in it with `sudo`), as
+   the file that is there, which was deleted and said to be overwritten; a file is read again once it is overwritten, and stays where anything but
+   zeros is in it (`_all_zeros`: saved in place meanwhile, behind where the overwriting had got to, its size the same and its time that of the
+   overwriting's last write); and the app says what is left after it (`ramdisk.left_in`: nothing, mostly, or what was made in it with `sudo`), as
    one number for all of it (`helper.whats_in`: each thing's inode, size and last change; `left` in the request, with the folders
    it couldn't look into, `shut`). The helper works that number out once more just before it unmounts, and refuses (`saved`) where it
    is another one: a file saved while the password was typed went with the disk, not overwritten, and nobody was told, at first
@@ -2320,7 +2322,8 @@ network isn't passed on.
    keep the disk open: it is said among those not overwritten, and what the
    app says became of the files is what did (`Wipe.went`). Not seen: what the user saves, while the password is typed, deep in a folder that only root
    can list, though they can write further down in it; a save in the few milliseconds after its file's turn that leaves its size as it was, before Linux
-   6.13 (whose file times are finer once they were looked at); and one between the helper's last look and the unmount.
+   6.13 (whose file times are finer once they were looked at); one by a program that has the file in its memory (`mmap`), after its turn, as that changes
+   no time; what was saved in a file before the overwriting got there, which is overwritten as the rest; and one between the helper's last look and the unmount.
 
 Overwriting is meaningful here (rule 8's exception) because a tmpfs's files are memory pages that a write
 replaces in place: the files still there when it closes. It doesn't reach what was deleted or replaced while it
