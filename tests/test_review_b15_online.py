@@ -5,6 +5,7 @@ answer about an address's owner that ended a test."""
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
@@ -54,6 +55,15 @@ def test_a_vpn_of_ones_own_comes_out_in_an_ordinary_network(cat, tmp_path):
     assert leak(cat, tmp_path / "6", report("2001:8003:1::7", TELSTRA, TELSTRA), **{GET6: V6_TUNNEL}).status is Status.PASS
 
 
+@pytest.mark.parametrize("other, note", [(CLOUDFLARE, "A public DNS service answers inside the tunnel"), (M247, "Resolvers in another hosting network")])
+def test_a_vpn_of_ones_own_with_another_resolver_beside_it(cat, tmp_path, other, note):
+    """All of them were said to be in the network it comes out in, and what is said of a public DNS service was left out."""
+    out = leak(cat, tmp_path, report("203.0.114.7", TELSTRA, TELSTRA, other))
+    assert out.status is Status.PASS and f"the network it comes out in ({TELSTRA}), or in {other}." in out.summary and [n.title for n in out.notes] == [note]
+    out = leak(cat, tmp_path / "2", report("", TELSTRA, TELSTRA, other))
+    assert out.status is Status.UNKNOWN and f"websites see you in ({TELSTRA}), or in {other}. Whether the first is" in out.summary
+
+
 @pytest.mark.parametrize("name", ["no route", "no address", "lookups outside", "lookups not told"])
 def test_the_same_ordinary_network_is_no_proof_of_a_vpn(cat, tmp_path, name):
     from daprivacyscanner.host import CommandResult
@@ -82,6 +92,16 @@ def test_a_router_that_answers_oddly_is_there_all_the_same(cat, tmp_path, said):
     out = T.run(cat, "net.upnp_forwards", make_host(tmp_path, commands=MINE), net)
     assert out.status is Status.UNKNOWN and "No router" not in out.summary and T.val(out, "UPnP router") == "192.168.1.1"
     assert net.contacted == ["ssdp"]                                    # and isn't asked anywhere else
+
+
+@pytest.mark.parametrize("where", ["http://[", "//[", "http://192.168.1.1:x/ctl", "https://192.168.1.1/ctl"])
+def test_a_router_that_describes_itself_oddly_ends_no_test(cat, tmp_path, where):
+    text = T.IGD_XML if isinstance(T.IGD_XML, str) else T.IGD_XML.decode()
+    odd = re.sub("<controlURL>[^<]*</controlURL>", f"<controlURL>{where}</controlURL>", text)
+    assert odd != text
+    net = router("192.168.1.30", desc=HttpResult(200, odd.encode()))
+    out = T.run(cat, "net.upnp_forwards", make_host(tmp_path, commands=MINE), net)
+    assert out.status is Status.UNKNOWN and T.val(out, "UPnP router") == "192.168.1.1"
 
 
 def test_a_second_router_that_answers_oddly_is_no_pass(cat, tmp_path):

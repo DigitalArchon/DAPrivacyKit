@@ -365,17 +365,20 @@ class DnsLeak(OnlineCheck):
         ev.append(Evidence.val("Lookups that leave this computer outside the tunnel (its settings)",
                                "couldn't be told" if outside is None else ", ".join(outside) or "none"))
         exit_name = _network(you)
+        through = "DNS goes through the VPN: no resolver in an ordinary internet provider's network answered."
         if "exit" in kinds and not (data.network_owner(exit_name) or data.is_datacentre(exit_name)
                                     or data.is_public_dns(exit_name)):
             # no VPN company's network the app knows of: a VPN of one's own (at home, at work) comes out in an ordinary
             # provider's, and so does a connection with no VPN round it
+            others = sorted({_network(e) or "an unknown network" for k, found in kinds.items() if k != "exit" for e in found})
+            beside = f", or in {', '.join(others)[:120]}" if others else ""
             if around is None or outside != []:
                 return unknown(
-                    f"The resolvers that answered are in the network websites see you in ({exit_name[:80]}), and whether that "
-                    "is your VPN's or your internet provider's couldn't be told. Run this again with the VPN off: if websites "
+                    f"The resolvers that answered are in the network websites see you in ({exit_name[:80]}){beside}. Whether "
+                    f"{'the first' if others else 'that'} is your VPN's or your internet provider's couldn't be told. Run this again with the VPN off: if websites "
                     "see you in the same network then, it is your provider's, and it sees every site you look up.", *ev)
-            return passed(f"DNS goes through the VPN: this computer sends every lookup into the tunnel, and the resolvers "
-                          f"that answered are in the network it comes out in ({exit_name[:80]}).", *ev)
+            through = ("DNS goes through the VPN: this computer sends every lookup into the tunnel, and the resolvers that answered "
+                       f"are in the network it comes out in ({exit_name[:80]}){beside}.")
         unsure = [k for k in ("public", "hosting") if k in kinds]
         if unsure and outside != []:
             nets = sorted({e.get("asn") or e.get("isp") or "?" for k in unsure for e in kinds[k]})
@@ -396,15 +399,14 @@ class DnsLeak(OnlineCheck):
                               "own address: the VPN's comes with them."))
         if "hosting" in kinds:
             notes.append(Note("info", "Resolvers in another hosting network",
-                              "Some resolvers are in a different hosting network than your exit. VPNs often rent "
+                              "Some resolvers are in a hosting network other than the one your traffic comes out in. VPNs often rent "
                               "their DNS servers separately, so this is usual."))
         if outside:
             notes.append(Note("risk", "Some lookups leave outside the tunnel",
                               f"This computer's settings send lookups to {', '.join(outside)[:150]}, outside the tunnel. "
                               "None reached an internet provider's resolver in this test, but on the way they cross "
                               "your network unencrypted.", ("net.vpn_leaks",)))
-        return passed("DNS goes through the VPN: no resolver in an ordinary internet provider's network answered.",
-                      *ev, notes=notes)
+        return passed(through, *ev, notes=notes)
 
 
 def _network(e: dict) -> str:
@@ -919,7 +921,11 @@ def upnp_controls(description: str, location: str) -> list[tuple[str, str]] | No
         kind = next((c.text or "" for c in svc if c.tag.endswith("serviceType")), "")
         ctrl = next((c.text or "" for c in svc if c.tag.endswith("controlURL")), "")
         if any(w in kind for w in WAN_SERVICES) and ctrl:
-            out.append((kind.strip(), urllib.parse.urljoin(base, ctrl.strip())))
+            try:
+                ctrl = urllib.parse.urljoin(base, ctrl.strip())
+            except ValueError:                  # "http://[": it stays what it is, which is no address of the router's
+                pass
+            out.append((kind.strip(), ctrl))
     return out
 
 
