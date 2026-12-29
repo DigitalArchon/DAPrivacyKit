@@ -4,7 +4,9 @@ and its header, what a systemd drop-in adds to fstab's line, and a snapshot that
 from __future__ import annotations
 
 import os
+import pathlib
 import re
+from pathlib import Path
 
 import pytest
 
@@ -51,6 +53,51 @@ def test_each_name_in_a_folder_of_an_automounters_is_a_mount_of_its_own(tmp_path
     h = computer(tmp_path, THREE, [SYSTEM, SPARE, OTHER], table, files={
         "/etc/auto.misc": "vault -fstype=ext4 :/dev/sdb1\nhdr -fstype=ext4 :/dev/sdc1\n", "/etc/crypttab": "vault /misc/vault none luks,header=/misc/hdr\n"})
     assert "sdc" not in offered(h)
+
+
+TWO = ROOT + "90 22 8:17 / /mnt/a rw - ext4 /dev/sdb1 rw\n91 22 8:33 / /mnt/b rw - ext4 /dev/sdc1 rw\n"
+TWO_FSTAB = "/dev/sdb1 /mnt/a ext4 defaults 0 0\n/dev/sdc1 /mnt/b ext4 defaults 0 0\n"
+OF_BOTH = {"mergerfs": "/mnt/a:/mnt/b /data fuse.mergerfs noauto 0 0\n", "mergerfs, its other type": "/mnt/a:/mnt/b /data mergerfs noauto 0 0\n",
+           "overlay": "overlay /data overlay noauto,lowerdir=/mnt/a,upperdir=/mnt/b/u,workdir=/mnt/b/w 0 0\n",
+           "a folder of it": "/mnt/a:/mnt/b /pool fuse.mergerfs noauto 0 0\n/pool/x /data none bind,noauto 0 0\n",
+           "aufs": "none /data aufs noauto,br=/mnt/a:/mnt/b 0 0\n"}
+
+
+@pytest.mark.parametrize("how", OF_BOTH)
+@pytest.mark.parametrize("idle", [False, True])
+def test_a_folder_that_is_several_shown_as_one_has_its_files_on_any_of_their_drives(tmp_path, how, idle):
+    """The review of the fixes: the volume and its header in one folder of a pool that isn't mounted now, one on each drive, and the one
+    with the header was offered for erasing. Whether the folders it is made of are mounted now, or not either."""
+    tree = [SYSTEM, *(n(d, "disk", ch=[n(d + "1", fs="ext4", mp=None if idle else m)]) for d, m in (("sdb", "/mnt/a"), ("sdc", "/mnt/b")))]
+    h = computer(tmp_path, THREE, tree, ROOT if idle else TWO, files={"/etc/fstab": TWO_FSTAB + OF_BOTH[how], "/etc/crypttab": VAULT_IN_DATA})
+    assert offered(h) == set()
+    for drive in ("sdb", "sdc"):
+        assert "encryption keys of vault" in RT.blocked(RT.find(h, drive))
+
+
+@pytest.mark.parametrize("bound, keeps", [("hdr", "sdc"), ("vault.img", "sdb")])
+@pytest.mark.parametrize("named_in", ["fstab", "crypttab"])
+def test_a_file_bound_over_another_through_a_link(tmp_path, bound, keeps, named_in):
+    """/alias is a link to /data: what is mounted on /alias/hdr is seen at /data/hdr."""
+    line, tab = f"/store/{bound} /alias/{bound} none bind,noauto 0 0\n", VAULT_IN_DATA
+    if named_in == "crypttab":
+        line, tab = line.replace("/alias", "/data"), tab.replace("/data", "/alias")
+    h = computer(tmp_path, THREE, [SYSTEM, SPARE, OTHER], ROOT, files={"/etc/fstab": IDLE + line, "/etc/crypttab": tab})
+    os.symlink("/data", h.root / "alias")
+    assert keeps not in offered(h)
+
+
+def test_a_place_named_through_a_link_is_told_as_fstab_has_it(tmp_path):
+    """And what is mounted there already isn't said not to be."""
+    files = {"/etc/fstab": "/dev/sdb1 /alias/keys ext4 noauto 0 0\n", "/etc/crypttab": "vault /dev/sdc1 none luks,header=/srv/keys/hdr\n"}
+    h = computer(tmp_path, THREE, [SYSTEM, SPARE, OTHER], ROOT, files=files)
+    os.symlink("/srv", h.root / "alias")
+    assert offered(h) == {"sdc"} and "sudo mount /alias/keys" in RT.blocked(RT.find(h, "sdb"))
+    h = computer(tmp_path / "home", THREE, [SYSTEM, SPARE, OTHER], ROOT + "90 22 8:17 / /srv/home rw - ext4 /dev/sdb1 rw\n", files={
+        "/etc/fstab": "/dev/mapper/gone /alias/home ext4 noauto 0 0\n"})
+    os.symlink("/srv", h.root / "alias")
+    os.symlink("/srv/home", h.root / "home")
+    assert offered(h) == {"sdc"}
 
 
 # ------------------------------------------------------------------ the drive a live system writes to
@@ -128,6 +175,55 @@ def test_the_device_the_command_names_for_it(tmp_path, name, said, missing):
         assert offered(h) == {"sdc"} and RT.find(h, "sda").system == ["what this live system keeps its changes on"]
 
 
+READ_ONLY = "rd.live.image rd.live.overlay=UUID=AB-12:/LiveOS/overlay.img rd.live.overlay.readonly"
+
+
+@pytest.mark.parametrize("said, can", [(READ_ONLY, {"sdc"}), (READ_ONLY.replace("AB-12", "FF-FF"), None), (READ_ONLY + "=0", {"sdc"}),
+                                       (READ_ONLY.replace("AB-12", "FF-FF") + "=0", {"sda", "sdc"}), (READ_ONLY.replace("live.over", "over"), {"sdc"})])
+def test_what_is_kept_and_only_read_is_on_the_named_device_too(tmp_path, said, can):
+    """dracut's "readonly": what was kept before is a layer beneath one in memory, and the drive it is on was offered."""
+    h = live(tmp_path, "Fedora", said, more="31 22 0:44 / /run/overlayfs rw - tmpfs tmpfs rw\n", upper="/run/overlayfs")
+    named(h, by_uuid={"AB-12": "sda1"})
+    if can is None:
+        with pytest.raises(RT.Refused, match="keeps its changes on couldn't be found"):
+            RT.disks(h)
+    else:
+        assert offered(h) == can
+
+
+@skip_if_root
+def test_a_layer_in_a_folder_of_roots_alone_isnt_in_memory(tmp_path):
+    """LiveOS on the drive is root's alone: the link to it was taken for a folder of /run, and the drive offered."""
+    h = live(tmp_path, "Fedora", SAID["Fedora"], more="31 22 8:1 / /run/initramfs/overlayfs rw - ext4 /dev/sda1 rw\n")
+    os.symlink("/run/initramfs/overlayfs/LiveOS/overlay-x", h.root / "run/overlayfs")
+    (h.root / "run/initramfs/overlayfs/LiveOS/overlay-x").mkdir(parents=True)
+    (h.root / "run/initramfs/overlayfs/LiveOS").chmod(0)
+    try:
+        named(h, by_uuid={"AB-12": "sda1"})
+        assert offered(h) == {"sdc"}
+        (h.root / "dev/disk/by-uuid/AB-12").unlink()
+        with pytest.raises(RT.Refused, match="keeps its changes on couldn't be found"):
+            RT.disks(h)
+    finally:
+        (h.root / "run/initramfs/overlayfs/LiveOS").chmod(0o755)
+
+
+def test_of_ubuntus_two_words_the_last_counts(tmp_path):
+    with pytest.raises(RT.Refused, match="without “persistent”"):
+        RT.disks(live(tmp_path / "a", "Ubuntu", "boot=casper nopersistent persistent"))
+    assert offered(live(tmp_path / "b", "Ubuntu", "boot=casper persistent nopersistent")) == {"sda", "sdc"}
+    assert offered(live(tmp_path / "c", "Debian", "boot=live nopersistence persistence")) == {"sda", "sdc"}
+
+
+@pytest.mark.parametrize("label", ["writable", "casper-rw"])
+def test_ubuntus_own_volume_for_it_opened_in_the_file_manager_too(tmp_path, label):
+    """Every drive was refused then: it is in the list of mounts, so no longer one that nothing shows."""
+    h = live(tmp_path, "Ubuntu", SAID["Ubuntu"], more=f"60 22 8:1 / /media/ubuntu/{label} rw - ext4 /dev/sda1 rw\n")
+    (h.root / "sys/fs/ext4/sda1").mkdir(parents=True)
+    named(h, by_label={label: "sda1"})
+    assert offered(h) == {"sdc"} and RT.find(h, "sda").system == ["what this live system keeps its changes on"]
+
+
 def test_archs_own_words_for_it(tmp_path):
     root = "22 1 0:30 / / rw - overlay airootfs rw,lowerdir=/gone/airootfs,upperdir=/run/archiso/cowspace/x/upperdir\n" + RUN
     tree = [n("sda", "disk", ch=[n("sda1", fs="ext4")]), n("sdb", "disk", tran="usb", rm=True, ch=[n("sdb1", fs="iso9660")]), OTHER]
@@ -150,7 +246,8 @@ def test_a_filesystem_in_use_in_a_container_keeps_its_drive(tmp_path):
     for name in ("features", "sda2", "sdc1"):
         (h.root / "sys/fs/ext4" / name).mkdir(parents=True)
         (h.root / "sys/fs/ext4" / name / "journal_task").write_text("<none>\n")
-    assert offered(h) == {"sdb"} and "may hold a part of the running system (sdc1, perhaps: " in RT.blocked(RT.find(h, "sdc"))
+    assert offered(h) == {"sdb"} and RT.blocked(RT.find(h, "sdc")).startswith("A filesystem on this drive (sdc1) is in use where the app can't see it")
+    assert "restart the computer" in RT.blocked(RT.find(h, "sdc")) and "umount" not in RT.blocked(RT.find(h, "sdc"))
     h = computer(tmp_path / "btrfs", THREE, [SYSTEM, SPARE, n("sdc", "disk", ch=[n("sdc1", fs="btrfs")])], ROOT)
     where = h.root / "sys/fs/btrfs/0c5e1a2b-0000-4000-8000-0000000000aa/devices"
     where.mkdir(parents=True)
@@ -178,6 +275,31 @@ def test_what_the_options_name_counts_though_the_drive_itself_isnt_connected(tmp
     h = computer(tmp_path, DISKS, [SYSTEM, SPARE], ROOT, files={"/etc/fstab": "UUID=FF-FF /home xfs noauto,rtdev=/dev/sdb1 0 0\n"})
     named(h, by_uuid={"AB-12": "sdb1"})
     assert offered(h) == set()
+
+
+XFS = "xfs noauto,nofail,logdev={} 0 0\n"
+
+
+@pytest.mark.parametrize("main, tab", [("/dev/sdz1", ""), ("/dev/disk/by-uuid/FF-FF", ""), ("/dev/mapper/store", "store /dev/sdc1 none luks\n"), ("/dev/sdc1", "")])
+def test_an_xfs_log_counts_wherever_the_rest_of_it_is(tmp_path, main, tab):
+    """Closed, or not connected: the drive with the log alone was offered on some of these ways."""
+    kind = "crypto_LUKS" if tab else "xfs"
+    h = computer(tmp_path, THREE, [SYSTEM, SPARE, n("sdc", "disk", ch=[n("sdc1", fs=kind)])], ROOT, files={
+        "/etc/fstab": f"{main} /home " + XFS.format("/dev/sdb1"), "/etc/crypttab": tab})
+    named(h, by_uuid={"AB-12": "sdb1"})
+    assert offered(h) == (set() if "sdc1" in main + tab else {"sdc"}) and RT.find(h, "sdb").system == ["/home, not mounted now"]
+
+
+@pytest.mark.parametrize("log", ["/dev/disk/by-id/usb-gone-part2", "/dev/sdz2", "/dev/mapper/log"])
+def test_an_xfs_that_isnt_connected_with_its_log_refuses_nothing(tmp_path, log):
+    """The archive drive's log is on the archive drive: every drive was refused while that was away."""
+    h = computer(tmp_path, THREE, [SYSTEM, SPARE, OTHER], ROOT, files={"/etc/fstab": "UUID=FF-FF /opt " + XFS.format(log)})
+    named(h, by_uuid={"AB-12": "sdb1"}, by_id={"ata-x-part1": "sdb1"})
+    if "mapper" in log:                                                 # (nothing says what that is on)
+        with pytest.raises(RT.Refused, match="/opt, which /etc/fstab names"):
+            RT.disks(h)
+    else:
+        assert offered(h) == {"sdb", "sdc"}
 
 
 def test_a_line_that_cant_be_told_is_said_once(tmp_path):
@@ -227,3 +349,24 @@ def test_a_snapshot_the_kernel_doesnt_show_whole_is_no_pass(cat, tmp_path, area,
     else:
         assert statuses <= {Status.PASS, Status.UNKNOWN} and (Status.UNKNOWN in statuses) <= bool(shut)
         assert shut or got["enc.fde_missing"].status is Status.PASS
+
+
+@skip_if_root
+@pytest.mark.parametrize("exists", ["as it is", "as Python 3.14 has it"])
+@pytest.mark.parametrize("lsblk", [True, False])
+@pytest.mark.parametrize("area", ["sdb1", "dm-0"])
+def test_nothing_of_the_kernels_that_cant_be_read_ends_the_scan_or_changes_its_answer(cat, tmp_path, monkeypatch, area, lsblk, exists):
+    """Any one file or folder of /sys: a folder of a device's that may not be looked into ended the check with an error, and what made
+    a layer, unread, made that one a plain one."""
+    if exists != "as it is":
+        monkeypatch.setattr(pathlib.Path, "exists", lambda self, **k: os.path.exists(self))
+    h = snapshot(tmp_path, area, lsblk)
+    paths = [Path(top) / x for top, folders, files in os.walk(h.root / "sys") for x in (*folders, *files)]
+    for path in [p for p in paths if not p.is_symlink()] + [h.root / "sys"]:
+        mode = path.stat().st_mode
+        path.chmod(0)
+        try:
+            got = {both(cat, h)[c].status for c in ("enc.fde_missing", "enc.partial_fde")}
+        finally:
+            path.chmod(mode)
+        assert not got & {Status.ERROR, Status.PASS if area == "sdb1" else Status.FAIL}, path

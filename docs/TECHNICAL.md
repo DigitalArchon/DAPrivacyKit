@@ -329,7 +329,8 @@ mount points: each is judged by its own encryption (`zfs get encryption`, which 
 be told leaves `fde` unknown rather than "full" (`context.native_filesystems`; `storage_of` uses the same, so a path on
 an unencrypted ZFS /home is never "on an encrypted disk"). A volume over several drives (LVM, RAID, btrfs) is
 encrypted only when every one of them is; a member that couldn't be read or named, or a mounted drive lsblk left out,
-leaves it unknown. So is a filesystem that writes to a further device (`blockdev.further_devices`): an XFS's log and
+leaves it unknown, as does what `/sys` has of a layer and can't be read (its DM UUID, a folder of its: `blockdev.there`). So is a
+filesystem that writes to a further device (`blockdev.further_devices`): an XFS's log and
 real-time device, by its mount options, and an ext4's journal, which no option names: the kernel's list of the journals in
 use (/proc/fs/jbd2) and the name of the filesystem's own journal thread do, and where other users' processes are hidden the
 list alone, as far as it goes. A journal thread there is (`journal_task` in /sys/fs/ext4) says there is a journal: where neither
@@ -2572,9 +2573,13 @@ and at `/cdrom` and `/iso`, where anybody can mount a stick, only with the kerne
 `Backing._live`, and the drives of the layers that can be told count all the same (`_known`: the one a live system writes to was
 offered when another layer couldn't be found); where the live system was started to keep its changes (`persistent`, `persistence`,
 `rd.live.overlay=`, `rd.overlay=`, `cow_label=`, `cow_device=`) and its writable layer can't be found, the device that command names counts,
-or every drive is refused (`_kept`: Ubuntu's start-up system mounts it at `/cow`, which no list of mounts has once the system runs); a
+or every drive is refused (`_kept`: Ubuntu's start-up system mounts it at `/cow`, which no list of mounts has once the system runs,
+and finds it by its label, `writable` or `casper-rw`; dracut's `readonly` has it beneath a layer in memory, so the named device counts
+whatever the upper layer is on); a layer reached through a folder this user may not look into can be on any drive; a
 filesystem the kernel says is mounted (`/sys/fs/ext4` and its like, by device) and that the mount table doesn't have, a container's say,
-may be the system's too (`_unseen`): `dd` writes over it all the same; a folder that fstab binds to `/tmp`, say, and that isn't there is what the system does without, `Backing._missing`; swap on a ZFS volume is on its pool's drives, by udev's name for it); every drive is refused while that
+may be the system's too (`_unseen`): `dd` writes over it all the same, and what to do is to close the container or restart, not to unmount;
+a further device that fstab's options name (an XFS's log) counts wherever the filesystem itself is, closed or not connected, and one that
+isn't connected either is on none (`_named_device`); a mount point named through a link is where mount puts it (`_place`); a folder that fstab binds to `/tmp`, say, and that isn't there is what the system does without, `Backing._missing`; swap on a ZFS volume is on its pool's drives, by udev's name for it); every drive is refused while that
 can't be told, `/etc/fstab` or the mount table being unreadable included, and one with a partition or an open volume
 `lsblk` didn't list (looked for upwards as well, `left_out`), or whose type it doesn't say (`_kind_missing`), is refused by itself. None of this is the last word: every
 command that erases begins with `sudo wipefs -qna DEVICE &&`. That opens the drive as its only user and changes
@@ -2614,7 +2619,8 @@ on a share is on no drive of this computer, and one that isn't there now can't b
 Neither is ever "all of it on this drive", which alone says that a header goes with what it opens (`_apart`; the drive with the one header
 of a volume on a share was offered for erasing: the look at the fixes of 2026-12-29). Only where both are to be in one folder that isn't
 there until something is mounted do they go together, whichever drive that is (`Backing.beside`), and not where something is to be mounted on
-either file itself: a file of another drive's can be bound over it. What a systemd drop-in adds to fstab's line (`Options=rtdev=…`)
+either file itself (a file of another drive's can be bound over it), nor in a folder that is several shown as one, a pool or an overlay, each on a
+drive of its own (`Later.apart`). What a systemd drop-in adds to fstab's line (`Options=rtdev=…`)
 is looked at beside the line (`Backing.system`), not taken for the same because the place and the device are. A header that isn't where it is said to
 be, with all mounted, is on no drive that is known: the step for keys says to look for it, on every drive with something on it. A path that goes through a folder the user may not look into
 (`/root/header`) says nothing of the drive, for a link in there can lead to any (`Backing._follow`; it was taken for the system's own, and the

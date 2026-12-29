@@ -300,6 +300,32 @@ def sys_text(host: Host, path: str) -> str:
         return ""
 
 
+def there(p: Path) -> bool | None:
+    """Whether something is there; None where that can't be told, as in a folder that may not be looked into. Path.exists() ends the
+    whole scan over one, and from Python 3.14 on says that nothing is there."""
+    try:
+        os.stat(p)
+        return True
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return None
+
+
+def _shut(host: Host, kernel: str) -> bool:
+    """Whether /sys's folder of a device may not be looked at, or for."""
+    return sys_block(host, kernel) is None and None in {there(host.sys_path(f"{base}/{kernel}")) for base in ("/sys/class/block", "/sys/block")}
+
+
+def _dm_uuid(host: Host, kernel: str) -> str | None:
+    """What device-mapper says made a layer (CRYPT-LUKS2-…, LVM-…); "" where it says nothing, None where that can't be read."""
+    path = host.sys_path(f"/sys/block/{kernel}/dm/uuid")
+    try:
+        return (host.read_file(path) or "").strip() if there(path) is not None else None
+    except (Unreadable, OSError):
+        return None
+
+
 def udev_property(host: Host, kernel: str, key: str) -> str:
     """One property of a block device from udev's database (readable without root); "" when it has none."""
     devno = sys_text(host, f"/sys/class/block/{kernel}/dev")
@@ -321,7 +347,7 @@ def sys_block(host: Host, kernel: str) -> Path | None:
         return None
     for base in ("/sys/class/block", "/sys/block"):
         p = host.sys_path(f"{base}/{kernel}")
-        if p.exists():
+        if there(p):
             return p.resolve()
     return None
 
@@ -355,9 +381,10 @@ def add_sysfs_facts(host: Host, devices: list[Device]) -> None:
         by_name.setdefault(d.name, []).append(d)
     for b in (p.name for p in sys_blocks(host)):
         if b.startswith("dm-"):
-            name, uuid = sys_text(host, f"/sys/block/{b}/dm/name"), sys_text(host, f"/sys/block/{b}/dm/uuid")
+            name, uuid = sys_text(host, f"/sys/block/{b}/dm/name"), _dm_uuid(host, b)
             for d in by_name.get(name, []):
                 d.dm_uuid = uuid or None
+                d.unsure |= uuid is None and d.type == "crypt"      # (dm-verity's and dm-integrity's are that to lsblk too)
         elif b.startswith("loop"):
             for d in by_name.get(b, []):
                 d.backing_file = loop_file(host, b)
@@ -437,13 +464,17 @@ def add_sysfs_facts(host: Host, devices: list[Device]) -> None:
 OWN_DEVICES = ("logdev", "rtdev", "jdev", "journal_path")
 
 
+def named_beside(m: Mount) -> list[str]:
+    """The nodes of the further devices a mount's options name (OWN_DEVICES)."""
+    return [node for key, _, node in (o.partition("=") for o in m.options.split(",")) if key in OWN_DEVICES and node.startswith("/")]
+
+
 def further_devices(host: Host, m: Mount) -> list[tuple[str | None, str]]:
     """(the kernel's name, lsblk's) of each device a filesystem writes to beside the one it is named by: those its options
     name, and an ext4's journal kept apart, which the kernel knows of one that is mounted. (None, "") for one that can't be told,
     or found by its name."""
-    kernel = [kernel_name(host, node) for key, _, node in (o.partition("=") for o in m.options.split(","))
-              if key in OWN_DEVICES and node.startswith("/")]
-    if m.fstype in ("ext3", "ext4") and (own := device_of(host, m)) and (m.device or host.sys_path(f"/sys/fs/ext4/{own}").is_dir()):
+    kernel = [kernel_name(host, node) for node in named_beside(m)]
+    if m.fstype in ("ext3", "ext4") and (own := device_of(host, m)) and (m.device or there(host.sys_path(f"/sys/fs/ext4/{own}")) is not False):
         kernel += _journal_apart(host, own)
     return [(k, (sys_text(host, f"/sys/block/{k}/dm/name") if k.startswith("dm-") else k) if k else "") for k in kernel]
 
@@ -478,7 +509,7 @@ def _journal_apart(host: Host, own: str) -> list[str | None]:
         return [name if sys_block(host, name) else None]
     # none of those within a filesystem is its own. One with a thread has a journal, wherever: also where /proc shows neither the
     # thread's name nor the list (hidepid, subset=pid), or a list it isn't in; so may one the kernel says nothing of its thread
-    if not apart and not thread and not host.sys_path(f"/sys/fs/ext4/{own}").is_dir():
+    if not apart and not thread and there(host.sys_path(f"/sys/fs/ext4/{own}")) is False:
         return []
     return [apart[0] if len(apart) == 1 and thread.isdigit() and sys_block(host, apart[0]) else None]
 
@@ -488,7 +519,7 @@ def _not_listed_under(host: Host, kernel: str, listed: set[str]) -> set[bool | N
     written to it: True, False, None where that can't be told. Empty when lsblk listed them all."""
     real = sys_block(host, kernel)
     if real is None:
-        return set()
+        return {None} if _shut(host, kernel) else set()
     try:
         under = sorted(p.name for p in (real / "slaves").iterdir())
     except FileNotFoundError:
@@ -508,6 +539,8 @@ def _copied_to(host: Host, kernel: str) -> set[bool | None]:
 
     def links(k: str, folder: str) -> list[str]:
         real = sys_block(host, k)
+        if real is None and _shut(host, k):
+            out.add(None)
         try:
             return sorted(p.name for p in (real / folder).iterdir()) if real else []
         except FileNotFoundError:
@@ -535,11 +568,14 @@ def encrypts(host: Host, kernel: str, depth: int = 0) -> bool | None:
     real = sys_block(host, kernel)
     if real is None or depth > 12:
         return None
-    uuid = sys_text(host, f"/sys/block/{kernel}/dm/uuid").upper() if kernel.startswith("dm-") else ""
-    if uuid.startswith("CRYPT-") and not uuid.startswith(NOT_ENCRYPTING_DM):
+    uuid = _dm_uuid(host, kernel) if kernel.startswith("dm-") else ""
+    if uuid is None:
+        return None
+    if uuid.upper().startswith("CRYPT-") and not uuid.upper().startswith(NOT_ENCRYPTING_DM):
         return True
-    if (real / "partition").exists():
-        return encrypts(host, real.parent.name, depth + 1)
+    part = there(real / "partition")
+    if part is not False:
+        return encrypts(host, real.parent.name, depth + 1) if part else None
     try:
         under = sorted(p.name for p in (real / "slaves").iterdir())
     except FileNotFoundError:

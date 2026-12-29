@@ -12,7 +12,7 @@ import errno
 import os
 import re
 import shlex
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import blockdev
@@ -33,6 +33,7 @@ FUSE_ELSEWHERE = frozenset({"sshfs", "rclone", "s3fs", "gcsfuse", "goofys", "mou
                             "ceph", "ceph-fuse", "smbnetfs", "juicefs", "google-drive-ocamlfuse", "onedriver", "gvfsd-fuse",
                             "portal", "lxcfs"})
 POOLS = frozenset({"mergerfs", "mhddfs", "unionfs", "unionfs-fuse"})    # folders shown as one, their type without "fuse." in fstab
+UNIONS = frozenset({"overlay", "overlayfs", "aufs", "unionfs"})         # and the kernel's own of the kind
 # where live systems keep the stick or disc they started from: Ubuntu and Mint, Debian, Fedora, Arch, Manjaro, NixOS
 LIVE_MEDIA = ("/cdrom", "/run/live/medium", "/lib/live/mount/medium", "/run/initramfs/live", "/run/archiso/bootmnt",
               "/run/miso/bootmnt", "/iso")
@@ -54,6 +55,8 @@ A_DEVICE = "(?:UUID|LABEL|PARTUUID|PARTLABEL|ID)=|/dev/"
 KEPT_ON = re.compile(r"rd\.(?:live\.)?overlay(?:\.crypt)?=(?!none$|tmpfs\b)(.+)|cow_device=(.+)|cow_(label=.+)", re.I)
 # where the kernel lists the filesystems of a kind that are mounted, by their device, wherever that is seen (Backing._unseen)
 IN_USE = ("/sys/fs/ext4", "/sys/fs/xfs", "/sys/fs/f2fs", "/sys/fs/nilfs2", "/proc/fs/ntfs3")
+# what is said of one of those that no list of mounts here has (Backing.system)
+UNSEEN = "a filesystem on it is in use where the app can't see it, by what started this computer or in a container"
 UNNAMED = "what this computer starts from"      # a volume the kernel's command line doesn't name
 # where systemd looks for its units, the first folder before the others (systemd-analyze unit-paths)
 UNITS = ("/etc/systemd/system.control", "/run/systemd/system.control", "/run/systemd/transient", "/run/systemd/generator.early",
@@ -77,6 +80,7 @@ class Later:
     how: str                                        # the command that mounts it
     drives: list[set[str] | None] = field(default_factory=list)     # of each thing named for it; None where that can't be told
     by: str = ""                                    # the FUSE program that shows it: its files may be on any of `drives`
+    apart: bool = False                             # two files in one folder of it may be on two drives (several folders shown as one)
 
     def add(self, *drives: set[str] | None) -> None:
         """Each once: what fstab and the unit made of it both name doubled with every folder in a folder, to gigabytes."""
@@ -130,8 +134,9 @@ class Backing:
         real = blockdev.sys_block(self.host, kernel)
         if real is None:
             return None
-        if (real / "partition").exists():       # of a drive, or of a RAID or a loop device, which has drives under it
-            return self.device(real.parent.name, depth + 1)
+        part = blockdev.there(real / "partition")
+        if part is not False:                   # of a drive, or of a RAID or a loop device, which has drives under it
+            return self.device(real.parent.name, depth + 1) if part else None
         if kernel.startswith("zram"):
             back = self._text(f"/sys/block/{kernel}/backing_dev")
             return self.node(back, depth + 1) if back.startswith("/") else set()
@@ -366,7 +371,9 @@ class Backing:
                 if not p.startswith("/"):       # ostree's writable /usr: from the folder the overlay is in
                     p = os.path.join(os.path.dirname(m.point), p)
                 where, sure = self._follow(p)   # (Fedora's /run/overlayfs is a link to the drive its changes are kept on)
-                under = self.on(where if sure else p, without=m)
+                # one that leads through a folder this user may not look into can be on any drive: Fedora's own link, to a folder of
+                # root's alone, was taken for what the link itself is on, memory (review of 2026-12-29)
+                under = self.on(where if sure else p, without=m) if sure or self._guessing else None
                 # (in memory and empty: only the place its lower folder was mounted at)
                 missing = under is None or under.point == m.point == "/" or \
                     under.fstype in IN_MEMORY and key != "upperdir" and self._empty(p)
@@ -439,8 +446,7 @@ class Backing:
                     doubts.append(f"what is under {point} couldn't be read")
         unseen = self._unseen()
         for kernel in unseen:
-            add(self.device(kernel) or set(), f"{kernel}{PERHAPS}a filesystem on it is in use where the app can't see it, by what started "
-                "this computer or in a container", "")
+            add(self.device(kernel) or set(), f"{kernel}{PERHAPS}{UNSEEN}", "")
         root = "what is under / couldn't be read"
         if known and root in doubts:            # a live system's stick, or ostree's own root: / is made of it
             doubts = [d for d in doubts if d != root]
@@ -453,7 +459,7 @@ class Backing:
         doubts += [f"{folder}, which can name what isn't mounted now, couldn't be read" for folder, names in self._unit_names().items()
                    if names is None]
         for line in fstab or ():
-            if line.point not in self.seen and system_point(line.point, homes):
+            if self._place(line.point) not in self.seen and any(system_point(p, homes) for p in (line.point, self._place(line.point))):
                 add(self._missing(line), f"{line.point}, not mounted now",
                     f"{line.point}, which /etc/fstab names and isn't mounted now (mount it and try again; if it isn't used any "
                     "more, take its line out of /etc/fstab)")
@@ -504,16 +510,25 @@ class Backing:
         Ubuntu's are on what its start-up system mounted at /cow, which no list of mounts has once it is running."""
         words = [w.replace('"', "") for w in re.findall(r'(?:[^\s"]|"[^"]*")+', self._text("/proc/cmdline"))]
         named = [(w, next(filter(None, m.groups()))) for w in words if (m := KEPT_ON.fullmatch(w))]
-        asked = [w for w, _ in named] + [w for w in ("persistent", "persistence") if w in words and f"no{w}" not in words]
+        last = {w: i for i, w in enumerate(words)}      # (Ubuntu's goes by the last of the two; Debian's by the other wherever it is)
+        asked = [w for w, _ in named] + [w for w, no in (("persistent", last.get("nopersistent", -1)), ("persistence", len(words)))
+                                         if w in last and (f"no{w}" not in last or last[w] > no)]
         root = self.seen["/"]
         upper = self._overlay(root, 0, ("upperdir",)) if root.fstype == "overlay" else None
-        if not asked or upper is not None:
-            return upper or set(), ""
         out: set[str] = set()
         for _, device in named:                 # (UUID=…:/path; /dev/sdb1,fstype=…; a name in by-id can have a : of its own)
             device = re.sub("^label=", "LABEL=", device, flags=re.I)
             for x in (device, device.partition(",")[0], device.partition(":")[0]):
                 out |= self.node(self.as_node(x)) or set()
+        if not asked:
+            return upper or set(), ""
+        # with "readonly" what it kept before is only read, beneath a layer in memory: that one drive was offered (review of 2026-12-29)
+        read_only = any(re.fullmatch(r"rd\.(?:live\.)?overlay\.readonly(?:=(?!0$|no$|off$).*)?", w) for w in words)
+        if upper is not None and (out or not read_only):
+            return upper | out, ""
+        if "persistent" in asked:               # a volume of that name, also where the file manager shows it too
+            for label in ("writable", "casper-rw"):
+                out |= self.node(self.as_node(f"LABEL={label}")) or set()
         unseen = [self.device(k) for k in self._unseen()]
         return None if None in unseen or not out | set().union(*filter(None, unseen)) else out, asked[0]
 
@@ -626,8 +641,9 @@ class Backing:
 
     def _how(self, point: str) -> str:
         """The command that mounts what is named for a place: by its line in fstab, or by its unit, which mount knows nothing of."""
-        if any(x.point == point for x in self._fstab() or ()):
-            return f"sudo mount {shlex.quote(point)}"
+        line = next((x for x in self._fstab() or () if point in (x.point, self._place(x.point))), None)
+        if line:                                # (as the line has it, which can go through a link)
+            return f"sudo mount {shlex.quote(line.point)}"
         return f"sudo systemctl start {shlex.quote(self._unit_name(point))}"
 
     def _waiting(self, m: Mount, been: frozenset[str] = frozenset()) -> set[str] | None:
@@ -789,24 +805,41 @@ class Backing:
         kernel = blockdev.kernel_name(self.host, source)
         if kernel is None and m.fstype in SPREAD and key not in ("UUID", "LABEL"):
             return None                         # that one device isn't there: others of its filesystem may be
-        if kernel is None and source.startswith("/dev/disk/"):
-            # udev names every drive there is: one it has no such name for isn't connected
-            # (or is on something closed)
-            # (no folder at all for a kind of name none of them has: /dev/disk/by-label)
-            # (what its options name beside it can be, all the same)
-            return self._all(self._further(m)) if self._listed(os.path.dirname(source), "/dev/disk") and not self._any_closed() else None
+        # what its options name beside it is a part of it wherever it is itself: closed, or not there (review of 2026-12-29); one
+        # that isn't connected either is on none of these drives
+        further = [*(self._named_device(node, been | {m.point}) for node in blockdev.named_beside(m)),
+                   *(self.device(k) if k else None for k, _ in blockdev.further_devices(self.host, replace(m, options="")))]
         if kernel is None:
-            name = source.removeprefix("/dev/")
-            if DRIVES_OWN.fullmatch(name):      # (/dev/sdstore/keys is a volume of the group sdstore)
-                return set() if self._listed("/sys/class/block") else None
-            return self._closed(name.removeprefix("mapper/"), been | {m.point}) if m.fstype not in ("", "auto", "none") else None
+            if not source.startswith("/dev/disk/") and not DRIVES_OWN.fullmatch(source.removeprefix("/dev/")) and m.fstype in ("", "auto", "none"):
+                return None
+            return self._all([self._named_device(source, been | {m.point}), *further])
         fs = next((b for b in self.spread if kernel in b.kernel and not b.unread), None)
         if fs:                                  # mounted elsewhere
-            return self._all(self.device(k) for k in fs.kernel)
+            return self._all([*(self.device(k) for k in fs.kernel), *further])
         kind = self._kind(kernel)
         if not kind or {kind, m.fstype} & SPREAD:
             return None
-        return self._all([self.device(kernel), *self._further(m)])
+        return self._all([self.device(kernel), *further])
+
+    def _named_device(self, node: str, been: frozenset[str] = frozenset()) -> set[str] | None:
+        """Of a device by a name it is given, which may not be there: on none then, where that can be told."""
+        if kernel := blockdev.kernel_name(self.host, node):
+            return self.device(kernel)
+        if node.startswith("/dev/disk/"):
+            # udev names every drive there is: one it has no such name for isn't connected
+            # (or is on something closed)
+            # (no folder at all for a kind of name none of them has: /dev/disk/by-label)
+            return set() if self._listed(os.path.dirname(node), "/dev/disk") and not self._any_closed() else None
+        name = node.removeprefix("/dev/")
+        if DRIVES_OWN.fullmatch(name):          # (/dev/sdstore/keys is a volume of the group sdstore)
+            return set() if self._listed("/sys/class/block") else None
+        return self._closed(name.removeprefix("mapper/"), been)
+
+    def _place(self, point: str) -> str:
+        """Where a mount point that is named is, with the links on the way followed, as mount and systemd do; as it is named where they
+        can't be."""
+        real, sure = self._follow(point)
+        return real if sure else point
 
     def _of_a_path(self, m: Mount) -> bool:
         """Whether what is to be mounted is a file or a folder (a bind mount, an image, a view of a folder)."""
@@ -845,8 +878,11 @@ class Backing:
                     None if self.vague(m) else self._spec(m, been), {})
                 for point, x in first.items():
                     later.setdefault(point, Later(x.how, by=x.by)).add(*x.drives)
+                    later[point].apart |= x.apart
                 if not first:
                     later.setdefault(m.point, Later(self._how(m.point))).add(on)
+                    # (also where a unit that couldn't be read may say anything)
+                    later[m.point].apart |= self.vague(m) or m.fstype in UNIONS or not m.source
         if here is None or not sure:
             return None, later
         if here.fstype == "autofs":
@@ -858,7 +894,7 @@ class Backing:
                 later[os.path.join(here.point, key) if key and not systemds else here.point] = Later(f"ls {shlex.quote(os.path.dirname(real))}", got)
             return set(), later
         if self.vague(here):                    # in folders of what is mounted, of which it says nothing
-            later[here.point] = Later("", [self.mount(here)], self.program(here))
+            later[here.point] = Later("", [self.mount(here)], self.program(here), True)
             return set(), later
         if network_fs(here.fstype):             # not looked at: it may not answer. A view of a folder is where that is
             if here.fstype.startswith("fuse") and here.source.startswith("/") and here.point not in been and here.point not in self._above(here.source):
@@ -933,7 +969,8 @@ class Backing:
             return self._later
         lines = [*(m for m in self._fstab() or () if m.fstype != "swap"), *self._units()]
         there = {p for p, m in self.seen.items() if m.fstype != "autofs"}
-        self._later = list(dict.fromkeys(m for m in lines if m.point not in there))
+        # (each where it is: /alias/header is mounted on /data's, where /alias is a link to that)
+        self._later = list(dict.fromkeys(m for m in (replace(m, point=self._place(m.point)) for m in lines) if m.point not in there))
         return self._later
 
     @staticmethod
@@ -1038,10 +1075,10 @@ class Backing:
         """Whether the volume that is a file and what opens it (`text`: a key, a header) are to be in one folder that isn't there until
         something is mounted: whichever drive has it then has both. Not in two folders of one place: another drive can be mounted on
         the one below; nor where something is to be mounted on either file itself (a bind mount of one file, of another drive's:
-        that one was offered, review of 2026-12-29). (Refused, such a drive was offered once it was mounted, and refused again after.)"""
+        that one was offered, review of 2026-12-29), nor in a folder that is several shown as one (`Later.apart`). (Refused, such a drive was offered once it was mounted, and refused again after.)"""
         (on, file), volume = self._named(text), self.as_node(device)
         waiting = self.waits(device)
-        if on or not waiting or any(x.by for x in waiting.values()) or self._lies(file)[1] != waiting:
+        if on or not waiting or any(x.by or x.apart for x in waiting.values()) or self._lies(file)[1] != waiting:
             return False
         both = [(volume, file), (self.real(volume), self.real(file))]
         places = {m.point for m in self.not_mounted()}
@@ -1078,7 +1115,12 @@ def left_out(host: Host, name: str, tree: list[blockdev.Device]) -> list[str]:
         if where is None:
             continue
         try:
-            todo += sorted(p.name for p in where.iterdir() if (p / "partition").exists())
+            for p in sorted(where.iterdir()):
+                part = blockdev.there(p / "partition")
+                if part is None:
+                    missing.append(p.name)
+                elif part:
+                    todo.append(p.name)
             todo += sorted(p.name for p in (where / "holders").iterdir())
         except FileNotFoundError:
             continue
