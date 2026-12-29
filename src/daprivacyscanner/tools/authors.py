@@ -143,7 +143,7 @@ def _place(to: str) -> int:
     """What a place in a page is called where another refers to it, by the end of it alone, as the same one can be written in many ways: p, of
     id="p", about="#p", resource="https://example.org/a.html#p" or "ex:p"; 1, of /people/1/. A number made of it, as only whether two are the
     same is asked, and a page can have millions, long ones."""
-    return hash(unquote(re.split("[/#:]", to.strip()[:MOST_CALLED].strip("[]").rstrip("/#"))[-1]))
+    return hash(re.split("[/#:]", unquote(to.strip()[:MOST_CALLED]).strip("[]").rstrip("/#"))[-1])
 
 
 def _whole(called: str) -> str:
@@ -307,18 +307,17 @@ class _Linked:
         return [self.word(x) for key in item if self.word(key) in ("@type", "type", "additionalType") for x in _listed(item[key])
                 if isinstance(x, str)]
 
-    def address(self, value: str) -> str:
+    def address(self, value: str, as_written: bool = False) -> str:
         """The whole of an address: https://example.org/#p, of ex:p with {"ex": "https://example.org/#"} or of #p with that @base. One
         of the page itself stays #p; a number of this piece's own (_:p) isn't another piece's. http is taken for https, and /jane/ for
-        /jane: the same page."""
+        /jane, unless `as_written`: the same page."""
         if (whole := self._whole.get(value)) is None:
             whole = re.sub(r"^http:", "https:", self._address(value.strip()), flags=re.I)
-            whole = whole.rstrip("/") or whole
             self.room -= len(whole)
             if self.room < 0:
                 raise _Cut()
             self._whole[value] = whole
-        return whole
+        return whole if as_written else whole.rstrip("/") or whole
 
     def _address(self, value: str) -> str:
         for _ in range(20):
@@ -336,6 +335,10 @@ class _Linked:
         """What a thing goes by. `sure`: by an @id, no number called id in data in words of its own ({"id": 5})."""
         return [self.address(str(x)) for key, x in item.items() if (isinstance(x, str) and x.strip() or type(x) is int)
                 and self.word(key) in (("@id",) if sure else ("@id", "id"))] if isinstance(item, dict) else []
+
+    def called(self, item: Any) -> str:
+        """The @id something has, as it is written there: two that are written the same are the same thing for sure."""
+        return next((self.address(x, True) for key, x in item.items() if isinstance(x, str) and self.word(key) == "@id"), "") if isinstance(item, dict) else ""
 
     def says(self, item: Any) -> bool:
         """Whether something is said of a thing in this place, besides its address and what it made."""
@@ -692,9 +695,12 @@ class _Reader:
                         self.missed(part, _Cut())
                     continue
                 there = there or [(one, of), *(x for address in sure for x in known(address) if x[0] is not one)]
-                # a plain "id" is a number that things of two kinds may have; an @id is always the same thing
-                same = [there] if not address or all("@id" in map(piece.word, item) for item, piece in there) else [[x] for x in there]
-                for items in same:
+                # a plain "id" is a number that things of two kinds may have; an @id is always the same thing, where it is written the same: a
+                # company at https://jane.example says nothing of who is at https://jane.example/ (the last look at the fixes of 2026-12-29)
+                same: dict[Any, list[tuple[Any, _Linked]]] = {}
+                for n, (item, piece) in enumerate(there):
+                    same.setdefault(piece.called(item) or n, []).append((item, piece))
+                for items in same.values():
                     kinds = [x for item, piece in items if isinstance(item, dict) for x in piece.types(item)]
                     if any(x.lower() == "person" for x in kinds) or not any(_NO_PERSON.search(x) for x in kinds):
                         if len(items) > 1:
@@ -796,7 +802,11 @@ class _Reader:
         places: list[tuple[int, int]] = []      # the tags around with a name others can refer to (id, about, resource), how deep each is
         things: list[tuple[int, bool]] = []     # the tags around that are about something of their own, and whether that is a company
         referred: set[int] = set()              # by whom who made or published it is said to be told about in another place
+        ids: list[tuple[int, int]] = []         # those of them by id= alone
         hidden: set[int] = set()                # the places with a name in them that isn't shown
+        unseen = False                          # whether there is such a name at all
+        in_companies: set[int] = set()          # and those with a company's (by id=)
+        whole_of: set[int] = set()              # the places that are said to be a part of who made it, with all that is in them (itemref=)
         agent = 0                               # and who has the rights in a picture in it (Creative Commons' Agent)
         within = 0 if only else -1              # and the tag that is `only` looked into
 
@@ -881,7 +891,9 @@ class _Reader:
             WHO</meta>), and whatever else a tag says that isn't shown. Code isn't looked at."""
             nonlocal maker, subject, hanging, turned
             around_it = len(places)
-            places.extend((deep, _place(said[k])) for k in ("id", "about", "resource", "itemid") if said.get(k))
+            places.extend((deep, _place(said[k])) for k in ("id", "about", "resource", "itemid", *(("href", "src") if "rel" in said else ())) if said.get(k))
+            if said.get("id"):
+                ids.append((deep, _place(said["id"])))
             if hanging and not (things and things[-1][0] > hanging):       # (the first in it: what is in that one is said of that one)
                 refer(said, "about", "resource", "href", "src")
             if {"typeof", "itemtype", "itemscope", "about", "resource", "itemid"} & said.keys():
@@ -905,6 +917,8 @@ class _Reader:
             no_person = any(_NO_PERSON.search(x[2:]) for x in called if x.startswith("a "))
             if no_person:
                 del places[around_it:]
+                while ids and ids[-1][0] == deep:
+                    ids.pop()
                 things[-1] = deep, True
             if not subject and any(x.replace(" ", "").lower() in SUBJECTS for x in called):
                 subject = deep
@@ -922,8 +936,11 @@ class _Reader:
             names = made or any(_PUBLISHED.search(x) or _OF_A_PERSON.search(x) or _DISPLAYED.search(x) or (maker or in_issuer)
                                 and _NAMED.search(x) for x in called)
             if made or published and not no_person:
-                for x in re.finditer(r"\S+", said.get("itemref", "")):          # (one at a time: a tag can have millions)
+                for n, x in enumerate(re.finditer(r"\S+", said.get("itemref", ""))):       # (one at a time: a tag can have millions)
+                    if n >= MOST_PLACES:
+                        raise _Cut()
                     refer({"id": x[0]}, "id")
+                    whole_of.add(_place(x[0]))
                 if {"property", "itemprop"} & said.keys() or "rel" in said and (made or name != "link"):
                     refer(said, "resource", "href", "itemid")
                 elif "rel" in said:                 # a page's <link rel="publisher"> is the site's, where it isn't to a place in the page
@@ -969,9 +986,15 @@ class _Reader:
 
         def named_in() -> None:
             """A name that isn't shown is in the places it is now in: somebody's, where who made the page is said to be told about in one of them.
-            Not a company's."""
+            Not a company's, but where a part of its tag is said to be about somebody else as well (itemref="…")."""
+            nonlocal unseen
             if things and things[-1][1]:
+                in_companies.update(x for _, x in ids)
+                ids.clear()
+                if len(in_companies) > MOST_PLACES:
+                    raise _Cut()
                 return
+            unseen = True
             hidden.update(x for _, x in places)
             places.clear()
             if len(hidden) > MOST_PLACES:
@@ -1043,7 +1066,7 @@ class _Reader:
             nonlocal around, until, whose, deep, maker, subject, hanging, agent, within
             deep -= 1
             maker, subject, hanging, agent = (0 if deep < x else x for x in (maker, subject, hanging, agent))
-            for those in (places, things, issuers):
+            for those in (places, ids, things, issuers):
                 while those and those[-1][0] > deep:
                     those.pop()
             within = 0 if deep < within else within
@@ -1092,7 +1115,7 @@ class _Reader:
             p.Parse(piece, not piece)
             if not piece:
                 field_ends()
-                if referred & hidden or turned and hidden:
+                if referred & hidden or turned and unseen or whole_of & in_companies:
                     raise _Cut()                # (told by what refers to what: said, not followed)
                 return
             if size - p.CurrentByteIndex > MOST_TAG or len(p.intern) > MOST_KINDS:

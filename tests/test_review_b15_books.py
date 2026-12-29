@@ -274,7 +274,7 @@ def test_who_made_a_page_told_about_in_another_place_of_it_is_said(tmp_path, who
     got = look(tmp_path, "a.epub", book(page("", there.replace("WHO", who).replace("THERE", said % WHO).replace("NAME", WHO))))
     assert got.unread == "OPS/pages/intro.xml" and not any(WHO in x for _, x, _ in got.people)
     others = [said.replace("<p ", '<p typeof="Organization" ') % "Long Books", '<p id="q"><meta itemprop="name" content="The Long Road"/></p>',
-              '<div itemscope="" itemtype="https://schema.org/Organization"><p id="p"><meta itemprop="name" content="Long Books"/></p></div>']
+              '<div itemscope="" itemtype="https://schema.org/Organization"><p id="p"><meta itemprop="name" content="Long Books"/></p></div>'][:2 if "itemref" in there else 3]
     if re.search("#q|NAME|<i id|<i about", there):  # (said in the very place that is a company's)
         there, others = re.sub('(="(?:#[pq]|/people/7/|j\u00e9)")>(THERE|<meta)', r'\1 typeof="Organization">\2', there), ['<meta itemprop="name" content="Long Books"/>']
     for other in others:
@@ -284,6 +284,10 @@ def test_who_made_a_page_told_about_in_another_place_of_it_is_said(tmp_path, who
 
 @pytest.mark.parametrize("text, unread", [
     ('<b typeof="Organization"><i about="#p">THERE</i></b>', True), ('<b itemscope="" itemtype="https://schema.org/Organization"><i itemscope="" id="p">THERE</i></b>', True),
+    ('<b itemprop="author" itemscope="" itemref="j"/><b itemscope="" itemtype="https://schema.org/Organization"><i id="j">THERE</i></b>', True),
+    ('<b itemprop="author" itemscope="" itemref="j"/><b id="j" itemscope="" itemtype="https://schema.org/Organization">THERE</b>', False),
+    ('<b itemprop="author" itemscope="" itemref="j"/><b itemscope="" itemtype="https://schema.org/Organization"><i id="j"/>THERE</b>', False),
+    ('<a rel="foaf:knows" href="#p">THERE</a>', True), ('<a href="#p">THERE</a>', False), ('<a rel="foaf:knows" href="#q">THERE</a>', False), ('<i id="a/p">THERE</i>', True), ('<i about="#a%2Fp">THERE</i>', True),
     ('<b typeof="Organization"/><i id="p">THERE</i>', True), ('<b typeof="Organization"><i id="p">THERE</i></b>', False), ('<i id="q">THERE</i>', False),
     ('<ul rel="schema:author"><li resource="#p"/></ul><i about="#q">THERE</i>', False), ('<a rel="schema:author" rev="next" href="#p"/><i id="q">THERE</i>', False)])
 def test_whose_the_name_in_a_place_is(tmp_path, text, unread):
@@ -300,6 +304,8 @@ def test_who_is_said_to_have_made_what_isnt_in_it_is_said(tmp_path, name):
     got = look(tmp_path, "a.epub", book(page("", at.replace("WORD", "schema:author"))))
     assert got.unread == "OPS/pages/intro.xml" or [x for _, x, _ in got.people] == [WHO]
     assert look(tmp_path, "a.epub", book(page("", '<p about="#p"><link rev="author" href="#book"/></p>'))).unread == ""
+    got = look(tmp_path, "a.epub", book(page("", at.replace("WORD", "schema:author").replace('about="#jane"', 'typeof="foaf:Agent"'))))      # (of somebody without an address)
+    assert got.unread == "OPS/pages/intro.xml" or [x for _, x, _ in got.people] == [WHO]
     assert look(tmp_path, "a.epub", book(page('<link rev="made" href="https://example.org/"/>', f'<p id="x"><meta property="name" content="{WHO}"/></p>'))).unread == ""
 
 
@@ -307,6 +313,20 @@ def test_the_other_name_of_who_made_it_is_theirs(tmp_path):
     for tag in ('property="schema:author" typeof="foaf:Agent"', 'itemprop="publisher" itemscope=""'):
         got = look(tmp_path, "a.epub", book(page("", f'<p {tag}><meta {tag.partition("=")[0]}="alternateName" content="{WHO}"/></p>')))
         assert ([x for _, x, _ in got.people], got.unread) == ([WHO], "")
+
+
+def test_one_tag_that_refers_to_one_place_over_and_over_ends_too(tmp_path, monkeypatch):
+    """14 MB of itemref="a a a …": Stop waited ten seconds, as only different places were counted."""
+    counted, place = 0, authors._place
+
+    def counting(to):
+        nonlocal counted
+        counted += 1
+        return place(to)
+    monkeypatch.setattr(authors, "MOST_PLACES", 1000)
+    monkeypatch.setattr(authors, "_place", counting)
+    for many, unread in ((1000, ""), (100_000, "OPS/pages/intro.xml")):
+        assert look(tmp_path, "a.epub", book(page("", f'<b itemprop="author" itemscope="" itemref="{"a " * many}"/>'))).unread == unread and counted <= 5000
 
 
 def test_one_tag_that_refers_to_millions_isnt_read_to_its_end(tmp_path, monkeypatch):
@@ -322,7 +342,7 @@ def test_one_tag_that_refers_to_millions_isnt_read_to_its_end(tmp_path, monkeypa
     assert got.unread == "OPS/pages/intro.xml" and most < 22 << 20         # (42 MB)
 
 
-@pytest.mark.parametrize("tag", ['<a id="%s" property="name" content="x"/>', '<a rel="author" href="#%s"/>'])
+@pytest.mark.parametrize("tag", ['<a id="%s" property="name" content="x"/>', '<a rel="author" href="#%s"/>', '<b typeof="Organization"><a id="%s"><i property="name" content="x"/></a></b>'])
 def test_what_refers_to_what_in_a_long_page_is_held_in_bounds(tmp_path, monkeypatch, tag):
     """Millions of places in a page were kept by their whole names: 1 GB for one of 240 MB, which is 2 MB in a file."""
     import tracemalloc
@@ -351,9 +371,28 @@ def test_a_link_to_its_publisher(tmp_path):
 
 
 def test_a_whole_address_that_names_nobody_is_looked_for_in_the_page_itself_too(tmp_path):
-    for kind, names in (("Thing", ["https://example.org/p", WHO]), ("Organization", [])):
+    for kind, names in (("Thing", ["https://example.org/p", WHO]), ("Organization", [WHO])):          # (that /p is that company isn't sure)
         got = look(tmp_path, "a.epub", book(ld([{"publisher": {"@id": "https://example.org/p"}}, {"@id": "https://example.org/p", "@type": kind}, {"@id": "/p", "name": WHO}])))
         assert ([who for _, who, _ in got.people], got.unread) == (names, "")
+
+
+@pytest.mark.parametrize("where, his, hers", [
+    ("https://janeroe.example/", "https://janeroe.example/", "https://janeroe.example"), ("https://janeroe.example", "https://janeroe.example", "https://janeroe.example/"),
+    ("/people/1", "/people/1", "people/1"), ("/", "/", "./"), ("/#me", "/#me", "#me"), ("../jane", "../jane", "jane"), ("https://example.org/#me", "https://example.org/#me", "#me")])
+@pytest.mark.parametrize("kind", ["WebSite", "Agent", None])
+@pytest.mark.parametrize("inline", [False, True])
+def test_a_company_under_an_address_written_another_way_says_nothing_of_who_published_it(tmp_path, where, his, hers, kind, inline):
+    """The last look at the fixes of 2026-12-29: https://jane.example/ is hers and https://jane.example a company's, taken for one: nobody, and nothing said."""
+    who = {"name": WHO, **({"@type": kind} if kind else {})}
+    company = {"@id": hers, "@type": "Organization", "name": "Long Books"}
+    at = [{"publisher": {"@id": where, **who}}, company] if inline else [{"publisher": {"@id": where}}, {"@id": his, **who}, company]
+    got = look(tmp_path, "a.epub", book(ld(at)))
+    assert ([x for _, x, _ in got.people], got.unread) == ([WHO], "")
+
+
+def test_the_same_address_with_http_and_https_is_a_companys_all_the_same(tmp_path):
+    got = look(tmp_path, "a.epub", book(ld([{"publisher": {"@id": "http://long.example/", "name": "Long Books"}}, {"@id": "https://long.example/", "@type": "Organization"}])))
+    assert (got.people, got.unread) == ([], "")
 
 
 def test_whose_book_it_is_the_other_way_around(tmp_path):
