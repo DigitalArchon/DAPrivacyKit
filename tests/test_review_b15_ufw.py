@@ -7,6 +7,7 @@ from __future__ import annotations
 import errno
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -15,6 +16,7 @@ import pytest
 from daprivacyscanner import helper
 from daprivacyscanner.checks.guides.network import ufw_by_hand
 from daprivacyscanner.network import Listener
+from fakes import ufw_files
 from test_review_b14_helper import call, request, write
 from test_review_b15_helper import UFW_ON, root, states, ufw  # noqa: F401 - fixtures
 from test_review_b15_network import listening, turn_on
@@ -94,6 +96,10 @@ def by_hand(tmp_path, rules, ports=MANY, on=False, enabled=False, answer="y\n", 
         "rules": rules, "on": on, "fails": [fails] if isinstance(fails, str) else fails, "half": half, "stuck": stuck, "shows": shows, "ran": []}))
     (tmp_path / "ufw.conf").write_text("# kept\nENABLED=yes\nLOGLEVEL=low\n" if enabled else "# kept\nENABLED=no\nLOGLEVEL=low\n")
     (tmp_path / "default").write_text(f"IPV6={ipv6}\n")
+    ufw_files(tmp_path / "as ufw", rules)
+    for name in ("user.rules", "user6.rules"):
+        if not (tmp_path / name).exists():
+            (tmp_path / name).write_text((tmp_path / "as ufw/etc/ufw" / name).read_text())
     for name, text in (("ufw", FAKE_UFW % (sys.executable, str(tmp_path / "ufw.json"))), ("sudo", '#!/bin/sh\nexec "$@"\n'),
                        ("systemctl", FAKE_SYSTEMCTL % (sys.executable, str(tmp_path / "ufw.json")))):
         (tmp_path / "bin" / name).write_text(text)
@@ -113,13 +119,15 @@ KEPT = {"OpenSSH": ["tcp 22"], "Nginx Full": ["tcp 80,443", "tcp 8000:8010"], "o
 
 
 def keeps(root, *rules, files=(4, 6)):  # noqa: F811
-    """ufw's own files, with the rules for a profile among `rules` (allow OpenSSH); its ports in KEPT."""
+    """ufw's own files, with `rules`; the ports of one for a profile (allow OpenSSH) are in KEPT."""
     for v in (4, 6):
         every = "0.0.0.0/0" if v == 4 else "::/0"
         lines = [f"### tuple ### allow tcp 80 {every} any {every} in", f"### tuple ### deny tcp 1:65535 {every} any 10.0.0.0/8 OpenSSH - in",
                  f"### tuple ### deny any 22 {every} any {every} OpenSSH - out", f"### tuple ### deny tcp 22 {every} any {every} OpenSSH - in_wlan0"]
         for rule in rules if v in files else ():
             action, _, name = rule.partition(" ")
+            if m := re.fullmatch(r"([0-9:,]+)(?:/(\w+))?|to any", name):
+                lines.append(f"### tuple ### {action} {m[2] or 'any'} {m[1] or 'any'} {every} any {every} in")
             for port in KEPT.get(name.strip("'"), ()):
                 lines += [f"### tuple ### {action} {port} {every} any {every} {name.strip(chr(39)).replace(' ', '%20')} - in comment=6869",
                           "-A ufw-user-input -p tcp --dport 22 -j ACCEPT -m comment --comment 'dapp_x'"]
@@ -207,7 +215,7 @@ def test_a_profile_that_isnt_known_for_both_is_no_proof(ufw, root, how):  # noqa
                 (root / "etc/ufw" / f).mkdir()
         s = ufw(rules=[rule])
         reply = request("ufw_enable", allow=["22/tcp"])
-        assert reply["ok"] is (ok or how == "IPv6 alone" and i == 2), (rule, reply)
+        assert reply["ok"] is (how != "unreadable" and (ok or how == "IPv6 alone" and i == 2)), (rule, reply)
         assert s.rules == [f"ufw {rule}", *(["ufw allow 22/tcp"] if reply["ok"] else [])]
         for f in ("user.rules", "user6.rules") if how == "unreadable" else ():
             (root / "etc/ufw" / f).rmdir()
@@ -485,14 +493,14 @@ def user6(folder, tuples):
 def test_a_port_let_in_for_ipv4_alone(tmp_path, ufw, root, rule, both, ipv6):  # noqa: F811
     """A rule made while ufw had IPv6 off is listed as any other, and a connection over IPv6 was cut. Adding one beside it would make
     the user's own whole, and taking that out again would take theirs with it: it is refused, with the command that does it."""
+    end = "To keep it so, let the other ports in one by one, then: sudo ufw enable. To have it for both, make it again first:"
     kept = ["allow_log udp 22 ::/0 any ::/0 in", "allow tcp 2222 ::/0 any ::/0 in", "allow tcp 22 ::/0 any ::/0 out", "deny tcp 22 ::/0 any fd00::/8 in",
             "allow tcp 22 ::/0 any ::/0 in_wlan0", *([f"{rule.split()[0]}{'_log' if ' log ' in rule else ''} {HALF[rule]} ::/0 any ::/0 in comment=78"] if both else [])]
     ok = both or ipv6 == "no"
     user6(tmp_path / "hand", kept)
     rules, on, said = by_hand(tmp_path / "hand", [f"ufw {rule}"], FEW, ipv6=ipv6)
     assert on is ok and rules == [f"ufw {rule}", *(f"ufw allow {p}" for p in FEW[1:] if ok)]
-    assert (f"for IPv4 alone: nothing would get in there over IPv6. To keep it so, let the other ports in one by one, then: sudo ufw enable. "
-            f"To have it for both, make it again first: sudo ufw {rule}\n" in said) is not ok
+    assert (f"for IPv4 alone: nothing would get in there over IPv6. {end} sudo ufw {rule}\n" in said) is not ok
     user6(root / "etc/ufw", kept)
     write(root, "/etc/default/ufw", f"IPV6={ipv6}\n")
     s = ufw(rules=[rule])

@@ -77,8 +77,8 @@ class NmSaved:
         return len(self.read) + self.unread
 
 
-def nm_saved(host: Host, kind: str, *fields: str) -> NmSaved | None:
-    """Every saved connection of a type ("802-11-wireless") with `fields`, or None without nmcli. One deleted between
+def nm_saved(host: Host, kind: str | None, *fields: str) -> NmSaved | None:
+    """Every saved connection of a type ("802-11-wireless"; None: of any) with `fields`, or None without nmcli. One deleted between
     the list and its reading isn't there any more: not counted."""
     uuids = nm_connections(host, kind)
     if uuids is None:

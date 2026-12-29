@@ -106,7 +106,7 @@ def test_a_rule_for_some_that_is_asked_first(ufw, root, rule, here, untold, v6):
             assert not r["ok"] and f"a rule of yours that {says} what this computer is used through now, so nothing was changed: {rule.split(' comment')[0]}. If you need" in r["error"]
             assert ("sudo ufw prepend allow from " + (used["from"] or "ADDRESS") + " to any port 22 proto tcp" in r["error"]) is (
                 not (used["from"] and rule == f"deny from {used['from']} to any port 22 proto tcp"))
-            assert f"sudo ufw delete {rule.split(' comment')[0]}. " in r["error"] and r["error"].endswith("turn ufw on yourself: sudo ufw allow 22/tcp; sudo ufw enable")
+            assert f"take the rule out: sudo ufw delete {rule.split(' comment')[0]}. " in r["error"] and r["error"].endswith("turn ufw on yourself: sudo ufw allow 22/tcp && sudo ufw enable")
         assert (s.ufw_active, s.rules) == ((False, [f"ufw {rule}"]) if says else (True, [f"ufw {rule}", "ufw allow 22/tcp"]))
     for quiet in ({"allow": ["22/tcp"], "used": []}, {"allow": ["22/tcp"]}):        # nobody comes in by anything: the rule is the user's to have
         s = ufw(rules=[rule])
@@ -136,7 +136,7 @@ def test_the_order_of_ipv6s_rules_is_the_files(ufw, root):  # noqa: F811
     write(root, "/etc/default/ufw", "IPV6=no\n")
     write(root, "/etc/ufw/user6.rules", before)
     ufw(rules=["deny from 2001:db8::/32"])
-    write(root, "/etc/ufw/user.rules", "")
+    write(root, "/etc/ufw/user.rules", "*filter\n### RULES ###\n")
     assert request("ufw_enable", allow=["22/tcp"], used=[UNTOLD])["ok"]
 
 
@@ -155,8 +155,7 @@ def test_rules_that_cant_be_read_are_no_answer(ufw, root, how):  # noqa: F811
         assert r["ok"]                                              # (ufw leaves it out too)
     else:
         assert not r["ok"] and not s.ufw_active and ("may block" if "address" in how else "ufw's rules couldn't be read") in r["error"]
-    # it is asked for only where a rule keeps something out
-    s = ufw(rules=["allow 22/tcp"])
+    s = ufw()                                                       # (without a rule of the user's there is nothing to read)
     assert request("ufw_enable", allow=["22/tcp"], used=[HERE])["ok"] and s.ufw_active
 
 
@@ -252,9 +251,9 @@ def test_firewalld_can_have_another_zone_or_a_rule_for_the_connection(cat, tmp_p
         g = build(cat, host, "net.firewall_off", listeners=[SSHD])
         blockers = " ".join(offered(g)["Start and enable firewalld"].blockers)
         assert bool(blockers) is bool(why and env) and (why if env else "") in blockers
-        assert bool(g.steps[0].commands) is bool(blockers) and (not blockers or g.steps[0].commands[-1] == "sudo systemctl enable --now firewalld")
+        assert bool(g.steps[0].commands) is bool(blockers) and (not blockers or g.steps[0].commands[-1].endswith("sudo systemctl enable --now firewalld"))
         if env and why.startswith("the zone lan"):
-            assert {"sudo firewall-offline-cmd --zone=lan --add-port=22/tcp"} <= {*g.steps[0].commands}
+            assert ("sudo firewall-offline-cmd --zone=lan --add-port=22/tcp && " in g.steps[0].commands[-1]) is ("reject" not in str(files))
 
 
 def test_a_server_nobody_uses_isnt_what_this_computer_is_used_through(tmp_path):

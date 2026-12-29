@@ -285,7 +285,7 @@ def test_firewalld_lets_in_what_the_vpn_needs(cat, tmp_path, monkeypatch, lets, 
                   FakeSystem({"firewalld.service": ["disabled", "inactive"]}), monkeypatch)
     step = build(cat, host, "net.firewall_off", listeners=listens).steps[0]
     plan = step.options[0].plan
-    assert ("doesn't let 51820/udp in" in " ".join(plan.blockers)) is blocked is ("sudo firewall-offline-cmd --add-port=51820/udp" in step.commands) is bool(plan.blockers)
+    assert ("doesn't let 51820/udp in" in " ".join(plan.blockers)) is blocked is ("sudo firewall-offline-cmd --add-port=51820/udp && sudo systemctl enable --now firewalld" in step.commands) is bool(plan.blockers)
     unsure = WG not in listens
     assert ("One that comes through a VPN (wg0) can be cut off" in " ".join(step.side_effects)) is unsure is not step.options[0].recommended
 

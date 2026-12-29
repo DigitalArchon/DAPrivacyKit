@@ -12,6 +12,38 @@ from daprivacyscanner.host import CommandResult
 OK = CommandResult((), 0, "")
 
 
+def ufw_files(root, rules) -> None:
+    """ufw's own files with these rules ("ufw allow 22/tcp", as `ufw show added` lists them), as it writes them (backend_iptables.py, _write_rules): each for
+    IPv4 and for IPv6, but for one with an address of either. Files a test wrote itself are left."""
+    lines: dict[int, list[str]] = {4: [], 6: []}
+    for rule in rules:
+        m = re.fullmatch(r"ufw (?P<route>route )?(?P<act>\w+)(?: in on (?P<card>\S+))?(?P<out> out(?: on (?P<to_card>\S+))?)?(?: (?P<log>log(?:-all)?))?(?: from (?P<src>\S+)(?: port (?P<sport>\S+))?)?"
+                         r"(?: to (?P<dst>\S+)(?: port (?P<dport>\S+))?)?(?: proto (?P<proto>\S+))?(?: (?P<short>[0-9:,]+)(?:/(?P<of>\w+))?)?(?: (?P<app>'[^']+'|[A-Z]\w+))?(?: comment .*)?", rule)
+        if m is None:
+            continue                            # (one ufw doesn't have: a test's own wrong answer)
+        f = m.groupdict()
+        for v, every in ((4, "0.0.0.0/0"), (6, "::/0")):
+            ends = [every if f[k] in (None, "any") else f[k] for k in ("dst", "src")]
+            if any((":" in e) != (v == 6) for e in ends):
+                continue
+            way = "out" if f["out"] and not f["route"] else "in"
+            card = f"in_{f['card']}!out_{f['to_card']}" if f["route"] else f"{way}_{f['card'] or f['to_card']}" if f["card"] or f["to_card"] else way
+            app = (f["app"] or "").strip("'").replace(" ", "%20")
+            port, proto = ("22", "tcp") if app else (f["dport"] or f["short"] or "any", f["proto"] or f["of"] or "any")
+            lines[v].append(f"### tuple ### {'route:' if f['route'] else ''}{f['act']}{'_' + f['log'] if f['log'] else ''} {proto} {port} {ends[0]} {f['sport'] or 'any'} {ends[1]} "
+                            f"{app + ' - ' if app else ''}{card}{' comment=78' if ' comment ' in rule else ''}\n")
+    for v, name in ((4, "user.rules"), (6, "user6.rules")):
+        p = Path(root) / "etc/ufw" / name
+        if p.is_dir() or p.exists() and not p.read_text().startswith(_AS_UFW):
+            continue
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(_AS_UFW + "\n".join(lines[v]) + "\n### END RULES ###\n")
+        p.chmod(0o644)
+
+
+_AS_UFW = "*filter\n:ufw-user-input - [0:0]\n### RULES ###\n\n"
+
+
 def fail(msg: str) -> CommandResult:
     return CommandResult((), 1, "", msg)
 
@@ -220,6 +252,9 @@ class FakeSystem:
             if a[1] == "status":
                 return 0, f"Status: {'active' if self.ufw_active else 'inactive'}\n", ""
             if a[1:] == ["show", "added"]:
+                from daprivacyscanner import helper
+                if self.ufw_rules:
+                    ufw_files(helper.ROOT, [f"ufw allow {r}" for r in self.ufw_rules])
                 return 0, "Added user rules (see 'ufw status' for running firewall):\n" + ("".join(
                     f"ufw allow {r}\n" for r in self.ufw_rules) or "(None)\n"), ""
             if a[1] == "allow":

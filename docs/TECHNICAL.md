@@ -689,8 +689,10 @@ SSH server and xrdp can't be turned off from inside their own session; SSH keys 
 `~/.ssh/authorized_keys` and says to log in with it from a second terminal before closing the connection; turning
 ufw on lets the remote ports in (ufw_enable's allow list; over IPv4 alone where ufw leaves IPv6 out); firewalld is started only when its default zone, read
 from its files (`/etc/firewalld` first, then `/usr/lib/firewalld`), lets them in, no rule of the administrator's there turns some connections away, and no
-network, address or card has a zone of its own (firewalld's or NetworkManager's `connection.zone`) that doesn't let them in (`_firewalld_others`), else the step gives the
-`firewall-offline-cmd` commands that do so first, or show what to look at. A remote desktop program of another account's whose
+network, address or card has a zone of its own (firewalld's or NetworkManager's `connection.zone`, of a connection of any kind: a bridge's and WireGuard's counted for nothing;
+only those of the card in use, where that is known) that doesn't let them in, and no policy or direct rule may turn them away (`_firewalld_others`; for a relay, no policy for what
+this computer sends), else the step gives the `firewall-offline-cmd` commands that do so first and start it, in one line joined by `&&` (a rule before all others for the address,
+`priority="-32768"`, where a zone has some that turn away: a port let in is asked after those), or show what to look at. A zone that can't be read is said, never passed over. A remote desktop program of another account's whose
 port can't be told refuses both firewalls. What `ss` says is another program's socket is never taken for one of these, whatever its port
 (`_may_be`): xrdp's named socket comes first, else what listens on the port in xrdp.ini, and where 3389 listens too, or instead, xrdp may not have been started
 again since that was changed, so the port isn't known (but for a second remote desktop, which has 3389 by right); SSH's is the
@@ -859,9 +861,10 @@ keeps, gives the commands for all of them, and refuses an option that would leav
   and may still be on: the connection could need it. Setting ufw's service to start with the computer is their last step and not a command
   of its own: with ufw set to be on, starting the service turned it on after they had refused to. ufw is turned off first only where it is
   set to be on, as the helper does: `ufw disable` sets the kernel's own policies to accept, which are another firewall's where ufw is off.
-  A rule made while ufw had IPv6 off (`IPV6=no`), or for any IPv4 address (`from 0.0.0.0/0`), is for IPv4 alone, though `ufw show added`
-  lists it as any other: with IPv6 on, turning ufw on is refused with the command that makes it for both and the one that keeps it so
-  (`_ufw_for_ipv4_alone`), as adding it would make the user's own rule whole and the revert take both out. While `/etc/default/ufw` doesn't say `IPV6=yes`
+  A rule made while ufw had IPv6 off (`IPV6=no`), or for any IPv4 address (`from 0.0.0.0/0`), is for IPv4 alone, and one whose half for IPv4 was
+  deleted by its number, or for `::/0`, for IPv6 alone, though `ufw show added`
+  lists each as any other: with IPv6 on, turning ufw on is refused with the command that makes it for both and the one that keeps it so
+  (`_ufw_for_one_alone`), as adding it would make the user's own rule whole and the revert take both out. While `/etc/default/ufw` doesn't say `IPV6=yes`
   (or `YES`; nothing else counts) ufw blocks IPv6 whole, out as well as in: that is said, and turning ufw on is refused, without commands
   for it, to who is connected that way (`RemoteAccess.families`: by the other end's address over SSH, else by what listens on the ports of
   xrdp, a remote desktop program, or SSH where only `SSH_TTY` is left). Where it could be IPv4 or IPv6, only IPv4 is promised, and a
@@ -879,9 +882,15 @@ keeps, gives the commands for all of them, and refuses an option that would leav
   both say so; none of it is kept), and the helper holds each rule of ufw's own files against it (`_ufw_turns_away`; `ufw show added` lists
   the rules for IPv6 alone after the others, whatever their place). One that blocks it, or may where the other end isn't known, stops it before
   anything changes: the rule is named, with the command that lets the connection in before it (`ufw prepend`), the one that takes it out, and those for turning ufw on by hand.
-  Where that rule is for the very same address and port, only taking it out helps: ufw takes the two for one, and "skips" the other. The commands for doing
-  it by hand stop at any such rule. A relay's connection goes out, to where isn't known: any rule that keeps something from going out may be for it.
-  (28 rules on each IP version tried on ufw 0.36.2, each with a new connection from the other computer afterwards: the notes' `lab/ufw-narrow.py`.)
+  So does a connection no rule lets in at all, over each version of IP it can be by. Where that rule is for the very same address and port, only taking it out helps: ufw takes the
+  two for one, and "skips" the other; so a rule of the user's that lets the address in, behind the one that doesn't, is deleted before it is put first. Every port the connection
+  needs is in the advice (WireGuard's beside SSH's), `sudo ufw disable` comes first where ufw is set to be on and isn't loaded, and what is to be done in order is joined by `&&`:
+  after a `;` the rest ran though the first had failed. A port the user lets some in by before the rule that closes it to all others (`allow from 192.168.1.0/24`, then `deny 22`) is
+  left as it is: taking the rule out, as was advised, opened it to everyone (`_ufw_chosen`). Lines the user wrote in before.rules, which ufw asks before all of its own rules, are
+  named where they turn something away on that connection's way (`_ufw_before`): for whom isn't worked out. The rules are read up to 16 MB (`UFW_MOST`): a long
+  list of blocked addresses was "too large" at 256 KB. The commands for doing it by hand stop at any such rule. A relay's connection goes out, to where isn't known: any rule that keeps something from going out may be for it.
+  (28 rules on each IP version tried on ufw 0.36.2, each with a new connection from the other computer afterwards: the notes' `lab/ufw-narrow.py`; and 2,000
+  random sets of rules held against ufw's own program, with the advice followed until ufw was on.)
   A connection that comes inside another one needs what brings that in (`_by_vpn`, for ufw and firewalld alike). Which it came by is told by
   the way back to the other end as well as by the address it is to (`_came_by`: one through a VPN can be to the address on the home network);
   what counts is any VPN's interface, a TAP device with an address, PPP that isn't the way to the internet, and the kernel's own tunnels
@@ -898,7 +907,7 @@ keeps, gives the commands for all of them, and refuses an option that would leav
   on 127.0.0.1 doesn't keep another program's on the network open; and where a container and a program have the same port, each at its own address
   or over its own version of IP, it is both (`by_containers`): the container's stays reachable and the program's stops, each said with its
   address, and in net.exposed_services such a port is past the firewall.
-  Rules for one address or one network card aren't looked at. `ENABLED` in ufw.conf that couldn't be read is neither yes nor
+  Such rules decide nothing on whether a port is let in or kept closed for all (`_ufw_decides`), only on the connection in use. `ENABLED` in ufw.conf that couldn't be read is neither yes nor
   no (`_ufw_set_on`): no change is begun, and a revert that can't read it, before or after, stays in the journal; one failed
   read of it was taken for no, and the revert left ufw off for the next start. With ufw.service masked, ufw isn't turned on
   (nothing would load its rules at the next start; the mask is never taken off here), and a port added while it is on says so;

@@ -283,6 +283,14 @@ def _xrdp_ports(scan: Scan) -> tuple[list[str], bool]:
     return [f"{p.group(1)}/tcp" for x in outside if (p := re.search(r"(?:^|:)(\d+)$", x))], bool(all_) and not outside
 
 
+def is_address(text: str) -> bool:
+    import ipaddress
+    try:
+        return "%" not in text and bool(ipaddress.ip_address(text))
+    except ValueError:
+        return False
+
+
 def _came_by(scan: Scan, client: str, server: str) -> tuple[str, bool]:
     """The interface a connection from `client` to `server`, an address of this computer's, came in by, "" where that isn't known. By
     the way back to the client too: one through a VPN can be to the address on the home network. And whether both say so: with two on
@@ -333,7 +341,8 @@ def remote_access(scan: Scan) -> list[RemoteAccess]:
     if env.get("SSH_CONNECTION") or env.get("SSH_TTY") or env.get("SSH_CLIENT"):
         # SSH_CONNECTION: "client address, client port, server address, server port"; SSH_CLIENT, the older one,
         # has no server address
-        conn, client = (env.get("SSH_CONNECTION") or "").split(), (env.get("SSH_CLIENT") or "").split()
+        # (sshd writes UNKNOWN for one that doesn't come over a network: a virtual machine's own way in)
+        conn, client = ([] if not is_address(next(iter(x), "").partition("%")[0]) else x for x in ((env.get("SSH_CONNECTION") or "").split(), (env.get("SSH_CLIENT") or "").split()))
         port = conn[3] if len(conn) == 4 else client[2] if len(client) == 3 else ""
         ports = [f"{port}/tcp"] if port.isdigit() else ssh or ["22/tcp"]
         other = next(iter(conn or client), "").lower()          # (::ffff:10.0.0.2 is IPv4's)

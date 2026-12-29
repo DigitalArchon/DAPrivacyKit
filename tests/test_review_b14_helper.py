@@ -15,7 +15,7 @@ from conftest import detect, make_host, make_scan, sample
 from daprivacyscanner import helper, network
 from daprivacyscanner.context import ContextValue
 from daprivacyscanner.model import Status
-from fakes import FakeSystem
+from fakes import FakeSystem, ufw_files
 from test_guides import apply, build, options, revert, rooted
 
 
@@ -133,6 +133,7 @@ class Ufw(FakeSystem):
         if a[0] == "ufw" and a[1] in ("show", "allow", "delete"):
             self.calls.append(a)
             if a[1] == "show":
+                ufw_files(helper.ROOT, [self.rule] if self.rule else [])
                 return 0, f"Added user rules (see 'ufw status' for running firewall):\n{self.rule or '(None)'}\n", ""
             self.rule = f"ufw allow {a[2]}" if a[1] == "allow" else ""
             return 0, "Rule updated\n", ""
