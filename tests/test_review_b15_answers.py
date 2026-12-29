@@ -8,9 +8,21 @@ import pytest
 from daprivacyscanner.checks.guides import network
 from test_review_b14_helper import request, write
 from test_review_b15_helper import root, ufw  # noqa: F401 - fixtures
-from test_review_b15_lockout import STOCK, STOCK6
-from test_review_b15_narrow import AFTER
-from test_review_b15_rules import HERE, OUT, UNTOLD, V6, use
+from test_review_b15_lockout import (  # noqa: F401
+    CARD,
+    DIRECT,
+    KNOWN,
+    OFFLINE,
+    OTHER,
+    RICH,
+    START,
+    STOCK,
+    STOCK6,
+    firewalld,
+    listed,
+)
+from test_review_b15_narrow import AFTER, FROM_LAN, NONE
+from test_review_b15_rules import HERE, MINE, OUT, UNTOLD, UUID, V6, ZONE, tcp, use
 from test_review_b15_ufw import FEW, by_hand
 
 GOES_OUT = "*filter\n:ufw-after-output - [0:0]\nCOMMIT\n"
@@ -166,3 +178,58 @@ def test_chains_in_one_another_without_end(ufw, root):  # noqa: F811
     write(root, "/etc/ufw/before6.rules", STOCK6)
     ufw(rules=["allow 22/tcp"])
     assert request("ufw_enable", allow=["22/tcp"], used=[HERE])["error"].startswith("ufw's rules couldn't be read (too many chains in one another, in /etc/ufw/before.rules)")
+
+
+# ------------------------------------------------------------------ firewalld
+
+ALONE = OFFLINE + "--zone=public " + RICH.format("10.0.0.2") + " && " + START
+ALL = OFFLINE + "--add-port=22/tcp && " + START
+SHUT = {f"{MINE}public.xml": NONE.format("")}
+HELD = '<policy target="CONTINUE"><ingress-zone name="ANY"/><egress-zone name="HOST"/><rule family="ipv4"><source address="10.9.0.0/16"/><port port="{}" protocol="tcp"/><accept/></rule></policy>'
+
+
+@pytest.mark.parametrize("files, commands, last", [
+    ({}, KNOWN, ALL), ({f"{MINE}work.xml": '<zone><source address="10.9.0.0/16"/><service name="ssh"/></zone>'}, KNOWN, ALONE),
+    ({f"{MINE}home.xml": '<zone><interface name="wlan0"/><service name="ssh"/></zone>'}, KNOWN, ALONE), ({f"{MINE}work.xml": '<zone><source address="10.9.0.0/16"/></zone>'}, KNOWN, ALL),
+    ({f"{MINE}work.xml": '<zone><service name="ssh"/></zone>'}, KNOWN, ALL),                                                    # (nothing comes by that one)
+    ({f"{MINE}work.xml": '<zone><source address="10.9.0.0/16"/><service name="ssh"/></zone>'}, CARD, ALONE),
+    ({}, {**CARD, **listed({UUID: ("802-3-ethernet", ""), OTHER: ("802-11-wireless", "home")}, {UUID: "eth0"})}, ALONE),
+    ({}, {**CARD, **listed({UUID: ("802-3-ethernet", ""), OTHER: ("802-11-wireless", "drop")}, {UUID: "eth0"})}, ALL),
+    ({"/etc/firewalld/policies/p.xml": HELD.format(22)}, KNOWN, ALONE)])
+def test_firewalld_keeps_to_some_what_one_of_its_zones_does(firewalld, files, commands, last):  # noqa: F811
+    """SSH let in from the network at home alone, by a zone of its own, and used from another: "--add-port" let it in for everyone."""
+    said, cmds = firewalld({**SHUT, **files}, commands)
+    assert "doesn't let 22/tcp in" in said and cmds[-1] == last
+    assert ("let the address you connect from in there" in said) is (last == ALONE) and ("Let it in first with the commands below" in said) is (last == ALL)
+
+
+@pytest.mark.parametrize("does, turns", [("NFQUEUE --queue-num 0", True), ("TARPIT", True), ("NETMAP --to 10.9.9.0/24", True), ("LOG", False), ("ACCEPT", False), ("RETURN", False), ("mine", False), ("MARK --set-mark 1", False)])
+def test_what_a_direct_rule_does(firewalld, does, turns):  # noqa: F811
+    text = DIRECT.format(does).replace("<direct>", '<direct><chain ipv="ipv4" table="filter" chain="mine"/>')
+    assert bool(firewalld({"/etc/firewalld/direct.xml": text})[0]) is turns
+    assert bool(firewalld({"/etc/firewalld/direct.xml": f'<direct><passthrough ipv="ipv4">-A INPUT -s 10.0.0.0/8 -j {does}</passthrough><passthrough ipv="ipv4">-N mine</passthrough></direct>'})[0]) is turns
+
+
+@pytest.mark.parametrize("priority, why", [('ingress-priority="-10"', "the zone drop is for"), ('ingress-priority="0"', ""), ("", "")])
+def test_a_zone_that_is_asked_before_one_for_the_address(firewalld, priority, why):  # noqa: F811
+    said, _ = firewalld({f"{MINE}lan.xml": '<zone><source address="10.0.0.0/8"/><service name="ssh"/></zone>', f"{MINE}drop.xml": f'<zone target="DROP" {priority}><interface name="eth0"/></zone>'}, CARD)
+    assert why in said and bool(said) is bool(why)
+
+
+def test_what_isnt_read_is_said_as_it_is(firewalld):  # noqa: F811
+    for text in ("<zone><service name='ssh'>", NONE.format('<service name="gone"/>')):
+        said, _ = firewalld({f"{MINE}public.xml": text})
+        assert "what firewalld's default zone, public, lets in couldn't be read (its file, or that of a service it names, is broken or isn't there)" in said and "administrator" not in said
+    said, cmds = firewalld({f"{MINE}public.xml": NONE.format(FROM_LAN)}, closed=True)
+    assert "can only be read as administrator" in said and "--add-port=22/tcp" in cmds[-1] and "is let in for everyone: where one of your own rules or zones keeps it to some, leave that part out" in said
+    assert "for everyone: where one" not in firewalld(SHUT)[0]
+
+
+def test_what_nobody_uses_now_stays_as_the_user_has_it(firewalld):  # noqa: F811
+    """xrdp there, and let in for some by the user's own policy or zone: "Let it in first with the commands below", which let nothing in, or everyone."""
+    for held in ({"/etc/firewalld/policies/p.xml": HELD.format(3389)}, {f"{MINE}work.xml": '<zone><source address="10.9.0.0/16"/><port port="3389" protocol="tcp"/></zone>'},
+                 {f"{MINE}public.xml": ZONE.format(FROM_LAN.replace('<service name="ssh"/>', '<port port="3389" protocol="tcp"/>'))}):
+        assert firewalld(held, {}, env={}, listeners=tcp((3389, "xrdp")), procs=["xrdp"]) == ("", [])
+        said, cmds = firewalld(held, KNOWN, env={"XRDP_SESSION": "1"}, listeners=tcp((3389, "xrdp")), procs=["xrdp"])        # (and in use, from somewhere)
+        assert "(put it in place of ADDRESS" in said and cmds[-1] == OFFLINE + "--zone=public " + RICH.format("ADDRESS").replace('port="22"', 'port="3389"') + " && " + START
+    assert firewalld({}, {}, env={}, listeners=tcp((3389, "xrdp")), procs=["xrdp"])[1][-1] == OFFLINE + "--add-port=3389/tcp && " + START

@@ -2037,7 +2037,7 @@ def _ufw_turns_away(use: dict, added: list[str], kept: dict[int, list[_UfwRule]]
 
 UFW_SENDS = ("REDIRECT", "DNAT", "TPROXY", "NETMAP")         # what a line does that sends a connection on: whoever answered it doesn't any more
 # ... and that leaves it to the lines after it. One this doesn't know may turn it away (NFQUEUE, where nothing takes from the queue)
-_UFW_GOES_ON = re.compile(r"LOG|NFLOG|ULOG|AUDIT|TRACE|TEE|SET|LED|RATEEST|MARK|CONNMARK|SECMARK|CONNSECMARK|HMARK|CT|NOTRACK|CLASSIFY|CHECKSUM|TOS|DSCP|ECN|TTL|HL|TCPMSS|TCPOPTSTRIP|"
+UFW_GOES_ON = re.compile(r"LOG|NFLOG|ULOG|AUDIT|TRACE|TEE|SET|LED|RATEEST|MARK|CONNMARK|SECMARK|CONNSECMARK|HMARK|CT|NOTRACK|CLASSIFY|CHECKSUM|TOS|DSCP|ECN|TTL|HL|TCPMSS|TCPOPTSTRIP|"
                           r"SNAT|MASQUERADE|ufw6?-(logging-\w+|(before|after|track|user)-(logging-)?(input|output|forward)|not-local|user-limit-accept)")
 _NO_PORTS = {"icmp", "icmpv6", "ipv6-icmp", "igmp", "esp", "ah", "gre", "sctp", "1", "2", "47", "50", "51", "58", "132"}
 # what a line asks that is known here, by all its names. Any other may be so
@@ -2227,14 +2227,14 @@ def _ufw_asked_before(use: dict, chains: dict[tuple[str, str], list[_UfwLine]]) 
             if line.does == "ACCEPT":
                 if is_so:
                     return True
-            elif line.does == "RETURN" or (table, line.does) in chains or line.leaves and _UFW_GOES_ON.fullmatch(line.does):
+            elif line.does == "RETURN" or (table, line.does) in chains or line.leaves and UFW_GOES_ON.fullmatch(line.does):
                 decides = (table, line.does) in chains and ask(table, line.does)
                 leaves = not decides and (line.does == "RETURN" or line.leaves)
                 if leaves and first:            # past the rules that let it in, which are asked at the end of this one: ufw's own policy turns it away
                     found.append(line.text)
                 if is_so and (decides or leaves):
                     return decides or first
-            elif not _UFW_GOES_ON.fullmatch(line.does):
+            elif not UFW_GOES_ON.fullmatch(line.does):
                 found.append(line.text)
                 if is_so and line.does in ("DROP", "REJECT", *UFW_SENDS):
                     return True

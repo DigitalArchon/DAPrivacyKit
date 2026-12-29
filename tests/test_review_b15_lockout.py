@@ -388,7 +388,7 @@ FOR_ALL = RICH.format("10.0.0.2")
 @pytest.mark.parametrize("files, why, steps, says", [
     ({f"{MINE}public.xml": ZONE.format(FORWARD)}, "used remotely (SSH (22/tcp)); and the zone public sends 22/tcp on to another place: starting", ["--zone=public " + TAKEN], KEEP),
     ({f"{MINE}public.xml": ZONE.format(FORWARD + AWAY)}, "the zone public has rules that turn some connections away and sends 22/tcp on to another place", ["--zone=public " + TAKEN, "--zone=public " + FOR_ALL], KEEP),
-    ({f"{MINE}public.xml": f'<zone><service name="dhcpv6-client"/>{FORWARD}</zone>'}, "which say what its default zone lets in, can only", ["--add-port=22/tcp", "--zone=public " + TAKEN], KEEP),
+    ({f"{MINE}public.xml": f'<zone><service name="dhcpv6-client"/>{FORWARD}</zone>'}, "what firewalld's default zone, public, lets in couldn't be read (its file, or that of a service", ["--add-port=22/tcp", "--zone=public " + TAKEN], KEEP),
     ({f"{MINE}public.xml": ZONE.format(f'<rule family="ipv4"><source address="10.0.0.0/8"/>{FORWARD}</rule>')}, "the zone public sends 22/tcp on to another place", [], BY_RULE),
     ({f"{MINE}public.xml": ZONE.format(f'<rule family="ipv4"><source address="203.0.113.0/24"/>{FORWARD}</rule>')}, "", [], ""), ({f"{MINE}public.xml": ZONE.format(f'<rule family="ipv6">{FORWARD}</rule>')}, "", [], ""),
     ({f"{MINE}public.xml": ZONE.format('<forward-port port="22" protocol="tcp" to-addr="fd00::9"/>')}, "", [], ""), ({f"{MINE}public.xml": ZONE.format('<forward-port port="22" protocol="udp" to-port="9"/>')}, "", [], ""),
