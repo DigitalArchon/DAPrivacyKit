@@ -141,7 +141,7 @@ def test_what_reaches_somebody(text, reaches):
     ("https://example.org/wa.me/", False), ("https://example.org/", False), ("https://example.org/@33.jane", True), ("https://example.org/@jane?x=a.js", True), ("https://example.org/@", False),
     # a name that ends like a file's, and a story's: a package's file has a path after the name, and ends so
     ("https://www.youtube.com/@care.less", True), ("https://www.tiktok.com/@jane.map/video/1", True), ("https://medium.com/@jane/learning-three.js-in-a-week", True), ("https://example.org/@jane.js?tab=1", True),
-    ("https://cdn.example/npm/@books/a/logo.svg?v=1", False), ("see (https://cdn.example/npm/@books/a.css)", False), ("https://cdn.example/npm/@books/a.css/x", True), ("https://cdn.example/@books%2Fa/logo.svg", False),
+    ("https://cdn.example/npm/@books/a/logo.svg?v=1", False), ("see (https://cdn.example/npm/@books/a.css)", False), ("https://cdn.example/@books/a.css/x", True), ("https://cdn.example/npm/@books/a.css/x", False), ("https://cdn.example/@books%2Fa/logo.svg", False),
     ("https://example.org/%40jane", True), ("https://example.org/@%6Aane", True), ("https://goo.gl/maps/@-33.8688,+151.2,17z", False), ("https://example.org/@33,jane", True),
     ("https://orcid.org/0000-0002-1825-0097", True), ("https://orcid.org/", False), ("https://uk.linkedin.com/in/jane", True), ("https://t.me/", False)])
 def test_what_is_an_account(address, account):
@@ -155,4 +155,89 @@ def test_many_at_signs_take_no_time():
                  "/@a/b." * 830, " tel:" * 1000, " tel: " * 830, " ab-cd:" * 700, " www." * 1000, "//au.linkedin.com/in" * 250):
         authors._REACHES.search(text)
         authors._ACCOUNT.search(text)
+        authors._HANDLE.search(text)
     assert time.monotonic() - began < 1
+
+
+# ------------------------------------------------------------------ what the next readers found
+
+@pytest.mark.parametrize("words", [
+    "Telegram https://t.me/janesmith", "https://t.me/janesmith | https://wa.me/61255501234", "https://t.me/janesmith (Telegram)", f"ORCID {ORCID}", f"{ACCOUNT} | https://social.example/@jane"])
+@pytest.mark.parametrize("whose", ["publisher", "author"])
+def test_what_an_account_is_for_beside_it_hides_nothing(tmp_path, whose, words):
+    assert found(tmp_path, page("", f'<p itemprop="{whose}" itemscope=""><meta itemprop="sameAs" content="{words}"/></p>')) == ([words], "")
+
+
+@pytest.mark.parametrize("inside, who", [
+    ("jane@<wbr/>example.org", "jane@example.org"), ("jane<b>@</b>example.org", "jane@example.org"), ("<i>jane</i>@<i>example</i>.org", "jane@example.org"), ("https://t.me/<wbr/>janesmith", "https://t.me/janesmith"),
+    ("Long Books<br/>jane@<wbr/>example.org", "Long Booksjane@example.org")])
+def test_an_address_with_a_tag_in_it_is_one(tmp_path, inside, who):
+    assert found(tmp_path, published(inside)) == ([who], "")
+
+
+@pytest.mark.parametrize("book, names", [
+    (published(f'jane@<Organization {FOAF}>x</Organization>example.org'), []),            # not over what is a company's, nor from one publisher to the next
+    (page(f"<dc:publisher {DC}>jane@</dc:publisher><dc:publisher {DC}>example.org</dc:publisher>"), [])])
+def test_and_what_isnt_beside_it_makes_none(tmp_path, book, names):
+    assert found(tmp_path, book) == (names, "")
+
+
+NUMBER = "+61 2 5550 1234"
+
+
+@pytest.mark.parametrize("whose", ["publisher", "author"])
+@pytest.mark.parametrize("kind", ["telephone", "faxNumber", "phone"])
+def test_a_telephone_number_is_known_by_what_it_is_called(tmp_path, whose, kind):
+    assert found(tmp_path, page("", f'<p itemprop="{whose}" itemscope=""><meta itemprop="{kind}" content="{NUMBER}"/></p>')) == ([NUMBER], "")
+    assert found(tmp_path, page("", f'<p itemprop="{whose}" itemscope="" itemtype="https://schema.org/Organization"><meta itemprop="{kind}" content="{NUMBER}"/></p>'))[0] == ([] if whose == "publisher" else [NUMBER])
+
+
+def test_and_one_that_nobody_is_said_to_have_isnt_anybodys(tmp_path):
+    assert found(tmp_path, page("", f'<p><meta itemprop="telephone" content="{NUMBER}"/></p>')) == ([], "")
+
+
+@pytest.mark.parametrize("text", [
+    NUMBER, f"Long Books, Tel: {NUMBER}", "Long Books tel. (02) 5550 1234", f"Long Books, {NUMBER}", "Phone:tel:+61255501234", "Long Books|tel:+61255501234", "\u201ctel:+61255501234\u201d", "smsto:+61255501234", "mms:+61255501234", "fax:+61255501234",
+    "ORCID: 0000-0002-1825-0097", "orcid:0000-0002-1825-009X", "urn:orcid:0000-0002-1825-0097", "https://web.whatsapp.com/send?phone=61255501234", "https://api.whatsapp.com/send/?text=x&phone=61255501234", "https://janesmith.t.me", "https://web.telegram.org/k/#@jane",
+    "https://m.linkedin.com/in/jane", "https://t.me:443/jane", "https://signal.me/#p/+61255501234", "jane (at) example (dot) org", "jane [at] example.org", "jane%40example.org", "jane\uff20example.org", "jane@example.\u092d\u093e\u0930\u0924", "ju\u0308rgen@mu\u0308ller.example",
+    "jane@\u200bexample.org", "jane@exam\u00adple.org", "jane@example.org.2026", "jane@example.org_"])
+def test_however_it_is_written(tmp_path, text):
+    names, unread = found(tmp_path, published(text.replace("&", "&amp;")))
+    assert names == [text] and not unread and authors._reaches(text)
+
+
+@pytest.mark.parametrize("text", [
+    "Long Books, tel: no", "ISBN 978-0-306-40615-7", "ISNI 0000 0001 2150 9000", "0000-0002-1825-0097", "Books + 12 more", "https://wa.me/?text=Read", "https://t.me/share/url?url=https://longbooks.example/", "https://api.whatsapp.com/send?text=Read", "https://www.t.me", "brand@1.0.0-next.beta/logo",
+    "https://www.google.com/maps/place/Long+Books/@-33.8688%2C151.2093%2C17z", "https://www.google.com/maps/%40-33.8688%2C151.2093%2C17z", "https://cdn.jsdelivr.net/npm/@longbooks/brand/logo.png", "https://unpkg.com/@longbooks/theme@1.0.0/package.json",
+    "https://www.npmjs.com/package/@longbooks/brand", "logo@2x.psd", "logo@2x.ai", "logo@1.5x.ai", "book@v2.epub", "https://cdn.example/books@1.2.tgz", "Chapter 12.5 at (page) 3"])
+def test_and_what_reaches_nobody(tmp_path, text):
+    assert found(tmp_path, published(text)) == ([], "") and not authors._reaches(text)
+
+
+def test_a_company_in_ais_own_country_can_be_written_to():
+    assert authors._reaches("jane@example.ai") and authors._reaches("jane@163.com") and authors._reaches("jane@2x.example")
+
+
+@pytest.mark.parametrize("value, unread", [("x " * 2500 + MAIL, True), ("x " * 2400 + MAIL, False), ("x " * 5000, False), ("x " * 2495 + "jane@example.org", True)])
+def test_what_is_too_long_to_look_at_is_said_not_to_be_read(tmp_path, value, unread):
+    names, missed = found(tmp_path, page("", f'<p itemprop="publisher" itemscope=""><meta itemprop="sameAs" content="{value}"/></p>'))
+    assert bool(missed) is unread and bool(names) is (not unread and MAIL in value)
+
+
+def test_a_picture_in_the_page_itself_is_as_long_as_it_is(tmp_path):
+    picture = "data:image/svg+xml;utf8," + "a" * 5000 + "xmlns=http://www.w3.org/2000/svg"
+    assert found(tmp_path, page("", f'<div itemprop="publisher" itemscope=""><img src="{picture}"/></div>')) == ([], "")
+
+
+@pytest.mark.parametrize("tag, somebodys", [
+    *((x, True) for x in ("manager", "translator", "contactPerson", "representative", "alumni", "secretary", "ceo", "chairwoman", "coFounder", "chief-editor")),
+    *((x, False) for x in ("memberOf", "directory", "editorialOffice", "editorialAddress", "authority", "headquarters", "customerService"))])
+def test_who_is_somebody_of_a_company_by_what_the_tag_is_called(tmp_path, tag, somebodys):
+    assert found(tmp_path, published(f'<Organization {FOAF}><{tag} rdf:resource="{MAIL}"/></Organization>')) == ([MAIL] if somebodys else [], "")
+
+
+@pytest.mark.parametrize("inside, names", [
+    (f'<b typeof="schema:Organization">Long Books <i property="schema:founder" resource="{MAIL}"/></b>', [MAIL]), (f'<b typeof="schema:Organization">Long Books <i rel="schema:employee" resource="{MAIL}"/></b>', [MAIL]),
+    (f'<b typeof="schema:Organization">Long Books <i property="schema:email" resource="{MAIL}"/></b>', []), (f'<b typeof="schema:Person schema:Organization">Jane Doe, {MAIL}</b>', [f"Jane Doe, {MAIL}"])])
+def test_and_by_what_it_says_of_itself(tmp_path, inside, names):
+    assert found(tmp_path, published(inside)) == (names, "")

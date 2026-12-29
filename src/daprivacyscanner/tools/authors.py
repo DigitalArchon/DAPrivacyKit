@@ -26,6 +26,7 @@ import lzma
 import re
 import tarfile
 import time
+import unicodedata
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -166,7 +167,10 @@ _ORGANIZATION = re.compile(r"organi[sz]ation$|corporation$|business$|company$", 
 # and what a publisher that is no person can be as well; anything else (an Agent, a user) may be one
 _NO_PERSON = re.compile(r"universit(?:y|ies)$|institut(?:e|ion)$|librar(?:y|ies)$|college$|school$|museum$|association$|^ngo$|^brand$|store$|shop$"
                         r"|agency$|group$|club$|office$|" + _ORGANIZATION.pattern, re.I)
-_OF_IT = re.compile(r"member|employee|founder|maker$|creator|contributor|author|editor|director|staff|owner|chair|president|contactperson|^person", re.I)  # of a company's people
+# somebody of a company's, by what a tag in what is said of it is called (_words)
+_OF_IT = re.compile(r"\b(?:members?|employees?|founders?|makers?|creators?|contributors?|authors?|editors?|directors?|staff|owners?|chair(?:m[ae]n|wom[ae]n|person)?|presidents?|secretary"
+                    r"|persons?|people|ceo|heads?|partners?|treasurers?|coordinators?|leaders?|officers?|administrators?|proprietors?|principals?|managers?|translators?|illustrators?|photographers?|representatives?|alumn(?:i|us|a))$", re.I)
+_PHONE = re.compile(r"\b(?:tele)?phone(?: ?number)?$|\bfax(?: ?number)?$|\bmobile$", re.I)
 _TRIPLES = re.compile(r"turtle|yaml|\bn3\b|n-triples|n-quads|\btrig\b|\brdf\b", re.I)     # other ways to write such data, which aren't read
 _IN_TRIPLES = re.compile("author|creator|contributor|editor|translator|illustrator|publisher|copyright|person|mail|maker|name", re.I)
 SUBJECTS = frozenset(map(str.lower, _SUBJECT))
@@ -178,17 +182,27 @@ _SITE = re.compile(r"[a-z][a-z0-9+.-]*://[^/?#]*", re.I)           # a whole sit
 _UP = re.compile(r"^(?:(?:\.{0,2}/)+|\.{1,2}$)")                  # what one of the page's own site may start with, or be: ../, /, .
 # what the name of a file in a page or a site ends in, and no mail address
 _CODE = r"(?:css|scss|less|m?js|map|wasm|svgz?|woff2?|[ot]tf|eot)\b"
-_FILES = (r"(?:a?png|jpe?g|jfif|jxl|gif|webp|avif|hei[cf]|bmp|ico|tiff?|json|xml|x?html?|pdf|txt|mp[34]|m4[av]|og[agv]|wav|webm)\b|" + _CODE)
+_FILES = (r"(?:a?png|jpe?g|jfif|jxl|gif|webp|avif|hei[cf]|bmp|ico|tiff?|psd|eps|tga|json|xml|x?html?|pdf|epub|txt|tgz|mp[34]|m4[av]|og[agv]|wav|webm)\b|" + _CODE)
+_SCHEMES = r"(?:mailto|acct|xmpp|sips?|im|matrix|tel|fax|sms(?:to)?|mms(?:to)?|skype|callto|facetime(?:-audio)?|whatsapp|viber|tg|sgnl):"
 # one that reaches somebody, by mail, telephone or an account of theirs, and no page about them; not every "@" is in one: logo@2x.min.png is a
-# picture for a sharp screen, site@1.2 a version, "Books@Work" a name. (Among other words, as in "Long Books, tel:+61…", a space after it is prose)
-_REACHES = re.compile(r"""(?:^\s*|[\s"'(<\[,;](?=[\w-]{2,14}:\S))(?:mailto|acct|xmpp|sips?|im|matrix|tel|sms|skype|callto|facetime(?:-audio)?|whatsapp|viber|tg|sgnl):
-    |(?:[\w.+%-]{1,64}|"[^"\n]{1,64}")@(?:localhost\b|\[[\da-f.:]{3,45}\]|(?:[\w-]{1,63}\.){1,8}(?!""" + _FILES + r""")
-    (?:xn--[\w-]{1,59}|[^\W\d_]{2,24})(?![\w-]|\.\w))""", re.I | re.X)
-# and an account's page (https://mastodon.example/@jane; not a place on a map, /@-33.86,151.2,17z, nor a file of a package's, /npm/@name/logo.svg),
-# a telephone number or a name to write to, or a page that only a person has
-_ACCOUNT = re.compile(r"""/(?:@|%40)(?![-+]?\d{1,3}(?:\.\d+)?,[-+]?\d|[^\s/?\#]{1,100}/[^\s?\#]{0,300}\.""" + _CODE + r"""(?![^\s?\#"')>\]]))[\w.%-]
-    |(?:^|[\s"'(<,;:\[]|//)(?:www\.)?(?:(?:wa|t|m|signal|telegram)\.me|api\.whatsapp\.com|orcid\.org|bsky\.app/profile
-        |(?:\w{2,3}\.)?linkedin\.com/in)/[\w+?\#%-]""", re.I | re.X)
+# picture for a sharp screen, site@1.2 a version, "Books@Work" a name. (Looked for in _plain text. After other words a scheme has what it is for
+# right behind it, but for a telephone number.)
+_REACHES = re.compile(r"""^\s*""" + _SCHEMES + r"""|(?<![\w./+-])""" + _SCHEMES + r"""(?=\S)
+    |(?<![\w./+-])(?:tel(?:ephone)?|phone|ph|fax|mobile)\b[:.]{0,2}\s?\+?[(\d][\d\s().-]{6,}
+    |(?:^|[\s:("'])\+\d{1,3}[\s().-]{0,2}(?:\d[\s().-]{0,2}){6,13}(?!\d)
+    |(?:[\w.+%-]{1,64}|"[^"\n]{1,64}")(?:@|%40|\s?[([{]\s?at\s?[)\]}]\s?)(?!v?\d+\.(?:\d|x\b)|\d(?:\.\d)?x\.(?:ai|mov|zip)\b)
+    (?:localhost\b|\[[\da-f.:]{3,45}\]|(?:[\w-]{1,63}(?:\.|\s?[([{]\s?dot\s?[)\]}]\s?)){1,8}(?!""" + _FILES + r""")
+    (?:xn--[\w-]{1,59}|[^\W\d_]{2,24})(?![^\W_]|-\w|\.[^\W\d_]))""", re.I | re.X)
+# an account's page, by the @ before its name (https://mastodon.example/@jane): not a place on a map (/@-33.86,151.2,17z), nor a file of a package's,
+# by where it is (https://unpkg.com/@name/logo.png) or by its end, behind a path after the name (/@name/logo.svg)
+_HANDLE = re.compile(r"""(?<!/npm)(?<!/package)(?<!unpkg\.com)(?<!skypack\.dev)(?<!esm\.sh)/(?:@|%40)(?![-+]?\d{1,3}(?:\.\d+)?(?:,|%2C)[-+]?\d
+    |[^\s/?\#]{1,100}/[^\s?\#]{0,300}\.""" + _CODE + r"""(?![^\s?\#"')>\]]))[\w.%-]""", re.I | re.X)
+# and by where it is: a telephone number or a name to write to, or a page that only a person has
+_ACCOUNT = re.compile(r"""(?:(?<![\w./@-])|(?<=//))(?:
+    (?:www\.)?(?:wa|t|m|signal|telegram)\.me(?::\d{1,5})?/(?!share\b)[\w+%\#-]|(?!www\.)[\w-]{4,32}\.t\.me\b|web\.telegram\.org/[^\s\#]{0,300}\#@?[\w-]
+    |(?:(?:www|web|api)\.)?whatsapp\.com(?::\d{1,5})?/send/?\?(?:[^\s\#]{0,300}&(?:amp;)?)?phone=[+%\d]
+    |(?:www\.)?orcid\.org(?::\d{1,5})?/[\w%-]|(?:www\.)?bsky\.app/profile/[\w%-]|(?:[\w-]{1,20}\.)?linkedin\.com(?::\d{1,5})?/in/[\w%-])
+    |\borcid\W{0,3}(?:id\W{0,3})?\d{4}-\d{4}-\d{4}-\d{3}[\dx]\b""", re.I | re.X)
 # what such data may be wrapped in, from the outside in: the marks that hid it from old browsers or make a piece of it that isn't read as
 # XML, and those around these that make a comment of them (//, /**/). mat2 writes <![CDATA[ as text
 _HIDDEN = (("//", "//"), ("/*", "*/"), ("<!--", "-->"), ("//", "//"), ("<![CDATA[", "]]>"), ("*/", "/*"), ("//", "//"))
@@ -824,6 +838,7 @@ class _Reader:
         agent = 0                               # and who has the rights in a picture in it (Creative Commons' Agent)
         issued = 0                              # and an element that says who published it (dc:publisher)
         issuing: list[str] = []                 # the text in it, from one tag to the next
+        before = ""                             # and the end of what came before that, with no address in it
         kinds: list[tuple[int, bool]] = []      # what is in it that says of which kind it is (<Organization>): how deep, and whether it is no person
         reached: dict[str, bool] = {}           # the mail addresses and the like of who made or published it, by reference (resource=); a person's?
         companies: set[str] = set()             # and those said to be a company's, here or in another place
@@ -872,10 +887,10 @@ class _Reader:
                 p.CharacterDataHandler = issuer
                 its = {key.rpartition(SEP)[2]: value for key, value in attrs.items()}
                 a = [_words(_last(x)) for x in (name if name[:1].isupper() else "", *its.get("typeof", "")[:MOST_CALLED].split()) if x]
-                if a:
-                    kinds.append((deep, any(map(_NO_PERSON.search, a))))
-                elif _OF_IT.search(name):           # (somebody of the company around it)
-                    kinds.append((deep, False))
+                if a:                               # (who is a company of their own is a person)
+                    kinds.append((deep, any(map(_NO_PERSON.search, a)) and "person" not in map(str.lower, a)))
+                elif any(_OF_IT.search(_words(_last(x))) for x in (name, *(y for k in ("property", "itemprop", "rel") for y in its.get(k, "")[:MOST_CALLED].split()))):
+                    kinds.append((deep, False))     # (somebody of the company around it)
                 if a and kinds[-1][1]:
                     companies.update(_reaching(its, "resource", "about", "href"))
                     if len(companies) > MOST_REACHED:
@@ -929,14 +944,22 @@ class _Reader:
 
         def issued_so_far() -> None:
             """What was said since the last tag in an element for who published it: where that is an address, it is somebody's, but where it is
-            said to be of a company."""
+            said to be of a company. One with a tag in the middle is one as well (jane@<wbr/>example.org)."""
+            nonlocal before
             if issuing:
                 who = "".join(issuing)
                 issuing.clear()
                 if len(who) > 5000:
                     raise _Cut()
-                if (it := _REACHES.search(who) or _ACCOUNT.search(who)) and not (kinds and kinds[-1][1]):
-                    self.person(whom, who if len(who) < 200 else who[max(0, it.start() - 60):it.end() + 60], part)     # (it is shown cut short)
+                if kinds and kinds[-1][1]:
+                    before = ""
+                    return
+                for text in dict.fromkeys((who, before + who)):
+                    if it := _found(plain := _plain(text)):
+                        self.person(whom, text if len(text) < 200 else plain[max(0, it.start() - 60):it.end() + 60], part)     # (it is shown cut short)
+                        before = ""
+                        return
+                before = (before + who)[-300:]
 
         def in_page(name: str, said: dict[str, str]) -> None:
             """A <meta>, a <link> or data for programs in a book's page, or in its contents and properties (<meta property="…">
@@ -968,7 +991,7 @@ class _Reader:
                 called += [("a " if k in ("typeof", "itemtype") else "") + _words(_last(x)) for x in says[k].split()]
                 whole += [_words(_whole(x)) for x in says[k].split() if k in ("itemprop", "property")]
             shown = said.get("content", said.get("value", "") if name == "data" else "")
-            no_person = any(_NO_PERSON.search(x[2:]) for x in called if x.startswith("a "))
+            no_person = any(_NO_PERSON.search(x[2:]) for x in called if x.startswith("a ")) and "a Person" not in called
             if no_person:
                 del places[around_it:]
                 while ids and ids[-1][0] == deep:
@@ -991,7 +1014,7 @@ class _Reader:
                 issuers.append((deep, not no_person, False))
             in_issuer = bool(issuers) and issuers[-1][1]
             names = made or any(_PUBLISHED.search(x) or _OF_A_PERSON.search(x) or _DISPLAYED.search(x) or (maker or in_issuer)
-                                and _NAMED.search(x) for x in called)
+                                and (_NAMED.search(x) or _PHONE.search(x)) for x in called)
             if made or published and not no_person:
                 for n, x in enumerate(re.finditer(r"\S+", said.get("itemref", ""))):       # (one at a time: a tag can have millions)
                     if n >= MOST_PLACES:
@@ -1133,7 +1156,7 @@ class _Reader:
                         self.person(CHANGE if "wordprocessingml" in space and name != "comment" else COMMENT, value, part)
 
         def end(tag: str) -> None:
-            nonlocal around, until, whose, deep, maker, subject, hanging, agent, within, issued
+            nonlocal around, until, whose, deep, maker, subject, hanging, agent, within, issued, before
             issued_so_far()
             of_one = issued
             deep -= 1
@@ -1152,7 +1175,7 @@ class _Reader:
                 until = 0
                 done("".join(said))
             if of_one and not until:            # (what was read in it was read to its end)
-                p.CharacterDataHandler = issuer if issued else None
+                p.CharacterDataHandler, before = issuer if issued else None, before if issued else ""
 
         entities = 0
 
@@ -1199,16 +1222,36 @@ class _Reader:
                 raise _Cut()
 
 
+def _plain(text: str) -> str:
+    """As the patterns for addresses want it: no accents or other marks on letters, nor what isn't seen (a soft hyphen, a space of no width)."""
+    return text if text.isascii() else "".join(x for x in unicodedata.normalize("NFKD", text) if unicodedata.category(x) not in ("Mn", "Mc", "Me", "Cf"))
+
+
+def _found(plain: str) -> re.Match[str] | None:
+    """The first of what is there to reach somebody by, or an account of theirs."""
+    return _REACHES.search(plain) or _ACCOUNT.search(plain) or _HANDLE.search(plain)
+
+
 def _reaches(address: str) -> bool:
     """Whether an address reaches somebody, or an account of theirs."""
-    return bool(_REACHES.search(address) or _ACCOUNT.search(address))
+    return bool(_found(_plain(address)))
 
 
 def _reaching(said: dict[str, str], *by: str) -> list[str]:
-    """The addresses among a tag's that reach somebody (a picture's, or any text, has "@" in it for other reasons: of a text, one that is
-    addresses, and what they are for, alone)."""
-    return [x.strip() for k in by if (x := said.get(k, "")[:MOST_CALLED]) and (_REACHES.search(x) or _ACCOUNT.search(x) and (
-        k not in ("src", "content") or k == "content" and all(set("/@:") & set(word) for word in x.split())))]
+    """The addresses among a tag's that reach somebody. A picture's, or any text, has "@" in it for other reasons: "/@" in a text counts only where all of
+    it is addresses, and what they are for. What is too long to look at to its end is said not to be read, where there may be one."""
+    out = []
+    for k in by:
+        if not (x := said.get(k, "")):
+            continue
+        if len(x) > MOST_CALLED and not x.startswith("data:") and any(mark in x[MOST_CALLED - 100:] for mark in ("@", "%40", ":")):
+            raise _Cut()
+        x = x[:MOST_CALLED]
+        plain = _plain(x)
+        if _REACHES.search(plain) or k != "src" and (_ACCOUNT.search(plain) or _HANDLE.search(plain) and (
+                k != "content" or all(set("/@:") & set(word) or not re.search(r"\w", word) for word in x.split()))):
+            out.append(x.strip())
+    return out
 
 
 def look(path: Path, seconds: float, check: Callable[[], None] = lambda: None) -> Inside:
