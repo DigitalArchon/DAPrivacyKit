@@ -864,8 +864,8 @@ keeps, gives the commands for all of them, and refuses an option that would leav
   assignment counts, in single quotes, double or none; `helper.shell_setting`). A file with anything but settings in it, a setting taken from
   another one, and a file that can't be read are said to be unknown, never taken for the package's own. ufw's own program, which makes the
   rules, reads the same files another way (`helper.ufw_setting`): with `IPV6='yes'`, `export IPV6=yes` or a comment behind it, its rules are for
-  IPv4 alone while its start script takes IPv6 for on, so IPv6 counts only where both say yes (`ufw_ipv6`); and with a policy it can't read it
-  doesn't start, which is said before. Where what goes out is blocked, or may
+  IPv4 alone while its start script takes IPv6 for on, so IPv6 counts only where both say yes (`ufw_ipv6`); and with a policy it can't read, or
+  where it takes IPv6 for on and the start script doesn't (`IPV6=Yes`), it doesn't start, which is said before. Where what goes out is blocked, or may
   be, that is said, and turning ufw on is refused to who comes in through a relay (TeamViewer, AnyDesk, RustDesk, Chrome Remote Desktop), which needs it.
   A connection through a VPN that others connect to this computer for needs that VPN's port: WireGuard's is let in with SSH's, and where the
   port isn't known nothing is promised (`RemoteAccess.link`). Not counted among what stops: what Docker publishes, which its own rules let in

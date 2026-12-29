@@ -200,6 +200,8 @@ def test_ipv6_is_let_in_only_where_both_of_ufws_readers_say_yes(options, line, y
     _, said, why = options(text, [Listener("tcp", "*", 22)], env)
     assert ("connected over IPv6 (SSH)" in why) is (yes is not True) and ("isn't cut" in said) is (yes is True)
     assert ("for IPv4 alone here" in said) is (line in HALF) and ("gets in or out" in said) is (yes is not True and line not in HALF)
+    halfway = ufws_own(text) and shell_setting(text, "IPV6") not in ("yes", "YES", None)      # (IPV6=Yes: ERROR: Could not load logging rules)
+    assert ("ufw doesn't start here: IPV6 isn't written in /etc/default/ufw" in why) is halfway is (line in ("IPV6=Yes", "IPV6=yes\nIPV6='no'"))
 
 
 @pytest.mark.parametrize("line", ["IPV6=yes", *HALF])

@@ -638,7 +638,7 @@ class UfwDefaults(NamedTuple):
     blocks_ipv6: bool | None = False            # it blocks IPv6 whole, out as well as in
     incoming: bool | None = True                # it blocks what comes in and no rule is for
     outgoing: bool | None = False               # ... and what goes out
-    wrong: str = ""                             # the setting its own program can't read, and then it doesn't start
+    wrong: str = ""                             # the setting it doesn't start with: its own program can't read it, or takes IPv6 for on, and its start script doesn't
     places: tuple[str, str, str] = ("/etc/default/ufw",) * 3    # the file with the last word on IPv6, on what comes in, and what goes out
 
 
@@ -657,6 +657,8 @@ def _ufw_defaults(host) -> UfwDefaults:
     says = [helper.shell_setting(text, k) for k in keys]
     incoming, outgoing = [{"DROP": True, "REJECT": True, "ACCEPT": False}.get(x or "") for x in says[1:]]
     wrong = next((k for k in (*keys[1:], "DEFAULT_FORWARD_POLICY") if helper.ufw_setting(text, k) not in ("accept", "drop", "reject")), "")
+    if not wrong and says[0] not in ("yes", "YES", None) and helper.ufw_setting(text, "IPV6") == "yes":
+        wrong = "IPV6"                          # (IPV6=Yes: Could not load logging rules, 0.36.2, with IPv6 blocked and part of the rules in)
     return UfwDefaults(helper.ufw_ipv6(text), None if says[0] is None else says[0] not in ("yes", "YES"), incoming, outgoing, wrong,
                        (paths["IPV6" in (conf or "")], paths["DEFAULT_INPUT" in (conf or "")], paths["DEFAULT_OUTPUT" in (conf or "")]))
 
@@ -743,8 +745,9 @@ def firewall_off(check, scan, outcome):
         relays = [r.label for r in remote if r.relay]
         cut_off = bool(lost_v6 or relays and outgoing is not False or wrong)
         if wrong:                               # (Missing policy for 'input', 0.36.2)
-            blocked.append(f"ufw doesn't start here: {wrong} isn't written in /etc/default/ufw the one way "
-                           f'its own program reads: {wrong}="DROP" (or ACCEPT, or REJECT), alone on its line. Put that right first.')
+            place, only = (places[0], "all of ufw reads: IPV6=yes (or IPV6=no)") if wrong == "IPV6" else \
+                ("/etc/default/ufw", f'its own program reads: {wrong}="DROP" (or ACCEPT, or REJECT)')
+            blocked.append(f"ufw doesn't start here: {wrong} isn't written in {place} the one way {only}, alone on its line. Put that right first.")
         if lost_v6:
             they = " and ".join(r.label for r in lost_v6)
             blocked.append((f"You are connected over IPv6 ({they})" if any(r.session for r in lost_v6) else
