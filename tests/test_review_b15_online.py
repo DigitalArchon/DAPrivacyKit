@@ -104,6 +104,17 @@ def test_a_router_that_describes_itself_oddly_ends_no_test(cat, tmp_path, where)
     assert out.status is Status.UNKNOWN and T.val(out, "UPnP router") == "192.168.1.1"
 
 
+@pytest.mark.parametrize("where", ["http://[", "//[", "http://10.9.9.9/ctl"])
+def test_one_of_a_routers_two_lists_that_cant_be_asked_is_no_pass(cat, tmp_path, where):
+    """It has one for each way it can be connected. The one that could be asked had nothing, and nothing was said of the other."""
+    second = f"<service><serviceType>urn:schemas-upnp-org:service:WANPPPConnection:1</serviceType><controlURL>{where}</controlURL></service>"
+    text = T.IGD_XML if isinstance(T.IGD_XML, str) else T.IGD_XML.decode()
+    both = text.replace("</service>", f"</service>{second}", 1)
+    assert both != text
+    out = T.run(cat, "net.upnp_forwards", make_host(tmp_path, commands=MINE), router("192.168.1.30", desc=HttpResult(200, both.encode())))
+    assert out.status is Status.UNKNOWN
+
+
 def test_a_second_router_that_answers_oddly_is_no_pass(cat, tmp_path):
     net = router("192.168.1.30")
     assert T.run(cat, "net.upnp_forwards", make_host(tmp_path, commands=MINE), net).status is Status.PASS

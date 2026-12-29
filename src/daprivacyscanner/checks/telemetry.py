@@ -349,7 +349,7 @@ class BrowserTelemetry(Check):
             ev.append(Evidence.val(d.label, "; ".join([", ".join(what) + " on", *([untold] if odd else [])]) if what else
                                    "off" if not not_known else untold))
             if odd:
-                changed = True
+                changed |= bool(not_known)                  # (nothing is where a policy decides it all)
                 notes.append(format_changed_note(host, odd))
             if what:
                 on.append(d.browser)

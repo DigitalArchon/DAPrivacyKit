@@ -1835,6 +1835,8 @@ def sync_states(scan: Scan, odd: list[tuple[str, FormatChanged]] | None = None) 
             # what is there still tells that it syncs; not how it is encrypted, or what else it keeps, where that is odd
             if untold & SYNC_HOW.get(state, untold) and state not in ("e2e", "passphrase"):
                 state, detail = "untold", NOT_TOLD
+            elif untold and state == "account":     # (whether it syncs is among these, and doesn't change what is kept there)
+                detail = detail.replace("sync off", f"whether it syncs {NOT_TOLD}")
             out.append(SyncState(f"{d.label}, {prof.name}", d.browser, state, detail))
     return out
 
@@ -1860,7 +1862,8 @@ class AccountSync(ProfileCheck):
         untold = [s for s in states if s.state == "untold"]
         if readable:
             return failed(f"{len(readable)} profile{'s copy' if len(readable) > 1 else ' copies'} history, passwords or "
-                          "other browsing data to an online account whose provider can read them.", *ev, notes=notes, partial=bool(untold))
+                          "other browsing data to an online account whose provider can read them.", *ev, notes=notes,
+                          partial=bool(untold) or any(NOT_TOLD in s.detail for s in readable))
         if sealed:
             # end-to-end encrypted: the provider holds only what it can't read, so a risk, not a problem
             return warned(f"{len(sealed)} profile{'s copy' if len(sealed) > 1 else ' copies'} history, passwords or "

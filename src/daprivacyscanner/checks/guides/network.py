@@ -642,14 +642,16 @@ def firewall_off(check, scan, outcome):
                                          or not has_ufw)
     if has_ufw and not firewalld_first:
         default = read_text(host, host.sys_path("/etc/default/ufw")) or ""
-        no_ipv6 = re.search(r"^IPV6=\W*no", default, re.M | re.I) is not None
+        # ufw's start script reads the file as a shell does, and takes nothing but yes or YES for one (0.36.2); without the file it stops
+        said = re.findall(r"""^[ \t]*IPV6=["']?([^\s"'#;]*)""", default, re.M)
+        no_ipv6 = bool(default) and (said or [""])[-1] not in ("yes", "YES")
         effects = [f"Incoming connections are blocked; outgoing ones {'over IPv4 ' if no_ipv6 else ''}are unaffected."]
         if re.search(r'^DEFAULT_INPUT_POLICY="?ACCEPT', default, re.M):
-            effects = ["ufw's default incoming policy is set to ACCEPT here, so it won't block anything until "
-                       "you run: sudo ufw default deny incoming"]
+            effects = [f"ufw's default incoming policy is set to ACCEPT here, so it won't block anything{' over IPv4' if no_ipv6 else ''} "
+                       "until you run: sudo ufw default deny incoming"]
         if no_ipv6:                             # ufw-init-functions: DROP for all three of ip6tables' chains, but on loopback
-            effects.append("ufw is set to leave IPv6 out here (IPV6=no in /etc/default/ufw), and then blocks it whole: nothing gets in "
-                           "or out over IPv6, whatever its rules say. If you use IPv6, put IPV6=yes in that file first.")
+            effects.append("ufw is set to leave IPv6 out here (/etc/default/ufw doesn't say IPV6=yes), and then blocks it whole: nothing "
+                           "gets in or out over IPv6, whatever its rules say. If you use IPv6, put IPV6=yes in that file first.")
         if has_firewalld:
             effects.append("firewalld is installed too, but off: leave it off. Two firewalls with different "
                            "defaults get in each other's way.")
@@ -679,7 +681,7 @@ def firewall_off(check, scan, outcome):
         # (then no commands for it either: whatever they let in, the connection would be cut)
         cut_off = no_ipv6 and any(":" in c and not c.lower().startswith("::ffff:") for c in client)
         if cut_off:
-            blocked.append("You are connected over IPv6, which ufw lets nothing in over here (IPV6=no in /etc/default/ufw): turning it "
+            blocked.append("You are connected over IPv6, which ufw lets nothing in over here (/etc/default/ufw doesn't say IPV6=yes): turning it "
                            "on would cut that connection off. Connect over IPv4, or put IPV6=yes in that file first.")
         elif len(keep) > most:                  # none left out without a word: the connection could be one of those
             blocked.append(f"Remote access to this machine uses {len(keep)} ports, and the app can let {most} in at most: turning "

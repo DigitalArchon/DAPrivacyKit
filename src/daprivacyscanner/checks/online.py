@@ -982,8 +982,8 @@ class UpnpForwards(OnlineCheck):
             if controls is None:
                 unread.append("its description " + (f"wasn't given (HTTP {d.status})" if d.status not in (None, 200) else
                                                     "couldn't be read"))
-            elif not any(_same_lan_host(ctrl, host) for _, ctrl in controls):
-                unread.append("it names no list of them, or one at another address")
+            elif not controls or not all(_same_lan_host(ctrl, host) for _, ctrl in controls):   # (it can have two)
+                unread.append("it names no list of them, or one at an address that isn't its own")
             for kind, ctrl in controls or []:
                 if not _same_lan_host(ctrl, host):
                     continue

@@ -534,6 +534,21 @@ def test_a_connection_over_ipv6_that_ufw_leaves_out(cat, tmp_path, monkeypatch, 
         assert bool(step.commands) is bool(step.text) is (len(ports) > 1 and not cut)
 
 
+@pytest.mark.parametrize("text, off", [("", False), ("IPV6=yes\n", False), ('IPV6="YES" # x\n', False), ("IPV6=no\nIPV6=yes\n", False), ("#IPV6=yes\n", True), ("IPV6=off\n", True),
+                                       ("IPV6=Yes\n", True), ("IPV6=yes\nIPV6=\n", True), ("DEFAULT_INPUT_POLICY=\"ACCEPT\"\nIPV6=no\n", True)])
+def test_ipv6_is_left_out_unless_it_says_yes(cat, tmp_path, monkeypatch, text, off):
+    """ufw-init-functions: anything but yes and YES drops all of it. Only a "no" was taken for that, and the connection would have been cut."""
+    from conftest import make_host
+    from fakes import FakeSystem
+    from test_guides import build, rooted
+    host = rooted(make_host(tmp_path, files={"/etc/ufw/ufw.conf": "ENABLED=no\n", "/etc/default/ufw": text}, env={"SSH_CONNECTION": "2001:db8::2 5000 2001:db8::1 22"}),
+                  FakeSystem({"ufw.service": ["enabled", "active"]}), monkeypatch)
+    plan = next(s for s in build(cat, host, "net.firewall_off", listeners=listening([22])).steps).options[0].plan
+    said = " ".join(plan.side_effects)
+    assert any("over IPv6" in b for b in plan.blockers) is off and ("nothing gets in or out over IPv6" in said) is off and ("isn't cut" in said) is not off
+    assert "won't block anything until" not in said
+
+
 def test_a_rule_for_ipv4_alone_is_no_matter_where_ufw_is_on(tmp_path, ufw, root):  # noqa: F811
     """Nothing is cut there by what is let in beside it."""
     write(root, "/etc/default/ufw", "IPV6=yes\n")

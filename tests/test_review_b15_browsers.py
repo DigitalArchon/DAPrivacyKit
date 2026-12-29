@@ -132,6 +132,23 @@ def test_a_telemetry_finding_beside_a_browser_that_couldnt_be_read_is_partial(ca
     assert r.status is Status.FAIL and r.partial
 
 
+def test_a_policy_that_turns_it_off_leaves_nothing_unread(cat, tmp_path):
+    host = make_host(tmp_path, files={"/etc/opt/chrome/policies/managed/it.json": '{"MetricsReportingEnabled": false}'})
+    chrome(host.home, {}, {"user_experience_metrics": {"reporting_enabled": True}}, root=".config/chromium")
+    chrome(host.home).parent.joinpath("Local State").write_text("[1]")
+    r = run(cat, host, "tel.browser_telemetry")
+    assert r.status is Status.FAIL and not r.partial and ev(r)["Google Chrome"] == "off"
+
+
+@pytest.mark.parametrize("prefs", [{"sync": {"requested": "x"}}, {"google": {"services": {"account_id": "1", "consented_to_sync": "x"}}}])
+def test_whether_it_syncs_isnt_known_and_what_is_kept_is(cat, tmp_path, prefs):
+    host = make_host(tmp_path)
+    chrome(host.home, {"account_info": [{"x": 1}], **prefs})
+    r = run(cat, host, "br.account_sync")
+    said = ev(r)["Google Chrome, Default"]
+    assert r.status is Status.FAIL and r.partial and "sync off" not in said and "are kept in the Google Account" in said
+
+
 COOKIES = {"browser": {"clear_data": {"browsing_history_on_exit": True, "cookies_on_exit": "x"}}}
 
 
