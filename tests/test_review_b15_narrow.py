@@ -243,6 +243,7 @@ ONE = OFFLINE + "--zone=public " + RICH.format("10.0.0.2")
     ({f"{MINE}public.xml": NONE.format(FROM_LAN.replace('<service name="ssh"/>', '<service name="ssh"/><destination address="10.0.0.7"/>') + FROM_LAN.replace("10.0", "10.9").replace("/8", "/16"))}, KNOWN, SSH, ONE),
     ({f"{MINE}public.xml": NONE.format("")}, nm("home"), SSH, ONE), ({f"{MINE}public.xml": NONE.format(""), **INTERNAL}, {}, {"SSH_TTY": "/dev/pts/0"}, ONE.replace("10.0.0.2", "ADDRESS")),
     ({f"{MINE}public.xml": NONE.format(""), "/etc/firewalld/policies/in.xml": f'<policy target="CONTINUE"><ingress-zone name="ANY"/><egress-zone name="HOST"/>{FROM_LAN}</policy>'}, KNOWN, SSH, ONE),
+    ({f"{MINE}public.xml": NONE.format(""), "/etc/firewalld/policies/in.xml": '<policy target="CONTINUE"><ingress-zone name="home"/><egress-zone name="HOST"/><service name="ssh"/></policy>'}, KNOWN, SSH, ONE),
     # nobody is let in: as it was
     ({f"{MINE}public.xml": NONE.format("")}, KNOWN, SSH, OFFLINE + "--add-port=22/tcp"), ({f"{MINE}public.xml": NONE.format(FROM_LAN.replace("ssh", "http"))}, KNOWN, SSH, OFFLINE + "--add-port=22/tcp"),
     # another version of IP

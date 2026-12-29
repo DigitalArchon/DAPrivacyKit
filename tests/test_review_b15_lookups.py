@@ -349,6 +349,21 @@ def test_it_is_asked_again_where_a_link_went_meanwhile(tmp_path):
     assert CARD in N.resolved_links(host) and not answers
 
 
+@pytest.mark.parametrize("answer", [CommandResult((), 124, "", "timed out"), CommandResult((), 1, "", "Failed to get global data: Remote peer disconnected\n"),
+                                    CommandResult((), 0, RESOLVECTL_LEAK, HALF)])
+def test_it_is_asked_once_where_that_isnt_why(tmp_path, answer):
+    """(each asking can take all the time it has)"""
+    host, asked = resolving(tmp_path, STUB, ""), []
+    run = host.runner.run
+    host.runner.run = lambda argv, *a, **kw: (asked.append(1), answer)[1] if list(argv) == ["resolvectl", "status"] else run(argv, *a, **kw)
+    if answer.ok:
+        assert CARD in N.resolved_links(host)
+    else:
+        with pytest.raises(NoAnswer):
+            N.resolved_links(host)
+    assert asked == [1]
+
+
 @pytest.mark.parametrize("domain, whose", [("acmeworks.local", True), ("corp.acmeworks.internal", True), ("acmeworks.lan", True), ("acmeworks.com", True), ("acmeworks.net.au", True),
                                            ("lan", False), ("fritz.box", False), ("home.arpa", False), ("168.192.in-addr.arpa", False), ("com", False), ("co.uk", False)])
 def test_a_workplaces_domain_no_site_has_is_left_out_as_well(cat, tmp_path, domain, whose):
