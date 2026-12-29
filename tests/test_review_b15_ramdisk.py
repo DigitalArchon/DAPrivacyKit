@@ -245,9 +245,13 @@ print(json.dumps({"said": said, "left": left, "letter": letter.read_text() if le
                                         ("before it was overwritten", 0)])
 def test_the_one_opened_in_its_place_as_the_app_quits_is_left_alone(tmp_path, how, calls):
     """The kernel gives the next RAM disk the first one's numbers: it was overwritten for something saved since in the first."""
-    got = in_a_namespace(AGAIN, tmp_path, how, os.getuid())
-    assert got["letter"] == "precious" and got["same number"] == ["another number" not in how] and got["calls"] == calls
-    assert got["said"].startswith("~/TempBrowser was closed elsewhere as the app quit, and another one opened there") and not got["left"]
+    for n in range(20):                                 # (a program beside this one can take the number that came free: once more, then)
+        got = in_a_namespace(AGAIN, tmp_path / str(n), how, os.getuid())
+        assert got["letter"] == "precious" and got["calls"] == calls
+        assert got["said"].startswith("~/TempBrowser was closed elsewhere as the app quit, and another one opened there") and not got["left"]
+        if got["same number"] == ["another number" not in how]:
+            return
+    pytest.fail("the numbers weren't as wanted, 20 times over")
 
 
 @pytest.mark.parametrize("how, why", [("taken over", "another window of the app uses it now"),

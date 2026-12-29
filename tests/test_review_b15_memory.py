@@ -5,7 +5,7 @@ was typed were dropped as they were, and a set-up's leftovers were deleted from 
 from __future__ import annotations
 
 import os
-import time
+import threading
 
 import pytest
 
@@ -316,16 +316,14 @@ def owned(host, monkeypatch):  # noqa: F811
     return host, disk, left
 
 
-def test_on_quitting_what_is_saved_meanwhile_goes_as_the_rest_does(owned):
+def test_on_quitting_what_is_saved_meanwhile_goes_as_the_rest_does(owned, monkeypatch):
     """Nobody is there to ask at a logout, and the files are to go however long the prompt stays up."""
     host, disk, left = owned  # noqa: F811
-    helper_ = Closing(disk)
+    helper_, done, left_in = Closing(disk), threading.Event(), R.left_in
+    monkeypatch.setattr(R, "left_in", lambda *args: (left_in(*args), done.set())[0])
 
     def ask():
-        for _ in range(500):                                            # the overwrite runs while it asks
-            if not os.listdir(disk):
-                break
-            time.sleep(0.01)
+        assert done.wait(30)                                            # the overwrite runs while it asks: once it has looked at what is left
         (disk / "late.part").write_text("saved just now")
         return helper_
     said = B.close_disk(host, ask)
