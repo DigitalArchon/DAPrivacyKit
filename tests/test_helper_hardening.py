@@ -195,9 +195,10 @@ def test_the_app_sends_a_cancel_only_for_the_request_it_names():
         def poll(self):
             return None
     h = PkexecHelper.__new__(PkexecHelper)
-    h.sock, h.proc, h._wlock, h._inflight = Sock(), Proc(), threading.Lock(), (5, "trim_scan")
+    h.sock, h.proc, h._wlock, h._inflight, h._told = Sock(), Proc(), threading.Lock(), (5, "trim_scan"), 0
     assert not h.cancel({"observe_traffic"}) and h.sock.sent == []
-    assert h.cancel({"trim_scan"}) and h.sock.sent == [{"id": None, "action": "cancel", "args": {"id": 5}}]
+    for _ in range(2):                                          # (once: it is there to be read)
+        assert h.cancel({"trim_scan"}) and h.sock.sent == [{"id": None, "action": "cancel", "args": {"id": 5}}]
 
 
 # ------------------------------------------------------------------ 14. what the app makes of the helper's answers
