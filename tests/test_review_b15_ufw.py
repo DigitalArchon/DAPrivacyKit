@@ -163,7 +163,7 @@ def test_a_port_kept_closed_stops_both_before_anything_changes(tmp_path, ufw, ro
 
 
 @pytest.mark.parametrize("rule", ["deny from 10.0.0.5", "deny 22/udp", "deny out 22/tcp", "deny 2222/tcp", "allow 2222/tcp",
-                                  "deny in on wlan0 to any port 22 proto tcp", "limit from 10.0.0.0/8 to any port 22 proto tcp",
+                                  "deny in on wlan0 to any port 22 proto tcp", "limit from 10.0.0.0/8", "limit from 10.0.0.0/8 to any port 23 proto tcp",
                                   "route deny in on eth0 out on eth1"])
 def test_a_rule_for_something_else_stops_neither(tmp_path, ufw, rule):  # noqa: F811
     rules, on, _ = by_hand(tmp_path, [f"ufw {rule}"])

@@ -80,7 +80,8 @@ def test_a_rule_there_already_is_taken_out_before_it_is_put_first(ufw, root):  #
     r = request("ufw_enable", allow=["22/tcp"], used=[UNTOLD])
     assert "that rule: sudo ufw delete limit from ADDRESS to any port 22 proto tcp && sudo ufw delete allow from ADDRESS to any port 22 proto tcp && sudo ufw prepend allow from ADDRESS " \
            "to any port 22 proto tcp (with the address you connect from in place of ADDRESS); or take the rule out: sudo ufw delete deny from 10.0.0.0/8. " \
-           "If that rule isn't in its way, or isn't any more, turn ufw on yourself: sudo ufw allow 22/tcp && sudo ufw enable" in r["error"]
+           "None of ufw's rules is sure to let in what this computer is used through now (22/tcp) either. Let it in first: sudo ufw prepend allow from ADDRESS to any port 22 proto tcp " \
+           "(with the address you connect from in place of ADDRESS). If that rule isn't in its way, or isn't any more, turn ufw on yourself: sudo ufw enable" in r["error"]
     ufw(rules=["deny in on eth0", "deny from 10.0.0.9 to any port 22 proto tcp"])
     assert "sudo ufw delete deny from ADDRESS to any port 22 proto tcp && sudo ufw prepend allow from ADDRESS to any" in request("ufw_enable", allow=["22/tcp"], used=[UNTOLD])["error"]
 
@@ -170,7 +171,7 @@ def test_a_port_the_user_lets_some_in_by_stays_so(ufw, root, rules, used, ok):  
 
 
 @pytest.mark.parametrize("line, used, stops", [
-    ("-A ufw-before-input -s 10.0.0.0/8 -j DROP", HERE, True), ("  -I ufw-before-input -p tcp --dport 22 -j REJECT --reject-with tcp-reset", HERE, True), ("-A INPUT -s 10.0.0.0/8 -j DROP", HERE, True),
+    ("-A ufw-before-input -s 10.0.0.0/8 -j DROP", HERE, True), ("  -I ufw-before-input -p tcp --dport 22 -j REJECT --reject-with tcp-reset", HERE, True), ("-I INPUT -s 10.0.0.0/8 -j DROP", HERE, True),
     ("# -A ufw-before-input -s 10.0.0.0/8 -j DROP", HERE, False), ("-A ufw-before-forward -s 10.0.0.0/8 -j DROP", HERE, False), ("-A ufw-before-output -p tcp --dport 443 -j DROP", HERE, False),
     ("-A ufw-before-output -p tcp --dport 443 -j DROP", OUT, True), ("-A ufw-before-input -s 10.0.0.0/8 -j DROP", OUT, False), ("-A ufw-before-input -s 10.0.0.0/8 -j ACCEPT", HERE, False)])
 def test_a_rule_written_into_ufws_own_files_is_asked_first(tmp_path, monkeypatch, ufw, root, line, used, stops):  # noqa: F811
@@ -617,4 +618,5 @@ def test_a_rule_for_one_version_is_made_again_as_it_is(ufw, root, rule, again): 
     said = request("ufw_enable", allow=["22/tcp"], used=[use(client="2001:db8::2", server="", card="")])["error"]
     assert said.endswith(f" first: {again}") and ("for IPv4 alone" in said) is ("reject" not in rule)
     said = request("ufw_enable", allow=["22/tcp"], used=[UNTOLD])["error"]
-    assert said.endswith(f"turn ufw on yourself: {again.replace('2001:db8::2', 'ADDRESS')} && sudo ufw enable") and "sudo ufw allow 22/tcp" not in said
+    assert "sudo ufw allow 22/tcp" not in said and said.endswith("Let it in first: sudo ufw prepend allow from ADDRESS to any port 22 proto tcp (with the address you connect from in place of ADDRESS). "
+        "If none of those is in its way, or none is any more, turn ufw on yourself: sudo ufw enable" if "reject" in rule else f"turn ufw on yourself: {again} && sudo ufw enable")

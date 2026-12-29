@@ -687,14 +687,15 @@ NoMachine, Sunshine, and TeamViewer, AnyDesk and RustDesk, which go through thei
 incoming port unless they listen), each with the ports it listens on (its own sockets, else its usual ports). The
 SSH server and xrdp can't be turned off from inside their own session; SSH keys only, over SSH, needs a key in
 `~/.ssh/authorized_keys` and says to log in with it from a second terminal before closing the connection; turning
-ufw on lets the remote ports in (ufw_enable's allow list; over IPv4 alone where ufw leaves IPv6 out); firewalld is started only when its default zone, read
-from its files (`/etc/firewalld` first, then `/usr/lib/firewalld`), lets them in, no rule of the administrator's there turns some connections away, and no
-network, address or card has a zone of its own (firewalld's or NetworkManager's `connection.zone`, of a connection of any kind: a bridge's and WireGuard's counted for nothing;
-only those of the card in use, where that is known, and for a VPN's tun0 the VPN connection's, which nmcli lists with the card below it) that doesn't let them in, and no policy
-to this computer (`HOST`; `ANY` is every zone, and not this computer) or direct rule may turn them away (`_firewalld_others`; for a relay, no policy for what
-this computer sends), else the step gives the `firewall-offline-cmd` commands that do so first and start it, in one line joined by `&&`, or show what to look at. A zone or a rule that is known to be for others alone
-(`_firewalld_place`, `_firewalld_turned`: a list of addresses to block, another card, another port) stops nothing. In any zone but the default one, and in a policy, what is let in is the connection's own address
-(a rule before all others, `priority="-32768"`; a port let in is asked after those that turn away), never the port: that opened SSH to a zone made to keep others out. A port that a zone,
+ufw on lets the remote ports in (ufw_enable's allow list; over IPv4 alone where ufw leaves IPv6 out); firewalld is started only when each zone a connection can come
+by lets it in (`_firewalld_now`, read from its files: `/etc/firewalld` first, then `/usr/lib/firewalld`), and no rule of the administrator's there, no policy to this computer (`HOST`; `ANY` is every zone, and not this computer) and
+no direct rule may turn it away (for a relay, no policy for what this computer sends). Which zone that is goes as firewalld has it: one given the other end's address (`_firewalld_by_source`) before the
+network card's, and the default one for a card with none. A card's is NetworkManager's `connection.zone`, of a connection of any kind (a bridge's and WireGuard's counted for nothing; only of the connection in use, where that is known, and for a VPN's
+tun0 the VPN connection's, which nmcli lists with the card below it), or the files' where there is no NetworkManager; where they differ, or it isn't known, it can be any of them. What is known to be for others alone stops nothing: a list
+of addresses to block, another card's zone, and that the default zone lets no SSH in when nobody comes by it. SSH kept to the home network, by a rule for its addresses (`_firewalld_lets`) or a zone of its own, was refused, and the command
+given opened it to everyone. Else the step gives the `firewall-offline-cmd` commands that do so first and start it, in one line joined by `&&`, or show what to look at. What is let in is a port only where the default zone lets nobody in by it.
+Where some are, by a rule, a policy or another zone, and in any other zone or policy, it is the connection's own address
+(a rule before all others, `priority="-32768"`; a port let in is asked after those that turn away): a port opened SSH to a zone made to keep others out. No rule helps against a direct one, which is asked first: that is said with them. A port that a zone,
 a policy or a rule sends on (`_firewalld_sent`: `<forward-port>`, for IPv4 alone without an address of IPv6 to go to, or in the rule's own version) is let in by no rule, as something else answers there: the commands
 take that out first, and say what that means, but in a rule it is the user's to find. (31 settings, over each version of IP, tried on firewalld 2.5.2: the notes' `lab/firewalld.py`.) A zone that can't be read is said, never passed over. A remote desktop program of another account's whose
 port can't be told refuses both firewalls. What `ss` says is another program's socket is never taken for one of these, whatever its port
@@ -892,16 +893,20 @@ keeps, gives the commands for all of them, and refuses an option that would leav
   places, for the user to fill in: with every address there is for the port, they took out those of other computers. Every port the connection
   needs is in the advice (WireGuard's beside SSH's), `sudo ufw disable` comes first where ufw is set to be on and isn't loaded, and what is to be done in order is joined by `&&`:
   after a `;` the rest ran though the first had failed. A port the user lets some in by before the rule that closes it to all others (`allow from 192.168.1.0/24`, then `deny 22`) is
-  left as it is: taking the rule out, as was advised, opened it to everyone (`_ufw_chosen`). Lines the user wrote in before.rules, which ufw asks before all of its own rules, are
-  named where they may turn that connection away (`_ufw_before`): the chains it goes through are followed, the user's own too, and a line that can't be for it is passed over (another protocol, port, address, card or version
-  of IP: turning pings off is common); a condition the helper doesn't know may be for it. One that sends the port on
-  (`-j REDIRECT`, `DNAT`: the table nat, as ufw's manual has it for forwarding) counts as one that turns it away: something else answers there once ufw is on, whatever lets the port in.
+  left as it is: taking the rule out, as was advised, opened it to everyone (`_ufw_chosen`). So is one a rule names for some alone, with none that closes it (`_ufw_for_some`): `ufw allow` would open it to all. Where whether the connection is among those isn't known, nothing is changed and both ways are said. Lines the user wrote in before.rules or after.rules are
+  named where they may turn that connection away (`_ufw_before`). The chains are put together as ufw's start does (`_ufw_chains`, ufw-init-functions of 0.36.2): both files are loaded before its own rules are asked, at the
+  end of ufw-before-input, and what `-A INPUT` adds comes after all of those, so it lets nothing in that a line before it turns away, and turns nothing away that a rule lets in. They are followed, the user's own too, and a line
+  that can't be for the connection is passed over (another protocol, port, address, card or version of IP: turning pings off is common; and packets no connection has). Whatever the helper doesn't know counts against it: a condition may be
+  so (`_ufw_line`; a `!` is for the next that asks alone), a target may turn it away (NFQUEUE, ufw-skip-to-policy-input) unless it is one of those that go on (`_UFW_GOES_ON`), and a before.init or after.init that ufw runs may add any
+  rule. One that leaves ufw-before-input early (`RETURN`, or `--goto` a chain that ends) goes past the rule that lets it in. One that sends the port on
+  (`-j REDIRECT`, `DNAT`, `NETMAP`: the table nat, as ufw's manual has it for forwarding) counts as one that turns it away: something else answers there once ufw is on, whatever lets the port in.
   ufw's files are read as ufw does, through a link too (`_ufw_file`). The script for doing it by hand goes by the lines alone, but for pings, another protocol, and a line
-  that sends another port alone on (80 to 8080).
+  that sends another port alone on (80 to 8080): it stops at more than the app does.
   Where the kernel has no IPv6 (`/proc/sys/net/ipv6`), ufw makes no rule for it, and none is asked for. The rules are read up to 16 MB (`UFW_MOST`): a long
   list of blocked addresses was "too large" at 256 KB. The commands for doing it by hand stop at any such rule. A relay's connection goes out, to where isn't known: any rule that keeps something from going out may be for it.
   (36 rules on each IP version tried on ufw 0.36.2, each with a new connection from the other computer afterwards: the notes' `lab/ufw-narrow.py`; and 2,000
-  random sets of rules held against ufw's own program, with one to three connections at once, known to the app or not, and each way out followed as it is written until ufw was on.)
+  random sets of rules held against ufw's own program, with one to three connections at once, known to the app or not, and each way out followed as it is written until ufw was on; and 120,000 random
+  before.rules held against a model of netfilter: of 41,800 that cut the connection, none was missed.)
   A connection that comes inside another one needs what brings that in (`_by_vpn`, for ufw and firewalld alike). Which it came by is told by
   the way back to the other end as well as by the address it is to (`_came_by`: one through a VPN can be to the address on the home network);
   what counts is any VPN's interface, a TAP device with an address, PPP that isn't the way to the internet, and the kernel's own tunnels
