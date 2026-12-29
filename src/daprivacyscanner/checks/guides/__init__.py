@@ -330,7 +330,9 @@ def remote_access(scan: Scan) -> list[RemoteAccess]:
     runs as another account, with nothing on its usual ports, may listen elsewhere: `unknown`. One that goes through
     its maker's relay servers (TeamViewer, AnyDesk, RustDesk) needs no incoming port unless it listens for direct
     connections. One that takes connections on this computer alone (xrdp too), where SSH's server runs, is taken to be used through SSH, and
-    needs its port. Whether it is over IPv4 or IPv6 is told by the other end's address, or by what listens on those ports."""
+    needs its port. Whether it is over IPv4 or IPv6 is told by the other end's address, or by what listens on those ports. A desktop or a tmux that
+    was started over SSH keeps the SSH_CONNECTION of that day: one that isn't there any more says nothing of who is connected now."""
+    from ...peer import TABLES, connected
     env = scan.host.environ
     out: list[RemoteAccess] = []
     reach = _reachable(scan.context.listeners)
@@ -345,6 +347,9 @@ def remote_access(scan: Scan) -> list[RemoteAccess]:
         conn, client = ([] if not is_address(next(iter(x), "").partition("%")[0]) else x for x in ((env.get("SSH_CONNECTION") or "").split(), (env.get("SSH_CLIENT") or "").split()))
         port = conn[3] if len(conn) == 4 else client[2] if len(client) == 3 else ""
         ports = [f"{port}/tcp"] if port.isdigit() else ssh or ["22/tcp"]
+        if len(conn) == 4 and conn[1].isdigit() and port.isdigit() and connected(
+                (conn[0], int(conn[1])), (conn[2], int(port)), [str(scan.host.sys_path(x)) for x in TABLES]) is False:
+            conn = client = []
         other = next(iter(conn or client), "").lower()          # (::ffff:10.0.0.2 is IPv4's)
         # (from this computer itself: the end of a tunnel, over whichever that is)
         families = over(ports) if not other else frozenset({4, 6}) if other == "::1" or other.startswith(("127.", "::ffff:127.")) \

@@ -2008,13 +2008,38 @@ def _ufw_versions(use: dict) -> tuple[int, ...]:
     return tuple({ipaddress.ip_address(a).version for a in (use.get("from"), use.get("to")) if a}) or (4, 6)
 
 
+# the network cards that are for what runs on this computer alone (network.HOST_ONLY_IFACES, which this file can't use)
+HOST_ONLY = re.compile(r"^(docker\d*|br-[0-9a-f]{12}|virbr\d+|lxcbr\d+|lxdbr\d+|podman\d+|cni-?\w*|veth\w*|vnet\d+|incusbr\d+)$")
+
+
+def _ufw_from_here(rule: _UfwRule) -> bool:
+    """Whether a rule lets in what runs on this computer alone (allow in on docker0, from 172.17.0.0/16): it says nothing of who is connected from elsewhere, for whom
+    it was taken to be, perhaps, and ufw wasn't turned on. By the network's card, or by the networks of those (IPv4's: the others have few of their own)."""
+    import ipaddress
+    if rule.card == "lo" or HOST_ONLY.match(rule.card):
+        return True
+    try:
+        source = ipaddress.ip_network(rule.source, strict=False)
+        if source.is_loopback or not source.prefixlen or source.version == 6:
+            return source.is_loopback
+        with open(_p("/proc/net/route"), encoding="ascii") as f:
+            ways = [x.split() for x in f.read().splitlines()[1:]]
+        # (its numbers are written as this machine has them in memory. What goes by a gateway is behind it, not on it)
+        nets = [(w[0], ipaddress.ip_network((int.from_bytes(int(w[1], 16).to_bytes(4, sys.byteorder), "big"), int(w[7], 16).bit_count()), strict=False)) for w in ways if len(w) > 7]
+    except (OSError, ValueError, OverflowError):
+        return False
+    among = [HOST_ONLY.match(card) is not None for card, net in nets if net.prefixlen and net.overlaps(source)]
+    return bool(among) and all(among)
+
+
 def _ufw_turns_away(use: dict, added: list[str], kept: dict[int, list[_UfwRule]]) -> _UfwWay | None:
     """What turns this connection away before a rule that lets it in: `ufw allow` adds the port's own (`added`) after all there are, and the first that is for
     a connection decides (the session went on, and nobody could connect again: the review of 90f51be). All of them, not the first alone: told that one isn't
     for it, or to take it out, one would have turned ufw on over the next, or with nothing left that lets it in. None where a rule lets it in, over each version
     of IP it can be by."""
     found: dict[_UfwRule, None] = {}
-    sure, shut, may = [], False, False
+    sure, shut = [], False
+    elsewhere = []                          # (those that may let it in)
     for version, rules in kept.items():
         if version not in _ufw_versions(use):
             continue
@@ -2026,13 +2051,14 @@ def _ufw_turns_away(use: dict, added: list[str], kept: dict[int, list[_UfwRule]]
                 if meets and not decided:
                     decided, turned = True, not some
             some = some or meets is None and not closes     # (one before it may let it in: allow from 192.168.1.0/24)
+            elsewhere += [rule] if meets is None and not closes else []
             if meets and not closes:
                 break
         else:                               # (what goes out and no rule is for, ufw's own policy decides: the guide looks at that)
             shut = shut or "out" not in use and use["port"] not in added
         sure.append(turned)
-        may = may or some
-    return _UfwWay(use, [*found], bool(sure) and all(sure), shut, shut and may) if found or shut else None
+    may = shut and not all(map(_ufw_from_here, elsewhere))
+    return _UfwWay(use, [*found], bool(sure) and all(sure), shut, may) if found or shut else None
 
 
 UFW_SENDS = ("REDIRECT", "DNAT", "TPROXY", "NETMAP")         # what a line does that sends a connection on: whoever answered it doesn't any more
@@ -2274,10 +2300,11 @@ def _ufw_cut(cut: list[_UfwWay], before: list[str], kept: dict[int, list[_UfwRul
     # one that keeps a port closed for all but some: without it, the port is let in for everyone
     guards = any(_ufw_is_general(r) and _ufw_chosen(w.use["port"], kept) for w in cut if "port" in w.use for r in w.rules)
     shut: dict[str, str] = {}               # {what lets one in: its port} (two can be at one port, from other addresses)
-    for port, address, may in [(w.use["port"], w.use["from"].partition("%")[0], w.may) for w in cut if w.shut]:
+    not_all = {w.use["port"] for w in cut if w.may}         # (let in for one of them alone, and opened to all for the other)
+    for port, address in [(w.use["port"], w.use["from"].partition("%")[0]) for w in cut if w.shut]:
         # (one that is there for IPv4 alone is made again as it is: an `ufw allow` would take its place, and the logging with it, or open what it keeps closed)
         own = next((m for m in listed if m.group(3) in (port, port.split("/")[0])), None)
-        shut[f"ufw allow {port}" if own is None and not _ufw_for_some(port, kept) and not may else own.group(0) if own is not None and own.group(2) in ("allow", "limit") else
+        shut[f"ufw allow {port}" if own is None and not _ufw_for_some(port, kept) and port not in not_all else own.group(0) if own is not None and own.group(2) in ("allow", "limit") else
              f"ufw prepend allow from {address or 'ADDRESS'} to any port {port.replace('/', ' proto ')}"] = port
     let_in: list[str] = []
     out: list[str] = []                     # those already said to be taken out
@@ -2295,7 +2322,8 @@ def _ufw_cut(cut: list[_UfwWay], before: list[str], kept: dict[int, list[_UfwRul
         let_in.append(f"sudo ufw prepend allow from {source or 'ADDRESS'} to any port {port} proto {proto}")
     what, nothing = "what this computer is used through now", ", so nothing was changed"
     none = f"one of ufw's rules {'is sure to let' if any(w.may for w in cut) else 'lets'} in {what} ({', '.join(dict.fromkeys(shut.values()))})" if shut else ""
-    where = " (with the address you connect from in place of ADDRESS)"
+    vpns = list(dict.fromkeys(w.use["port"] for w in cut if "vpn" in w.use))
+    where = " (with the address you connect from in place of ADDRESS" + (f"; for {' and '.join(vpns)}, a VPN's own, the one its packets come from, outside the VPN" if vpns else "") + ")"
     # (somebody whose address is another one each time has no other way)
     open_to_all = [f"sudo ufw allow {p}" for p in dict.fromkeys(p for c, p in shut.items() if "ADDRESS" in c)] if not rules and not before else []
     named = (where[:-1] + (f"; or, for everyone: {first}{' && '.join(open_to_all)}, and choose this again" if open_to_all else "") + ")") * ("ADDRESS" in "".join(shut))
@@ -2318,7 +2346,7 @@ def _ufw_cut(cut: list[_UfwWay], before: list[str], kept: dict[int, list[_UfwRul
     clear = "that rule isn't in its way, or isn't any more" if one else "none of those is in its way, or none is any more"
     return (f"ufw has {it} of yours that {'blocks' if sure and len(rules) == 1 else 'block' if sure else 'may block'} {what}{nothing}: {_ufw_some([str(r) for r in rules])}. "
             f"If you need that connection, {'; or '.join(ways)}. " + (f"And {asks}: {_ufw_some(before)}. " if before else "") + none
-            + f"If {'you can do without it, or nothing is in its way any more' if sure else clear}, {on}")
+            + f"If {'you can do without it, or nothing is in its way any more' if sure else clear}{', and one lets it in' if named else ''}, {on}")
 
 
 def _ufw_some(rules: list[str]) -> str:

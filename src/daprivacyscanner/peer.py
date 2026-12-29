@@ -64,6 +64,19 @@ def peer_uid(client: tuple[str, int], server: tuple[str, int], tables=TABLES) ->
     return None
 
 
+def connected(client: tuple[str, int], here: tuple[str, int], tables=TABLES) -> bool | None:
+    """Whether a connection from `client` to `here`, an address of this computer's, is there now; None where no table can be read."""
+    pairs = [f" {a} {b} 01 ".encode() for a in _keys(*here) for b in _keys(*client)]            # (01: made, and not ended)
+    read = []
+    for table in tables:
+        try:
+            with open(table, "rb") as f:
+                read.append(f.read())
+        except OSError:
+            continue
+    return any(pair in data for data in read for pair in pairs) if read else None
+
+
 def same_user(client, server) -> bool:
     """`client`'s program runs as this process's account. Anything that can't be told is refused."""
     if not client or not server:

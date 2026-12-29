@@ -1,0 +1,203 @@
+"""What the last reader found in the firewalls' advice (2026-12-30): somebody else than who is connected now, a VPN's own port in a zone that keeps it to some, and
+rules for what runs on this computer alone."""
+
+from __future__ import annotations
+
+import socket
+
+import pytest
+
+from conftest import make_host, make_scan
+from daprivacyscanner import helper, peer
+from daprivacyscanner import network as net
+from daprivacyscanner.checks.guides import network, remote_access
+from daprivacyscanner.network import Listener
+from test_review_b14_helper import request, write
+from test_review_b15_answers import ALONE, CARDS, LINK, ONE_OF_THEM, SHUT, VNC, WIRED, trusted
+from test_review_b15_helper import root, ufw  # noqa: F401 - fixtures
+from test_review_b15_lockout import KNOWN, OFFLINE, RICH, START, firewalld  # noqa: F401
+from test_review_b15_narrow import FROM_LAN, NONE
+from test_review_b15_policies import POLICIES
+from test_review_b15_rules import HERE, MINE, SSHD, UNTOLD, ZONE, use
+from test_review_b15_ufw import FEW, by_hand
+
+SSH = {"SSH_CONNECTION": "10.0.0.2 5000 10.0.0.1 22"}
+BY_SSH = {"env": SSH, "listeners": [SSHD, VNC], "procs": ["sshd", "x11vnc"]}
+HOME = {f"{MINE}home.xml": '<zone><source address="10.0.0.0/8"/><service name="ssh"/></zone>'}
+
+
+# ------------------------------------------------------------------ who else comes by SSH
+
+@pytest.fixture
+def also(monkeypatch):
+    """What else there is to know that the guide says."""
+    real, know = network._firewalld_remote, []
+    monkeypatch.setattr(network, "_firewalld_remote", lambda *a: know.append(real(*a)) or know[-1])
+    return lambda: know[-1][2]
+
+
+@pytest.mark.parametrize("files, by", [({f"{MINE}public.xml": NONE.format(FROM_LAN)}, "public"), ({**SHUT, **HOME}, "home")])
+def test_a_desktop_through_ssh_is_kept_out_with_a_word(firewalld, also, files, by):  # noqa: F811
+    """SSH from the home network alone, and VNC through SSH: firewalld was started without a word, or a rule was given that did nothing (that address is let in by the zone `home`)."""
+    assert firewalld(files, KNOWN, **BY_SSH) == ("", [])
+    assert also() == [f"22/tcp (SSH and VNC (x11vnc), through SSH) is let in for some alone, by its zone {by}, and stays so: who isn't among those can't connect there any more. "
+                      "To let it in for everyone: sudo firewall-offline-cmd --add-port=22/tcp"]
+    assert firewalld({}, KNOWN, **BY_SSH) == ("", []) and not also()                     # (SSH let in for everyone)
+    said, cmds = firewalld(SHUT, KNOWN, **BY_SSH)
+    assert cmds[-1] == OFFLINE + "--add-port=22/tcp && " + START and not also()
+    said, cmds = firewalld({**SHUT, **trusted('<source address="10.9.0.0/16"/>')}, KNOWN, **BY_SSH)     # (who is there now isn't let in either)
+    assert cmds[-1] == ALONE and not also()
+
+
+def test_and_with_ufw(cat, tmp_path, monkeypatch):
+    from fakes import FakeSystem
+    from test_guides import build, options, rooted
+    said = "somebody who uses VNC (x11vnc), through SSH from an address it isn't for can't connect any more."
+    for n, (env, listeners) in enumerate([(SSH, [SSHD, VNC]), (SSH, [SSHD]), ({}, [SSHD, VNC])]):
+        host = rooted(make_host(tmp_path / str(n), files={"/etc/ufw/ufw.conf": "ENABLED=no\n", "/etc/default/ufw": f"IPV6=yes\n{POLICIES}",
+                                                          "/proc/50/comm": "sshd\n", "/proc/51/comm": ("x11vnc" if VNC in listeners else "bash") + "\n"}, env=env, commands=LINK),
+                      FakeSystem(), monkeypatch)
+        o = options(build(cat, host, "net.firewall_off", listeners=listeners))["Turn on ufw, still allowing your remote access"]
+        assert (said in " ".join(o.side_effects)) is (n == 0) and not o.blockers
+
+
+def table(*pairs, state="01"):
+    return "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n" + "".join(
+        f"   {n}: {peer._keys(*here)[0]} {peer._keys(*there)[0]} {state} 00000000:00000000 02:000A0000 00000000     0        0 4711 2 0 20 4 30 10 -1\n" for n, (here, there) in enumerate(pairs))
+
+
+ME, THEY = ("10.0.0.1", 22), ("10.0.0.2", 5000)
+
+
+@pytest.mark.parametrize("files, uses", [
+    ({"/proc/net/tcp": table((ME, THEY))}, [HERE]), ({}, [HERE]),
+    ({"/proc/net/tcp": table((ME, ("10.0.0.9", 5000)))}, [UNTOLD, UNTOLD]), ({"/proc/net/tcp": table((ME, ("10.0.0.2", 5001)))}, [UNTOLD, UNTOLD]),
+    ({"/proc/net/tcp": table((ME, THEY), state="06")}, [UNTOLD, UNTOLD]), ({"/proc/net/tcp": table((THEY, ME))}, [UNTOLD, UNTOLD]),
+    ({"/proc/net/tcp": table(), "/proc/net/tcp6": table((("::ffff:10.0.0.1", 22), ("::ffff:10.0.0.2", 5000)))}, [HERE])])
+def test_the_ssh_of_the_day_a_desktop_was_started(tmp_path, files, uses):
+    """`vncserver -localhost` or tmux started over SSH from the home network, and used today from elsewhere: SSH_CONNECTION is still that day's, and ufw's rules were held against it."""
+    host = make_host(tmp_path, files={"/proc/50/comm": "sshd\n", "/proc/51/comm": "x11vnc\n", **files}, env=SSH, commands=LINK)
+    remote = remote_access(make_scan(host, listeners=[SSHD, VNC]))
+    assert network.ufw_used(remote) == uses and remote[0].session and remote[0].ports == ("22/tcp",)
+
+
+def test_a_connection_there_is_now():
+    """By the kernel's own table."""
+    with socket.create_server(("127.0.0.1", 0)) as server, socket.create_connection(server.getsockname(), timeout=5) as client:
+        there, _ = server.accept()
+        with there:
+            assert peer.connected(client.getsockname(), server.getsockname()) is True
+            assert peer.connected(("127.0.0.2", client.getsockname()[1]), server.getsockname()) is False
+    assert peer.connected(("127.0.0.1", 1), ("127.0.0.1", 2), tables=("/nowhere",)) is None
+
+
+# ------------------------------------------------------------------ a VPN's own port, in a zone that has its say
+
+def wireguard(address="ADDRESS"):
+    return RICH.format(address).replace("22", "51820").replace("tcp", "udp")
+
+
+LETS = {f"{MINE}public.xml": ZONE.format('<port port="51820" protocol="udp"/>')}
+
+
+@pytest.mark.parametrize("files, steps", [
+    # kept to some there, or keeping some out: for that address alone
+    ({**LETS, f"{MINE}lan.xml": f'<zone><interface name="eth0"/><service name="ssh"/>{ONE_OF_THEM}</zone>'}, ["--zone=lan " + wireguard()]),
+    ({**LETS, f"{MINE}drop.xml": '<zone target="DROP"><source address="198.51.100.0/24"/></zone>'}, ["--zone=drop " + wireguard()]),
+    ({**LETS, f"{MINE}drop.xml": '<zone target="DROP"><interface name="eth0"/></zone>'}, ["--zone=drop " + wireguard()]),
+    ({**LETS, f"{MINE}block.xml": '<zone target="%%REJECT%%"><interface name="eth0"/></zone>'}, ["--zone=block " + wireguard()]),
+    ({**LETS, f"{MINE}office.xml": '<zone><source address="198.51.100.0/24"/></zone>'}, ["--zone=office " + wireguard()]),
+    # the default zone keeps it to some, and the other one says nothing of it: open there, it would be open to all
+    ({f"{MINE}public.xml": NONE.format('<service name="ssh"/>' + ONE_OF_THEM), f"{MINE}lan.xml": '<zone><interface name="eth0"/><service name="ssh"/></zone>'},
+     ["--zone=public " + wireguard(), "--zone=lan " + wireguard()]),
+    # a zone with nothing against it
+    ({**LETS, f"{MINE}lan.xml": '<zone target="default"><interface name="eth0"/><service name="ssh"/></zone>'}, ["--zone=lan --add-port=51820/udp"])])
+def test_a_vpns_port_isnt_opened_in_a_zone_that_keeps_it_to_some(firewalld, files, steps):  # noqa: F811
+    """WireGuard's port was let in for everyone in a zone that lets one network use it, and in one that is there to keep an address out."""
+    said, cmds = firewalld({**CARDS, **files}, WIRED, env={"SSH_CONNECTION": "10.8.0.2 5000 10.8.0.1 22"}, listeners=[SSHD, Listener("udp", "0.0.0.0", 51820)], procs=["sshd"])
+    assert cmds[-1] == " && ".join([*(OFFLINE + x for x in steps), START])
+    assert ("the one its packets come from, outside the VPN" in said) is ("ADDRESS" in cmds[-1])
+
+
+def test_networkmanager_is_asked_once(monkeypatch, firewalld):  # noqa: F811
+    """Eleven ports that aren't let in were eleven times all of its connections."""
+    from daprivacyscanner import nm
+    real, asked = nm.nm_saved, []
+    monkeypatch.setattr(nm, "nm_saved", lambda *a, **kw: asked.append(a) or real(*a, **kw))
+    counts = []
+    for ports in ((47990,), range(47984, 47995)):
+        asked.clear()
+        firewalld(SHUT, KNOWN, env={}, listeners=[SSHD, *(Listener("tcp", "0.0.0.0", p, "sunshine") for p in ports)], procs=["sunshine"])
+        counts.append(len(asked))
+    assert counts[0] == counts[1] > 0
+
+
+# ------------------------------------------------------------------ ufw: rules for what runs on this computer alone
+
+ROUTES = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n" + "".join(
+    f"{card}\t{peer._hex4(to)}\t{peer._hex4(by)}\t0001\t0\t0\t0\t{peer._hex4(mask)}\t0\t0\t0\n" for card, to, by, mask in (
+        ("eth0", "0.0.0.0", "10.0.0.254", "0.0.0.0"), ("docker0", "172.17.0.0", "0.0.0.0", "255.255.0.0"), ("br-0123456789ab", "172.18.0.0", "0.0.0.0", "255.255.0.0"),
+        ("eth0", "10.0.0.0", "0.0.0.0", "255.255.255.0")))
+REMOTE = use("5900/tcp", "", "", "")
+
+
+@pytest.mark.parametrize("rule, here", [
+    ("allow in on lo", True), ("allow in on docker0", True), ("allow in on virbr0", True), ("allow from 172.17.0.0/16", True), ("allow from 172.16.0.0/12", True), ("allow from 172.18.0.5", True),
+    ("allow from 127.0.0.0/8", True), ("allow in on tailscale0", False), ("allow in on eth0", False), ("allow from 10.0.0.0/8", False), ("allow from 192.168.1.0/24", False), ("allow from 0.0.0.0/1", False)])
+def test_what_runs_here_isnt_who_is_connected(ufw, root, rule, here):  # noqa: F811
+    """`allow in on docker0`, as Docker's guides have it, and VNC in use by nobody knows whom: ufw wasn't turned on, for that rule may be what lets them in."""
+    write(root, "/proc/net/route", ROUTES)
+    s = ufw(rules=[rule])
+    r = request("ufw_enable", allow=["5900/tcp"], used=[REMOTE])
+    assert r["ok"] is s.ufw_active is here and s.rules == [f"ufw {rule}", *["ufw allow 5900/tcp"] * here]
+
+
+def test_one_beside_it_may_be(ufw, root):  # noqa: F811
+    s = ufw(rules=["allow in on lo", "allow in on docker0", "allow from 10.0.0.0/8"])
+    assert not request("ufw_enable", allow=["5900/tcp"], used=[REMOTE])["ok"] and not s.ufw_active
+    for routes in (None, "nothing\nlike\tit\n", ROUTES.replace("172", "x")):                    # its networks can't be told
+        if routes:
+            write(root, "/proc/net/route", routes)
+        s = ufw(rules=["allow from 172.17.0.0/16"])
+        assert request("ufw_enable", allow=["5900/tcp"], used=[REMOTE])["ok"] is (routes is not None and "docker0" in routes)
+
+
+def test_by_hand_as_well(tmp_path, monkeypatch):
+    import test_review_b15_ufw
+    monkeypatch.setattr(test_review_b15_ufw, "ufw_by_hand", lambda ports, unit=None: network.ufw_by_hand(ports, unit, [REMOTE]))
+    for n, (rule, on) in enumerate((("allow in on docker0", True), ("allow in on lo", True), ("allow in on br-0123456789ab", True), ("allow in on veth1a2b", True), ("allow in on docker0 to any port 5900", False),
+                                    ("allow in on eth0", False), ("allow in on loan0", False), ("allow from 10.0.0.0/8", False))):
+        (tmp_path / str(n)).mkdir()
+        assert by_hand(tmp_path / str(n), [f"ufw {rule}"], [*FEW, "5900/tcp"])[1] is on, rule
+
+
+def test_the_helper_knows_the_same_cards():
+    assert helper.HOST_ONLY.pattern == net.HOST_ONLY_IFACES.pattern
+
+
+# ------------------------------------------------------------------ ufw: the words
+
+def test_what_ends_the_advice(ufw, root):  # noqa: F811
+    """"If that rule isn't in its way, turn ufw on yourself", for a rule about somebody else, with none that lets in who is connected."""
+    ufw(rules=["deny from 198.51.100.0/24", "allow from 10.0.0.0/8"])
+    said = request("ufw_enable", allow=["22/tcp"], used=[UNTOLD])["error"]
+    assert "If that rule isn't in its way, or isn't any more, and one lets it in, turn ufw on yourself: sudo ufw enable" in said
+    ufw(rules=["deny from 198.51.100.0/24"])
+    said = request("ufw_enable", allow=["22/tcp"], used=[UNTOLD])["error"]
+    assert "and one lets it in" not in said and said.endswith("sudo ufw allow 22/tcp && sudo ufw enable")
+
+
+def test_the_address_a_vpn_comes_from(ufw, root):  # noqa: F811
+    vpn = {**use("51820/udp", "", "", ""), "vpn": True}
+    ufw(rules=["allow 22/tcp", "allow from 203.0.113.0/24 to any port 51820 proto udp"])
+    assert "in place of ADDRESS; for 51820/udp, a VPN's own, the one its packets come from, outside the VPN" in request("ufw_enable", allow=["22/tcp", "51820/udp"], used=[HERE, vpn])["error"]
+    ufw(rules=["allow from 10.9.0.0/16"])
+    assert "outside the VPN" not in request("ufw_enable", allow=["22/tcp"], used=[UNTOLD])["error"]
+
+
+def test_one_let_in_by_address_isnt_beside_a_port_open_to_all(ufw, root):  # noqa: F811
+    """Two at SSH's port, one from an address no rule is for and one that isn't known: `ufw allow 22/tcp` for the first, before the second's own address."""
+    ufw(rules=["allow from 192.168.1.0/24"])
+    said = request("ufw_enable", allow=["22/tcp"], used=[HERE, UNTOLD])["error"]
+    assert "Let it in first: sudo ufw prepend allow from 10.0.0.2 to any port 22 proto tcp && sudo ufw prepend allow from ADDRESS to any port 22 proto tcp (" in said
+    assert "or, for everyone: sudo ufw allow 22/tcp, and choose this again" in said
