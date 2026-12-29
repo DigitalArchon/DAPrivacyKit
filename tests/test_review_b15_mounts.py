@@ -170,3 +170,22 @@ def test_a_ram_disk_that_is_in_the_table_twice_is_one(tmp_path):
     host = make_host(tmp_path)
     ram_disk(host, "RAMDisk", (90, 23, "/", "tmpfs"), (91, 22, "/", "tmpfs"))
     assert R.mounted(host) and R.mounts_inside(host, host.home / "RAMDisk") == [] and not R.status(host).over
+
+
+def test_what_cant_be_told_from_a_mount_is_said_and_what_is_one_isnt(tmp_path, monkeypatch):
+    """With no descriptor left to ask the kernel with: a folder that may be on this mount is missed, one that is on another is somebody else's."""
+    for name in ("here", "unsure", "there"):
+        (tmp_path / name).mkdir()
+    real, where = trees.mount_id, {(tmp_path / "unsure").stat().st_ino: -1, (tmp_path / "there").stat().st_ino: 999_999}
+    monkeypatch.setattr(trees, "mount_id", lambda fd: where.get(os.fstat(fd).st_ino, real(fd)))
+    been = []
+    missed = trees.descend(tmp_path, lambda fd, names: been.append("/".join(names)) or sorted(os.listdir(fd)))
+    assert missed == ["unsure"] and been == ["", "here"]
+    top = os.open(tmp_path, os.O_RDONLY)
+    try:
+        assert [trees.mounted_at(name, top) for name in ("here", "unsure", "there")] == [False, True, True]
+        assert [trees.mounted_at(name, top, sure=True) for name in ("here", "there")] == [False, True]
+        with pytest.raises(OSError):
+            trees.mounted_at("unsure", top, sure=True)
+    finally:
+        os.close(top)

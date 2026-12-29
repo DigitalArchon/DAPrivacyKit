@@ -42,6 +42,11 @@ def published(inside, attrs=""):
     (page("", f'<i property="schema:publisher" resource="{MAIL}"/><p about="{MAIL}" typeof="schema:Organization"/><p about="{MAIL}" typeof="schema:Person"/>'), MAIL),
     (page("", f'<i property="schema:publisher" resource="{MAIL}"/><p about="{MAIL}" typeof="schema:Organization"/>'), None),
     (lds({"publisher": {"@id": MAIL}}, {"@id": MAIL, **COMPANY}), None),
+    (page("", f'<p typeof="schema:Person" about="{MAIL}"/><i property="schema:publisher" resource="{MAIL}"/><p about="{MAIL}" typeof="schema:Organization"/>'), MAIL),
+    # known where it is said, so that the page isn't held back for what else is said there: in who made it, in who published it, and a company's by its address
+    (page("", f'<i property="schema:publisher" resource="#p"/><p about="#p" property="schema:author"><link property="foaf:mbox" href="{MAIL}"/></p>'), MAIL),
+    (page("", f'<i property="schema:publisher" resource="#p"/><p itemprop="publisher" itemscope="" itemid="#p"><link itemprop="email" href="{MAIL}"/></p>'), MAIL),
+    (page("", f'<p about="{MAIL}" typeof="schema:Organization"><a rev="dc:publisher" href="#book">x</a></p>'), None),
     # other ways to reach somebody
     *((ld({"publisher": {"@id": x}}), x) for x in ("skype:jane.smith", "callto:+61255501234", "facetime:jane@example.org", "facetime-audio:+61255501234", "https://wa.me/61255501234",
                                                   "https://t.me/janesmith", "https://mastodon.example/@jane", "sgnl://signal.me/#p/+61255501234")),
@@ -77,6 +82,8 @@ def test_an_address_of_who_published_it(tmp_path, book, who):
     # and somebody of a company, whatever the tag around says
     *((published(f'<Organization {FOAF}><{x} rdf:resource="{MAIL}"/></Organization>'), [MAIL]) for x in ("member", "employee", "founder", "maker")), (published(f'<Organization {FOAF}><member>{MAIL}</member></Organization>'), [MAIL]),
     (published(f'<Organization {FOAF}><member rdf:resource="https://longbooks.example/"/><mbox rdf:resource="{MAIL}"/></Organization>'), []),
+    # a name in it with a tag in the middle
+    (published('<meta name="author">Jane <b>Q.</b> Doe</meta>'), ["Jane Q. Doe"]),
     # not what comes after it
     (page(f"<dc:publisher {DC}>Long Books</dc:publisher>", f"<p>{MAIL}</p>"), [])])
 def test_the_text_of_dc_publisher(tmp_path, book, names):
