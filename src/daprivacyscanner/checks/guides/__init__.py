@@ -347,7 +347,8 @@ def remote_access(scan: Scan) -> list[RemoteAccess]:
         conn, client = ([] if not is_address(next(iter(x), "").partition("%")[0]) else x for x in ((env.get("SSH_CONNECTION") or "").split(), (env.get("SSH_CLIENT") or "").split()))
         port = conn[3] if len(conn) == 4 else client[2] if len(client) == 3 else ""
         ports = [f"{port}/tcp"] if port.isdigit() else ssh or ["22/tcp"]
-        if len(conn) == 4 and conn[1].isdigit() and port.isdigit() and connected(
+        # (Tailscale's own SSH server takes them itself: the kernel has none of them)
+        if len(conn) == 4 and conn[1].isdigit() and port.isdigit() and not re.match(r"tailscale\d+$", _came_by(scan, conn[0], conn[2])[0]) and connected(
                 (conn[0], int(conn[1])), (conn[2], int(port)), [str(scan.host.sys_path(x)) for x in TABLES]) is False:
             conn = client = []
         other = next(iter(conn or client), "").lower()          # (::ffff:10.0.0.2 is IPv4's)

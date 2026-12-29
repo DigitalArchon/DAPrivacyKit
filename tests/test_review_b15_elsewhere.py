@@ -81,6 +81,14 @@ def test_the_ssh_of_the_day_a_desktop_was_started(tmp_path, files, uses):
     assert network.ufw_used(remote) == uses and remote[0].session and remote[0].ports == ("22/tcp",)
 
 
+def test_tailscales_own_ssh_isnt_in_the_kernels_table(tmp_path):
+    """It ends in tailscaled, which writes SSH_CONNECTION as sshd does."""
+    commands = {k: v.replace("10.0.0.2", "100.64.0.2").replace("10.0.0.1", "100.64.0.1").replace("eth0", "tailscale0") for k, v in LINK.items()}
+    commands = {tuple(x.replace("10.0.0.2", "100.64.0.2") for x in k): v for k, v in commands.items()}
+    host = make_host(tmp_path, files={"/proc/50/comm": "tailscaled\n", "/proc/net/tcp": table()}, env={"SSH_CONNECTION": "100.64.0.2 5000 100.64.0.1 22"}, commands=commands)
+    assert network.ufw_used(remote_access(make_scan(host, listeners=[]))) == [use("22/tcp", "100.64.0.2", "100.64.0.1", "tailscale0")]
+
+
 def test_a_connection_there_is_now():
     """By the kernel's own table."""
     with socket.create_server(("127.0.0.1", 0)) as server, socket.create_connection(server.getsockname(), timeout=5) as client:

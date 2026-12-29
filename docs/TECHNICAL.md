@@ -683,7 +683,7 @@ login off is blocked while an account it logs in has a locked or empty password 
 the helper's /etc/shadow reading for another's).
 
 An option that would cut the connection the machine is used through from another one is refused or keeps it
-open (`guides.remote_access`, `remote_session`): this session's SSH (SSH_CONNECTION, its server port; whose address counts only while the kernel lists that connection, `peer.connected`: a desktop or tmux started over SSH keeps the one of that day) and xrdp
+open (`guides.remote_access`, `remote_session`): this session's SSH (SSH_CONNECTION, its server port; whose address counts only while the kernel lists that connection, `peer.connected`: a desktop or tmux started over SSH keeps the one of that day; Tailscale's own SSH server isn't in that list) and xrdp
 (XRDP_SESSION), and the remote desktop programs running here by process name (VNC servers, GNOME Remote Desktop,
 NoMachine, Sunshine, and TeamViewer, AnyDesk and RustDesk, which go through their makers' relays and need no
 incoming port unless they listen), each with the ports it listens on (its own sockets, else its usual ports). The
@@ -915,7 +915,7 @@ keeps, gives the commands for all of them, and refuses an option that would leav
   behind ufw's own line for it, and a line that sends another port alone on (80 to 8080): it stops at more than the app does, and at any rule for some that lets in a port in use, by its number, a list, a range or an app.
   Where the kernel has no IPv6 (`/proc/sys/net/ipv6`), ufw makes no rule for it, and none is asked for. The rules are read up to 16 MB (`UFW_MOST`): a long
   list of blocked addresses was "too large" at 256 KB. The commands for doing it by hand stop at any such rule. A relay's connection goes out, to where isn't known: any rule that keeps something from going out may be for it.
-  (105 sets of rules on each IP version tried on ufw 0.36.2, each with a new connection from the other computer, or to it, afterwards: the notes' `lab/ufw-narrow.py`; and 2,000
+  (112 sets of rules on each IP version tried on ufw 0.36.2, each with a new connection from the other computer, or to it, afterwards: the notes' `lab/ufw-narrow.py`; and 2,000
   random sets of rules held against ufw's own program, with one to three connections at once, known to the app or not, and each way out followed as it is written until ufw was on; and 600,000 random
   before.rules and after.rules held against a model of netfilter, with what follows the first packet, what answers and the policies of each table: of 256,000 that cut the connection, none was missed, nor any of 40,000 by the script.)
   A connection that comes inside another one needs what brings that in (`_by_vpn`, for ufw and firewalld alike). Which it came by is told by
