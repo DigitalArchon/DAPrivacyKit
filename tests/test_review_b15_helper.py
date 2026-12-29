@@ -86,7 +86,7 @@ class Ufw(FakeSystem):
 @pytest.fixture
 def root(tmp_path, monkeypatch):
     r = tmp_path / "root"
-    r.mkdir()
+    (r / "proc/sys/net/ipv6").mkdir(parents=True)               # (a kernel with IPv6)
     monkeypatch.setattr(helper, "ROOT", str(r))
     monkeypatch.setattr(helper, "CALLER", (os.getuid(), os.getgid(), "/home/u"))
     monkeypatch.setattr(helper, "RUN", FakeSystem())

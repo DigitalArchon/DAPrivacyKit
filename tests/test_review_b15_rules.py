@@ -253,7 +253,7 @@ def test_firewalld_can_have_another_zone_or_a_rule_for_the_connection(cat, tmp_p
         assert bool(blockers) is bool(why and env) and (why if env else "") in blockers
         assert bool(g.steps[0].commands) is bool(blockers) and (not blockers or g.steps[0].commands[-1].endswith("sudo systemctl enable --now firewalld"))
         if env and why.startswith("the zone lan"):
-            assert ("sudo firewall-offline-cmd --zone=lan --add-port=22/tcp && " in g.steps[0].commands[-1]) is ("reject" not in str(files))
+            assert "sudo firewall-offline-cmd --zone=lan '--add-rich-rule=rule priority=" in g.steps[0].commands[-1] and "--add-port" not in g.steps[0].commands[-1]
 
 
 def test_a_server_nobody_uses_isnt_what_this_computer_is_used_through(tmp_path):

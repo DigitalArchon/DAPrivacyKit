@@ -16,7 +16,7 @@ from daprivacyscanner.vpn import resolver_addresses
 from test_checks_network import RESOLVECTL_LEAK, RESOLVECTL_ROUTED
 from test_review_b15_online import CLOUDFLARE, M247, resolving
 from test_review_b15_online import report as answers
-from test_vpn_dns import mullvad
+from test_vpn_dns import mullvad, tunnel_host
 
 MINE = RESOLVECTL_ROUTED.replace("Link 5 (wg0)", "Link 5 (wg0-mullvad)")
 WIFI = "       DNS Servers: 192.168.1.1\n"
@@ -144,7 +144,7 @@ def test_how_many_are_named(n, shown):
 
 
 @pytest.mark.parametrize("domain, sites", [("com", True), ("au", True), ("co.uk", True), ("gov.au", True), ("acme.uk", False), ("co.acme", False), ("acme.com", False), ("a.co.uk", False),
-                                           ("lan", False), ("example", False), ("co.com", False)])
+                                           ("lan", False), ("example", False), ("co.com", False), ("co.corp.uk", False)])
 def test_what_every_site_can_be_under(domain, sites):
     assert N.anybodys_sites(domain) is sites
 
@@ -183,3 +183,91 @@ def test_the_guide_offers_providers_where_the_rest_isnt_encrypted_either(cat, tm
                      commands={"resolvectl status": "Global\n       Protocols: -DNSOverTLS\n\nLink 2 (eth0)\n         Protocols: +DefaultRoute -DNSOverTLS\n"
                                                     "       DNS Servers: 192.168.1.1\n        DNS Domain: ~corp.example\n"})
     assert said(cat, host, "net.dns_unencrypted")[0].status is Status.FAIL and any(s.options for s in steps(cat, host, "net.dns_unencrypted"))
+
+
+# ------------------------------------------------------------------ as systemd 259 writes it (Ubuntu 26.04, 2026-12-29), and more than one tunnel
+
+REAL = """
+Global
+         Protocols: -LLMNR -mDNS -DNSOverTLS DNSSEC=no/unsupported
+  resolv.conf mode: stub
+
+Link 2 (wlp0s20f3)
+    Current Scopes: DNS
+         Protocols: +DefaultRoute -LLMNR -mDNS -DNSOverTLS DNSSEC=no/unsupported
+       DNS Servers: 192.168.1.1
+     Default Route: yes
+
+Delegate dapk
+       DNS Servers: 192.0.2.53
+        DNS Domain: corp.example ~other.example
+     Default Route: no
+
+"""
+
+
+def test_a_delegate_as_it_is_written(tmp_path):
+    host = resolving(tmp_path, STUB, REAL)
+    links = N.resolved_links(host)
+    assert [*links] == ["Global", CARD, "Delegate dapk"] and links["Delegate dapk"]["domains"] == ["corp.example", "other.example"]
+    assert resolver_addresses(host) == {CARD: ["192.168.1.1"], "Delegate dapk": ["192.0.2.53"]} and N.resolved_destinations(links) == [CARD]
+    # one that takes names of every kind beside the links
+    assert N.resolved_destinations(N.resolved_links(resolving(tmp_path / "2", STUB, REAL.replace("Route: no", "Route: yes")))) == [CARD, "Delegate dapk"]
+
+
+def mesh(tmp_path, status, version=259, way=CARD):
+    """A second tunnel, which carries nothing but its own network."""
+    host = resolving(tmp_path, STUB, status, **{"systemctl --version": f"systemd {version} ({version})\n", "ip route get 100.100.100.100": f"100.100.100.100 dev {way}\n"})
+    host.sys_path("/sys/class/net/tailscale0").mkdir()
+    host.sys_path("/sys/class/net/tailscale0/tun_flags").write_text("0x1001\n")
+    return host
+
+
+MESH = "\nLink 7 (tailscale0)\n    Current Scopes: DNS\n         Protocols: -DefaultRoute -LLMNR -mDNS -DNSOverTLS\n       DNS Servers: 100.100.100.100\n        DNS Domain: "
+
+
+@pytest.mark.parametrize("version, domain, leaks", [(247, "~.", Status.FAIL), (259, "~.", Status.PASS), (247, "tail1.example", Status.WARN)])
+def test_a_second_tunnel_that_takes_every_lookup_counts_as_the_first_does(cat, tmp_path, version, domain, leaks):
+    host = mesh(tmp_path, RESOLVECTL_ROUTED + MESH + domain + "\n", version)
+    tunnels = N.vpn_links(host)
+    assert {*tunnels} == {"wg0", "tailscale0"} and N.carrying_vpn_links(host, tunnels) == ["wg0"]
+    assert {*N.asked_tunnels(host, tunnels, ["wg0"])} == ({"wg0", "tailscale0"} if domain == "~." else {"wg0"})
+    assert said(cat, host)[0].status is leaks and (leaks is Status.PASS or f"100.100.100.100 (through {CARD})" in said(cat, host)[0].summary)
+
+
+def test_a_tunnels_own_server_on_this_computer_is_not_in_the_tunnel(cat, tmp_path):
+    """MagicDNS by a local program: whom that asks isn't read."""
+    host = mesh(tmp_path, RESOLVECTL_ROUTED + MESH.replace("100.100.100.100", "127.0.0.9") + "tail1.example\n")
+    apart, = N.names_apart(host, ["wg0", "tailscale0"], ["wg0"])
+    assert apart.links == ("tailscale0",) and apart.ways == () and said(cat, host)[0].status is Status.UNKNOWN
+
+
+def test_names_are_apart_only_where_every_other_goes_elsewhere(tmp_path):
+    """Without a VPN, the one connection's own domain; and with one, a domain of the tunnel that carries the rest."""
+    assert N.names_apart(resolving(tmp_path / "1", STUB, REAL.replace("     Default Route: yes", "        DNS Domain: corp.example").split("\nDelegate")[0]), [], []) == []
+    status = RESOLVECTL_ROUTED.replace("~.", "corp.example").replace("10.2.0.1", "127.0.0.9")
+    assert N.names_apart(resolving(tmp_path / "2", STUB, status), ["wg0"], ["wg0"]) == []
+
+
+def test_another_tunnel_than_the_apps_isnt_protected_by_it(tmp_path):
+    host = tunnel_host(tmp_path, RESOLVECTL_ROUTED, files={"/proc/321/comm": "mullvad-daemon\n", "/sys/class/net/wg0-mullvad/uevent": "DEVTYPE=wireguard\n"},
+                       commands={"mullvad status": "Connected\n", "mullvad lockdown-mode get": "off\n"})
+    assert N.protecting_app(host, ["wg0"]) is None and N.protecting_app(host, ["wg0-mullvad"]).name == "Mullvad VPN"
+
+
+def test_an_app_that_rejects_other_lookups_keeps_them_in_its_tunnel(tmp_path):
+    """Without "~.", systemd-resolved asks the Wi-Fi's server too, and the app's firewall turns that away."""
+    text = MINE.replace("        DNS Domain: ~.\n", "")
+    assert N.dns_ways(mullvad(tmp_path / "1", text)) == (["wg0-mullvad"], [])
+    assert N.dns_ways(mullvad(tmp_path / "2", text.replace("10.2.0.1", "192.168.1.9")))[0] == []            # (a server whose way isn't known)
+
+
+def test_a_nameserver_whose_way_isnt_known_is_said(cat, tmp_path):
+    host = resolving(tmp_path, "10.9.9.9", RESOLVECTL_ROUTED)
+    assert ev(said(cat, host, "net.vpn_leaks")[0])[N.NO_ROUTE] == "10.9.9.9"
+
+
+def test_an_ending_of_everybodys_is_no_name_to_hide(cat, tmp_path):
+    out, = said(cat, resolving(tmp_path, STUB, domains("com", "corp.example")), "net.vpn_leaks")
+    assert {e.label: e.named for e in out.evidence if "com" in e.label or "corp" in e.label} == {"corp.example": True, "Names under com": False}
+

@@ -1872,6 +1872,11 @@ def ufw_ipv6(text: str) -> bool | None:
     return False if ufw_setting(text, "IPV6") != "yes" or loads not in ("yes", "YES", None) else True if loads else None
 
 
+def ipv6_there(root: str) -> bool:
+    """Whether the kernel has IPv6 (ipv6.disable=1 at its start takes it out): ufw asks this too, and makes no rule for it then, whatever IPV6= says."""
+    return os.path.exists(root + "/proc/sys/net/ipv6")
+
+
 def _ufw_among(ports: list[str], port: str) -> bool:
     number, proto = port.split("/")
     for one in ports:
@@ -1981,76 +1986,208 @@ def _ufw_meets(rule: _UfwRule, use: dict) -> bool | None:
     return False if False in ways else None if None in ways else True
 
 
-def _ufw_turns_away(use: dict, added: list[str], kept: dict[int, list[_UfwRule]]) -> tuple[_UfwRule | None, bool] | None:
-    """What turns this connection away before a rule that lets it in, and whether that is sure: `ufw allow` adds the port's own (`added`) after all
-    there are, and the first that is for a connection decides (the session went on, and nobody could connect again: the review of 90f51be). No rule, where
-    none lets it in: what a port has can be for IPv6 alone. None where one does, over each version of IP it can be by."""
+class _UfwWay(NamedTuple):
+    """What turning ufw on does to one connection, by ufw's own rules."""
+    use: dict
+    rules: list[_UfwRule]                   # each that turns it away, or may, before one that lets it in: up to the first that is sure to decide
+    sure: bool                              # over any version of IP it can be by, one of them does
+    shut: bool                              # where none does, none lets it in either
+
+
+def _ufw_versions(use: dict) -> tuple[int, ...]:
+    """The versions of IP a connection can be over, one where either end's address is known."""
     import ipaddress
-    ends = [ipaddress.ip_address(a).version for a in (use.get("from"), use.get("to")) if a]
+    return tuple({ipaddress.ip_address(a).version for a in (use.get("from"), use.get("to")) if a}) or (4, 6)
+
+
+def _ufw_turns_away(use: dict, added: list[str], kept: dict[int, list[_UfwRule]]) -> _UfwWay | None:
+    """What turns this connection away before a rule that lets it in: `ufw allow` adds the port's own (`added`) after all there are, and the first that is for
+    a connection decides (the session went on, and nobody could connect again: the review of 90f51be). All of them, not the first alone: told that one isn't
+    for it, one would have turned ufw on over the next. None where a rule lets it in, over each version of IP it can be by."""
+    found: dict[_UfwRule, None] = {}
+    sure, shut = [], False
     for version, rules in kept.items():
-        if ends and version not in ends:
+        if version not in _ufw_versions(use):
             continue
+        sure.append(False)
         for rule in rules:
             meets, closes = _ufw_meets(rule, use), rule.action.startswith(("deny", "reject"))
             if closes and meets is not False:
-                return rule, meets is True
-            if meets and not closes:
+                found[rule] = None
+                sure[-1] = meets is True
+            if meets:
                 break
         else:                               # (what goes out and no rule is for, ufw's own policy decides: the guide looks at that)
-            if "out" not in use and use["port"] not in added:
-                return None, True
-    return None
+            shut = shut or "out" not in use and use["port"] not in added
+    return _UfwWay(use, [*found], bool(sure) and all(sure), shut) if found or shut else None
 
 
-def _ufw_stock(line: str) -> bool:
-    """Whether a rule that turns away in before.rules is one of ufw's own: for what is broken, or isn't for this computer."""
-    return bool(re.search(r"--(?:ct)?state INVALID|--rt-type 0", line))
+_NO_PORTS = {"icmp", "icmpv6", "ipv6-icmp", "igmp", "esp", "ah", "gre", "sctp", "1", "2", "47", "50", "51", "58", "132"}
 
 
-def _ufw_before(use: dict) -> str:
-    """A line the user wrote into the files whose rules ufw asks before all of its own (before.rules), that turns something away on the way this
-    connection takes: which, and for whom, isn't worked out."""
-    way = "output" if "out" in use else "input"
-    for path in ("/etc/ufw/before.rules", "/etc/ufw/before6.rules"):
-        for line in re.findall(rf"^[ \t]*-[AI] (?:ufw6?-before-(?:logging-)?{way}|{way.upper()})\b.*?-j (?:DROP|REJECT)\b.*$", _ufw_file(path), re.M):
-            if not _ufw_stock(line):
-                return f"{line.strip()} (in {path})"
-    return ""
-
-
-def _ufw_cut(cut: list[tuple[dict, _UfwRule | None, bool]], kept: dict[int, list[_UfwRule]], first: str, on: str) -> str:
-    """What is said of connections that turning ufw on would cut (_ufw_turns_away), with the commands for each way out. `first`: what has to be done before
-    ufw can change its rules; `on`: the commands that let the rest in and turn it on."""
+def _ufw_line(words: list[str], use: dict) -> tuple[bool | None, str]:
+    """Whether a line of before.rules (iptables-restore's) is for this connection, None when that can't be told, and what it does with it."""
     import ipaddress
-    rules = list(dict.fromkeys(str(r) for _, r, _ in cut if r is not None))
-    shut = list(dict.fromkeys(use["port"] for use, r, _ in cut if r is None))
-    let_in: list[str] = []
-    unknown, skips = False, ""
-    for use, rule, _ in cut:
-        if rule is None or "out" in use:
+    out, (port, _, proto) = "out" in use, use.get("port", "").partition("/")
+
+    def among(address: str) -> Callable[[str], bool | None]:
+        def one(named: str) -> bool | None:
+            try:
+                net = ipaddress.ip_network(named, strict=False)
+            except ValueError:              # (a name)
+                return None
+            return True if not net.prefixlen else ipaddress.ip_address(address.partition("%")[0]) in net if address else None
+        return one
+
+    def card(named: str) -> bool | None:
+        on = use.get("on", "")
+        return False if named == "lo" else None if not on else on.startswith(named[:-1]) if named.endswith("+") else on == named
+
+    def numbers(named: str) -> bool | None:
+        low, _, high = named.partition(":")
+        return None if out or not re.fullmatch(r"\d+(:\d+)?", named) else int(low) <= int(port) <= int(high or low)
+
+    def protocol(named: str) -> bool | None:
+        return True if named in ("all", "0") else False if named in _NO_PORTS else None if out else {"6": "tcp", "17": "udp"}.get(named, named) == proto
+
+    def state(named: str) -> bool | None:
+        return True if named == "NEW" else False if named == "INVALID" else None
+
+    knows: dict[str, Callable[[str], bool | None]] = {
+        **dict.fromkeys(("-p", "--protocol", "--proto"), protocol), **dict.fromkeys(("--ctstate", "--state"), state), "-i": card, "--in-interface": card,
+        **dict.fromkeys(("-s", "--source", "--src"), among(use.get("from", ""))), **dict.fromkeys(("-d", "--destination", "--dst"), among(use.get("to", ""))),
+        **dict.fromkeys(("--dport", "--destination-port", "--dports", "--destination-ports"), numbers), "--rt-type": lambda named: False,
+        **dict.fromkeys(("-o", "--out-interface"), lambda named: False if named == "lo" else None),
+        "--dst-type": lambda named: None if out else named == "LOCAL", "--comment": lambda named: True,
+        **dict.fromkeys(("-m", "--match"), lambda named: True if named in ("tcp", "udp", "conntrack", "state", "multiport", "comment", "addrtype", "rt") else None)}
+    says: list[bool | None] = []
+    does, no = "", False
+    words = [*words]
+    while words:
+        word = words.pop(0)
+        if word == "!":
+            no = True
+        elif word in ("-j", "--jump", "-g", "--goto"):
+            does = words.pop(0) if words else ""
+        elif word in knows:
+            if words[:1] == ["!"]:          # (as it was written once)
+                no = bool(words.pop(0))
+            named = words.pop(0) if words else ""
+            each = [knows[word](x) for x in (named.split(",") if word not in ("--comment",) else [named])]
+            one = True if True in each else None if None in each else False
+            says.append(one if one is None or not no else not one)
+            no = False
+        elif word.startswith("-") and not does:
+            says.append(None)               # (--limit, --mac-source, ...)
+    return False if False in says else None if None in says else True, does
+
+
+def _ufw_before(use: dict, six: bool = True) -> list[str]:
+    """The lines the user wrote into the files whose rules ufw asks before all of its own (before.rules) that turn this connection away, or may, in chains of
+    the user's own too; up to one that is sure to decide. None of ufw's own does: they are for what is broken, or isn't for this computer."""
+    found: list[str] = []
+    for version, path in ((4, "/etc/ufw/before.rules"), (6, "/etc/ufw/before6.rules")):
+        if version in _ufw_versions(use) and (six or version == 4):
+            found += [f"{line} (in {path})" for line in _ufw_asked_before(use, _ufw_file(path), "ufw6" if version == 6 else "ufw")]
+    return list(dict.fromkeys(found))
+
+
+def _ufw_asked_before(use: dict, text: str, its: str) -> list[str]:
+    way, found = "output" if "out" in use else "input", []
+    chains: dict[tuple[str, str], list[tuple[str, bool | None, str]]] = {}
+    decided: dict[tuple[str, str], bool] = {}
+    table = "filter"
+    for line in map(str.strip, text.split("\n")):
+        table = line[1:].strip() if line.startswith("*") else table
+        m = re.match(r"(?:\[\d+:\d+\][ \t]+)?(-A|--append|-I|--insert)[ \t]+(\S+)(?:[ \t]+(\d+)(?=[ \t]))?[ \t]+(.*)", line)
+        if not m:
             continue
-        (port, _, proto), source = use["port"].partition("/"), use["from"].partition("%")[0]
-        # (it takes two for the same address and port for one rule, wherever the first is, and "skips" the second: 0.36.2)
+        try:
+            words = shlex.split(m[4])
+        except ValueError:
+            words = m[4].split()
+        chain = chains.setdefault((table, m[2]), [])
+        chain.insert(len(chain) if m[1] in ("-A", "--append") else int(m[3] or 1) - 1, (line, *_ufw_line(words, use)))
+
+    def ask(table: str, chain: str) -> bool:
+        """Whether this connection is sure to be decided in a chain. Each is gone through once, one that leads back to itself too."""
+        if (table, chain) not in decided:
+            decided[table, chain] = False
+            decided[table, chain] = goes_through(table, chain)
+        return decided[table, chain]
+
+    def goes_through(table: str, chain: str) -> bool:
+        for line, meets, does in chains.get((table, chain), []):
+            if meets is False or does == "RETURN" and not meets:
+                continue
+            if does == "RETURN":
+                return False
+            if does in ("DROP", "REJECT", "TARPIT"):
+                found.append(line)
+            elif does != "ACCEPT" and not ask(table, does):
+                continue
+            if meets:
+                return True
+        return False
+    for table in dict.fromkeys(t for t, _ in chains):
+        starts = [way.upper(), f"{its}-before-logging-{way}", f"{its}-before-{way}"] if table == "filter" else ["OUTPUT", "POSTROUTING"] if "out" in use else ["PREROUTING", "INPUT"]
+        any(ask(table, c) for c in starts)
+    return found
+
+
+UFW_NAMED = 6                       # of the rules in the way, how many are named
+
+
+def _ufw_cut(cut: list[_UfwWay], before: list[str], kept: dict[int, list[_UfwRule]], listed: list[re.Match], first: str, let: list[str], on: str) -> str:
+    """What is said of connections that turning ufw on would cut, or may (_ufw_turns_away, `before`: _ufw_before), with the commands for each way out. `first`: what
+    has to be done before ufw can change its rules; `listed`: ufw's rules as it lists them; `let`: the ports to let in with it; `on`: the commands that turn it on. Turning it on by hand is said last,
+    of all of them together: said of one, it would be done over the others."""
+    import ipaddress
+    rules = [*{str(r): r for w in cut for r in w.rules}.values()]              # (one for both versions of IP is two of its files')
+    shut: dict[str, str] = {}
+    for port, address in [(w.use["port"], w.use["from"].partition("%")[0]) for w in cut if w.shut]:
+        # (one that is there for IPv4 alone is made again as it is: an `ufw allow` would take its place, and the logging with it, or open what it keeps closed)
+        own = next((m for m in listed if m.group(3) in (port, port.split("/")[0])), None)
+        shut[port] = f"ufw allow {port}" if own is None else own.group(0) if own.group(2) in ("allow", "limit") else \
+            f"ufw prepend allow from {address or 'ADDRESS'} to any port {port.replace('/', ' proto ')}"
+    let_in: list[str] = []
+    out: list[str] = []                     # those already said to be taken out
+    unknown = False
+    for way in cut:
+        if not way.rules or "out" in way.use:
+            continue
+        (port, _, proto), source = way.use["port"].partition("/"), way.use["from"].partition("%")[0]
+        # (it takes two for the same address and port for one rule, wherever the first is, and "skips" the second: 0.36.2. Taking out one that isn't there is no error)
         there = [r for v in kept for r in kept[v] if r.way == "in" and (r.port, r.proto, r.its_port, r.card, r.app, r.its_app) == (port, proto, "any", "", "", "")
                  and r.to in ("0.0.0.0/0", "::/0") and "/" not in r.source and (not source or ipaddress.ip_address(r.source) == ipaddress.ip_address(source))]
-        if (turned := [r for r in there if r.action.startswith(("deny", "reject"))]) and source:
-            continue                        # (the rule for that address itself: only taking it out helps)
+        out += map(str, there if source else [])
         unknown = unknown or not source
-        skips = skips or (f"; if ufw then says it skips the rule, take yours for that address out first: {first}sudo ufw delete {turned[0]}" if turned else "")
-        let_in += [f"sudo ufw delete {r}" for r in there if r.action.startswith(("allow", "limit"))][:3]
+        let_in += [f"sudo ufw delete {r if source else r._replace(source='ADDRESS')}" for r in there]
         let_in.append(f"sudo ufw prepend allow from {source or 'ADDRESS'} to any port {port} proto {proto}")
-    it, that = ("a rule", "that rule") if len(rules) == 1 else ("rules", "those rules")
-    said = f"none of ufw's rules lets in what this computer is used through now ({', '.join(shut)}), so nothing was changed. Let it in first: {first}" \
-           + " && ".join(f"sudo ufw allow {p}" for p in shut) if shut else ""
+    what, nothing = "what this computer is used through now", ", so nothing was changed"
+    none = f"one of ufw's rules lets in {what} ({', '.join(shut)})" if shut else ""
+    where = " (with the address you connect from in place of ADDRESS)"
+    if not rules and not before:
+        return f"n{none}{nothing}. Let it in first: {first}{' && '.join(f'sudo {c}' for c in shut.values())}" + where * ("ADDRESS" in "".join(shut.values()))
+    on = f"turn ufw on yourself: {first}" + " && ".join([*(f"sudo {c}" for c in dict.fromkeys([*(f"ufw allow {p}" for p in let), *shut.values()])), on])
+    asks = f"ufw asks {'a rule' if len(before) == 1 else 'rules'} you wrote yourself before all others, and {'it' if len(before) == 1 else 'they'} may turn away {what}"
     if not rules:
-        return said
-    more = f"; and {len(rules) - 3} more" if len(rules) > 3 else ""
-    return (f"ufw has {it} of yours that {'blocks' if all(sure for _, r, sure in cut if r is not None) else 'may block'} what this computer is used through now, so "
-            f"nothing was changed: {'; '.join(rules[:3])}{more}. If you need that connection, "
-            + (f"let it in before {that}: {first}{' && '.join(dict.fromkeys(let_in))}"
-               + (f" (with the address you connect from in place of ADDRESS{skips}), then {on}" if unknown else ", then choose this again") + "; or " if let_in else "")
-            + f"take {that.replace('that', 'the').replace('those', 'the')} out: {first}{' && '.join(f'sudo ufw delete {r}' for r in rules[:3])}. "
-            f"If {'it isn' if len(rules) == 1 else 'they aren'}'t for that one, turn ufw on yourself: {first}{on}" + (f". And {said}" if said else ""))
+        return f"{asks}{nothing}: {_ufw_some(before)}. " + (f"N{none} either. " if none else "") + ("If it doesn't, " if len(before) == 1 else "If none of them does, ") + on
+    one, sure = len(rules) + len(before) == 1, any(w.sure for w in cut)
+    it, that, them = ("a rule", "that rule", "the rule") if len(rules) == 1 else ("rules", "those rules", "the rules")
+    whole = [*dict.fromkeys(let_in)] if any(str(r) not in out for r in rules) else []         # (else taking the rule for that address itself out is all there is to do)
+    ways = [f"let it in before {that}: {first}{' && '.join(whole)}" + (where if unknown else " (then choose this again)")] if whole else []
+    ways.append(f"take {them} out: {first}{' && '.join(f'sudo ufw delete {r}' for r in rules)}" if len(rules) <= UFW_NAMED else
+                "take the one that is for it out (sudo ufw delete, and the rule)")
+    clear = "that rule isn't in its way, or isn't any more" if one else "none of those is in its way, or none is any more"
+    return (f"ufw has {it} of yours that {'blocks' if sure and len(rules) == 1 else 'block' if sure else 'may block'} {what}{nothing}: {_ufw_some([str(r) for r in rules])}. "
+            f"If you need that connection, {'; or '.join(ways)}. " + (f"And {asks}: {_ufw_some(before)}. " if before else "") + (f"N{none} either. " if none else "")
+            + f"If {'you can do without it, or nothing is in its way any more' if sure else clear}, {on}")
+
+
+def _ufw_some(rules: list[str]) -> str:
+    more = len(rules) - UFW_NAMED
+    return "; ".join(rules[:UFW_NAMED]) + (f"; and {more} more" if more > 0 else "")
 
 
 def _ufw_chosen(port: str, kept: dict[int, list[_UfwRule]]) -> bool:
@@ -2250,7 +2387,7 @@ def ufw_enable(args: dict) -> dict:
     # set to be on and not loaded, ufw can't change its rules: `ufw allow` makes IPv4's, and fails before IPv6's (_ufw_undo)
     first = "sudo ufw disable && " if set_on and not active else ""
     # (without IPv6 it blocks all of it, and asks none of those rules)
-    six = ufw_ipv6("\n".join(map(_ufw_file, ("/etc/default/ufw", UFW_CONF)))) is not False and _ufw_file(UFW_RULES[1]) != ""
+    six = ufw_ipv6("\n".join(map(_ufw_file, ("/etc/default/ufw", UFW_CONF)))) is not False and _ufw_file(UFW_RULES[1]) != "" and ipv6_there(ROOT)
     kept = {4: _ufw_kept(UFW_RULES[0]), **({6: _ufw_kept(UFW_RULES[1])} if six else {})} if re.search(r"^ufw ", _run(["ufw", "show", "added"]), re.M) else {4: [], 6: []}
     refused = {a: m for a, m in deciding.items() if m is not None and m.group(2) in ("deny", "reject") and not _ufw_chosen(a, kept)}
     if refused:
@@ -2259,20 +2396,21 @@ def ufw_enable(args: dict) -> dict:
                       f"{them} in, remove the rule first: {first}"
                       + " && ".join(dict.fromkeys(f"sudo ufw delete {m.group(1)}" for m in refused.values())))
     others = [a for a, m in deciding.items() if m is None]
-    on = " && ".join([*(f"sudo ufw allow {a}" for a in others), "sudo ufw enable", *([f"sudo systemctl enable --now {UFW_UNIT}"] if unit_needed else [])])
+    on = " && ".join(["sudo ufw enable", *([f"sudo systemctl enable --now {UFW_UNIT}"] if unit_needed else [])])
     half = {a: v for a, m in deciding.items() if m is not None and m.group(2) in ("allow", "limit") and not active and (v := _ufw_for_one_alone(a, kept, six))}
-    if half:                                # an `ufw allow` would make it whole, and putting that back would take out the user's too
+    through = used if not active else []                    # (on already, nothing is cut)
+    cut = [way for use in through if (way := _ufw_turns_away(use, others, kept))]
+    before = list(dict.fromkeys(x for use in through for x in _ufw_before(use, six)))
+    # an `ufw allow` would make it whole, and putting that back would take out the user's too. Not said before what else is in the way: it says to turn ufw on
+    if half and not before and not any(w.rules or w.use["port"] not in half for w in cut):
         v = next(iter(half.values()))
         again = dict.fromkeys(m.group(0) for a, m in deciding.items() if m is not None and half.get(a) == v)
         half = {a: which for a, which in half.items() if which == v}
         raise Refused(f"ufw's rule of yours for {', '.join(half)} is for {v} alone, so a connection over {'IPv6' if v == 'IPv4' else 'IPv4'} would be cut, and nothing was "
-                      f"changed. To keep it so, {f'let {chr(44).join(others)} in and '.replace(',', ', ') if others else ''}turn ufw on yourself ({first}{on}). To have it "
-                      f"for both, make it again first: {first}" + " && ".join(f"sudo {m}" for m in again))
-    if cut := [(use, *away) for use in (used if not active else ()) if (away := _ufw_turns_away(use, others, kept))]:      # (on already, nothing is cut)
-        raise Refused(_ufw_cut(cut, kept, first, on))
-    if line := next((x for use in (used if not active else ()) if (x := _ufw_before(use))), ""):
-        raise Refused(f"ufw asks a rule you wrote yourself before all others, and it may turn away what this computer is used through now, so nothing was changed: {line}. "
-                      f"If it doesn't, turn ufw on yourself: {first}{on}")
+                      f"changed. To keep it so, {f'let {chr(44).join(others)} in and '.replace(',', ', ') if others else ''}turn ufw on yourself ({first}"
+                      f"{' && '.join([*(f'sudo ufw allow {a}' for a in others), on])}). To have it for both, make it again first: {first}" + " && ".join(f"sudo {m}" for m in again))
+    if cut or before:
+        raise Refused(_ufw_cut(cut, before, kept, rules, first, others, on))
     to_add = [a for a, m in deciding.items() if m is None]
     if active and not to_add and not unit_needed:
         return {"changed": False}
@@ -2323,7 +2461,10 @@ def ufw_enable(args: dict) -> dict:
                   **({"service": {"unit": UFW_UNIT, "before": unit_before, "after": unit_after}} if unit_changed else {}),
                   **({"dirs": made} if made else {}))
     # its rules are loaded now; what loads them at the next start isn't known to
-    warnings = [] if unit_before is None or unit_before[0] in ("enabled", "disabled") else [
+    some = [a for a, m in deciding.items() if m is not None and m.group(2) in ("deny", "reject")]
+    warnings = [f"{', '.join(some)} {'is' if len(some) == 1 else 'are'} let in only for those your own rules name: they keep {'it' if len(some) == 1 else 'them'} "
+                "closed for everyone else, and were left as they are"] if some else []
+    warnings += [] if unit_before is None or unit_before[0] in ("enabled", "disabled") else [
         f"{UFW_UNIT}, which loads ufw's rules when the computer starts, is {unit_before[0]} and was left so: ufw may be off again "
         "after a restart" + (f" (to allow it: {masked[1]})" if masked else "")]
     return {"changed": True, "change_id": change["id"], "warnings": warnings, "dirs": made}
