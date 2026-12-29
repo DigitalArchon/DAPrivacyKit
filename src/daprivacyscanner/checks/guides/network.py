@@ -886,27 +886,33 @@ def ufw_by_hand(ports: list[str], unit: list[str] | None = None, used: list[dict
     ways = ["input"] * any("port" in u for u in used or []) + ["output"] * any("out" in u for u in used or [])
     # what is in before.rules for the other way, and for what this can't be. (What answers whoever is connected goes out: `answers`)
     aside = ["FORWARD", "ufw6?-(before|after)-(logging-)?forward", "ufw6?-after-(logging-)?input"]
-    aside += ["ufw6?-after-(logging-)?output"] if "output" not in ways else ["PREROUTING", "INPUT", "ufw6?-before-(logging-)?input"] if "input" not in ways else []
+    aside += ["ufw6?-after-(logging-)?output"] if "output" not in ways else []
     own = "|".join([f"ports? +{p} " for p in dict.fromkeys(u["port"].split("/")[0] for u in used or [] if "port" in u)] + ["OUTPUT .*ports? +[0-9]+ "] * ("output" in ways))   # (which one it goes out to isn't known)
     protos = ["icmp", "icmpv6", "ipv6-icmp", "igmp", *(["udp"] if used and all((u.get("port") or "/").endswith("/tcp") for u in used) else [])]
     four = used and all(is_address(u.get("from") or "") and ":" not in u["from"] for u in used)
     files = " ".join(f"/etc/ufw/{x}{v}.rules" for v in ([""] if four else ["", "6"]) for x in ("before", "after"))     # (after.rules is loaded before ufw's own rules are)
     line, does = "^[^#]*(-[AIR]|--append|--insert|--replace) *", "(-j|--jump|-g|--goto)[ =]*"
     theirs = f'{line}({"|".join(aside)}) |[^! ] +(-p|--protocol)[ =]*({"|".join(protos)}) '
-    answers = f"{line}(OUTPUT|POSTROUTING|ufw6?-before-(logging-)?output) "
+    into, out = f"{line}(PREROUTING|INPUT|ufw6?-before-(logging-)?input) ", f"{line}(OUTPUT|POSTROUTING|ufw6?-before-(logging-)?output) "
+    answers, its = ("", "") if len(ways) != 1 else (out, "OUTPUT") if ways == ["input"] else (into, "INPUT")
+    # (who answers a relay isn't known: a line for some of them, by their address or another way, isn't taken to be about it)
+    some_of = "" if ways != ["output"] else (r" (-[sd]|--(source|src|destination|dst|match-set|mac-source|src-cc|src-range|dst-range|[sd]ports?|ports|(source|destination)-ports?))[ =]"
+                                             r"|[^! ] +-i lo |[^! ] +--(ct)?state (NEW|INVALID|NEW,INVALID|INVALID,NEW) ")
     # each line as it is asked (t: its table, a: one that lets on what answers has been), without its comment: `--comment "not -p udp"`. k: 1 for one that sends on, 2 for one that turns away
     awk = "\n".join([
         r'    { s = \$0 \" \"; gsub(/--comment[ =]+(\"[^\"]*\"|\047[^\047]*\047|[^ \"\047]+)/, \"\", s) }',
         r'    /^[*]/ { t = \$1 }',
         r'    t != \"*filter\" && s ~ /^(:|(-P|--policy) +)(PREROUTING|INPUT|OUTPUT|POSTROUTING) +DROP/ && k == 2 { print; next }',
-        *([f'    s ~ /{answers}/ {{ if (t == \\"*nat\\" || t == \\"*filter\\" && s !~ /(^| )(-[IR]|--insert|--replace)/ && (a || s ~ /{line}OUTPUT /)) next }}',
-           r'    s ~ /ufw6?-before-output .*state [^ ]*ESTABLISHED[^ ]* +(-j|--jump) +ACCEPT/ { a = 1 }'] if "output" not in ways else []),
+        *([f'    s ~ /{answers}/ {{ if (t == \\"*nat\\" || t == \\"*filter\\" && s !~ /(^| )(-[IR]|--insert|--replace)/ && (a && s !~ /-logging-/ || s ~ /{line}{its} /)) next }}',
+           rf'    s ~ /ufw6?-before-{its.lower()} .*state [^ ]*ESTABLISHED[^ ]* +(-j|--jump) +ACCEPT/ {{ a = 1 }}'] if its else []),
+        *([f'    s ~ /{into}/ && s ~ /{some_of}/ {{ next }}'] if some_of else []),
         f'    s ~ /{theirs}/ || seen[\\$0]++ {{ next }}',
         # (one that sends a port on: to that place, whatever lets it in. Not one for another port alone: 80 to 8080 is a common one)
         f'    k == 1 && s ~ /{line}.*{does}({"|".join(helper.UFW_SENDS)})/ && (s ~ /{own}/ || s !~ /[^! ] +--(dport|destination-port)s? +[0-9]+ /)',
         # (in a chain of one's own too; ufw's own lines are for what is broken, or isn't for this computer)
-        f'    k == 2 && s !~ /state INVALID |--rt-type 0 |ufw-not-local -j DROP/ && (s ~ /{line}.*{does}(DROP|REJECT|TARPIT|NFQUEUE|QUEUE|ufw6?-skip-to-policy|ufw6?-user-limit )/ ||',
-        f'      s ~ /{line}(INPUT|ufw6?-before-input) .*((-j|--jump)[ =]*RETURN|-g|--goto)/)'])
+        f'    k == 2 && s !~ /[^! ] +--(ct)?state INVALID |[^! ] +--rt-type 0 |ufw-not-local -j DROP/ && (s ~ /{line}.*{does}(DROP|REJECT|TARPIT|NFQUEUE|QUEUE|ufw6?-skip-to-policy|ufw6?-user-limit )/ ||',
+        # (one that leaves ufw's chains early goes past its own line that lets it on)
+        f'      s ~ /{line}(INPUT|OUTPUT|ufw6?-before-(input|output)) .*((-j|--jump)[ =]*RETURN|-g|--goto)/)'])
     # a rule for some that lets the port in ($p, by its number, in a list, a range or an app), or every port where it is one in use (u)
     some = "\n".join([
         r'    { s = \$0; sub(/ comment .*/, \"\", s) }',

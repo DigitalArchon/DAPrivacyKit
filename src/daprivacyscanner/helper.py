@@ -2080,6 +2080,8 @@ def _ufw_line(line: str) -> tuple[str, int, _UfwLine] | None:
                 place = int(words.pop(0))
         elif re.match(r"-[jg]$|--(j|go)", word):
             does, leaves = value(), word.startswith(("-g", "--g"))
+        elif word == "--syn":
+            asks.append(("flags", "SYN,RST,ACK,FIN SYN", no))
         elif what := _UFW_ASKS.get(word, ""):
             if what != "part" and words[:1] == ["!"]:       # (as it was written once)
                 no = bool(words.pop(0))
@@ -2094,7 +2096,7 @@ def _ufw_chains(files: list[tuple[str, str]], its: str) -> dict[tuple[str, str],
     """The chains, by table and name, as ufw's start leaves them (ufw-init-functions, 0.36.2) with these files, (path, text) in the order it loads them: its own are in
     INPUT and OUTPUT before what a file adds there, and what `ufw allow` and the like made is asked at the end of ufw-before-input. That decides here: a
     connection those rules turn away is told apart (_ufw_turns_away). What goes out goes on to ufw-after-output, and the lines of OUTPUT. It sets the policies of
-    the table filter itself, after these files, and no other's (*mangle, :INPUT DROP)."""
+    the table filter itself, after these files, and no other's (*mangle, :INPUT DROP): one of those is in "INPUT policy"."""
     chains: dict[tuple[str, str], list[_UfwLine]] = {}
     policies: dict[tuple[str, str], str] = {}
     ways = {"INPUT": f"{its}-before-input", "OUTPUT": f"{its}-before-output"}
@@ -2116,8 +2118,7 @@ def _ufw_chains(files: list[tuple[str, str]], its: str) -> dict[tuple[str, str],
                 there = chains.setdefault((table, chain), [])
                 there.insert(place - 1 if place else len(there), says._replace(text=f"{line} (in {path})"))
     chains.setdefault(("filter", ways["INPUT"]), []).append(_UfwLine("", (), "ACCEPT"))
-    for where, text in policies.items():
-        chains.setdefault(where, []).extend([_UfwLine(text, (), "DROP")] if text else [])
+    chains.update({(table, f"{chain} policy"): [_UfwLine(text, (), "DROP")] for (table, chain), text in policies.items() if text})
     return chains
 
 
@@ -2211,6 +2212,10 @@ def _ufw_asked_before(use: dict, chains: dict[tuple[str, str], list[_UfwLine]]) 
             so = None if one is None else so
         return so
 
+    def whom(line: _UfwLine) -> bool:
+        """Whether a line is for some alone, by what isn't known here of who answers a relay's program: a list of blocked addresses is nearly always about others."""
+        return any(what in ("from", "to", "port", "its port", "match", "") and asked((what, named, no)) is None for what, named, no in line.asks)
+
     def ask(table: str, chain: str) -> bool:
         """Whether this connection is sure to be decided in a chain. Each is gone through once, one that leads back to itself too."""
         if (table, chain) not in decided:
@@ -2219,32 +2224,34 @@ def _ufw_asked_before(use: dict, chains: dict[tuple[str, str], list[_UfwLine]]) 
         return decided[table, chain]
 
     def goes_through(table: str, chain: str) -> bool:
-        first = not back and table == "filter" and re.fullmatch(r"INPUT|ufw6?-before-input", chain) is not None
+        first = not out and table == "filter" and re.fullmatch(r"INPUT|ufw6?-before-input", chain) is not None
+        sure = True                             # (one before may have left this chain, for what is after it)
         for line in chains[table, chain]:
-            # (who answers a relay's program isn't known: a list of blocked addresses is nearly always about others)
-            if (is_so := meets(line)) is False or not line.does or is_so is None and back and not out:
+            if (is_so := meets(line)) is False or not line.does or is_so is None and back and not out and whom(line):
                 continue
             if line.does == "ACCEPT":
                 if is_so:
-                    return True
+                    return sure
             elif line.does == "RETURN" or (table, line.does) in chains or line.leaves and UFW_GOES_ON.fullmatch(line.does):
                 decides = (table, line.does) in chains and ask(table, line.does)
                 leaves = not decides and (line.does == "RETURN" or line.leaves)
                 if leaves and first:            # past the rules that let it in, which are asked at the end of this one: ufw's own policy turns it away
                     found.append(line.text)
                 if is_so and (decides or leaves):
-                    return decides or first
+                    return (decides or first) and sure
+                sure = sure and not leaves
             elif not UFW_GOES_ON.fullmatch(line.does):
                 found.append(line.text)
                 if is_so and line.does in ("DROP", "REJECT", *UFW_SENDS):
-                    return True
+                    return sure
         return False
     for table in dict.fromkeys(t for t, _ in chains):       # (each asks for itself: one that lets it on leaves it to the next)
         if table == "nat" and back:                         # (it is asked of what begins a connection alone)
             continue
         for chain in ["OUTPUT" if out else "INPUT"] if table == "filter" else ["OUTPUT", "POSTROUTING"] if out else ["PREROUTING", "INPUT"]:
-            if (table, chain) in chains:
-                ask(table, chain)
+            # (what no line decides, or leaves the chain early, meets its policy)
+            if ((table, chain) not in chains or not ask(table, chain)) and (table, f"{chain} policy") in chains:
+                ask(table, f"{chain} policy")
     return found
 
 

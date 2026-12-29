@@ -56,7 +56,9 @@ def both(tmp_path, monkeypatch, ufw, root, used, before=STOCK, after=AFTER):  # 
     # what answers whoever is connected: before ufw's own line for it, and in the tables where it has none
     (STOCK.replace(FIRST, FIRST + "-A ufw-before-output -d 10.0.0.0/8 -j DROP\n"), AFTER, HERE, "-A ufw-before-output -d 10.0.0.0/8 -j DROP"),
     (STOCK.replace(FIRST, FIRST + "-A ufw-before-output -p tcp --sport 22 -j REJECT\n"), AFTER, HERE, "-A ufw-before-output -p tcp --sport 22 -j REJECT"),
-    (STOCK.replace("COMMIT", "-A ufw-before-output -d 10.0.0.0/8 -j DROP\nCOMMIT"), AFTER, HERE, ""), (STOCK.replace("COMMIT", "-I OUTPUT -o eth0 -j DROP\nCOMMIT"), AFTER, HERE, "-I OUTPUT -o eth0 -j DROP"),
+    (STOCK.replace("COMMIT", "-A ufw-before-output -d 10.0.0.0/8 -j DROP\nCOMMIT"), AFTER, HERE, ""),
+    (STOCK.replace("COMMIT", "-A ufw-before-logging-output -d 10.0.0.0/8 -j DROP\nCOMMIT"), AFTER, HERE, "-A ufw-before-logging-output -d 10.0.0.0/8 -j DROP"),
+    (STOCK.replace("COMMIT", "-A ufw-before-input -m conntrack ! --ctstate INVALID -j DROP\nCOMMIT"), AFTER, HERE, "-A ufw-before-input -m conntrack ! --ctstate INVALID -j DROP"), (STOCK.replace("COMMIT", "-I OUTPUT -o eth0 -j DROP\nCOMMIT"), AFTER, HERE, "-I OUTPUT -o eth0 -j DROP"),
     (STOCK + "*mangle\n-A OUTPUT -d 10.0.0.2 -j DROP\nCOMMIT\n", AFTER, HERE, "-A OUTPUT -d 10.0.0.2 -j DROP"), (STOCK + "*raw\n-A OUTPUT -s 10.0.0.1 -j DROP\nCOMMIT\n", AFTER, HERE, "-A OUTPUT -s 10.0.0.1 -j DROP"),
     (STOCK + "*mangle\n-A POSTROUTING -p tcp -m tcp --tcp-flags SYN,ACK SYN,ACK -j DROP\nCOMMIT\n", AFTER, HERE, "-A POSTROUTING -p tcp -m tcp --tcp-flags SYN,ACK SYN,ACK -j DROP"),
     (STOCK + "*mangle\n-A OUTPUT -m conntrack --ctstate ESTABLISHED -j DROP\nCOMMIT\n", AFTER, HERE, "-A OUTPUT -m conntrack --ctstate ESTABLISHED -j DROP"),
@@ -74,7 +76,7 @@ def test_what_goes_out_and_what_answers(tmp_path, monkeypatch, ufw, root, before
 
 @pytest.mark.parametrize("lines, named", [
     (["-A ufw-before-output -p tcp -m conntrack --ctstate NEW -j DROP"], False), (["-A ufw-before-output -m conntrack --ctstate INVALID -j DROP"], False),
-    (["-A ufw-before-output -p tcp --syn -j DROP"], True), (["-A ufw-before-output -p tcp --tcp-flags SYN,ACK,FIN,RST SYN -j DROP"], False),     # (--syn isn't read: it may be)
+    (["-A ufw-before-output -p tcp --syn -j DROP"], False), (["-A ufw-before-output -p tcp --tcp-flags SYN,ACK,FIN,RST SYN -j DROP"], False), (["-A ufw-before-output -p tcp ! --syn -j DROP"], True),
     (["-A ufw-before-output -p tcp --dport 22 -j DROP"], False), (["-A ufw-before-output -p tcp --dport 443 -j DROP"], False), (["-A ufw-before-output -p tcp --dport 5000 -j DROP"], True),
     (["-A ufw-before-output -p tcp --dport 1000:2000 -j DROP"], True), (["-A ufw-before-output -p tcp --sport 23 -j DROP"], False), (["-A ufw-before-output -p tcp -m multiport --sports 21,22 -j DROP"], True),
     (["-A ufw-before-output -p udp --sport 22 -j DROP"], False), (["-A ufw-before-output -d 10.0.0.9 -j DROP"], False), (["-A ufw-before-output -s 10.0.0.9 -j DROP"], False),
@@ -93,13 +95,17 @@ def test_what_answers_is_asked_as_itself(ufw, root, lines, named):  # noqa: F811
 
 
 @pytest.mark.parametrize("line, stops", [("-A ufw-before-input -j DROP", True), ("-A ufw-before-input -s 203.0.113.0/24 -j DROP", False), ("-A ufw-before-input -m set --match-set bad src -j DROP", False),
-                                         ("-A ufw-before-input -p tcp --sport 443 -j DROP", False), ("-A ufw-before-input -m conntrack --ctstate NEW -j DROP", False)])
-def test_what_answers_a_relay(ufw, root, line, stops):  # noqa: F811
-    """Whoever that is isn't known: only a line that is for it whoever it is."""
-    write(root, "/etc/ufw/before.rules", STOCK.replace(FIRST, line + "\n" + FIRST))
-    write(root, "/etc/ufw/before6.rules", STOCK6)
-    s = ufw(rules=[])
-    assert request("ufw_enable", allow=[], used=[OUT])["ok"] is s.ufw_active is not stops
+                                         ("-A ufw-before-input -p tcp --sport 443 -j DROP", False), ("-A ufw-before-input -m conntrack --ctstate NEW -j DROP", False),
+                                         ("-A ufw-before-input -i eth0 -p tcp ! --syn -j DROP", True), ("-A ufw-before-input -i lo -j DROP", False), ("-A ufw-before-input ! -i lo -j DROP", True), ("-A ufw-before-input -p icmp -j DROP", False),
+                                         ("-A ufw-before-input -m mac --mac-source 0:0 -j RETURN", False), ("-A ufw-before-input -p tcp -j RETURN", True), ("-A ufw-before-input -d 224.0.0.0/4 -j DROP", False)])
+def test_what_answers_a_relay(tmp_path, monkeypatch, ufw, root, line, stops):  # noqa: F811
+    """Whoever that is isn't known: not a line that is for some of them alone. (Tried with ufw 0.36.2: the notes' lab/ufw-narrow.py)"""
+    helper, hand = both(tmp_path, monkeypatch, ufw, root, [OUT], STOCK.replace(FIRST, line + "\n" + FIRST))
+    assert bool(helper) is bool(hand) is stops
+    if stops:
+        assert f"{line} (in /etc/ufw/before.rules). If" in helper and f"{line}\nNothing was changed" in hand
+    # ... and behind ufw's own line for it, any
+    assert both(tmp_path / "2", monkeypatch, ufw, root, [OUT], STOCK.replace("COMMIT", line + "\nCOMMIT")) == ("", "")
 
 
 @pytest.mark.parametrize("line", ["-A ufw-before-input -m conntrack --ctstate INVALID,NEW -j DROP", '-A ufw-before-input -m comment --comment "not -p udp here" -j DROP',
@@ -109,6 +115,28 @@ def test_by_hand_a_comment_or_a_list_hides_nothing(tmp_path, monkeypatch, ufw, r
     assert f"{line} (in /etc" in helper and f"{line}\nNothing was changed" in hand
     # ... and what one says does nothing
     assert both(tmp_path / "2", monkeypatch, ufw, root, [HERE], STOCK.replace("COMMIT", '-A ufw-before-input -m comment --comment "-j DROP" -j LOG\nCOMMIT')) == ("", "")
+
+
+def test_a_policy_is_for_what_is_left(ufw, root):  # noqa: F811
+    write(root, "/etc/ufw/before.rules", STOCK + "*mangle\n:INPUT DROP [0:0]\n-A INPUT -p tcp --dport 22 -j ACCEPT\n:OUTPUT DROP [0:0]\n-A OUTPUT -d 10.0.0.0/8 -j ACCEPT\nCOMMIT\n")
+    write(root, "/etc/ufw/before6.rules", STOCK6)
+    for used, ok in (HERE, True), (use("3389/tcp"), False), (use(client="192.168.1.2"), False):
+        s = ufw(rules=["allow 22/tcp", "allow 3389/tcp"])
+        assert request("ufw_enable", allow=["22/tcp"], used=[used])["ok"] is s.ufw_active is ok
+    # (it is what `RETURN` leads to as well)
+    write(root, "/etc/ufw/before.rules", STOCK + "*mangle\n:INPUT DROP [0:0]\n-A INPUT -j RETURN\n-A INPUT -j ACCEPT\nCOMMIT\n")
+    ufw(rules=["allow 22/tcp"])
+    assert "nothing was changed: :INPUT DROP [0:0] (in /etc/ufw/before.rules, for the table mangle). If" in request("ufw_enable", allow=["22/tcp"], used=[HERE])["error"]
+
+
+@pytest.mark.parametrize("line, stops", [("-A ufw-before-output -m set --match-set x dst -j RETURN", True), ("-A ufw-before-output -d 10.0.0.2 -j RETURN", True), ("-A ufw-before-output -d 10.0.0.9 -j RETURN", False)])
+def test_what_may_go_past_ufws_line_for_it(ufw, root, line, stops):  # noqa: F811
+    """It meets what comes after that chain, where it was sure to be let out by it."""
+    write(root, "/etc/ufw/before.rules", STOCK.replace(FIRST, FIRST + line + "\n").replace("COMMIT", "-A OUTPUT -p tcp --sport 22 -j DROP\nCOMMIT"))
+    write(root, "/etc/ufw/before6.rules", STOCK6)
+    s = ufw(rules=["allow 22/tcp"])
+    r = request("ufw_enable", allow=["22/tcp"], used=[HERE])
+    assert r["ok"] is s.ufw_active is not stops and (not stops or "nothing was changed: -A OUTPUT -p tcp --sport 22 -j DROP (in" in r["error"])
 
 
 # ------------------------------------------------------------------ ufw's own rules: those behind the one that decides, and what is let in already
