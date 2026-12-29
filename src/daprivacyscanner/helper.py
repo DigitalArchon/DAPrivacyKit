@@ -1837,6 +1837,20 @@ def _ufw_covers(rule: re.Match, port: str) -> bool | None:
     return None if None in found else not closes
 
 
+def _ufw_for_ipv4_alone(port: str) -> bool:
+    """Whether ufw's rules, though they let `port` in, don't over IPv6: one made while ufw had IPv6 off (IPV6=no) is kept for
+    IPv4 alone, and `ufw show added` lists it as any other. Not for a ufw that leaves IPv6 out now, nor one without the file."""
+    try:
+        default, kept = ((_read(p) or b"").decode("utf-8", "replace") for p in ("/etc/default/ufw", UFW_RULES[1]))
+    except (Refused, OSError) as e:
+        raise Refused(f"ufw's rules for IPv6 couldn't be read ({e if isinstance(e, Refused) else _why(e)})") from None
+    if not kept or not re.search(r"^IPV6=\W*yes", default, re.M | re.I):
+        return False
+    let_in = re.findall(r"^### tuple ### (?:allow|limit)\S* (\w+) (\S+) ::/0 any ::/0(?: \S+ -)?(?: in)?(?: comment=\S*)?$", kept, re.M)
+    return not any(ports == "any" and proto in ("any", port.split("/")[1])
+                   or _ufw_among([ports if proto == "any" else f"{ports}/{proto}"], port) for proto, ports in let_in)
+
+
 def _ufw_among(ports: list[str], port: str) -> bool:
     number, proto = port.split("/")
     for one in ports:
@@ -2022,6 +2036,11 @@ def ufw_enable(args: dict) -> dict:
         raise Refused(f"ufw has a rule of yours that keeps {', '.join(refused)} closed, or may, so nothing was changed. To let "
                       f"{them} in, remove the rule first: "
                       + "; ".join(dict.fromkeys(f"sudo ufw delete {m.group(1)}" for m in refused.values())))
+    half = {a: m for a, m in deciding.items() if m is not None and a not in refused and _ufw_for_ipv4_alone(a)}
+    if half:                                # an `ufw allow` would make it whole, and putting that back would take out the user's too
+        raise Refused(f"ufw's rule of yours for {', '.join(half)} is for IPv4 alone (made while ufw had IPv6 off), so a connection over "
+                      "IPv6 would be cut, and nothing was changed. Make it again for both first: "
+                      + "; ".join(dict.fromkeys(f"sudo {m.group(0)}" for m in half.values())))
     to_add = [a for a, m in deciding.items() if m is None]
     if active and not to_add and not unit_needed:
         return {"changed": False}

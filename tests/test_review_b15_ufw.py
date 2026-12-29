@@ -29,7 +29,8 @@ import json, re, sys
 path, a = %r, sys.argv[1:]
 s = json.load(open(path))
 conf = path[:-4] + "conf"
-say = (lambda en, de: print(en)) if __import__("os").environ.get("LC_ALL") == "C" else lambda en, de: print(de)
+env = __import__("os").environ                                      # as Python's gettext chooses: LANGUAGE before LC_ALL
+say = (lambda en, de: print(en)) if (env.get("LANGUAGE") or env.get("LC_ALL")) == "C" else lambda en, de: print(de)
 s["ran"].append(" ".join(a))
 json.dump(s, open(path, "w"))
 fails = any(re.match(f, " ".join(a).removeprefix("--force ")) for f in s["fails"]) and "ERROR: problem running"
@@ -69,22 +70,39 @@ sys.exit(fails or 0)
 '''
 
 
-def by_hand(tmp_path, rules, ports=MANY, on=False, enabled=False, answer="y\n", fails=(), half=False, stuck=False, shows=None, lang="C.UTF-8"):
+# ufw.service: started, it loads the rules of a ufw set to be on
+FAKE_SYSTEMCTL = '''#!%s -IS
+import json, sys
+path, a = %r, sys.argv[1:]
+s = json.load(open(path))
+s["ran"].append("systemctl " + " ".join(a))
+if any("systemctl " + " ".join(a) == f for f in s["fails"]):
+    json.dump(s, open(path, "w")); sys.exit("Failed to do it")
+if a[0] == "enable":
+    s["on"] = s["on"] or "ENABLED=yes" in open(path[:-4] + "conf").read()
+json.dump(s, open(path, "w"))
+'''
+
+
+def by_hand(tmp_path, rules, ports=MANY, on=False, enabled=False, answer="y\n", fails=(), half=False, stuck=False, shows=None, lang="C.UTF-8",
+            unit=None, ipv6="no"):
     """The guide's own commands, run with this ufw and a sudo that only runs: (ufw's rules, whether it is on, what was said).
     `fails`: the calls of ufw that do, `half` when what they were for is done; `stuck`: it can't be turned off again;
-    `shows`: what it says for its rules."""
+    `shows`: what it says for its rules; `unit`: the commands for its service; `ipv6`: whether ufw is set to have it."""
     (tmp_path / "bin").mkdir()
     (tmp_path / "ufw.json").write_text(json.dumps({
         "rules": rules, "on": on, "fails": [fails] if isinstance(fails, str) else fails, "half": half, "stuck": stuck, "shows": shows, "ran": []}))
     (tmp_path / "ufw.conf").write_text("# kept\nENABLED=yes\nLOGLEVEL=low\n" if enabled else "# kept\nENABLED=no\nLOGLEVEL=low\n")
-    for name, text in (("ufw", FAKE_UFW % (sys.executable, str(tmp_path / "ufw.json"))), ("sudo", '#!/bin/sh\nexec "$@"\n')):
+    (tmp_path / "default").write_text(f"IPV6={ipv6}\n")
+    for name, text in (("ufw", FAKE_UFW % (sys.executable, str(tmp_path / "ufw.json"))), ("sudo", '#!/bin/sh\nexec "$@"\n'),
+                       ("systemctl", FAKE_SYSTEMCTL % (sys.executable, str(tmp_path / "ufw.json")))):
         (tmp_path / "bin" / name).write_text(text)
         (tmp_path / "bin" / name).chmod(0o755)
-    env = {"PATH": f"{tmp_path}/bin:/usr/bin:/bin", "LANG": lang}
+    env = {"PATH": f"{tmp_path}/bin:/usr/bin:/bin", "LANG": lang, "LANGUAGE": lang[:2]}
     said = ""
-    for command in ufw_by_hand(ports):
+    for command in ufw_by_hand(ports, unit):
         assert "'" not in command.removeprefix("sudo bash -c '").rstrip("'")        # or the shell would end it there
-        r = subprocess.run(["bash", "-c", command.replace("/etc/ufw", str(tmp_path))], capture_output=True, text=True, timeout=30, env=env, input=answer)
+        r = subprocess.run(["bash", "-c", command.replace("/etc/ufw", str(tmp_path)).replace("/etc/default/ufw", f"{tmp_path}/default")], capture_output=True, text=True, timeout=30, env=env, input=answer)
         said += r.stdout + r.stderr
     s = json.loads((tmp_path / "ufw.json").read_text())
     return s["rules"], s["on"], said
@@ -234,7 +252,7 @@ def test_by_hand_ufw_is_left_as_it_was_when_it_cant_be_done(tmp_path, on, enable
     """Set to come on at the next start and not loaded, it was turned off first, and stayed so; and the rules added by then
     stayed. `half`: ufw did it, and says it failed (with a line in before.rules that isn't one, 0.36.2 says it is active)."""
     rules, now, said = by_hand(tmp_path, MINE, FEW, on=on, enabled=enabled, fails=fails, half=half)
-    if on and fails in ("enable", "disable") or fails == "allow 22":         # not needed, or there already
+    if on and fails in ("enable", "disable") or fails == "disable" and not enabled or fails == "allow 22":  # not needed, or there already
         assert now and rules == MINE + [f"ufw allow {p}" for p in FEW[1:]] and "It was not done" not in said
     else:
         assert rules == MINE and now is on and as_it_was(tmp_path, enabled)
@@ -243,7 +261,7 @@ def test_by_hand_ufw_is_left_as_it_was_when_it_cant_be_done(tmp_path, on, enable
 
 def test_by_hand_one_that_stays_on_keeps_the_rules(tmp_path):
     """A connection could need one of them; with ufw off again, none does."""
-    rules, now, said = by_hand(tmp_path, MINE, FEW, fails=["enable", "disable"], half=True)
+    rules, now, said = by_hand(tmp_path, MINE, FEW, fails=["enable", "disable"], half=True, enabled=True)
     assert not now and rules == MINE
     (tmp_path / "again").mkdir()
     rules, now, said = by_hand(tmp_path / "again", MINE, FEW, fails=["enable"], half=True, stuck=True)
@@ -413,5 +431,94 @@ def test_the_guide_says_a_masked_unit_first(cat, tmp_path, monkeypatch):
             ("systemctl", "is-enabled", "ufw.service"): CommandResult((), 0 if state == "enabled" else 1, f"{state}\n", "")}), system, monkeypatch)
         step = next(s for s in build(cat, host, "net.firewall_off", listeners=listening([22, *range(8000, 8020)])).steps)
         assert all(any("is masked" in b and command in b for b in o.plan.blockers) is blocked for o in step.options)
-        assert (step.commands[0] == command) is blocked
-        assert (step.commands[-1] == "sudo systemctl enable --now ufw") is True
+        at_start = [*([command] if blocked else []), "sudo systemctl enable --now ufw.service"]
+        assert step.commands == ufw_by_hand(MANY, at_start) and (command.removeprefix("sudo ") in step.commands[1]) is blocked
+        assert "at every start of the computer too" in step.text
+
+
+# ------------------------------------------------------------------ the second look at those commands
+
+UNIT = ["sudo systemctl unmask ufw.service", "sudo systemctl enable --now ufw.service"]
+
+
+@pytest.mark.parametrize("why, how", [("a rule keeps one closed", {"rules": ["ufw deny 8000:8003/tcp"]}), ("the answer is no", {"answer": "n\n"}),
+                                      ("a rule can't be added", {"fails": "allow 8001"}), ("it doesn't come on", {"fails": "enable"})])
+def test_by_hand_its_service_isnt_started_after_it_stopped(tmp_path, why, how):
+    """`systemctl enable --now ufw` was a third command: with ufw set to be on, it turned the firewall on after the second had
+    refused to, with SSH's port closed."""
+    rules, now, said = by_hand(tmp_path, **{"rules": MINE, "ports": FEW, "enabled": True, "unit": UNIT, **how})
+    assert not now and rules == how.get("rules", MINE) and as_it_was(tmp_path, True)
+    assert not any(c.startswith("systemctl") for c in changes(tmp_path))
+    assert ("and turn ufw on, and have it start with the computer?" in said) is (why != "a rule keeps one closed")
+
+
+@STATES
+def test_by_hand_its_service_starts_with_the_computer_in_the_end(tmp_path, on, enabled):
+    rules, now, said = by_hand(tmp_path, MINE, FEW, on=on, enabled=enabled, unit=UNIT)
+    assert now and rules == MINE + [f"ufw allow {p}" for p in FEW[1:]] and "It was not done" not in said
+    assert changes(tmp_path)[-2:] == ["systemctl unmask ufw.service", "systemctl enable --now ufw.service"]
+    (tmp_path / "2").mkdir()
+    rules, now, said = by_hand(tmp_path / "2", MINE, FEW, on=on, enabled=enabled, unit=UNIT, fails="systemctl enable --now ufw.service")
+    assert now and rules == MINE + [f"ufw allow {p}" for p in FEW[1:]]
+    assert "ufw is on, but could not be set to start with the computer" in said and " && ".join(UNIT) in said
+
+
+@pytest.mark.parametrize("fails", ["", "allow 8005"])
+def test_by_hand_a_ufw_that_is_off_isnt_turned_off(tmp_path, fails):
+    """`ufw disable` sets the kernel's policies to accept: with ufw off altogether, those of a firewall that isn't ufw's."""
+    by_hand(tmp_path, MINE, FEW, fails=fails or "nothing")
+    assert "--force disable" not in changes(tmp_path) and bool(fails) is ("--force enable" not in changes(tmp_path))
+
+
+HALF = {"allow 22/tcp": "tcp 22", "limit 22/tcp comment 'x'": "tcp 22", "allow log 22": "any 22"}
+
+
+def user6(folder, tuples):
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "user6.rules").write_text("*filter\n### RULES ###\n\n" + "".join(f"### tuple ### {t}\n-A ufw6-user-input -j ACCEPT\n\n" for t in tuples)
+                                        + "### END RULES ###\n")
+
+
+@pytest.mark.parametrize("ipv6", ["yes", '"YES"', "no"])
+@pytest.mark.parametrize("both", [True, False])
+@pytest.mark.parametrize("rule", HALF)
+def test_a_port_let_in_for_ipv4_alone(tmp_path, ufw, root, rule, both, ipv6):  # noqa: F811
+    """A rule made while ufw had IPv6 off is listed as any other, and a connection over IPv6 was cut. Adding one beside it would make
+    the user's own whole, and taking that out again would take theirs with it: it is refused, with the command that does it."""
+    kept = ["allow_log udp 22 ::/0 any ::/0 in", "allow tcp 2222 ::/0 any ::/0 in", "allow tcp 22 ::/0 any ::/0 out", "deny tcp 22 ::/0 any fd00::/8 in",
+            "allow tcp 22 ::/0 any ::/0 in_wlan0", *([f"{rule.split()[0]}{'_log' if ' log ' in rule else ''} {HALF[rule]} ::/0 any ::/0 in comment=78"] if both else [])]
+    ok = both or ipv6 == "no"
+    user6(tmp_path / "hand", kept)
+    rules, on, said = by_hand(tmp_path / "hand", [f"ufw {rule}"], FEW, ipv6=ipv6)
+    assert on is ok and rules == [f"ufw {rule}", *(f"ufw allow {p}" for p in FEW[1:] if ok)]
+    assert (f"for IPv4 alone. Make it again for both first: sudo ufw {rule}\n" in said) is not ok
+    user6(root / "etc/ufw", kept)
+    write(root, "/etc/default/ufw", f"IPV6={ipv6}\n")
+    s = ufw(rules=[rule])
+    reply = request("ufw_enable", allow=["22/tcp"])
+    assert reply["ok"] is s.ufw_active is ok and s.rules == [f"ufw {rule}"]
+    assert ok or reply["error"].endswith(f"Make it again for both first: sudo ufw {rule}") and states() == []
+
+
+@pytest.mark.parametrize("rule, kept", [("allow 20:30/tcp", "tcp 20:30"), ("allow to any", "any any"), ("limit OpenSSH", "tcp 22")])
+def test_a_port_let_in_for_both_by_something_wider(ufw, root, rule, kept):  # noqa: F811
+    write(root, "/etc/default/ufw", "IPV6=yes\n")
+    keeps(root, rule)
+    end = " OpenSSH - in" if "OpenSSH" in rule else " in"
+    user6(root / "etc/ufw", [f"{rule.split()[0]} {kept} ::/0 any ::/0{end}"])
+    s = ufw(rules=[rule])
+    assert request("ufw_enable", allow=["22/tcp"])["ok"] and s.ufw_active and s.rules == [f"ufw {rule}"]
+
+
+@pytest.mark.parametrize("ipv6, client, cut", [("no", "2001:db8::2", True), ("no", "10.0.0.2", False), ("no", "::ffff:10.0.0.2", False),
+                                               ("yes", "2001:db8::2", False)])
+def test_a_connection_over_ipv6_that_ufw_leaves_out(cat, tmp_path, monkeypatch, ipv6, client, cut):
+    """With IPV6=no nothing gets in over IPv6, whatever ufw's rules let in."""
+    from conftest import make_host
+    from fakes import FakeSystem
+    from test_guides import build, rooted
+    host = rooted(make_host(tmp_path, files={"/etc/ufw/ufw.conf": "ENABLED=no\n", "/etc/default/ufw": f"IPV6={ipv6}\n"},
+                            env={"SSH_CONNECTION": f"{client} 5000 10.0.0.1 22"}), FakeSystem({"ufw.service": ["enabled", "active"]}), monkeypatch)
+    step = next(s for s in build(cat, host, "net.firewall_off", listeners=listening([22])).steps)
+    assert any("over IPv6" in b for b in step.options[0].plan.blockers) is cut
+    assert any("leave IPv6 out" in e for e in step.options[0].plan.side_effects) is (ipv6 == "no")

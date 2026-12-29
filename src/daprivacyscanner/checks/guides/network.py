@@ -567,17 +567,21 @@ def _firewalld_remote(scan, remote) -> tuple[list[str], list[str]]:
     return blockers, cmds
 
 
-def ufw_by_hand(ports: list[str]) -> list[str]:
+def ufw_by_hand(ports: list[str], unit: list[str] | None = None) -> list[str]:
     """The commands that turn ufw on with more ports let in than the app can (helper.UFW_PORTS), as the helper does it:
     `ufw allow` replaces the rule there is for a port, so the rules are looked at first. Nothing is changed where one
-    keeps a port closed, or may (a list or range of ports, an app's profile), or where ufw doesn't list its rules or say whether it
-    is on, and a port let in already (limited, say) stays as it is. What it would do is asked before the first change
-    (`ufw enable` asks after the rules are in). Set to be on and not loaded, ufw can't add a rule: it is turned off first. When
+    keeps a port closed, or may (a list or range of ports, an app's profile), lets it in for IPv4 alone, or where ufw doesn't list
+    its rules or say whether it is on, and a port let in already (limited, say) stays as it is. What it would do is asked before the
+    first change (`ufw enable` asks after the rules are in). Set to be on and not loaded, ufw can't add a rule: it is turned off
+    first (and only then: `ufw disable` resets the kernel's own policies, another firewall's perhaps, where it is off already). When
     it can't be done to the end, ufw is turned off again where it was (one that fails to load all of its rules says it is active, 0.36.2),
     the rules it added are taken out and ufw's settings put back; those that can't be are named, with the command for each; and none
-    is taken out where it was off and may be on now: one could be the connection's."""
+    is taken out where it was off and may be on now: one could be the connection's. `unit`: the commands that have ufw's service
+    start with the computer. They are the script's last step, not commands of their own: starting the service of a ufw set to be on
+    turns it on, after the script had refused to."""
+    at_start = " && ".join(c.removeprefix("sudo ") for c in unit or ())
     script = "\n".join([
-        'export LC_ALL=C',
+        'export LC_ALL=C LANGUAGE=',                                    # ufw's translations look at LANGUAGE first
         f'ports="{" ".join(ports)}"',
         'no() { echo "Nothing was changed: $1"; exit 1; }',
         'rules=$(ufw show added) && conf=$(cat /etc/ufw/ufw.conf) || no "ufw or its settings could not be read."',
@@ -589,13 +593,19 @@ def ufw_by_hand(ports: list[str]) -> list[str]:
         'may="[0-9]+[:,][^ ]*|to any.*|[^[:alnum:]].*|[[:alpha:]][^ ]*"',
         'for p in $ports; do may="$may|${p%/*}(/${p#*/})?"; done',
         'rule "deny|reject" "$may" && no "the rules above keep ports closed, yours perhaps among them."',
-        'new=; for p in $ports; do rule "allow|limit" "${p%/*}(/${p#*/})?" >/dev/null || new="$new $p"; done',
+        'both=; grep -Eiq "^IPV6=[^[:alnum:]]*yes" /etc/default/ufw && both=1',
+        'new=; for p in $ports; do',
+        '  rule "allow|limit" "${p%/*}(/${p#*/})?" >/dev/null || { new="$new $p"; continue; }',
+        '  [ -z "$both" ] || grep -Eq "^### tuple ### (allow|limit)[^ ]* (any|${p#*/}) ${p%/*} ::/0 any ::/0( in)?( comment=.*)?\\$" /etc/ufw/user6.rules ||',
+        '    no "your rule for $p is for IPv4 alone. Make it again for both first: sudo $(rule "allow|limit" "${p%/*}(/${p#*/})?" | head -n 1)"',
+        'done',
         '[ $on ] && also= || also=", and turn ufw on"',
+        *(['also="$also, and have it start with the computer"'] if at_start else []),
         'echo "Let in${new:- no other port}$also? Type y for yes:"; read -r yes',
         '[ "$yes" = y ] || no "that was not a y."',
         'end() {',
         '  trap "" INT HUP TERM; [ $ok ] && return',
-        '  [ $on ] || ufw --force disable >/dev/null 2>&1',
+        '  [ -z "$tried" ] || ufw --force disable >/dev/null 2>&1',
         '  case $on/$(ufw status) in 1/*|/"Status: inactive"*)',
         '    for p in $added; do ufw delete allow $p >/dev/null 2>&1; done',
         '    [ $on ] || echo "$conf" >/etc/ufw/ufw.conf;; esac',
@@ -606,11 +616,14 @@ def ufw_by_hand(ports: list[str]) -> list[str]:
         '  case $(ufw status) in "Status: active"*) echo "ufw is on.";; "Status: inactive"*) echo "ufw is not on.";;',
         '  *) echo "ufw does not say whether it is on now: sudo ufw status";; esac',
         '}',
-        'trap end EXIT; ok=; added=',
-        '[ $on ] || ufw --force disable || exit 1',
+        'trap end EXIT; ok=; added=; tried=',
+        'if [ -z "$on" ] && echo "$conf" | grep -Eiq "^[[:space:]]*ENABLED[[:space:]]*=[^[:alnum:]]*yes"; then',
+        '  tried=1; ufw --force disable || exit 1; fi',
         'for p in $new; do added="$added $p"; ufw allow $p || exit 1; done',
-        '[ $on ] || ufw --force enable || exit 1',
-        'case $(ufw status) in "Status: active"*) ok=1;; *) exit 1;; esac'])
+        '[ $on ] || { tried=1; ufw --force enable; } || exit 1',
+        'case $(ufw status) in "Status: active"*) ok=1;; *) exit 1;; esac',
+        *([f'{at_start} || echo "ufw is on, but could not be set to start with the computer. To try that again: '
+           f'sudo {at_start.replace("&& ", "&& sudo ")}"'] if at_start else [])])
     return ["sudo ufw show added     # your rules so far", f"sudo bash -c '\n{script}\n'"]
 
 
@@ -632,6 +645,9 @@ def firewall_off(check, scan, outcome):
         if re.search(r'^DEFAULT_INPUT_POLICY="?ACCEPT', default, re.M):
             effects = ["ufw's default incoming policy is set to ACCEPT here, so it won't block anything until "
                        "you run: sudo ufw default deny incoming"]
+        if re.search(r'^IPV6="?no', default, re.M | re.I):
+            effects.append("ufw is set to leave IPv6 out here (IPV6=no in /etc/default/ufw), and then nothing gets in over "
+                           "IPv6, whatever its rules let in.")
         if has_firewalld:
             effects.append("firewalld is installed too, but off: leave it off. Two firewalls with different "
                            "defaults get in each other's way.")
@@ -657,6 +673,10 @@ def firewall_off(check, scan, outcome):
         if masked:                              # the helper refuses it too: the mask is the user's, or the distribution's
             blocked.append(f"ufw.service, which loads ufw's rules when the computer starts, is {masked[0]}. Allow it first "
                            f"({masked[1]}), then choose this again.")
+        client = (host.environ.get("SSH_CONNECTION") or host.environ.get("SSH_CLIENT") or "").split()[:1]
+        if any(":" in c and not c.lower().startswith("::ffff:") for c in client) and re.search(r'^IPV6="?no', default, re.M | re.I):
+            blocked.append("You are connected over IPv6, which ufw lets nothing in over here (IPV6=no in /etc/default/ufw): turning it "
+                           "on would cut that connection off. Connect over IPv4, or put IPV6=yes in that file first.")
         if len(keep) > most:                    # none left out without a word: the connection could be one of those
             blocked.append(f"Remote access to this machine uses {len(keep)} ports, and the app can let {most} in at most: turning "
                            "ufw on could cut a connection off. Let them in first with the commands below, then turn it on with them.")
@@ -681,10 +701,10 @@ def firewall_off(check, scan, outcome):
                                     "keep them, let them in first (the commands below)."] if lost else []),
                                blockers=blocked, recommended=not lost))
         every = list(dict.fromkeys([*keep, *(f"{s.port}/{s.proto}" for s in exposed)]))
-        by_hand = [*([masked[1]] if masked else []), *ufw_by_hand(every),
-                   *(["sudo systemctl enable --now ufw"] if unit or masked else [])]
+        by_hand = ufw_by_hand(every, [*([masked[1]] if masked else []), "sudo systemctl enable --now ufw.service"] if unit or masked else [])
         steps.append(Step("Turn on ufw", f"To let in more than the {most} ports the app can: look at the rules you have first. The "
-                          "second command then lets in each port that no rule of yours is for, and turns ufw on. It says which ports "
+                          "second command then lets in each port that no rule of yours is for, and turns ufw on"
+                          + (", at every start of the computer too" if unit or masked else "") + ". It says which ports "
                           "those are and asks first, and takes the rules it added out again if ufw can't be turned on. It stops, "
                           "changing nothing, when one of your rules (deny or reject) keeps some of them closed, or may: it shows "
                           "that rule, and you decide whether to remove it (sudo ufw delete, then the rule as shown after ufw) or, "

@@ -843,11 +843,17 @@ keeps, gives the commands for all of them, and refuses an option that would leav
   can't be read, or are for IPv4 alone, the port gets its own rule beside it. The commands for doing it by hand do the same (`ufw_by_hand`, tested beside the
   helper against the same rules); they listed an `ufw allow` for each port, which replaced both (the review of 2026-12-28).
   They stop where ufw doesn't say whether it is on or doesn't list its rules (an empty answer was taken for no rules), ask it in
-  English (`Status: active` is translated), and say what they would do and ask before the first change: `ufw enable` asks when the
+  English (`Status: active` is translated, by `LANGUAGE` before `LC_ALL`), and say what they would do and ask before the first change: `ufw enable` asks when the
   rules are in already. When they don't get to their end (a rule fails, Ctrl+C), ufw is turned off again where it was off (a
   line in before.rules that isn't one makes `ufw enable` fail and `ufw status` say active all the same: tried on Ubuntu 26.04), the rules they
   added are taken out and ufw.conf is put back; those that can't be are named, with the command for each. None is taken out where ufw was off
-  and may still be on: the connection could need it.
+  and may still be on: the connection could need it. Setting ufw's service to start with the computer is their last step and not a command
+  of its own: with ufw set to be on, starting the service turned it on after they had refused to. ufw is turned off first only where it is
+  set to be on, as the helper does: `ufw disable` sets the kernel's own policies to accept, which are another firewall's where ufw is off.
+  A rule made while ufw had IPv6 off (`IPV6=no`) is for IPv4 alone, though `ufw show added` lists it as any other: with IPv6 on since, it
+  is refused with the command that makes it for both (`_ufw_for_ipv4_alone`), as adding it would make the user's own rule whole and
+  the revert take both out. While `IPV6=no` holds nothing gets in over IPv6: that is said, and turning ufw on is refused to who is
+  connected that way. (All of this tried against ufw 0.36.2 on Ubuntu 26.04.)
   Rules for one address or one network card aren't looked at. `ENABLED` in ufw.conf that couldn't be read is neither yes nor
   no (`_ufw_set_on`): no change is begun, and a revert that can't read it, before or after, stays in the journal; one failed
   read of it was taken for no, and the revert left ufw off for the next start. With ufw.service masked, ufw isn't turned on
@@ -939,6 +945,13 @@ decompressed, so each cap counts what the answer holds. JSON in an answer (and i
 `untrusted.loads`, which refuses what nests deeper than 200 levels as unreadable. The test suite uses `FakeNet` and never goes online. The browser download (section 7) is the only tool that uses the network,
 also through `online.Net`, and only when the user starts it. Check for updates… (below) is the app's only look at
 a newer version of itself, also only when the user clicks it.
+
+An odd answer says nothing by itself. In the DNS leak test a resolver in the network the test saw this computer in is the
+VPN's only when that network is one (a VPN company's, a hosting network, a public DNS service's), or when this computer's
+routes and DNS settings both go into the tunnel (a VPN of one's own, at home or at work, comes out in an ordinary provider's
+network); its page is reached over IPv6 round a tunnel for IPv4 alone, and then the network it saw is the internet provider's
+(`_reached_around`). A router that answers the UPnP search and says its description is at another address, or over https, isn't
+asked there, and is a router whose list couldn't be read, not "no router".
 
 ### Check for updates…
 
