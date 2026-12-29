@@ -358,7 +358,7 @@ def _needed(d: Disk, host: Host, devices: list[blockdev.Device], where: Backing)
         if on and on <= {d.name}:
             continue                            # all of it is on this drive
         whose = f"{f[0]}, an encrypted volume{_apart(on, d)}, is opened with a "
-        key = where.place(f[2]) if len(f) > 2 else Place()
+        key = where.place(f[2]) if len(f) > 2 and not where.beside(f[1], f[2]) else Place()
         which = blockdev.kernel_name(host, where.as_node(f[1])) or f[1]
         if not empty:                           # (a header has a name, and a blank drive nothing that has one)
             for option in _header_options(f):
@@ -446,6 +446,8 @@ def _keys_of_another(d: Disk, host: Host, devices: list[blockdev.Device], where:
     mine = {kernel.get(x.name, x.name): x for x in d.tree}
     for said, f in where.volumes()[0]:
         for option in _header_options(f):
+            if where.beside(f[1], option):
+                continue                        # they go together
             place = where.place(option)
             part = mine.get(place.device or "")
             if part and part.fstype not in (None, "", "crypto_LUKS"):
@@ -473,8 +475,11 @@ def _keys_of_another(d: Disk, host: Host, devices: list[blockdev.Device], where:
                             f"{where_it_is}. Without them, that volume can never be opened again, so the app gives no commands to erase this "
                             f"drive yet. {first}, and choose the drive again. (If the volume isn't used any more, take it out of "
                             f"{said} instead.)")
-            if part or d.name in place.on:
-                why = keeps(part.name if part else d.name, f[0], where.volume(f[1]),
+            if part or d.name in place.on and not place.lost:       # (lost: _needed says so)
+                wait = next(((p, x.how) for p, x in where.waits(f[1]).items() if x.may_be_on(d.name) and not x.by), None)
+                why = keeps(part.name if part else d.name, f[0], volume_on,
+                            (f" If the volume is on this drive too, mount {wait[0]}, which it is to be in and which isn't mounted now "
+                             f"({wait[1]}), and choose the drive again." if wait else "") +
                             f" ({said} says so" + (f", in the line that starts with {f[0]}" if said.startswith("/") else f", of {f[0]}")
                             + ": change that once the header has moved, or take it out if the volume isn't used any more, and choose the "
                             "drive again.)")

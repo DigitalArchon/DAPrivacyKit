@@ -854,8 +854,8 @@ keeps, gives the commands for all of them, and refuses an option that would leav
   set to be on, as the helper does: `ufw disable` sets the kernel's own policies to accept, which are another firewall's where ufw is off.
   A rule made while ufw had IPv6 off (`IPV6=no`), or for any IPv4 address (`from 0.0.0.0/0`), is for IPv4 alone, though `ufw show added`
   lists it as any other: with IPv6 on, turning ufw on is refused with the command that makes it for both and the one that keeps it so
-  (`_ufw_for_ipv4_alone`), as adding it would make the user's own rule whole and the revert take both out. While `IPV6=no` holds ufw
-  blocks IPv6 whole, out as well as in: that is said, and turning ufw on is refused to who is connected that way, without commands for it. (All of this tried against ufw 0.36.2 on Ubuntu 26.04.)
+  (`_ufw_for_ipv4_alone`), as adding it would make the user's own rule whole and the revert take both out. While `/etc/default/ufw` doesn't say `IPV6=yes`
+  (or `YES`; nothing else counts) ufw blocks IPv6 whole, out as well as in: that is said, and turning ufw on is refused to who is connected that way, without commands for it. (All of this tried against ufw 0.36.2 on Ubuntu 26.04.)
   Rules for one address or one network card aren't looked at. `ENABLED` in ufw.conf that couldn't be read is neither yes nor
   no (`_ufw_set_on`): no change is begun, and a revert that can't read it, before or after, stays in the journal; one failed
   read of it was taken for no, and the revert left ufw off for the next start. With ufw.service masked, ufw isn't turned on
@@ -2541,7 +2541,9 @@ pool of folders or an encrypted view, counts as on every mounted drive, `Backing
 link to another drive, `/var` or `/opt` moved to a larger one or any folder of `/var` and `/usr`, counts as the mount point would,
 `Backing._elsewhere`: one that stays on a mount that is looked at anyway adds no doubt of its own (from a live system, whose `/` can't be
 told, `/bin` refused every drive), and one into a folder this user may not look into, `/var/www` in somebody's home, only may be on each
-mounted drive, with the command that tells; swap on a ZFS volume is on its pool's drives, by udev's name for it); every drive is refused while that
+mounted drive, with the command that tells; what is under an overlay at `/` that can't be told is taken for a live system's only by its medium,
+and at `/cdrom` and `/iso`, where anybody can mount a stick, only with the kernel's command line or a file on it in use as a device,
+`Backing._live`; a folder that fstab binds to `/tmp`, say, and that isn't there is what the system does without, `Backing._missing`; swap on a ZFS volume is on its pool's drives, by udev's name for it); every drive is refused while that
 can't be told, `/etc/fstab` or the mount table being unreadable included, and one with a partition or an open volume
 `lsblk` didn't list (looked for upwards as well, `left_out`), or whose type it doesn't say (`_kind_missing`), is refused by itself. None of this is the last word: every
 command that erases begins with `sudo wipefs -qna DEVICE &&`. That opens the drive as its only user and changes
@@ -2579,7 +2581,9 @@ drive that would be mounted there gets no commands for a header (mount it, and c
 nowhere to be found is said to be, on every drive with something on it. The volume itself can be a file too (`Backing.volume`, `_file`): one
 on a share is on no drive of this computer, and one that isn't there now can't be told, for a drive mounted by hand may have it.
 Neither is ever "all of it on this drive", which alone says that a header goes with what it opens (`_apart`; the drive with the one header
-of a volume on a share was offered for erasing: the look at the fixes of 2026-12-29). A path that goes through a folder the user may not look into
+of a volume on a share was offered for erasing: the look at the fixes of 2026-12-29). Only where both are to be in one folder that isn't
+there until something is mounted do they go together, whichever drive that is (`Backing.beside`). A header that isn't where it is said to
+be, with all mounted, is on no drive that is known: the step for keys says to look for it, on every drive with something on it. A path that goes through a folder the user may not look into
 (`/root/header`) says nothing of the drive, for a link in there can lead to any (`Backing._follow`; it was taken for the system's own, and the
 drive with the one header offered for erasing: review of 2026-12-29): a key's step says so, with the command that tells, and for a header no
 drive with something on it gets commands until *Look where they are* has asked the administrator helper (`key_places`: the files crypttab
@@ -2665,8 +2669,8 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
   1 MB in each) is read as such (`_Reader.data`): a key that says who made something
   (`_MADE_IT`, of the words in a key, a tag's `property` or a `<meta>`'s name: `author`, `created_by`, `schema:colorist`,
   `article:author:name`; not `creatorTool` or `sortBy`), a person's own name or mail address (`_OF_A_PERSON`, `_MAIL`, which has to be one; not a
-  company's), a publisher that isn't said to be something else than a person, whatever address, prefix or word of its own it is written with (`@context`, never fetched), what a reference to it (`@id`) stands
-  for, and anybody called a `Person`; none of these in what the page is about or cites (`_SUBJECT`; in other JSON than linked data those are
+  company's), a publisher that isn't said to be something else than a person (`_NO_PERSON`; an `Agent` may be one), whatever address, prefix or word of its own it is written with (`@context`, never fetched), what a reference to it (`@id`) stands
+  for, and anybody called a `Person`; none of these in what the page is about or cites (`_SUBJECT`; in JSON that isn't linked data, with no key that begins with `@` around it, those are
   words like any other, and what is in them counts), and none that is a licence (`_LICENCE`: "CC BY 4.0"). What is left out as no name is left
   out as a whole word: `contributorTypesetter` was missed as a kind of `contributorType`, and the copy called clean. Where that can't be told, the part counts as not read and its copy is
   held back: JSON that isn't, a key given twice, a list of words elsewhere on the web that isn't one of those known to call an author so

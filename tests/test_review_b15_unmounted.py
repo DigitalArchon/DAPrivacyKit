@@ -41,6 +41,9 @@ def test_a_header_on_a_drive_that_isnt_mounted(tmp_path, files, table):
         steps(h)
     assert offered(h) == {"sdc"}
     (h.root / "proc/self/mountinfo").write_text(MOUNTED)                        # mounted, as it says to
+    assert "header kept apart from it, which holds its keys and couldn't be found (/keys/file" in steps(h)[KEYS].text and offered(h) == {"sdb", "sdc"}
+    (h.root / "keys").mkdir(exist_ok=True)
+    (h.root / "keys/file").write_text("x")                                      # and it is there
     with pytest.raises(RT.Refused, match="holds the encryption keys of vault"):
         steps(h)
 
@@ -118,7 +121,8 @@ def test_the_first_folders_unit_stands_for_the_others(tmp_path):
 
 def test_a_mounted_drive_is_as_before(tmp_path):
     h = computer(tmp_path, THREE, [SYSTEM, n("sdb", "disk", ch=[n("sdb1", fs="ext4", mp="/data")]), VAULT], ON_DATA,
-                 files={"/etc/crypttab": "vault /dev/sdc1 none header=/data/luks.img\n", "/etc/fstab": "/dev/sdb1 /data ext4 defaults 0 2\n"})
+                 files={"/etc/crypttab": "vault /dev/sdc1 none header=/data/luks.img\n", "/etc/fstab": "/dev/sdb1 /data ext4 defaults 0 2\n",
+                        "/data/luks.img": "x"})
     with pytest.raises(RT.Refused, match="holds the encryption keys of vault"):
         steps(h)
 

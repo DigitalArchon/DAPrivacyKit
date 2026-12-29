@@ -195,8 +195,81 @@ def test_from_a_live_system_a_drive_can_be_erased(tmp_path, root, medium):
     """What / is made of there can't be told, and is on the stick it started from: /bin, a link on it, was a new doubt about every drive.
     A live system is what the app itself says to use for the drive that a computer runs from."""
     tree = [n("sda", "disk", ch=[n("sda1", fs="ntfs")]), n("sdb", "disk", tran="usb", rm=True, ch=[n("sdb1", fs="iso9660", mp=medium)])]
-    h = merged(computer(tmp_path, {"sda": ["sda1"], "sdb": ["sdb1"]}, tree, root + f"30 22 8:17 / {medium} ro - iso9660 /dev/sdb1 ro\n", usb=("sdb",)))
+    said = {"/proc/cmdline": "BOOT_IMAGE=/casper/vmlinuz --- quiet splash\n"} if medium == "/cdrom" else {}
+    h = merged(computer(tmp_path, {"sda": ["sda1"], "sdb": ["sdb1"]}, tree, files=said, mountinfo=root + f"30 22 8:17 / {medium} ro - iso9660 /dev/sdb1 ro\n", usb=("sdb",)))
     assert offered(h) == {"sda"} and RT.find(h, "sdb").system == [medium]
+
+
+@pytest.mark.parametrize("at", ["/cdrom", "/iso"])
+def test_a_stick_mounted_there_makes_no_live_system(tmp_path, at):
+    """An installed system whose / is an overlay that can't be told: its own drive was offered once a stick was mounted at /cdrom."""
+    tree = [n("sda", "disk", ch=[n("sda1", fs="vfat"), n("sda2", fs="ext4")]), n("sdb", "disk", tran="usb", rm=True, ch=[n("sdb1", fs="iso9660", mp=at)])]
+    table = f"22 1 0:30 / / rw - overlay overlay rw,lowerdir=/lower,upperdir=/upper/upper\n{RUN}30 22 8:17 / {at} ro - iso9660 /dev/sdb1 ro\n"
+    h = merged(computer(tmp_path, DISKS, tree, table, usb=("sdb",), files={"/proc/cmdline": "BOOT_IMAGE=/boot/vmlinuz root=UUID=AB-12 overlayroot=tmpfs\n"}))
+    with pytest.raises(RT.Refused):
+        RT.disks(h)
+    (h.root / "sys/block/loop0/loop").mkdir(parents=True)               # NixOS: / is made of a file on it
+    (h.root / "sys/block/loop0/loop/backing_file").write_text(f"{at}/nix-store.squashfs\n")
+    assert offered(h) == {"sda"}
+
+
+def test_a_folder_for_the_system_that_was_never_made(tmp_path):
+    """Its line in fstab, which mounts nothing, refused every drive, and "mount it" can't be done."""
+    h = computer(tmp_path, DISKS, [SYSTEM, SPARE], ROOT, files={"/etc/fstab": "/srv/tmp /tmp none bind,nofail 0 0\n"})
+    assert offered(h) == {"sdb"} and RT.find(h, "sda").system
+    h = computer(tmp_path / "2", DISKS, [SYSTEM, SPARE], ROOT, files={"/etc/fstab": "/data/tmp /tmp none bind,nofail 0 0\n/dev/sdb1 /data ext4 noauto 0 0\n"})
+    assert offered(h) == set()                                          # on a drive that isn't mounted: that is told
+
+
+def test_a_link_to_what_the_kernel_makes_up_is_on_no_drive(tmp_path):
+    made_up = "40 22 0:22 / /proc rw - proc proc rw\n41 22 0:23 / /sys rw - sysfs sysfs rw\n42 41 0:24 / /sys/fs/cgroup rw - cgroup2 cgroup2 rw\n"
+    h = merged(computer(tmp_path, DISKS, [SYSTEM, SPARE], ROOT + made_up), **{"var/x": "/proc/self/mounts", "var/y": "/sys/fs/cgroup"})
+    assert offered(h) == {"sdb"}
+
+
+@skip_if_root
+def test_links_into_a_shut_folder_beside_many_pools_take_no_time(tmp_path):
+    """Each asked again of every mount, and each pool of every other: 16 seconds."""
+    from time import monotonic
+    table = ROOT + "".join(f"{3000 + i} 22 0:{2000 + i} / /pool/{i} rw - fuse.mergerfs a:b rw\n" for i in range(30)) + "".join(
+        f"{4000 + i} 22 8:17 / /m/{i} rw - ext4 /dev/sdb1 rw\n" for i in range(100))
+    h = merged(computer(tmp_path, DISKS, [SYSTEM, DATA], table), **{f"var/l{i}": f"/root/x{i}" for i in range(5)})
+    (h.root / "root").mkdir()
+    (h.root / "root").chmod(0)
+    try:
+        start = monotonic()
+        assert offered(h) == set() and monotonic() - start < 5
+    finally:
+        (h.root / "root").chmod(0o755)
+
+
+def test_a_volume_and_what_opens_it_on_one_drive_that_isnt_mounted(tmp_path):
+    """Refused, then offered once it was mounted, and refused again after: whichever drive /data is on has both."""
+    fstab = {"/etc/fstab": "/dev/sdb1 /data ext4 noauto 0 0\n"}
+    for i, line in enumerate(("vault /data/vault.img none luks,header=/data/hdr\n", "vault /data/vault.img /data/key luks\n")):
+        h = computer(tmp_path / str(i), DISKS, [SYSTEM, SPARE], ROOT, files={**fstab, "/etc/crypttab": line})
+        assert offered(h) == {"sdb"} and not RT.find(h, "sdb").needed
+        h = computer(tmp_path / f"{i}-mounted", DISKS, [SYSTEM, DATA], ON_DATA, files={
+            **fstab, "/etc/crypttab": line, "/data/vault.img": "x", "/data/hdr": "x", "/data/key": "x"})
+        assert offered(h) == {"sdb"} and not RT.find(h, "sdb").needed
+    h = computer(tmp_path / "below", DISKS, [SYSTEM, SPARE], ROOT, files={**fstab, "/etc/crypttab": "vault /data/usb/vault.img none luks,header=/data/hdr\n"})
+    assert offered(h) == set()                                          # another drive can be mounted at /data/usb once /data is
+    # not where each is on one of its own, nor in a pool, which may have them on two
+    for i, (more, table) in enumerate((("/dev/sdc1 /data/x ext4 noauto 0 0\n", ROOT), ("", ROOT + "95 22 0:70 / /data rw - fuse.mergerfs a:b rw\n"))):
+        h = computer(tmp_path / f"two-{i}", THREE, [SYSTEM, SPARE, n("sdc", "disk", ch=[n("sdc1", fs="ext4")])], table, files={
+            "/etc/fstab": fstab["/etc/fstab"] * (not i) + more, "/etc/crypttab": "vault /data/x/vault.img none luks,header=/data/hdr\n"})
+        assert ("sdb" not in offered(h)) is (i == 0)
+    # the header named by its drive, which can't be told to be the same: what to do is said
+    h = computer(tmp_path / "by-uuid", DISKS, [SYSTEM, SPARE], ROOT, files={**fstab, "/etc/crypttab": "vault /data/vault.img none luks,header=/hdr:UUID=AB-12\n"})
+    named(h, by_uuid={"AB-12": "sdb1"})
+    assert "If the volume is on this drive too, mount /data, which it is to be in and which isn't mounted now (sudo mount /data), and choose the drive again." in RT.blocked(
+        RT.find(h, "sdb"))
+
+
+def test_a_header_that_isnt_where_it_is_said_to_be_isnt_held_by_that_drive(tmp_path):
+    """Another drive, mounted by hand at /data/usb, had both: sdb was said to hold the keys, with neither file there."""
+    h = computer(tmp_path, DISKS, [SYSTEM, DATA], ON_DATA, files={"/etc/crypttab": "vault /data/usb/vault.img none luks,header=/data/usb/hdr\n", "/data/usb/x": ""})
+    assert offered(h) == {"sdb"} and "couldn't be found (/data/usb/hdr, in /etc/crypttab)" in keys(h)
 
 
 def test_from_a_system_that_is_an_image_a_drive_can_be_erased(tmp_path):

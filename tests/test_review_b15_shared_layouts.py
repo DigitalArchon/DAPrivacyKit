@@ -68,7 +68,7 @@ def test_the_header_of_another_drives_volume_is_kept(tmp_path):
 @pytest.mark.parametrize("option, kept", [("luks,header=/dev/sdb1", True), ("header=/luks.img:/dev/sdb1,discard", True),
                                           ("luks,header=/data/luks.img", True), ("luks", False)])
 def test_the_header_of_a_volume_that_isnt_open(tmp_path, option, kept):
-    files = {"/etc/crypttab": f"# <name> <device> <key> <options>\nvault /dev/sdc1 none {option}\n"}
+    files = {"/etc/crypttab": f"# <name> <device> <key> <options>\nvault /dev/sdc1 none {option}\n", "/data/luks.img": "x"}
     tree = [SYSTEM, DATA if "/data" in option else n("sdb", "disk", ch=[n("sdb1", fs="crypto_LUKS")]), n("sdc", "disk", ch=[n("sdc1")])]
     h = computer(tmp_path, THREE, tree, ON_DATA if "/data" in option else ROOT, files=files)
     assert ("holds the encryption keys of vault" in RT.blocked(RT.find(h, "sdb"))) is kept

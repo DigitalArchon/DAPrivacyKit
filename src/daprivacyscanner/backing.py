@@ -22,6 +22,9 @@ from .remote import network_fs
 
 # filesystems with no drive under them: what is in them is in memory
 IN_MEMORY = frozenset({"tmpfs", "ramfs", "rootfs", "devtmpfs"})
+# and those the kernel makes up as they are read
+KERNELS = frozenset({"proc", "sysfs", "cgroup", "cgroup2", "devpts", "mqueue", "hugetlbfs", "debugfs", "tracefs", "securityfs", "configfs",
+                     "pstore", "bpf", "efivarfs", "binfmt_misc", "fusectl", "nsfs", "selinuxfs"})
 # folders a virtual machine's host shares with it: on none of this computer's drives
 FROM_THE_HOST = frozenset({"vboxsf", "vmhgfs", "prl_fs", "prl_tg", "9p", "virtiofs", "fuse.vmhgfs-fuse"})
 # FUSE programs that show what is on another computer, or on no drive. Any other one may keep its files on this computer's
@@ -33,6 +36,7 @@ POOLS = frozenset({"mergerfs", "mhddfs", "unionfs", "unionfs-fuse"})    # folder
 # where live systems keep the stick or disc they started from: Ubuntu and Mint, Debian, Fedora, Arch, Manjaro, NixOS
 LIVE_MEDIA = ("/cdrom", "/run/live/medium", "/lib/live/mount/medium", "/run/initramfs/live", "/run/archiso/bootmnt",
               "/run/miso/bootmnt", "/iso")
+ANYBODYS = ("/cdrom", "/iso")                    # of these, where a stick of the user's can be mounted just as well (Backing._live)
 # the running system's own mount points: these, and everything below those of the second list
 SYSTEM_MOUNTS = frozenset({"/", "/home", "/var", "/opt", "/root", "/tmp"})
 SYSTEM_TREES = ("/boot", "/efi", "/usr", "/etc", "/nix", "/gnu", "/sysroot", "/bin", "/sbin", "/lib", "/lib64")
@@ -109,6 +113,7 @@ class Backing:
         self._made: list[Mount] | None = None   # what the units name (_units)
         self._by_root: dict[str, list] | None = None            # where the files crypttab names are, by the helper (_asked)
         self._found: dict[tuple[str, frozenset[str]], tuple[set[str] | None, dict[str, Later]]] = {}    # (_lies)
+        self._walked: dict[str, tuple[str, bool, bool]] = {}
 
     # each answer: the drives' names; empty when there is no drive under it (memory, the network); None when it
     # can't be told
@@ -184,6 +189,11 @@ class Backing:
         """(a path with its links followed, whether each part of it could be looked at, whether they lead round in a circle): in a folder this user may not look into, a
         link can lead anywhere. A header reached through /root was taken for one on the system's drive, and the drive it is on
         offered for erasing (review of 2026-12-29). Not looked for on a network share, which may not answer."""
+        if path not in self._walked:
+            self._walked[path] = self._walk_once(path)
+        return self._walked[path]
+
+    def _walk_once(self, path: str) -> tuple[str, bool, bool]:
         done, todo, links = "/", [p for p in path.split("/") if p], 0
         while todo:
             part = todo.pop(0)
@@ -226,7 +236,7 @@ class Backing:
     def mount(self, m: Mount, depth: int = 0) -> set[str] | None:
         if depth > DEEPEST:
             return None
-        if m.fstype in IN_MEMORY or m.fstype in FROM_THE_HOST:
+        if m.fstype in IN_MEMORY or m.fstype in FROM_THE_HOST or m.fstype in KERNELS:
             return set()
         if m.fstype == "btrfs":
             return self._btrfs(m, depth)
@@ -396,7 +406,7 @@ class Backing:
             if point in LIVE_MEDIA or system_point(point, homes):
                 judged.add(point)
             if point in (*LIVE_MEDIA, "/sysroot"):
-                known |= self.mount(m) is not None
+                known |= self.mount(m) is not None and self._live(point)
             elif not system_point(point, homes):
                 continue
             if m.fstype == "autofs" and m.source.startswith("systemd-"):
@@ -418,7 +428,7 @@ class Backing:
                    if names is None]
         for line in fstab or ():
             if line.point not in self.seen and system_point(line.point, homes):
-                add(self._spec(line), f"{line.point}, not mounted now",
+                add(self._missing(line), f"{line.point}, not mounted now",
                     f"{line.point}, which /etc/fstab names and isn't mounted now (mount it and try again; if it isn't used any "
                     "more, take its line out of /etc/fstab)")
         for m in self._units():                 # one of systemd's own, which fstab says nothing of (nor do its drop-ins)
@@ -426,12 +436,13 @@ class Backing:
                     x.point == m.point and self.as_node(x.source) == self.as_node(m.source) for x in fstab or ()):
                 continue
             unit = self._unit_name(m.point)
-            add(self._spec(m), f"{m.point}, not mounted now",
+            add(self._missing(m), f"{m.point}, not mounted now",
                 f"{m.point}, which systemd's {unit} names and isn't mounted now (sudo systemctl start {shlex.quote(unit)} mounts it, "
                 f"then try again; if it isn't used any more, sudo systemctl mask {shlex.quote(unit)})")
         for name, kind in blockdev.swap_areas(self.host):
             add(self.path(name, real=True) if kind == "file" else self.node(name), f"swap on {name}",
                 f"what the swap on {name} is on couldn't be read")
+        anywhere: set[str] | None = None        # every drive with something mounted (what doesn't say where it is, is on one of them)
         known_ = set(on)                        # (most of these links stay on the drive they are on: /bin, /var/run)
         for folder in self._elsewhere():
             real, sure, round_ = self._walk(folder)
@@ -441,7 +452,9 @@ class Backing:
                 now = now or set()
             elif not sure:                      # through a folder of another user's or of root's: to any place that is mounted
                 now = set()
-                for d in self._all(self.mount(m) or set() for m in self.mounts if m.fstype != "autofs") or ():
+                if anywhere is None:
+                    anywhere = self._all(self.mount(m) or set() for m in self.mounts if m.fstype != "autofs" and not self.vague(m)) or set()
+                for d in anywhere:
                     add({d} - known_, f"{folder}, a link to {real}{PERHAPS}sudo realpath {shlex.quote(folder)} says where that is", "")
             add(None if now is None else now - known_, f"{folder}, a link to {real}", f"what {folder}, a link to {real}, is on couldn't be read")
             for point, x in later.items():
@@ -449,6 +462,28 @@ class Backing:
                     add((got or set()) - known_, f"{folder}, a link into {point}" + (
                         f"{PERHAPS}{x.by} doesn't say which drives it uses" if x.by else ", which isn't mounted now"), "")
         return on, doubts
+
+    def _live(self, point: str) -> bool:
+        """Whether the system runs from what is mounted at one of LIVE_MEDIA. At /cdrom and /iso it can be a stick of the user's, beside
+        an installed system whose / can't be told: its drive was offered. The kernel's command line says so there (casper: Ubuntu, Mint),
+        or a file on it that is in use as a device (NixOS)."""
+        return point not in ANYBODYS or bool(re.search(r"\bcasper\b|\bboot=live\b", self._text("/proc/cmdline"))) or any(
+            f"{point}/" in self._text(f"/sys/block/{name}/loop/backing_file") for name in self._loops())
+
+    def _loops(self) -> list[str]:
+        try:
+            return [x for x in os.listdir(self.host.sys_path("/sys/block")) if x.startswith("loop")]
+        except OSError:
+            return []
+
+    def _missing(self, m: Mount) -> set[str] | None:
+        """Of something the system names and that isn't mounted (_spec). What it is to be made of may not be there at all (a folder that was
+        never made, bound to /tmp): the system does without, and it is where that would be. It refused every drive for good."""
+        got = self._spec(m)
+        if got is None and self._of_a_path(m):
+            on, later = self._lies(m.source, frozenset({m.point}))
+            return on if not later else None
+        return got
 
     def _elsewhere(self) -> list[str]:
         """The folders of the running system that are links: /var moved to a larger drive, with a link left where
@@ -931,6 +966,18 @@ class Backing:
             on, later = self._file(node)
             return None if later else on
         return self.node(node) if node else None
+
+    def waits(self, device: str) -> dict[str, Later]:
+        """What isn't mounted now and is to have the file in it that crypttab names for a volume."""
+        node = self.as_node(device)
+        return self._lies(node)[1] if node.startswith("/") and not node.startswith("/dev/") else {}
+
+    def beside(self, device: str, text: str) -> bool:
+        """Whether the volume that is a file and what opens it (`text`: a key, a header) are to be in one folder that isn't there until
+        something is mounted: whichever drive has it then has both. Not in two folders of one place: another drive can be mounted on
+        the one below. (Refused, such a drive was offered once it was mounted, and refused again after.)"""
+        volume, (on, file) = self.waits(device), self._named(text)
+        return bool(volume) and not on and os.path.dirname(self.as_node(device)) == os.path.dirname(file) and not any(x.by for x in volume.values())
 
     def _closed(self, name: str, been: frozenset[str] = frozenset()) -> set[str] | None:
         """Of an encrypted volume that isn't open now, by /etc/crypttab. For a filesystem known to be on one device: what
