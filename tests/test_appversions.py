@@ -195,7 +195,8 @@ def test_json_that_doesnt_parse_is_couldnt_check(cat, tmp_path):
     impl = load_all()["app.messengers_mail"]
     host = laptop_host(tmp_path, home_files={".config/Signal/config.json": '{"key": "abc"'})
     r = Runner(cat, host, {impl.id: impl}).scan(only=[impl.id]).results[impl.id]
-    assert r.status is Status.UNKNOWN and "config.json" in r.summary and "valid JSON" in r.notes[0].text
+    assert r.status is Status.UNKNOWN and r.summary.startswith("Couldn't tell whether Signal keeps the key")
+    assert "config.json" in r.notes[0].text and "valid JSON" in r.notes[0].text
     # an empty file is just nothing
     host = laptop_host(tmp_path / "empty", home_files={".config/Signal/config.json": ""})
     assert Runner(cat, host, {impl.id: impl}).scan(only=[impl.id]).results[impl.id].status is not Status.UNKNOWN

@@ -122,12 +122,13 @@ class MessengersMail(Check):
             ev.append(Evidence.val(p.label, t.describe()))
         if not ev:
             return absent("No desktop messengers or mail clients were found.")
-        notes = [Note("info", "Protecting local message stores",
+        notes = [*(format_changed_note(host, e) for e in odd),
+                 Note("info", "Protecting local message stores",
                       "Full-disk encryption protects these when the computer is off. Telegram Desktop can add a "
                       "local passcode; Signal Desktop has no lock of its own. Signal and other Electron apps should "
                       "keep their database key in the keyring: Signal moves it there by itself at its next start "
                       "when a keyring is running and the \"basic\" password store isn't forced.",
-                      ("enc.fde_missing", "auth.chromium_basic_store")), *(format_changed_note(host, e) for e in odd)]
+                      ("enc.fde_missing", "auth.chromium_basic_store"))]
         if plain_key:
             return failed(f"{' and '.join(plain_key)} keep{'s' if len(plain_key) == 1 else ''} its database key in "
                           "plain text next to the messages.", *ev, notes=notes, partial=bool(odd))
