@@ -15,7 +15,7 @@ from daprivacyscanner.network import Listener
 from test_review_b14_helper import request, write
 from test_review_b15_answers import ALONE, CARDS, LINK, ONE_OF_THEM, SHUT, VNC, WIRED, trusted
 from test_review_b15_helper import root, ufw  # noqa: F401 - fixtures
-from test_review_b15_lockout import KNOWN, OFFLINE, RICH, START, firewalld, listed  # noqa: F401
+from test_review_b15_lockout import KNOWN, OFFLINE, RICH, START, STOCK, firewalld, listed  # noqa: F401
 from test_review_b15_narrow import FROM_LAN, NONE
 from test_review_b15_policies import POLICIES
 from test_review_b15_rules import HERE, MINE, SSHD, UNTOLD, UUID, ZONE, use
@@ -145,6 +145,8 @@ LETS = {f"{MINE}public.xml": ZONE.format('<port port="51820" protocol="udp"/>')}
     # the default zone keeps it to some, and the other one says nothing of it: open there, it would be open to all
     ({f"{MINE}public.xml": NONE.format('<service name="ssh"/>' + ONE_OF_THEM), f"{MINE}lan.xml": '<zone><interface name="eth0"/><service name="ssh"/></zone>'},
      ["--zone=public " + wireguard(), "--zone=lan " + wireguard()]),
+    # a rule there that turns some away is asked before the ports it lets in
+    ({**LETS, f"{MINE}lan.xml": '<zone><interface name="eth0"/><rule family="ipv4"><source address="198.51.100.0/24"/><reject/></rule></zone>'}, ["--zone=lan " + wireguard()]),
     # a zone with nothing against it
     ({**LETS, f"{MINE}lan.xml": '<zone target="default"><interface name="eth0"/><service name="ssh"/></zone>'}, ["--zone=lan --add-port=51820/udp"])])
 def test_a_vpns_port_isnt_opened_in_a_zone_that_keeps_it_to_some(firewalld, files, steps):  # noqa: F811
@@ -255,6 +257,23 @@ def test_what_ends_the_advice(ufw, root):  # noqa: F811
     ufw(rules=["deny from 198.51.100.0/24"])
     said = request("ufw_enable", allow=["22/tcp"], used=[UNTOLD])["error"]
     assert "and one lets it in" not in said and said.endswith("sudo ufw allow 22/tcp && sudo ufw enable")
+
+
+def test_for_everyone_is_no_way_out_of_what_is_asked_before(ufw, root):  # noqa: F811
+    """"Or, for everyone: sudo ufw allow 22/tcp, and choose this again", which is refused again for the line in before.rules."""
+    ufw(rules=["allow from 10.0.0.0/8"])
+    assert "for everyone" in request("ufw_enable", allow=["22/tcp"], used=[UNTOLD])["error"]
+    write(root, "/etc/ufw/before.rules", STOCK.replace("COMMIT", "-A ufw-before-input -p tcp --dport 22 -j DROP\nCOMMIT"))
+    said = request("ufw_enable", allow=["22/tcp"], used=[UNTOLD])["error"]
+    assert "for everyone" not in said and "-A ufw-before-input -p tcp --dport 22 -j DROP" in said and "sudo ufw prepend allow from ADDRESS" in said
+
+
+def test_one_before_it_may_let_it_in(ufw, root):  # noqa: F811
+    """(which card it comes by isn't known)"""
+    for rules, sure in ((["allow in on wlan0", "allow 80/tcp", "deny from 10.0.0.0/8"], False), (["allow 80/tcp", "deny from 10.0.0.0/8"], True)):
+        ufw(rules=rules)
+        said = request("ufw_enable", allow=["22/tcp"], used=[use(card="")])["error"]
+        assert ("of yours that blocks" in said) is sure and ("of yours that may block" in said) is not sure
 
 
 def test_the_address_a_vpn_comes_from(ufw, root):  # noqa: F811
