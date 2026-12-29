@@ -1991,7 +1991,7 @@ class DeleteFiles(Action):
                 nxt = os.open(name, trees.O_DIR, dir_fd=cur)
                 os.close(cur)
                 cur = nxt
-                if os.fstat(cur).st_dev != dev or trees.mount_id(cur) != trees.mount_id(fd):
+                if os.fstat(cur).st_dev != dev or not trees.same_mount(cur, fd):
                     raise OSError(errno.EXDEV, "something else is mounted there")
         except BaseException:
             os.close(cur)

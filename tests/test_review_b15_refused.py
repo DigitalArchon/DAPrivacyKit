@@ -7,11 +7,13 @@ import errno
 import os
 import shutil
 import subprocess
+import threading
 
 import pytest
 
 from conftest import skip_if_root
-from daprivacyscanner import blockdev, helper, trees
+from daprivacyscanner import blockdev, helper, server, trees
+from daprivacyscanner.privileged import HelperDeclined
 from daprivacyscanner.tools import browser as B
 from daprivacyscanner.tools import owner
 from daprivacyscanner.tools import ramdisk as R
@@ -125,6 +127,64 @@ def test_whose_it_is_after_that(host, monkeypatch, tmp_path):  # noqa: F811
     assert B.marked_as(host, path) == ("", "") and not owner.has("TempBrowser")
 
 
+@pytest.mark.parametrize("when, how", [("while it asks", "withdrawn"), ("while it asks", "answered"), ("while it is overwritten", None)])
+def test_quitting_waits_for_a_close_that_is_under_way(cat, host, monkeypatch, when, how):  # noqa: F811
+    """"Close and overwrite…" stood at its question for the password: ~/TempBrowser was nobody's then, and quitting left it open, with nothing
+    said now or at the next start."""
+    disk = open_ramdisk(host)
+    monkeypatch.setattr(owner, "_HELD", {})
+    assert owner.claim(host, "TempBrowser", disk)
+    (disk / "draft").write_bytes(b"private")
+    there, on, early = threading.Event(), threading.Event(), threading.Event()
+    asked, closed, notes = [], [], []
+
+    class Helper:
+        def alive(self): return True
+        def close(self): pass
+
+        def call(self, action, args, timeout=None):
+            closed.append(action)
+            return {}
+
+    def ask():
+        asked.append(1)
+        there.set()
+        assert on.wait(20)
+        early.wait(0.3)                                     # (quitting that doesn't wait is by then done with it)
+        if how == "withdrawn":
+            raise HelperDeclined("withdrawn")
+        return Helper()
+    overwrite = R.wipe
+
+    def wipe(*a, **k):
+        if when == "while it is overwritten" and not there.is_set():
+            there.set()
+            assert on.wait(20)
+        return overwrite(*a, **k)
+    at_quit = B.close_disk
+
+    def close_now(*a):
+        try:
+            return at_quit(*a)
+        finally:
+            early.set()
+    monkeypatch.setattr(R, "wipe", wipe)
+    monkeypatch.setattr(B, "close_disk", close_now)
+    monkeypatch.setattr(server.AdminSession, "cancel_prompt", lambda self: on.set())
+    monkeypatch.setattr(server.AdminSession, "cancel_consent", lambda self: False)
+    monkeypatch.setattr(B, "note_left_open", lambda _host, why: notes.append(why))
+    with app_for(cat, host, start_helper=ask, start_closing_helper=Helper) as c:
+        got = []
+        t = threading.Thread(target=lambda: got.append(close_disk(c, "browser")))
+        t.start()
+        assert there.wait(10)
+        done = c.app.state.shutdown()
+        t.join(20)
+    assert got and done["settled"] and not notes
+    assert "ramdisk_close" in closed and not os.path.exists(disk / "draft")
+    assert asked == ([1] if when == "while it asks" else [])    # its own question says why it asks as the app closes
+
+
 # ------------------------------------------------------------------ a file that can't be opened
 
 @pytest.mark.parametrize("err, stays", [(errno.EMFILE, True), (errno.ENOMEM, True), (errno.EIO, True), (errno.ETXTBSY, True), (errno.EACCES, False), (errno.EPERM, False)])
@@ -148,6 +208,46 @@ def test_one_that_cant_be_opened_isnt_deleted(cat, host, mounting, monkeypatch, 
         assert (disk / "draft").read_bytes() == b"private" and f"draft ({os.strerror(err)}) couldn't be overwritten, so it was left in it" in r.json()["error"]
         monkeypatch.setattr(os, "open", real)
         assert close_disk(c).status_code == 200 and not disk.exists()
+
+
+@pytest.mark.parametrize("depth", [0, 1, 3])
+def test_with_few_descriptors_left(tmp_path, depth):
+    """What is mounted at a file couldn't be told then: it was passed over as another's, and deleted as it was, with nothing said."""
+    import resource
+    disk = tmp_path / "disk"
+    there = disk.joinpath(*[f"l{i}" for i in range(depth)])
+    there.mkdir(parents=True)
+    said = set()
+    fd = os.open(disk, os.O_RDONLY)
+    R.wipe(fd, name="RAMDisk")                                  # (what it imports is, before)
+    limits = resource.getrlimit(resource.RLIMIT_NOFILE)
+    try:
+        for free in range(1, 12):
+            there.mkdir(parents=True, exist_ok=True)
+            (there / "draft").write_bytes(b"private")
+            seen = os.open(there / "draft", os.O_RDONLY)
+            taken = []
+            while os.dup(seen) < 200:                           # (whatever is open below that: none is free but these)
+                pass
+            try:
+                resource.setrlimit(resource.RLIMIT_NOFILE, (200, limits[1]))
+                for n in range(200 - free, 200):
+                    os.close(n)
+                try:
+                    w = R.wipe(fd, name="RAMDisk")
+                    why, failed = w.left.why, w.failed
+                except OSError as e:
+                    why, failed = str(e), []
+            finally:
+                resource.setrlimit(resource.RLIMIT_NOFILE, limits)
+                os.closerange(seen + 1, 201)
+            overwritten = os.pread(seen, 7, 0) == bytes(7)
+            os.close(seen)
+            assert overwritten or ((there / "draft").exists() and why), (free, why, failed)
+            said.add(overwritten)
+    finally:
+        os.close(fd)
+    assert said == {True, False}                                # both were seen
 
 
 def test_a_program_that_runs_from_it_unseen(tmp_path):

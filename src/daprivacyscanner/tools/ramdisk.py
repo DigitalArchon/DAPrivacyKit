@@ -719,7 +719,7 @@ def _wipe(root: int, dev: int, delete: bool, whole: bool, met: dict[int, tuple[i
             return
         try:
             now = os.fstat(fd)
-            if now.st_dev == dev and stat.S_ISREG(now.st_mode) and now.st_ino == st.st_ino and trees.same_mount(fd, dfd):
+            if now.st_dev == dev and stat.S_ISREG(now.st_mode) and now.st_ino == st.st_ino and trees.surely_same_mount(fd, dfd):
                 written = _overwrite(fd, now.st_size)
                 if met is not None:
                     done.add(st.st_ino)
@@ -757,8 +757,8 @@ def _wipe(root: int, dev: int, delete: bool, whole: bool, met: dict[int, tuple[i
             if not stat.S_ISREG(st.st_mode):
                 continue                                  # links, sockets, pipes: nothing to overwrite
             if st.st_nlink > 1 and not whole:             # its names are counted first, not a file mounted over one
-                with contextlib.suppress(OSError):
-                    if trees.mounted_at(name, dfd):
+                with contextlib.suppress(OSError):        # (where it can't be told, it is among those said to be left as they are)
+                    if trees.mounted_at(name, dfd, sure=True):
                         continue
                 links.setdefault(st.st_ino, (st.st_nlink, []))[1].append("/".join([*names, name]))
                 continue

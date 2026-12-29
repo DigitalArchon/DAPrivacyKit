@@ -1841,10 +1841,17 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
                                  "it. Nothing was closed."}, status_code=409)
         if scan_lock.locked():
             return busy()
-        from .tools import browser as B, owner
         if name == ramdisk.BROWSER and browser_busy():   # a close wiped the download or unpacking under the job
             return JSONResponse({"error": f"{app.state.browser_job['name']} is being set up in ~/{name}: wait until "
                                  "that has finished, or stop it, then close."}, status_code=409)
+        # quitting waits until it is closed, or open and somebody's again: one that came while the password was asked for found it nobody's,
+        # and left it open without a word
+        with changing():
+            return await close_ramdisk(host, name, st.path, seen)
+
+    async def close_ramdisk(host: Host, name: str, path: Path, seen: str):
+        """The RAM disk `name` at `path` overwritten and unmounted, where it is still the one `seen` (tools_ramdisk_close)."""
+        from .tools import browser as B, owner, ramdisk
         held, why = (await asyncio.to_thread(B.hold_all, host)) if name == ramdisk.BROWSER else ([], "")
         if why:
             return JSONResponse({"error": why}, status_code=409)
@@ -1852,7 +1859,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         try:
             async with holding("A RAM disk is being closed"):
                 wiped = None
-                inside = await asyncio.to_thread(ramdisk.mounts_inside, host, st.path)
+                inside = await asyncio.to_thread(ramdisk.mounts_inside, host, path)
                 if inside:                              # a vault, a share, a drive: never overwritten or deleted
                     one = len(inside) == 1
                     return JSONResponse({"error": f"Unmount {', '.join(inside)} first: "
@@ -1860,20 +1867,19 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
                                          f"inside ~/{name}. {'Its' if one else 'Their'} files aren't the RAM disk's to "
                                          f"overwrite, and ~/{name} can't be unmounted around {'it' if one else 'them'}.",
                                          "mounted": inside}, status_code=409)
-                was = await asyncio.to_thread(B.marked_as, host, st.path) if name == ramdisk.BROWSER else None
-                with changing():                        # the overwrite isn't cut short by quitting
-                    try:                                # the TempOutboxes stopped meanwhile: their mat2 isn't a user
-                        users, w = await in_thread(B.users_or_wipe, host, st.path, seen=seen, name="ramdisk-wipe")
-                    except B.OutboxBusy:
-                        was = None
-                        return JSONResponse({"error": "The TempOutbox is still cleaning a file: try again in a "
-                                                      "few seconds. Nothing was closed."}, status_code=409)
-                    except ramdisk.NotTheDisk as e:     # changed since it was looked at above
-                        was = None
-                        return JSONResponse({"error": f"{e.strerror} Nothing was closed."}, status_code=409)
-                    except OSError as e:
-                        return JSONResponse({"error": f"~/{name} stays open: its files couldn't all be overwritten "
-                                                      f"({e.strerror or type(e).__name__})."}, status_code=409)
+                was = await asyncio.to_thread(B.marked_as, host, path) if name == ramdisk.BROWSER else None
+                try:                                    # the TempOutboxes stopped meanwhile: their mat2 isn't a user
+                    users, w = await in_thread(B.users_or_wipe, host, path, seen=seen, name="ramdisk-wipe")
+                except B.OutboxBusy:
+                    was = None
+                    return JSONResponse({"error": "The TempOutbox is still cleaning a file: try again in a "
+                                                  "few seconds. Nothing was closed."}, status_code=409)
+                except ramdisk.NotTheDisk as e:         # changed since it was looked at above
+                    was = None
+                    return JSONResponse({"error": f"{e.strerror} Nothing was closed."}, status_code=409)
+                except OSError as e:
+                    return JSONResponse({"error": f"~/{name} stays open: its files couldn't all be overwritten "
+                                                  f"({e.strerror or type(e).__name__})."}, status_code=409)
                 if users:
                     was = None
                     return JSONResponse({"error": f"Close {', '.join(users)} first: "
@@ -1883,14 +1889,14 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
                 if w.left.why:                          # it may be wanted: never overwritten without being asked again
                     return JSONResponse({"error": f"~/{name} stays open: {w.left.why}. Take out what you need of it, then close "
                                          "it again.", "wiped": wiped}, status_code=409)
+                if jobs.quitting:                       # it closes ~/TempBrowser itself, with a question of its own
+                    raise Quitting()
                 problem = await with_root(host)
                 if problem:
                     return JSONResponse({"error": problem.replace("changed", "closed") + f" {w.went().capitalize()}.", "declined": True,
                                          "wiped": wiped}, status_code=403)
                 try:
-                    with changing():
-                        await asyncio.to_thread(host.privileged.call, "ramdisk_close",
-                                                ramdisk.closing(host, name, w.which, w.left))
+                    await asyncio.to_thread(host.privileged.call, "ramdisk_close", ramdisk.closing(host, name, w.which, w.left))
                 except HelperError as e:
                     if e.data.get("saved"):
                         return JSONResponse({"error": f"~/{name} stays open: something was saved in it after its files were "
@@ -1898,7 +1904,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
                                              "need of it, then close it again.", "wiped": wiped}, status_code=409)
                     if e.data.get("another"):           # by another window of the app; what is there now is somebody's to use
                         was = None
-                        if not owner.owns(host, name, st.path):
+                        if not owner.owns(host, name, path):
                             owner.release(host, name)
                         return JSONResponse({"error": f"~/{name} was closed by another window of the app while administrator access "
                                              "was asked for, and a new one opened there since. The new one stays open.",
@@ -1911,7 +1917,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
                     app.state.left_open = None
         finally:
             if was is not None:                         # overwritten, or in part, and still open: quitting closes it then, or says why not
-                await asyncio.to_thread(B.stays_open, host, st.path, was)
+                await asyncio.to_thread(B.stays_open, host, path, was)
             for fd in held:
                 owner.let_go(fd)
         return {"ramdisk": await asyncio.to_thread(ramdisk_view, host, name), "wiped": wiped,

@@ -2269,7 +2269,8 @@ copy of the app of its own, and quitting one closed `~/TempBrowser` under anothe
 no sandbox is given) and an `flock` on a file of that token's name in the runtime folder, which the kernel releases
 however the copy ends. Only the owner closes it when it quits and empties its TempOutboxes; Close and overwrite…
 works from any copy, and its mark goes first, so a disk opened there later is nobody's until claimed; where the disk stays open after that (a file saved
-meanwhile, no administrator access), the mark is put back (`browser.stays_open`), or quitting would leave it open with what is in it and say nothing. The mark is there whole or not at all
+meanwhile, no administrator access), the mark is put back (`browser.stays_open`), or quitting would leave it open with what is in it and say nothing. So quitting waits
+for all of a close under way (`changing()`), the question for the password withdrawn, then closes it itself: in between it was nobody's. The mark is there whole or not at all
 (`owner._write_mark`: written without a name, then linked): one half written was taken for nobody's, and two copies were told that the disk was theirs. A disk whose
 owner has ended is taken over by the next copy that shows the browser panel, never by a copy that only quits.
 
@@ -2349,8 +2350,9 @@ network isn't passed on.
 2. `ramdisk.wipe` walks the tree with `trees.descend` (section 4: however deep it is, never through a link), only on
    the tmpfs's own device (links and other filesystems mounted inside are skipped). Each regular file is opened `O_RDWR |
    O_NOFOLLOW`, re-checked with `fstat`, and every data region (`SEEK_DATA` / `SEEK_HOLE`, whose end is `ENXIO` and no other
-   error) is overwritten with zeros in place, then `fsync`ed. A file that an error kept from being opened or overwritten isn't deleted (but for one of
-   root's that the user may not write to, which goes with the disk and is said to): the
+   error) is overwritten with zeros in place, then `fsync`ed. A file that an error kept from being opened or overwritten isn't deleted, nor one that may be another file mounted
+   there where that can't be told (`trees.surely_same_mount`: no descriptor left to ask with); but for one of
+   root's that the user may not write to, which goes with the disk and is said to. The
    disk stays open and says which (as the app quits, with nobody to ask, it is unmounted with it, and that is said). Then everything on that device is deleted, deepest first, never
    anything in another filesystem mounted inside. A folder or file the user closed (no write or search permission)
    is opened first, without following links, and changed by its own descriptor (`fchmod`; one it can't read is

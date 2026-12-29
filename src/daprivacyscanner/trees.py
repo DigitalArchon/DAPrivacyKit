@@ -69,11 +69,20 @@ def same_mount(fd: int, other: int) -> bool:
     return mount_id(fd) == mount_id(other) != -1
 
 
-def mounted_at(name: str, dir_fd: int) -> bool:
-    """Whether `name` in the folder open as `dir_fd` is something mounted there, or may be; also one nobody may read."""
+def surely_same_mount(fd: int, other: int) -> bool:
+    """same_mount, for where "no" means that it is passed over: OSError where the kernel doesn't say (no descriptor left to ask with)."""
+    ids = mount_id(fd), mount_id(other)
+    if -1 in ids:
+        raise OSError(errno.EIO, "what is mounted there couldn't be told")
+    return ids[0] == ids[1]
+
+
+def mounted_at(name: str, dir_fd: int, sure: bool = False) -> bool:
+    """Whether `name` in the folder open as `dir_fd` is something mounted there, or may be (with `sure`, OSError where that can't be told);
+    also one nobody may read."""
     fd = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dir_fd)
     try:
-        return not same_mount(fd, dir_fd)
+        return not (surely_same_mount if sure else same_mount)(fd, dir_fd)
     finally:
         os.close(fd)
 
@@ -142,9 +151,11 @@ def descend(root: Path | str, enter: Callable[[int, list[str]], list[str]],
                 except OSError:
                     missed.append("/".join([*names, name]))
                     continue
-                st = os.fstat(sub)
-                if st.st_dev != dev or mount_id(sub) != mount:
+                st, there = os.fstat(sub), mount_id(sub)
+                if st.st_dev != dev or there != mount:
                     os.close(sub)
+                    if st.st_dev == dev and there < 0:  # it may well be on this one
+                        missed.append("/".join([*names, name]))
                     continue
                 if len(above) < KEPT:
                     above.append((fd, who, todo))
