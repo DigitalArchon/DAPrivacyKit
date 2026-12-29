@@ -1001,7 +1001,10 @@ sends them there, lookups stay in it; that whom it asks isn't known is said in a
 on the network, by any port but 53. A
 server's address may have its link behind it (`fe80::1%2`, by number, as systemd-resolved writes it), which counts before the route. No server
 that lookups are sent to, by systemd-resolved's own list, is no proof of a tunnel: its fallback servers are followed by their routes, and with none of
-those it is unknown (`_leaking`). So is a server set in such an app whose route can't be read, unless it is the provider's own in the tunnel
+those it is unknown (`_leaking`). A server set on a VPN's own link is asked through that link, whatever the route to it, since systemd 248
+(`_tunnels_server_by`): a WireGuard file's `DNS = 192.168.1.1` stays in the tunnel, and was asked on the local network only by older ones. Such a
+server in an app that rejects other lookups is judged by its route: Mullvad's firewall lets it be asked outside the tunnel alone.
+Unknown too is a server set in such an app whose route can't be read, unless it is the provider's own in the tunnel
 (`app_servers_unsure`; `resolvers` in vpn-providers.yaml). A leak that is known is said all the same, with a line that the rest couldn't
 be told: an unknown never hides it. In an ordinary provider's
 network the routes have to go into the tunnel as well (a VPN of one's own, at home or at work, comes out in an ordinary provider's

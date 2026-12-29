@@ -1542,8 +1542,9 @@ checks:
       - 'A resolver on this computer other than those (dnsmasq, unbound, AdGuard Home on a loopback address, on this
         computer''s own address on the network, or in a container): whom it asks is in its own settings, which
         aren''t read: unknown, unless another server is known to be asked outside the tunnel, which is said'
-      - 'The DNS servers on the VPN''s own link, each by the interface `ip route get` sends it through: a WireGuard
-        file''s DNS = 192.168.1.1, or a VPN app''s custom server on the local network, is asked outside the tunnel'
+      - 'The DNS servers on the VPN''s own link: systemd-resolved asks them through that link since systemd 248 (systemctl
+        --version), whatever the route; before, each by the interface `ip route get` sends it through, so a WireGuard
+        file''s DNS = 192.168.1.1 was asked outside the tunnel'
       - 'IPv6 around a tunnel that carries IPv4 alone (AllowedIPs = 0.0.0.0/0 on a dual-stack network): `ip -6 route get`
         names an interface outside the tunnel that has a global IPv6 address; IPv4 around one that carries IPv6 alone,
         the same way. A route that couldn''t be read: unknown'

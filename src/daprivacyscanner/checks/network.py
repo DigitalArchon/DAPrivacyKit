@@ -13,6 +13,7 @@ from ..procnames import comm
 from .. import ini
 from .. import network as net
 from ..blockdev import sys_text
+from ..context import systemd_version
 from ..host import CANT_RUN, TIMED_OUT, Host, NoAnswer, Unreadable
 from ..model import Evidence, Note, Outcome
 from ..network import carrying_vpn_links, vpn_links
@@ -1227,8 +1228,8 @@ def names_apart(host: Host, vpns: list[str], full: list[str]) -> list[NamesApart
         domains = [d for d in s["domains"] if d != "."]
         if not domains or not s["servers"] or name in all_of_it or name in full:
             continue
-        if name in vpns or name == "Global":            # each server by the route to it
-            by = {a: _resolver_by(host, a) for a in servers.get(name, [])}
+        if name in vpns or name == "Global":            # each server by the way to it
+            by = {a: _tunnels_server_by(host, name, a) if name in vpns else _resolver_by(host, a) for a in servers.get(name, [])}
             if by and all(via in vpns for via in by.values()):
                 continue
             ways = [f"{a} (through {via})" for a, via in by.items() if via not in (None, "lo", *vpns)]
@@ -1371,15 +1372,23 @@ def _resolver_by(host: Host, server: str) -> str | None:
     return "lo" if via and net.HOST_ONLY_IFACES.match(via) else via
 
 
-def tunnel_dns_outside(host: Host, tunnels: list[str], vpns: list[str]) -> list[str]:
-    """The DNS servers set on a VPN's own link (systemd-resolved) that are reached outside every tunnel, "server
-    (through link)": a WireGuard file's DNS = 192.168.1.1, or a custom DNS server on the local network in a VPN app,
-    is asked by the LAN, not through the tunnel."""
+def _tunnels_server_by(host: Host, link: str, server: str) -> str | None:
+    """The interface a DNS server set on a VPN's link is asked through. systemd-resolved asks a link's servers through that link since version 248
+    (resolved-dns-scope.c; measured with 259 and a tunnel's policy routes), whatever the route to one says, but for one at an address of this computer:
+    a WireGuard file's DNS = 192.168.1.1 is asked of whoever has that address in the tunnel. Before 248 it was asked by the route."""
+    via = _resolver_by(host, server)
+    return link if via not in (None, "lo") and systemd_version(host) >= 248 else via
+
+
+def tunnel_dns_outside(host: Host, tunnels: list[str], vpns: list[str], app=None) -> list[str]:
+    """The DNS servers set on a VPN's own link (systemd-resolved) that are reached outside every tunnel, "server (through link)": by an older systemd, a
+    WireGuard file's DNS = 192.168.1.1; and by any, a custom server on the local network in a VPN app that rejects other lookups (`app`), whose firewall
+    lets that one be asked outside its tunnel alone."""
     from ..vpn import tunnel_resolvers
     out = []
-    for servers in tunnel_resolvers(host, tunnels).values():
+    for link, servers in tunnel_resolvers(host, tunnels).items():
         for a in servers:
-            via = _resolver_by(host, a)
+            via = _resolver_by(host, a) if app else _tunnels_server_by(host, link, a)
             if via is not None and via not in vpns and via != "lo":
                 out.append(f"{a} (through {via})")
     return out
@@ -1461,7 +1470,7 @@ class VpnLeaks(Check):
                for v, links in ways.items() if links is None or links]
         apart = names_apart(host, vpns, full)                       # (an app that rejects lookups to others' servers rejects these)
         leaking = self._leaking(host, vpns, full, ev, bool(apart) and not mine)
-        outside = tunnel_dns_outside(host, asked_tunnels(host, vpns, full), vpns) if resolved_answers(host) is not False else []
+        outside = tunnel_dns_outside(host, asked_tunnels(host, vpns, full), vpns, mine) if resolved_answers(host) is not False else []
         if outside:
             ev.append(Evidence.val("The VPN's own DNS servers, reached outside it", ", ".join(outside)))
         ev += apart_evidence(apart)
@@ -1558,13 +1567,13 @@ class VpnLeaks(Check):
             if not servers:
                 return None
             ev.append(Evidence.val("Nameservers in /etc/resolv.conf", ", ".join(servers[:4])))
-            asked = {a: _resolver_by(host, a) for a in servers}
-            here = [a for a, link in asked.items() if link == "lo"]
+            ways = {a: _resolver_by(host, a) for a in servers}
+            here = [a for a, link in ways.items() if link == "lo"]
             if here:
                 ev.append(Evidence.val(LOCAL_ANSWERS, ", ".join(here[:4])))
-            if lost := [a for a, link in asked.items() if link is None]:
+            if lost := [a for a, link in ways.items() if link is None]:
                 ev.append(Evidence.val(NO_ROUTE, ", ".join(lost[:4])))
-            out = [f"{a} (through {link})" for a, link in asked.items() if link not in (None, "lo", *vpns)]
+            out = [f"{a} (through {link})" for a, link in ways.items() if link not in (None, "lo", *vpns)]
             unknown_route = bool(here or lost)
             ev.append(Evidence.val("Nameservers reached outside the VPN", ", ".join(out) or "none"))
             return None if unknown_route and not out else out
@@ -1829,7 +1838,7 @@ def _tunnels_asked(host: Host, vpns: list[str], full: list[str], app) -> list[st
         return sorted({t for t in through if t is not None}) if servers and all(t in vpns for t in through) else []
     links, tunnels = resolved_links(host), asked_tunnels(host, vpns, full)
     leaking = VpnLeaks._leaking(host, vpns, full, []) if links else None
-    if leaking is None or leaking and not app or tunnel_dns_outside(host, tunnels, vpns):
+    if leaking is None or leaking and not app or tunnel_dns_outside(host, tunnels, vpns, app):
         return []
     from ..vpn import resolver_addresses
     of_all = resolver_addresses(host).get("Global", []) if "Global" in resolved_destinations(links) else []
@@ -1847,10 +1856,11 @@ def dns_outside_tunnel(host: Host) -> list[str] | None:
         return None
     leaking = VpnLeaks._leaking(host, vpns, full, [])
     resolved = resolved_answers(host) is not False
-    own = tunnel_dns_outside(host, asked_tunnels(host, vpns, full), vpns) if resolved else []
+    app = protecting_app(host, full) if resolved else None
+    own = tunnel_dns_outside(host, asked_tunnels(host, vpns, full), vpns, app) if resolved else []
     if leaking is None:                     # but for the VPN's own servers that are known to be asked outside it
         return own or None
-    if resolved and protecting_app(host, full):
+    if app:
         leaking = []                # its app rejects lookups to other links' servers
     return leaking + own
 

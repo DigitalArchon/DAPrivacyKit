@@ -35,9 +35,10 @@ def test_without_a_global_ipv6_address_the_route_alone_is_no_leak(cat, tmp_path)
 
 def test_a_tunnels_dns_server_on_the_lan_is_asked_outside_it(cat, tmp_path):
     """A WireGuard file's DNS = 192.168.1.1: systemd-resolved puts it on wg0, with ~., and the lookups still go out by
-    the Wi-Fi, where the router answers them."""
+    the Wi-Fi, where the router answers them (before systemd 248: test_review_b15_apart has those since)."""
     lan_dns = RESOLVECTL_ROUTED.replace("DNS Servers: 10.2.0.1", "DNS Servers: 192.168.1.1")
-    host = tunnel_host(tmp_path, lan_dns, commands={"ip route get 192.168.1.1": "192.168.1.1 dev wlp0s20f3 src 192.168.1.20\n"})
+    host = tunnel_host(tmp_path, lan_dns, commands={"ip route get 192.168.1.1": "192.168.1.1 dev wlp0s20f3 src 192.168.1.20\n",
+                                                    "systemctl --version": "systemd 247 (247.3-7+deb11u7)\n"})
     o = detect(cat, "net.vpn_leaks", make_scan(host))
     assert o.status is Status.FAIL and "192.168.1.1 (through wlp0s20f3)" in o.summary
     from daprivacyscanner.checks.network import dns_in_tunnel

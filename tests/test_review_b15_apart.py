@@ -291,3 +291,57 @@ def test_which_server_the_app_set_has_to_be_seen(cat, tmp_path, status):
     said = status if status is not None else CommandResult((), 1, "", "resolvectl: unknown command")
     out = detect(cat, "net.vpn_leaks", make_scan(mullvad(tmp_path, said)))
     assert out.status is Status.UNKNOWN and "which DNS server its app set couldn't be read" in out.summary
+
+
+# ------------------------------------------------------------------ a server set on the tunnel's link is asked through it, since systemd 248
+
+def systemd(version):
+    return {} if version is None else {"systemctl --version": f"systemd {version} ({version}.4-1)\n+PAM +AUDIT\n"}
+
+
+@pytest.mark.parametrize("version, inside", [(247, False), (248, True), (255, True), (259, True), (None, False)])
+def test_a_wireguard_files_server_on_the_lan_is_asked_in_the_tunnel_by_todays_systemd(cat, tmp_path, version, inside):
+    """DNS = 192.168.1.1 in a WireGuard file, whose route goes to the Wi-Fi's router: "DNS queries can go out via 192.168.1.1", while
+    systemd-resolved asked it through wg0 (measured with 259)."""
+    host = resolving(tmp_path, "127.0.0.53", ROUTED.replace("10.2.0.1", "192.168.1.1"), **systemd(version))
+    out = detect(cat, "net.vpn_leaks", make_scan(host))
+    assert out.status is (Status.PASS if inside else Status.FAIL) and ("192.168.1.1 (through wlp0s20f3)" in out.summary) is not inside
+    assert ("The VPN's own DNS servers, reached outside it" in ev(out)) is not inside
+    assert N.dns_in_tunnel(host) == (["wg0"] if inside else []) and N.dns_outside_tunnel(host) == ([] if inside else ["192.168.1.1 (through wlp0s20f3)"])
+    assert detect(cat, "net.dns_unencrypted", make_scan(host)).status is (Status.PASS if inside else Status.FAIL)
+
+
+@pytest.mark.parametrize("route", ["local 192.168.1.20 dev lo src 192.168.1.20\n", "192.168.1.20 dev docker0 src 172.17.0.1\n", None])
+def test_but_for_one_on_this_computer_or_whose_way_isnt_known(cat, tmp_path, route):
+    """An address of this computer's own is asked here, whichever link has it (resolved makes the exception)."""
+    host = resolving(tmp_path, "127.0.0.53", ROUTED.replace("10.2.0.1", "192.168.1.20"), **systemd(259), **({"ip route get 192.168.1.20": route} if route else {}))
+    out = detect(cat, "net.vpn_leaks", make_scan(host))
+    assert out.status is Status.UNKNOWN and N.dns_in_tunnel(host) == [] and N.dns_outside_tunnel(host) is None
+
+
+@pytest.mark.parametrize("version, status", [(247, Status.WARN), (259, Status.PASS)])
+def test_a_second_tunnels_server_is_asked_through_that_tunnel(cat, tmp_path, version, status):
+    mesh = ROUTED + "\nLink 7 (tailscale0)\n    Current Scopes: DNS\n         Protocols: -DefaultRoute -LLMNR -mDNS -DNSOverTLS\n" \
+                    "       DNS Servers: 100.100.100.100\n        DNS Domain: tail1.example\n"
+    host = resolving(tmp_path, "127.0.0.53", mesh, **systemd(version), **{"ip route get 100.100.100.100": "100.100.100.100 dev wlp0s20f3\n"})
+    host.sys_path("/sys/class/net/tailscale0").mkdir()
+    host.sys_path("/sys/class/net/tailscale0/tun_flags").write_text("0x1001\n")
+    assert detect(cat, "net.vpn_leaks", make_scan(host)).status is status
+
+
+def test_a_wifis_and_the_global_servers_are_judged_as_before(cat, tmp_path):
+    """One set on the Wi-Fi is asked by the Wi-Fi though its route goes into the tunnel; one in the global settings goes by the route."""
+    both = ROUTED.replace("        DNS Domain: ~.\n", "").replace(WIFI, "       DNS Servers: 9.9.9.9\n")
+    out = detect(cat, "net.vpn_leaks", make_scan(resolving(tmp_path / "1", "127.0.0.53", both, **systemd(259), **{"ip route get 9.9.9.9": "9.9.9.9 dev wg0\n"})))
+    assert out.status is Status.FAIL and "wlp0s20f3" in out.summary
+    text = ROUTED.replace("  resolv.conf mode: stub\n", "  resolv.conf mode: stub\n       DNS Servers: 192.168.1.1\n        DNS Domain: ~.\n")
+    out = detect(cat, "net.vpn_leaks", make_scan(resolving(tmp_path / "2", "127.0.0.53", text, **systemd(259))))
+    assert out.status is Status.FAIL and "192.168.1.1 (through wlp0s20f3)" in out.summary
+
+
+@pytest.mark.parametrize("version", [247, 259])
+def test_an_app_that_rejects_other_lookups_lets_a_server_on_the_lan_be_asked_there_alone(cat, tmp_path, version):
+    host = mullvad(tmp_path, MINE.replace("10.2.0.1", "192.168.1.9"), commands={"ip route get 192.168.1.9": "192.168.1.9 dev wlp0s20f3\n", **systemd(version)})
+    out = detect(cat, "net.vpn_leaks", make_scan(host))
+    assert out.status is Status.WARN and "192.168.1.9 (through wlp0s20f3)" in out.summary
+    assert N.dns_in_tunnel(host) == [] and N.dns_outside_tunnel(host) == ["192.168.1.9 (through wlp0s20f3)"]

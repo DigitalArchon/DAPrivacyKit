@@ -671,7 +671,7 @@ def _hibernation_by_config(host: Host, ev: list[Evidence], swap_bytes: int) -> C
     elif resume_dev and resume_dev != "0:0":
         configured, how = True, "a resume device is set"
         ev.append(Evidence.val("/sys/power/resume", resume_dev))
-    elif _systemd_version(host) >= 255 and host.sys_path("/sys/firmware/efi").is_dir():
+    elif systemd_version(host) >= 255 and host.sys_path("/sys/firmware/efi").is_dir():
         # systemd 255+ finds the resume swap itself through the HibernateLocation EFI variable
         configured, how = True, "systemd 255+ on EFI can resume without resume="
         ev.append(Evidence.note("systemd 255+ on an EFI system"))
@@ -721,7 +721,8 @@ def _is_zram(name: str) -> bool:
     return name.startswith("/dev/zram")
 
 
-def _systemd_version(host: Host) -> int:
+def systemd_version(host: Host) -> int:
+    """systemd's version, 0 where it can't be read."""
     r = host.run("systemctl", "--version")
     m = re.match(r"systemd (\d+)", r.stdout) if r.ok else None
     return int(m.group(1)) if m else 0
