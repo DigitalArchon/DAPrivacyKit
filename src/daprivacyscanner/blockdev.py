@@ -370,11 +370,15 @@ def add_sysfs_facts(host: Host, devices: list[Device]) -> None:
             d.parttype = m.lower() if m else None
     # listed once under each device it is on: an LVM volume or a RAID over an encrypted drive and a plain one; and one
     # of those devices may be missing from the list, which only the kernel's own (its `slaves`) shows
-    kernel = {name: k for k, name in dm_names(host).items() if name}
+    mapped = dm_names(host)
+    kernel = {name: k for k, name in mapped.items() if name}
+    unnamed = "" in mapped.values()             # one of /sys's whose name can't be read: any that isn't found by its name can be it
     for name, same in by_name.items():
         if same[0].encrypting or same[0].type in ("disk", "part") or not any(d.on_crypt for d in same):
             continue
         missing = _not_listed_under(host, kernel.get(name, name), {d.parent.name for d in same if d.parent})
+        if unnamed and name not in kernel and sys_block(host, name) is None:
+            missing.add(None)
         if not all(d.on_crypt for d in same) or False in missing:
             for d in same:
                 d.partly_plain = True
@@ -383,7 +387,13 @@ def add_sysfs_facts(host: Host, devices: list[Device]) -> None:
                 d.unsure = True
     # and a volume with a snapshot: what is written to it goes on with the volume, and what it had there before to the snapshot's own area
     for name, same in by_name.items():
-        copies = _copied_to(host, kernel.get(name, "")) if same[0].type == "lvm" and any(d.on_crypt for d in same) else set()
+        if same[0].type not in ("lvm", "dm") or not any(d.on_crypt for d in same):
+            continue
+        copies = _copied_to(host, kernel[name]) if name in kernel else {None} if unnamed else set()
+        # what lsblk shows of it counts too: /sys can keep one of these to itself
+        layers = {d.parent.name for d in same if d.parent and d.parent.name.endswith("-real")}
+        snapshots = {x.name for layer in layers for d in by_name[layer] for x in d.children} - {name}
+        copies |= {all(d.on_crypt for d in by_name[area]) for s in snapshots for area in {d.parent.name for d in by_name[s] if d.parent} - layers}
         for d in same if copies - {True} else ():
             d.partly_plain |= False in copies
             d.unsure |= False not in copies
@@ -492,16 +502,27 @@ def _not_listed_under(host: Host, kernel: str, listed: set[str]) -> set[bool | N
 def _copied_to(host: Host, kernel: str) -> set[bool | None]:
     """Whether each area that takes a copy of what a volume held before it was written to encrypts it (None: can't be told): the
     volume's snapshots', which are on the same layer (NAME-real) as it is, and on an area of their own (NAME-cow) that can be on
-    another drive. Nothing under the volume itself shows them."""
+    another drive. Nothing under the volume itself shows them. One of these folders that couldn't be read was taken for an empty
+    one, and both checks passed (review of 2026-12-29)."""
+    out: set[bool | None] = set()
+
     def links(k: str, folder: str) -> list[str]:
         real = sys_block(host, k)
         try:
             return sorted(p.name for p in (real / folder).iterdir()) if real else []
-        except OSError:
+        except FileNotFoundError:
             return []
-    out: set[bool | None] = set()
-    for real in links(kernel, "slaves") if kernel else ():
-        if not sys_text(host, f"/sys/block/{real}/dm/name").endswith("-real"):
+        except OSError:
+            out.add(None)
+            return []
+    for real in links(kernel, "slaves"):
+        if not real.startswith("dm-"):
+            continue
+        # (LVM's own number for the layer ends as its name does)
+        said = [x for x in (sys_text(host, f"/sys/block/{real}/dm/{what}") for what in ("name", "uuid")) if x]
+        if not said:
+            out.add(None)
+        if not any(x.endswith("-real") for x in said):
             continue
         for snapshot in links(real, "holders"):
             out |= {encrypts(host, area) for area in links(snapshot, "slaves") if area != real}

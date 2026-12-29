@@ -50,6 +50,10 @@ DRIVES_OWN = re.compile(r"(?:sd|vd|xvd)[a-z]+\d*|nvme\d+n\d+(?:p\d+)?|mmcblk\d+(
 MOST_LINKS = 40                                 # as the kernel follows in one path
 IMAGE_CRYPTTAB = "/etc/crypttab.initramfs"       # mkinitcpio's: /etc/crypttab in the image the computer starts with
 A_DEVICE = "(?:UUID|LABEL|PARTUUID|PARTLABEL|ID)=|/dev/"
+# what a live system's start-up command says of a device its changes are kept on: dracut's (Fedora), Arch's
+KEPT_ON = re.compile(r"rd\.(?:live\.)?overlay(?:\.crypt)?=(?!none$|tmpfs\b)(.+)|cow_device=(.+)|cow_(label=.+)", re.I)
+# where the kernel lists the filesystems of a kind that are mounted, by their device, wherever that is seen (Backing._unseen)
+IN_USE = ("/sys/fs/ext4", "/sys/fs/xfs", "/sys/fs/f2fs", "/sys/fs/nilfs2", "/proc/fs/ntfs3")
 UNNAMED = "what this computer starts from"      # a volume the kernel's command line doesn't name
 # where systemd looks for its units, the first folder before the others (systemd-analyze unit-paths)
 UNITS = ("/etc/systemd/system.control", "/run/systemd/system.control", "/run/systemd/transient", "/run/systemd/generator.early",
@@ -108,6 +112,7 @@ class Backing:
         self._pools: dict[str, list[str]] = {}
         self._asking = False                    # while a vague mount is looked for (mount)
         self._guessing = False                  # a folder's path taken as it is where it can't be looked at (path)
+        self._some = False                      # what can't be told is left out of an answer (_known)
         self._later: list[Mount] | None = None  # what isn't mounted now (not_mounted)
         self._names: dict[str, set[str] | None] | None = None   # what is in each of UNITS that is of a mount (_unit_names)
         self._made: list[Mount] | None = None   # what the units name (_units)
@@ -335,14 +340,23 @@ class Backing:
         return {blockdev.disk_of(d).name for d in self.devices if d.fstype == "zfs_member"
                 or d.fstype is None and not d.children and d.type in ("disk", "part")} or None
 
-    def _overlay(self, m: Mount, depth: int) -> set[str] | None:
+    def _known(self, m: Mount) -> set[str]:
+        """What is known of the drives a mount is on, where not all can be told (mount): one layer of an overlay that couldn't be
+        found hid the drive another was on, and that one was offered for erasing from a live system (review of 2026-12-29)."""
+        self._some = True
+        try:
+            return self.mount(m) or set()
+        finally:
+            self._some = False
+
+    def _overlay(self, m: Mount, depth: int, layers: tuple[str, ...] = ("lowerdir", "upperdir", "datadir")) -> set[str] | None:
         """Of the folders an overlay is made of. None when any of them can't be found: an overlay at / has folders the
         start-up system named before it moved its root, and what they were on is then not known."""
         found: set[str] = set()
         named = False
         for option in m.options.split(","):
             key, _, folders = option.partition("=")
-            if key.rstrip("+") not in ("lowerdir", "upperdir", "datadir"):
+            if key.rstrip("+") not in layers:
                 continue
             for p in filter(None, folders.split(":")):
                 if m.source in ("sysext", "confext") and p.startswith(f"/run/systemd/{m.source}/"):
@@ -351,12 +365,14 @@ class Backing:
                 named = True
                 if not p.startswith("/"):       # ostree's writable /usr: from the folder the overlay is in
                     p = os.path.join(os.path.dirname(m.point), p)
-                under = self.on(p, without=m)
-                if under is None or under.point == m.point == "/":
-                    return None
-                if under.fstype in IN_MEMORY and key != "upperdir" and self._empty(p):
-                    return None                 # only the place its lower folder was mounted at
-                got = self.mount(under, depth + 1)
+                where, sure = self._follow(p)   # (Fedora's /run/overlayfs is a link to the drive its changes are kept on)
+                under = self.on(where if sure else p, without=m)
+                # (in memory and empty: only the place its lower folder was mounted at)
+                missing = under is None or under.point == m.point == "/" or \
+                    under.fstype in IN_MEMORY and key != "upperdir" and self._empty(p)
+                got = None if under is None or missing else self.mount(under, depth + 1)
+                if got is None and self._some:
+                    continue
                 if got is None:
                     return None
                 found |= got
@@ -370,13 +386,12 @@ class Backing:
         except OSError:
             return True
 
-    @staticmethod
-    def _all(parts) -> set[str] | None:
+    def _all(self, parts) -> set[str] | None:
         out: set[str] = set()
         for p in parts:
-            if p is None:
+            if p is None and not self._some:
                 return None
-            out |= p
+            out |= p or set()
         return out
 
     def _text(self, path: str) -> str:
@@ -417,10 +432,21 @@ class Backing:
                 for got in (x for key in sorted(named) for x in self._mapped(m, key)):
                     add(got or set(), f"{point}, not mounted now", "")
             else:
-                add(self.mount(m), f"{point}{PERHAPS}{self.program(m)} doesn't say which drives it uses" if self.vague(m)
-                    else point, f"what is under {point} couldn't be read")
-        if known:                               # a live system's stick, or ostree's own root: / is made of it
-            doubts = [d for d in doubts if d != "what is under / couldn't be read"]
+                got = self.mount(m)
+                add(got if got is not None else self._known(m), f"{point}{PERHAPS}{self.program(m)} doesn't say which drives it uses"
+                    if self.vague(m) else point, "")
+                if got is None:
+                    doubts.append(f"what is under {point} couldn't be read")
+        unseen = self._unseen()
+        for kernel in unseen:
+            add(self.device(kernel) or set(), f"{kernel}{PERHAPS}a filesystem on it is in use where the app can't see it, by what started "
+                "this computer or in a container", "")
+        root = "what is under / couldn't be read"
+        if known and root in doubts:            # a live system's stick, or ostree's own root: / is made of it
+            doubts = [d for d in doubts if d != root]
+            kept, asked = self._kept()
+            add(kept, "what this live system keeps its changes on", f"what this live system keeps its changes on couldn't be found: start "
+                f"it without “{asked}” in its start-up command")
         fstab = self._fstab()
         if fstab is None:
             doubts.append("/etc/fstab, which names what isn't mounted now too, couldn't be read")
@@ -431,12 +457,14 @@ class Backing:
                 add(self._missing(line), f"{line.point}, not mounted now",
                     f"{line.point}, which /etc/fstab names and isn't mounted now (mount it and try again; if it isn't used any "
                     "more, take its line out of /etc/fstab)")
-        for m in self._units():                 # one of systemd's own, which fstab says nothing of (nor do its drop-ins)
-            if m.point in self.seen or not system_point(m.point, homes) or any(
-                    x.point == m.point and self.as_node(x.source) == self.as_node(m.source) for x in fstab or ()):
+        for m in self._units():                 # one of systemd's own, or what it makes of fstab's line with what is added to that:
+            if m.point in self.seen or not system_point(m.point, homes):        # another device in its options, say
                 continue
+            got = self._missing(m)
+            if any(x.point == m.point and self._missing(x) == got for x in fstab or ()):
+                continue                        # (as fstab has it: said)
             unit = self._unit_name(m.point)
-            add(self._missing(m), f"{m.point}, not mounted now",
+            add(got, f"{m.point}, not mounted now",
                 f"{m.point}, which systemd's {unit} names and isn't mounted now (sudo systemctl start {shlex.quote(unit)} mounts it, "
                 f"then try again; if it isn't used any more, sudo systemctl mask {shlex.quote(unit)})")
         for name, kind in blockdev.swap_areas(self.host):
@@ -469,6 +497,39 @@ class Backing:
         or a file on it that is in use as a device (NixOS)."""
         return point not in ANYBODYS or bool(re.search(r"\bcasper\b|\bboot=live\b", self._text("/proc/cmdline"))) or any(
             f"{point}/" in self._text(f"/sys/block/{name}/loop/backing_file") for name in self._loops())
+
+    def _kept(self) -> tuple[set[str] | None, str]:
+        """(the drives a live system keeps its changes on; what its start-up command says of that, "" where it says nothing of it and
+        they are in memory), where what / is made of can't be told. None where it was started to keep them and nothing says where:
+        Ubuntu's are on what its start-up system mounted at /cow, which no list of mounts has once it is running."""
+        words = [w.replace('"', "") for w in re.findall(r'(?:[^\s"]|"[^"]*")+', self._text("/proc/cmdline"))]
+        named = [(w, next(filter(None, m.groups()))) for w in words if (m := KEPT_ON.fullmatch(w))]
+        asked = [w for w, _ in named] + [w for w in ("persistent", "persistence") if w in words and f"no{w}" not in words]
+        root = self.seen["/"]
+        upper = self._overlay(root, 0, ("upperdir",)) if root.fstype == "overlay" else None
+        if not asked or upper is not None:
+            return upper or set(), ""
+        out: set[str] = set()
+        for _, device in named:                 # (UUID=…:/path; /dev/sdb1,fstype=…; a name in by-id can have a : of its own)
+            device = re.sub("^label=", "LABEL=", device, flags=re.I)
+            for x in (device, device.partition(",")[0], device.partition(":")[0]):
+                out |= self.node(self.as_node(x)) or set()
+        unseen = [self.device(k) for k in self._unseen()]
+        return None if None in unseen or not out | set().union(*filter(None, unseen)) else out, asked[0]
+
+    def _unseen(self) -> list[str]:
+        """The devices with a filesystem that is mounted, by the kernel's own list of those, and isn't in the table: by the start-up
+        system of a live one, which kept its root to itself, or in a container."""
+        seen = {blockdev.device_of(self.host, m) for m in self.mounts if m.fstype != "btrfs"}
+        out = []
+        for folder in IN_USE:
+            try:
+                out += [k for k in sorted(os.listdir(self.host.sys_path(folder))) if k not in seen and blockdev.sys_block(self.host, k)]
+            except OSError:
+                pass
+        # a btrfs's by /sys (blockdev.btrfs_members), and one of its devices in the table; bcachefs is only known by the table
+        named = [blockdev.kernel_name(self.host, x) for m in self.mounts if m.fstype in ("btrfs", "bcachefs") for x in m.source.split(":")]
+        return out + [k for fs in self.spread if None not in named and not {*named} & {*fs.kernel} for k in sorted(fs.kernel)]
 
     def _loops(self) -> list[str]:
         try:
@@ -732,7 +793,8 @@ class Backing:
             # udev names every drive there is: one it has no such name for isn't connected
             # (or is on something closed)
             # (no folder at all for a kind of name none of them has: /dev/disk/by-label)
-            return set() if self._listed(os.path.dirname(source), "/dev/disk") and not self._any_closed() else None
+            # (what its options name beside it can be, all the same)
+            return self._all(self._further(m)) if self._listed(os.path.dirname(source), "/dev/disk") and not self._any_closed() else None
         if kernel is None:
             name = source.removeprefix("/dev/")
             if DRIVES_OWN.fullmatch(name):      # (/dev/sdstore/keys is a volume of the group sdstore)
@@ -975,9 +1037,15 @@ class Backing:
     def beside(self, device: str, text: str) -> bool:
         """Whether the volume that is a file and what opens it (`text`: a key, a header) are to be in one folder that isn't there until
         something is mounted: whichever drive has it then has both. Not in two folders of one place: another drive can be mounted on
-        the one below. (Refused, such a drive was offered once it was mounted, and refused again after.)"""
-        volume, (on, file) = self.waits(device), self._named(text)
-        return bool(volume) and not on and os.path.dirname(self.as_node(device)) == os.path.dirname(file) and not any(x.by for x in volume.values())
+        the one below; nor where something is to be mounted on either file itself (a bind mount of one file, of another drive's:
+        that one was offered, review of 2026-12-29). (Refused, such a drive was offered once it was mounted, and refused again after.)"""
+        (on, file), volume = self._named(text), self.as_node(device)
+        waiting = self.waits(device)
+        if on or not waiting or any(x.by for x in waiting.values()) or self._lies(file)[1] != waiting:
+            return False
+        both = [(volume, file), (self.real(volume), self.real(file))]
+        places = {m.point for m in self.not_mounted()}
+        return all(os.path.dirname(v) == os.path.dirname(f) and not places & {v, f} for v, f in both)
 
     def _closed(self, name: str, been: frozenset[str] = frozenset()) -> set[str] | None:
         """Of an encrypted volume that isn't open now, by /etc/crypttab. For a filesystem known to be on one device: what
