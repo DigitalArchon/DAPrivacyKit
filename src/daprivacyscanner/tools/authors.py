@@ -1000,7 +1000,8 @@ class _Reader:
                     self.person(PAGE, title if _RIGHTS.search(title) else to if _reaches(to) else "", part)
             elif name == "link" and published:          # (its address is a company's as likely as not)
                 title = said.get("title", "")[:MOST_CALLED].strip()
-                self.person(PAGE, "" if _ABOUT.match(title) else title, part) or reach(said, "href")
+                if not self.person(PAGE, "" if _ABOUT.match(title) else title, part):
+                    reach(said, "href")
             elif made:
                 self.person(PAGE, elsewhere(said.get("resource", "")) or elsewhere(said.get("itemid", "")), part)
             if made or published and not no_person or maker or in_issuer:       # (a <link>'s href was looked at)
