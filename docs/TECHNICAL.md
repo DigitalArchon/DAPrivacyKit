@@ -2281,17 +2281,22 @@ network isn't passed on.
    (a file bound over another) is that something's, and isn't counted among them.
 3. The helper unmounts it (never lazily: a lazy unmount would leave files reachable through whatever holds
    them; `EBUSY` is refused) and puts the folder back: removed if the helper made it, its old permissions
-   restored otherwise (from the state in /run, or after a reboot from the folder's own attribute). Where the app left nothing in
-   it (`Wipe.empty`, `emptied` in the request), the helper looks once more just before, and refuses (`saved`) while there is
-   something other than the app's own marks (`RAMDISK_MARKS`: in `~/TempBrowser` only, each a file with what the app writes in it
-   and nothing else, so a file or folder of the user's by such a name counts): a file saved while the password was typed went with
-   the disk, not overwritten, and nobody was told. The panel says that something was saved, and leaves it; as the app quits, with
+   restored otherwise (from the state in /run, or after a reboot from the folder's own attribute). The overwrite deletes only
+   what it came by, and the app says what is left after it (`ramdisk.left_in`: nothing, mostly, or what was made in it with `sudo`), as
+   one number for all of it (`helper.whats_in`: each thing's inode, size and last change; `left` in the request, with the folders
+   it couldn't look into, `shut`). The helper works that number out once more just before it unmounts, and refuses (`saved`) where it
+   is another one: a file saved while the password was typed went with the disk, not overwritten, and nobody was told, at first
+   always, then where the overwrite hadn't left it empty (the review of 2a4b87b). The app's own marks don't count
+   (`RAMDISK_MARKS`: in `~/TempBrowser` only, each a file with what the app writes in it and nothing else, so a file or folder of the
+   user's by such a name does). What was saved during the overwrite itself is seen before the password is asked for. The panel says that something was saved, and leaves it; as the app quits, with
    nobody to ask, it is overwritten as the rest was, three times at most, and only while it is the same disk (`ramdisk.which`), with
-   no mark of another window's on it (`owner.others`): `~/TempBrowser` closed and opened again in another window meanwhile was
-   overwritten in its place (the review of 2026-12-29). Where the kernel gives no id, it stays open instead. The first overwrite,
+   no mark of another window's that is running on it (`owner.others`): `~/TempBrowser` closed and opened again in another window meanwhile was
+   overwritten in its place (the review of 2026-12-29). Where the kernel gives no id, it stays open instead. One opened there since by another window is said to be
+   that (`another`), and one closed elsewhere isn't said to stay open. The first overwrite,
    too, looks for this window's own mark through the descriptor it overwrites through; and a disk that couldn't be opened to be
    overwritten isn't unmounted. A file or folder that the user can't delete (made in it with `sudo`) doesn't
-   keep the disk open: it is said among those not overwritten.
+   keep the disk open: it is said among those not overwritten, and what the
+   app says became of the files is what did (`Wipe.went`).
 
 Overwriting is meaningful here (rule 8's exception) because a tmpfs's files are memory pages that a write
 replaces in place: the files still there when it closes. It doesn't reach what was deleted or replaced while it

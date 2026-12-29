@@ -250,9 +250,9 @@ def measure(folder: Path) -> tuple[int, int, bool]:
     return files, size, unseen
 
 
-def empty(folder: int, dev: int | None = None) -> None:
+def empty(folder: int, dev: int | None = None, only: set[int] | None = None) -> None:
     """Everything in the folder open as `folder` deleted, deepest first; what is on another filesystem mounted inside it
-    stays, with the folders on the way to it."""
+    stays, with the folders on the way to it. `only`: the numbers (inodes) of what is meant; anything else stays too."""
     own = os.fstat(folder).st_dev if dev is None else dev
 
     def enter(fd: int, _names: list[str]) -> list[str]:
@@ -262,6 +262,11 @@ def empty(folder: int, dev: int | None = None) -> None:
         except OSError:
             return []                                   # it stays, and is seen to
         for n in there:
+            try:
+                if only is not None and os.stat(n, dir_fd=fd, follow_symlinks=False).st_ino not in only:
+                    continue
+            except OSError:
+                continue
             is_folder = _own_folder(n, fd, own)
             if is_folder:
                 below.append(n)

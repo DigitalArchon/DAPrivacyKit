@@ -3393,13 +3393,78 @@ def _is_mark(name: str, folder: int) -> bool:
         os.close(fd)
 
 
-def _holds_something(path: str, marks: bool) -> bool:
-    """Whether there is anything in the RAM disk at `path`, but the app's own marks where it writes them; also when that
-    can't be read."""
+MOST_IN_RAMDISK, DEEPEST_IN_RAMDISK, MOST_SHUT = 1_000_000, 200, 20_000
+
+
+def whats_in(disk: int, marks: bool, shut: "set[int] | None" = None) -> tuple[str, list[int], set[int]]:
+    """What there is in the RAM disk open as `disk`, but the app's own marks at its top where it writes them (`marks`): one number
+    for all of it (each thing's number, its size and when it last changed), the folders that couldn't be looked into, and the things'
+    numbers. The app sends the first two of what its overwrite left (a folder made with sudo), and the helper, which can look into
+    all of them, leaves those out too (`shut`): any other answer, and something was saved in it since. Raises OSError where it
+    can't be read, or there is too much."""
+    dev = os.fstat(disk).st_dev
+    lines: list[str] = []
+    closed: list[int] = []
+    numbers: set[int] = set()
+    above: list[tuple[int, list[str]]] = []
+
+    def look(fd: int) -> list[str]:
+        below = []
+        for name in os.listdir(fd):
+            try:
+                st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                if fd == disk and marks and name in RAMDISK_MARKS and _is_mark(name, fd):
+                    continue
+            except FileNotFoundError:
+                continue
+            if st.st_dev != dev:
+                continue                         # something mounted in it, which it can't be unmounted around
+            numbers.add(st.st_ino)
+            lines.append(f"{st.st_ino} {st.st_size} {st.st_ctime_ns}\n")
+            if len(lines) > MOST_IN_RAMDISK:
+                raise OSError(errno.E2BIG, "there is too much in it")
+            if stat.S_ISDIR(st.st_mode) and not (shut and st.st_ino in shut):
+                below.append(name)
+        return below
+    fd, todo = disk, look(disk)
+    try:
+        while todo or above:
+            if not todo:
+                os.close(fd)
+                fd, todo = above.pop()
+                continue
+            name = todo.pop()
+            sub = -1
+            try:
+                sub = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+                below = look(sub)
+            except OSError as e:
+                if sub >= 0:
+                    os.close(sub)
+                if shut is not None or e.errno not in (errno.EACCES, errno.EPERM):
+                    raise
+                closed.append(os.stat(name, dir_fd=fd, follow_symlinks=False).st_ino)
+                if len(closed) > MOST_SHUT:
+                    raise OSError(errno.E2BIG, "there is too much in it") from None
+                continue
+            above.append((fd, todo))
+            fd, todo = sub, below
+            if len(above) > DEEPEST_IN_RAMDISK:
+                raise OSError(errno.ELOOP, "it goes too deep")
+    finally:
+        for one in (fd, *(f for f, _ in above)):
+            if one != disk:
+                os.close(one)
+    return hashlib.sha256("".join(sorted(lines)).encode()).hexdigest(), closed, numbers
+
+
+def _saved_since(path: str, marks: bool, left: str, shut: list[int]) -> bool:
+    """Whether there is anything else in the RAM disk at `path` than what the app's overwrite left (whats_in); also when that
+    can't be told."""
     try:
         fd = os.open(_p(path), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
         try:
-            return any(not (marks and name in RAMDISK_MARKS and _is_mark(name, fd)) for name in os.listdir(fd))
+            return whats_in(fd, marks, set(shut))[0] != left
         finally:
             os.close(fd)
     except OSError:
@@ -3407,16 +3472,17 @@ def _holds_something(path: str, marks: bool) -> bool:
 
 
 def ramdisk_close(args: dict) -> dict:
-    """{"name", "disk", "emptied"}: unmount the calling user's ~/RAMDisk or ~/TempBrowser (the app has overwritten its files first) and
+    """{"name", "disk", "left", "shut"}: unmount the calling user's ~/RAMDisk or ~/TempBrowser (the app has overwritten its files first) and
     put the folder underneath back: removed if the helper made it, its permissions back otherwise. Refused
-    while a program has a file open in it, and when what is there isn't the one the app overwrote ("disk": _ramdisk_seen) or
-    has something in it again ("emptied": the app left nothing; "saved" in the answer); never
-    a lazy unmount, which would leave the files reachable through what holds them."""
+    while a program has a file open in it, when what is there isn't the one the app overwrote ("disk": _ramdisk_seen; "another" in
+    the answer where it is one opened since), and when there is more in it than the overwrite left ("left" and "shut": whats_in;
+    "saved" in the answer); never a lazy unmount, which would leave the files reachable through what holds them."""
     import errno
     _must_be_root()
     name, parts, state_file = _ramdisk(args)
-    disk, emptied = args.get("disk"), args.get("emptied", False)
-    if emptied not in (True, False):
+    disk, left, shut = args.get("disk"), args.get("left"), args.get("shut", [])
+    if left is not None and not (isinstance(left, str) and re.fullmatch(r"([0-9a-f]{64})?", left)) or not isinstance(shut, list) \
+            or len(shut) > MOST_SHUT or not all(isinstance(n, int) and not isinstance(n, bool) and 0 <= n < 1 << 64 for n in shut):
         raise Refused("bad request")
     if disk is not None and not (isinstance(disk, str) and re.fullmatch(r"[0-9]{1,10}:[0-9]{1,10}(/[0-9a-f]{1,16})?", disk)):
         raise Refused("bad request")
@@ -3435,8 +3501,10 @@ def ramdisk_close(args: dict) -> dict:
         if fstype != "tmpfs":
             raise Refused(f"something other than the RAM disk is mounted on ~/{name}")
         if not _ramdisk_seen(path, uid, disk):
+            if _ramdisk_seen(path, uid):
+                raise Refused(f"~/{name} was closed, and another one opened there since", {"another": True})
             raise Refused(f"something other than the RAM disk is mounted over ~/{name}, or over a folder above it: unmount that first")
-        if emptied and _holds_something(path, name == "TempBrowser"):
+        if left is not None and _saved_since(path, name == "TempBrowser", left, shut):
             raise Refused(f"something was saved in ~/{name} after its files were overwritten", {"saved": True})
         err = UMOUNT(_p(path))
         if err == errno.EBUSY:
@@ -7699,7 +7767,7 @@ def handle(line: str) -> dict:
         if _cut_short(e):
             e.data.setdefault("timed_out", True)
         return {"id": rid, "ok": False, "error": str(e), **({"ran": list(DID)} if DID else {}),
-                **{k: v for k, v in e.data.items() if k in ("change_id", "message", "declined", "stopped", "saved",
+                **{k: v for k, v in e.data.items() if k in ("change_id", "message", "declined", "stopped", "saved", "another",
                                                              "timed_out")}}
     except json.JSONDecodeError:
         return {"id": None, "ok": False, "error": "bad request"}

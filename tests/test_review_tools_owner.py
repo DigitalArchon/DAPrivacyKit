@@ -20,7 +20,7 @@ from daprivacyscanner.tools import browser as B
 from daprivacyscanner.tools import owner, trial
 from daprivacyscanner.tools import ramdisk as R
 
-from test_browser_tool import open_ramdisk
+from test_browser_tool import NOTHING, open_ramdisk
 from test_server_tools import host  # noqa: F401 - the fixture
 
 SRC = str(Path(__file__).resolve().parents[1] / "src")
@@ -111,7 +111,7 @@ def test_a_disk_whose_owner_ended_is_taken_over_by_the_copy_showing_the_panel(ho
     h = Helper()
     assert B.close_disk(host, lambda: h) == ""          # quitting without having shown the panel: not this copy's
     assert owner.claim(host, "TempBrowser", disk)       # the panel was shown here
-    assert "closed" in B.close_disk(host, lambda: h) and h.calls == [("ramdisk_close", {"name": "TempBrowser", "emptied": True})]
+    assert "closed" in B.close_disk(host, lambda: h) and h.calls == [("ramdisk_close", {"name": "TempBrowser", **NOTHING})]
 
 
 def test_a_disk_closed_and_opened_again_by_another_copy_isnt_the_first_ones(host, other, monkeypatch):  # noqa: F811
@@ -124,6 +124,36 @@ def test_a_disk_closed_and_opened_again_by_another_copy_isnt_the_first_ones(host
     assert not owner.owns(host, "TempBrowser", disk)
     h = Helper()
     assert B.close_disk(host, lambda: h) == "" and not h.calls
+
+
+@pytest.mark.parametrize("what", ["a pipe", "a folder", "notes", "an empty file", "a link"])
+def test_something_else_by_the_marks_name_keeps_no_copy_from_owning_the_disk(host, monkeypatch, what):  # noqa: F811
+    """A pipe held up the app's end for good, a folder was an error on the page, and with a file no copy ever closed the disk (a copy
+    that ended as it wrote its mark left an empty one)."""
+    disk = open_ramdisk(host)
+    quiet(monkeypatch)
+    mark = disk / owner.TOKEN
+    {"a pipe": lambda: os.mkfifo(mark), "a folder": mark.mkdir, "notes": lambda: mark.write_text("my own"), "an empty file": mark.touch,
+     "a link": lambda: mark.symlink_to("notes.txt")}[what]()
+    assert not owner.owns(host, "TempBrowser", disk) and not owner.owner_running(host, disk)
+    assert owner.claim(host, "TempBrowser", disk) and owner.owns(host, "TempBrowser", disk)
+    kept = [p for p in disk.iterdir() if p.name.startswith(owner.TOKEN + "-")]
+    assert len(kept) == (what != "an empty file") and (what != "notes" or kept[0].read_text() == "my own")
+    assert B.close_disk(host, Helper).startswith("~/TempBrowser was closed: ") and not os.listdir(disk)
+
+
+@pytest.mark.parametrize("ended", [False, True])
+def test_a_mark_is_another_copys_only_while_that_runs(host, other, ended):  # noqa: F811
+    disk = open_ramdisk(host)
+    assert other("claim", path=disk)
+    if ended:
+        other.end()
+    fd = os.open(disk, os.O_RDONLY)
+    try:
+        assert owner.others(host, "TempBrowser", fd) is not ended
+        assert owner.claim(host, "TempBrowser", disk) is ended and owner.others(host, "TempBrowser", fd) is not ended
+    finally:
+        os.close(fd)
 
 
 def test_the_wipe_count_leaves_out_the_owners_mark(host, monkeypatch):  # noqa: F811

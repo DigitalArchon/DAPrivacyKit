@@ -15,6 +15,7 @@ from __future__ import annotations
 import errno
 import fcntl
 import os
+import stat
 import threading
 from pathlib import Path
 
@@ -43,13 +44,15 @@ def _locks(host: Host) -> Path:
 
 def _token(disk: Path | int) -> str | None:
     """The mark of the disk mounted at a path, or open as a descriptor (which stays the same disk whatever is mounted there)."""
+    how = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC        # (a pipe of that name held up the app's end)
     try:
-        fd = os.open(TOKEN, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=disk) if isinstance(disk, int) else \
-            os.open(disk / TOKEN, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = os.open(TOKEN, how, dir_fd=disk) if isinstance(disk, int) else os.open(disk / TOKEN, how)
     except OSError:
         return None
     try:
-        text = os.read(fd, 64).decode("ascii", "replace").strip()
+        text = os.read(fd, 64).decode("ascii", "replace").strip() if stat.S_ISREG(os.fstat(fd).st_mode) else ""
+    except OSError:
+        return None
     finally:
         os.close(fd)
     return text if len(text) == 32 and all(c in "0123456789abcdef" for c in text) else None
@@ -84,8 +87,25 @@ def owns(host: Host, name: str, disk: Path | int) -> bool:
 
 
 def others(host: Host, name: str, disk: int) -> bool:
-    """Whether the disk open as `disk` has a mark that isn't this copy's: another one took it over."""
-    return _token(disk) is not None and not owns(host, name, disk)
+    """Whether another copy of the app that is running took over the disk open as `disk`. A mark whose copy has ended is
+    nobody's."""
+    return not owns(host, name, disk) and owner_running(host, disk)
+
+
+def _make_room(disk: Path) -> None:
+    """Something else by the mark's name: a mark that a copy ended in the middle of writing (empty) goes, and what is
+    somebody's (a file, a folder, a pipe) gets another name. It kept every copy from owning the disk: none closed it when it
+    quit, and none said so."""
+    if _token(disk) is not None:                        # written meanwhile
+        return
+    try:
+        st = os.lstat(disk / TOKEN)
+        if stat.S_ISREG(st.st_mode) and st.st_size == 0:
+            os.unlink(disk / TOKEN)
+        else:
+            os.rename(disk / TOKEN, disk / f"{TOKEN}-{os.urandom(4).hex()}")
+    except OSError:                                     # gone meanwhile, or it can't be: seen to by who writes the mark
+        pass
 
 
 def claim(host: Host, name: str, path: Path) -> bool:
@@ -108,6 +128,7 @@ def claim(host: Host, name: str, path: Path) -> bool:
         fd = _try_lock(host, token)
         if fd is None:
             return False
+        _make_room(path)
         try:
             out = os.open(path / TOKEN, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         except OSError:                                 # another copy wrote one meanwhile: theirs
@@ -134,16 +155,19 @@ def has(name: str) -> bool:
 
 
 def unmark(disk: int) -> None:
-    """The disk open as `disk` is being closed: its mark goes, so no copy owns it (nor a disk opened there later)."""
+    """The disk open as `disk` is being closed: its mark goes, so no copy owns it (nor a disk opened there later). What
+    isn't a mark is a file like the others there."""
+    if _token(disk) is None:
+        return
     try:
         os.unlink(TOKEN, dir_fd=disk)
     except OSError:
         pass
 
 
-def owner_running(host: Host, path: Path) -> bool:
-    """Whether a copy of the app that is running owns the disk at `path` (this one included)."""
-    current = _token(path)
+def owner_running(host: Host, disk: Path | int) -> bool:
+    """Whether a copy of the app that is running owns the disk at that path, or open as a descriptor (this one included)."""
+    current = _token(disk)
     if current is None:
         return False
     with _LOCK:

@@ -1868,20 +1868,28 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
                                          f"{'it is' if len(users) == 1 else 'they are'} using files in ~/{name}.",
                                          "users": users}, status_code=409)
                 wiped = {"files": w.files, "bytes": w.bytes, "failed": w.failed[:20]}
+                if w.left.why:                          # it may be wanted: never overwritten without being asked again
+                    return JSONResponse({"error": f"~/{name} stays open: {w.left.why}. Take out what you need of it, then close "
+                                         "it again.", "wiped": wiped}, status_code=409)
                 problem = await with_root(host)
                 if problem:
-                    return JSONResponse({"error": problem.replace("changed", "closed") + (
-                        " Its files have been overwritten and deleted already." if wiped else ""), "declined": True,
-                        "wiped": wiped}, status_code=403)
+                    return JSONResponse({"error": problem.replace("changed", "closed") + f" {w.went().capitalize()}.", "declined": True,
+                                         "wiped": wiped}, status_code=403)
                 try:
                     with changing():
                         await asyncio.to_thread(host.privileged.call, "ramdisk_close",
-                                                ramdisk.closing(host, name, w.which, w.empty))
+                                                ramdisk.closing(host, name, w.which, w.left))
                 except HelperError as e:
-                    if e.data.get("saved"):             # it may be wanted: never overwritten without being asked again
+                    if e.data.get("saved"):
                         return JSONResponse({"error": f"~/{name} stays open: something was saved in it after its files were "
-                                             "overwritten and deleted, while administrator access was asked for. Take out what you "
+                                             "overwritten, while administrator access was asked for. Take out what you "
                                              "need of it, then close it again.", "wiped": wiped}, status_code=409)
+                    if e.data.get("another"):           # by another window of the app; what is there now is somebody's to use
+                        if not owner.owns(host, name, st.path):
+                            owner.release(host, name)
+                        return JSONResponse({"error": f"~/{name} was closed by another window of the app while administrator access "
+                                             "was asked for, and a new one opened there since. The new one stays open.",
+                                             "wiped": wiped}, status_code=409)
                     return JSONResponse({"error": f"It couldn't be closed: {e}", "wiped": wiped}, status_code=400)
                 owner.release(host, name)
                 if name == ramdisk.BROWSER:             # why a quit left it open, if it did: no longer so

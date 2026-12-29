@@ -196,6 +196,11 @@ def look(host: Host, path: Path) -> Look:
     return Look(disk)
 
 
+def table_read(host: Host) -> bool:
+    """Whether the list of what is mounted could be read: an unread one doesn't say that nothing is."""
+    return bool(blockdev.mount_table(host) or blockdev.short_table(host))
+
+
 def mounts_inside(host: Host, path: Path) -> list[str]:
     """What else is mounted inside the RAM disk at `path` (a vault, a network share, a drive, a folder bound there),
     as ~/NAME/…, and what is mounted over it, from the mount table. Closing waits until it is unmounted: its files aren't
@@ -277,12 +282,34 @@ def one_of_a_kind(which: str) -> bool:
     return "/" in which
 
 
-def closing(host: Host, name: str, which: str = "", empty: bool = False) -> dict:
-    """What the helper is asked to unmount: the one that was overwritten (`which`), and no other that is there by then;
-    where nothing was left in it (`empty`), only while that is so: what was saved in it while the password was typed was
-    dropped as it was."""
+@dataclass(frozen=True)
+class Left:
+    """What an overwrite left in a RAM disk (helper.whats_in): nothing, mostly, or what was made in it with sudo, say."""
+    digest: str = ""                                      # "": no answer is this one, and the helper unmounts nothing
+    shut: tuple[int, ...] = ()
+    anything: bool = True
+    why: str = ""                                         # why it isn't to be closed as it is
+
+
+def left_in(disk: int, name: str, met: set[int] | None = None) -> Left:
+    """The same for the RAM disk open as `disk`. `met`: the numbers of all the overwrite came by; anything else was saved
+    in it meanwhile."""
+    from ..helper import whats_in
+    try:
+        digest, shut, numbers = whats_in(disk, name == BROWSER)
+    except OSError as e:
+        return Left(why=f"what is left in it couldn't be looked through ({e.strerror or type(e).__name__})")
+    if met is not None and not numbers <= met:
+        return Left(why="something was saved in it while its files were being overwritten")
+    return Left(digest, tuple(shut), bool(numbers))
+
+
+def closing(host: Host, name: str, which: str = "", left: Left | None = None) -> dict:
+    """What the helper is asked to unmount: the one that was overwritten (`which`), and no other that is there by then; and
+    only while there is nothing in it but what the overwrite left there (`left`): what was saved in it while the password
+    was typed was dropped as it was, where a folder of root's was left (the review of 2a4b87b)."""
     known = which and host.root == Path("/")              # a fixture's folder is on the disk of the tests
-    return {"name": name, **({"disk": which} if known else {}), **({"emptied": True} if empty else {})}
+    return {"name": name, **({"disk": which} if known else {}), **({} if left is None else {"left": left.digest, "shut": [*left.shut]})}
 
 
 def status(host: Host, name: str = NAME) -> Status:
@@ -520,7 +547,15 @@ class Wipe:
     failed: list[str] = field(default_factory=list)      # names that couldn't be overwritten
     linked: list[str] = field(default_factory=list)      # names of files left as they are: they have another name elsewhere
     which: str = ""                                       # of a whole RAM disk: the one that was emptied (which)
-    empty: bool = False                                   # of a whole one: nothing at all was left in it
+    left: Left = Left()                                   # of a whole one: what is still in it
+
+    def went(self) -> str:
+        """What became of its files, in words."""
+        if self.failed:
+            return "its files couldn't all be overwritten and deleted" if self.left.anything else \
+                "its files were deleted, but couldn't all be overwritten first"
+        return "its files were overwritten, but not all that is in it could be deleted" if self.left.anything else \
+            "its files were overwritten and deleted"
 
 
 def _overwrite(fd: int, size: int) -> int:
@@ -543,18 +578,19 @@ def _overwrite(fd: int, size: int) -> int:
     return written
 
 
-def wipe(folder: Path | int, device: int | None = None, delete: bool = True) -> Wipe:
+def wipe(folder: Path | int, device: int | None = None, delete: bool = True, name: str = NAME) -> Wipe:
     """Overwrite the contents of every regular file under `folder` with zeros, then delete everything
     in it. Only on the folder's own device (the RAM disk), never through a link, never in anything
     mounted inside it, nor a file mounted over one of its own, and however deep it goes (trees.descend); folders and
     files the user made unreadable or read-only are made writable first (they are the user's). A whole RAM disk is given
-    as its descriptor (held), and a folder in one by its path: one that something is mounted on is left as it is
+    as its descriptor (held) with its `name`, and a folder in one by its path: one that something is mounted on is left as it is
     (OSError), and so are the contents of a file that has another name outside of it (Wipe.linked: a hard link; only the
     name in the folder goes)."""
     if isinstance(folder, int):
-        w = _wipe(folder, os.fstat(folder).st_dev, delete, True)
+        met: set[int] = set()
+        w = _wipe(folder, os.fstat(folder).st_dev, delete, True, met)
         w.which = which(folder)
-        w.empty = not os.listdir(folder)                  # a folder of root's in it, made with sudo, can stay
+        w.left = left_in(folder, name, met)               # a folder of root's in it, made with sudo, can stay
         return w
     root = trees.open_folder(folder)
     try:
@@ -563,7 +599,9 @@ def wipe(folder: Path | int, device: int | None = None, delete: bool = True) -> 
         os.close(root)
 
 
-def _wipe(root: int, dev: int, delete: bool, whole: bool) -> Wipe:
+def _wipe(root: int, dev: int, delete: bool, whole: bool, met: set[int] | None = None) -> Wipe:
+    """`met` gets the number of all there is, and nothing else is deleted: a file saved after its folder was gone through was
+    deleted without being overwritten, and without a word."""
     w = Wipe()
     # files with more than one name, by inode: how many names in all, and those met here
     links: dict[int, tuple[int, list[str]]] = {}
@@ -596,6 +634,8 @@ def _wipe(root: int, dev: int, delete: bool, whole: bool) -> Wipe:
                 continue
             if st.st_dev != dev:
                 continue                                  # another filesystem mounted inside: not ours
+            if met is not None:
+                met.add(st.st_ino)
             if stat.S_ISDIR(st.st_mode):
                 below.append(name)
                 if stat.S_IMODE(st.st_mode) & 0o700 != 0o700:
@@ -641,5 +681,5 @@ def _wipe(root: int, dev: int, delete: bool, whole: bool) -> Wipe:
         trees.descend(".", again, dev=dev, dir_fd=root)
         w.linked += [name for ino in inside for name in links[ino][1]]      # it got another name meanwhile
     if delete:                                            # once all is overwritten
-        trees.empty(root, dev)
+        trees.empty(root, dev, met)
     return w

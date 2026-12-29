@@ -108,7 +108,7 @@ try:
         B.note_left_open = lambda host, why: got.update(left=why)
         helper, which = Helper(), R.which(os.open(disk, os.O_PATH))
         got["quit"] = B.close_disk(host, lambda: helper)
-        got["asked"] = helper.calls == [] or helper.asked == {"name": name, "disk": which, "emptied": True}
+        got["asked"] = helper.calls == [] or helper.asked == {"name": name, "disk": which, "left": helper.asked["left"], "shut": []}
     users, w = B.users_or_wipe(host, disk)
     got["wiped"] = w.files
 except OSError as e:
@@ -218,13 +218,20 @@ class Helper:
             another()
         elif not (disk / "letter.txt").exists():
             (disk / "letter.txt").write_text("saved just now")
-        if how == "taken over":
+        if how.startswith("taken over"):
             (disk / owner.TOKEN).write_text("0123456789abcdef" * 2 + "\\n")
+        if how == "taken over":                         # by a copy that is running: it holds the lock
+            self.other = owner._try_lock(host, "0123456789abcdef" * 2)
+        if how == "refused, and closed elsewhere":
+            subprocess.run(["umount", str(disk)], check=True)
         raise HelperError("something was saved in ~/TempBrowser", {"saved": how != "refused, and opened again"})
 
 if how == "before it was overwritten":
     users = B.disk_users
     B.disk_users = lambda *a: (another(), users(*a))[1]
+if how == "closed elsewhere before it was overwritten":
+    users = B.disk_users
+    B.disk_users = lambda *a: (users(*a), subprocess.run(["umount", str(disk)], check=True))[0]
 if how == "no id of its own":
     R.which = R.device_of
 said = B.close_disk(host, Helper)
@@ -251,8 +258,15 @@ def test_what_may_be_another_windows_by_then_isnt_overwritten_again(tmp_path, ho
     assert got["left"] == [f"its files were overwritten and deleted, but it couldn't be unmounted: something was saved in it since, and {why}"]
 
 
-def test_what_was_saved_in_the_same_one_since_goes_as_the_rest_did(tmp_path):
-    got = in_a_namespace(AGAIN, tmp_path, "saved", os.getuid())
+@pytest.mark.parametrize("how, calls", [("refused, and closed elsewhere", 1), ("closed elsewhere before it was overwritten", 0)])
+def test_one_closed_elsewhere_isnt_said_to_stay_open(tmp_path, how, calls):
+    got = in_a_namespace(AGAIN, tmp_path, how, os.getuid())
+    assert (got["said"], got["left"], got["calls"]) == ("~/TempBrowser was closed elsewhere as the app quit.", [], calls)
+
+
+@pytest.mark.parametrize("how", ["saved", "taken over by one that ended"])
+def test_what_was_saved_in_the_same_one_since_goes_as_the_rest_did(tmp_path, how):
+    got = in_a_namespace(AGAIN, tmp_path, how, os.getuid())
     assert got["letter"] is None and got["said"] == "~/TempBrowser was closed: 2 files overwritten and deleted." and got["calls"] == 2
 
 

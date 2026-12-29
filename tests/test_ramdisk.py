@@ -78,7 +78,7 @@ def root(tmp_path, monkeypatch):
 def call(action, **args):
     reply = helper.handle(json.dumps({"id": 1, "action": action, "args": args}))
     if not reply["ok"]:
-        raise helper.Refused(reply["error"])
+        raise helper.Refused(reply["error"], {k: v for k, v in reply.items() if k not in ("id", "ok", "error")})
     return reply["result"]
 
 

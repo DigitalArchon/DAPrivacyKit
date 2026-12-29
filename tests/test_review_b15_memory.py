@@ -15,7 +15,7 @@ from daprivacyscanner.privileged import FakePrivileged, HelperError
 from daprivacyscanner.tools import browser as B
 from daprivacyscanner.tools import owner
 from daprivacyscanner.tools import ramdisk as R
-from test_browser_tool import open_ramdisk
+from test_browser_tool import NOTHING, open_ramdisk
 from test_ramdisk import call, root  # noqa: F401 - the fixture
 from test_review_b15_ramdisk import in_a_namespace
 from test_server_tools import H, app_for, host, mounting  # noqa: F401 - the fixtures
@@ -31,19 +31,100 @@ def test_the_helper_unmounts_no_disk_with_something_in_it_again(root):  # noqa: 
     for saved in (disk / "letter.txt", disk / "a folder"):
         saved.mkdir() if saved.suffix == "" else saved.write_text("saved just now")
         with pytest.raises(helper.Refused, match="something was saved in ~/RAMDisk after its files were overwritten"):
-            call("ramdisk_close", emptied=True)
+            call("ramdisk_close", **NOTHING)
         assert saved.exists() and helper._mounted_at("/home/alice/RAMDisk")
         saved.rmdir() if saved.is_dir() else saved.unlink()
-    assert call("ramdisk_close", emptied=True)["closed"] and not disk.exists()
+    assert call("ramdisk_close", **NOTHING)["closed"] and not disk.exists()
 
 
-def test_what_the_app_could_not_delete_never_keeps_it_open(root):  # noqa: F811
+def left_in(disk, name="RAMDisk") -> dict:
+    """What the app says of what its overwrite left there."""
+    fd = os.open(disk, os.O_RDONLY)
+    try:
+        left = R.left_in(fd, name)
+    finally:
+        os.close(fd)
+    assert left.anything and not left.why
+    return {"left": left.digest, "shut": [*left.shut]}
+
+
+@pytest.mark.parametrize("saved", [None, "letter.txt", "made with sudo/letter.txt", "made with sudo/x", "a folder"])
+def test_what_the_app_could_not_delete_never_keeps_it_open_and_hides_nothing_saved(root, saved):  # noqa: F811
+    """The review of 2a4b87b: with a folder of root's left in it, the helper didn't look, and what was saved since was lost."""
     top, *_ = root
     call("ramdisk_open", size_mb=512, noexec=True)
     disk = top / "home/alice/RAMDisk"
     disk.chmod(0o700)
-    (disk / "of root's").write_text("x")
-    assert call("ramdisk_close")["closed"]
+    (disk / "made with sudo/deep").mkdir(parents=True)
+    (disk / "made with sudo/x").write_text("x")
+    left = left_in(disk)
+    if saved is None:
+        assert call("ramdisk_close", **left)["closed"]
+        return
+    (disk / saved).mkdir() if saved == "a folder" else (disk / saved).write_text("y")
+    with pytest.raises(helper.Refused, match="something was saved in ~/RAMDisk after its files were overwritten") as e:
+        call("ramdisk_close", **left)
+    assert e.value.data == {"saved": True} and (disk / saved).exists()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root looks into every folder")
+def test_a_folder_the_app_cant_look_into_doesnt_keep_it_open(root, monkeypatch):  # noqa: F811
+    top, *_ = root
+    call("ramdisk_open", size_mb=512, noexec=True)
+    disk = top / "home/alice/RAMDisk"
+    disk.chmod(0o700)
+    (disk / "root's/in it").mkdir(parents=True)
+    (disk / "root's").chmod(0)
+    left = left_in(disk)
+    assert left["shut"] == [(disk / "root's").stat().st_ino]
+    real = os.stat
+    monkeypatch.setattr(os, "open", lambda path, *a, real=os.open, **k: real(path, *a, **k) if path != "root's" else pytest.fail("looked into"))
+    assert real(disk / "root's") and call("ramdisk_close", **left)["closed"]
+    monkeypatch.undo()
+    (disk / "root's").chmod(0o700)
+
+
+@pytest.mark.parametrize("args", [{"left": "x"}, {"left": 1}, {"left": "0" * 63}, {"left": "", "shut": None}, {"shut": [-1]}, {"shut": [True]},
+                                  {"shut": ["1"]}, {"shut": [1 << 64]}, {"shut": [1] * 20_001}])
+def test_the_helper_takes_what_was_left_as_the_app_says_it_only(root, args):  # noqa: F811
+    with pytest.raises(helper.Refused, match="bad request"):
+        call("ramdisk_close", **args)
+
+
+def test_what_cant_be_looked_through_is_never_taken_for_what_was_left(root, monkeypatch):  # noqa: F811
+    top, *_ = root
+    call("ramdisk_open", size_mb=512, noexec=True)
+    disk = top / "home/alice/RAMDisk"
+    disk.chmod(0o700)
+    deep = disk
+    for _ in range(helper.DEEPEST_IN_RAMDISK + 2):
+        deep = deep / "d"
+    deep.mkdir(parents=True)
+    fd = os.open(disk, os.O_RDONLY)
+    try:
+        left = R.left_in(fd, "RAMDisk")
+        assert left.digest == "" and left.anything and left.why == "what is left in it couldn't be looked through (it goes too deep)"
+        monkeypatch.setattr(helper, "DEEPEST_IN_RAMDISK", 1000)
+        assert R.left_in(fd, "RAMDisk").digest
+        monkeypatch.setattr(helper, "MOST_IN_RAMDISK", 100)
+        assert R.left_in(fd, "RAMDisk").why == "what is left in it couldn't be looked through (there is too much in it)"
+    finally:
+        os.close(fd)
+    with pytest.raises(helper.Refused, match="something was saved"):
+        call("ramdisk_close", left="", shut=[])
+
+
+def test_another_one_opened_there_since_is_said_to_be_one(root, monkeypatch):  # noqa: F811
+    """It was said that something else than the RAM disk is mounted there, to be unmounted: their own new RAM disk."""
+    call("ramdisk_open", size_mb=512, noexec=True)
+    monkeypatch.setattr(helper, "_ramdisk_seen", lambda path, uid, disk=None: disk is None)
+    with pytest.raises(helper.Refused, match="was closed, and another one opened there since") as e:
+        call("ramdisk_close", disk="0:71/4f3a", **NOTHING)
+    assert e.value.data == {"another": True}
+    monkeypatch.setattr(helper, "_ramdisk_seen", lambda path, uid, disk=None: False)
+    with pytest.raises(helper.Refused, match="something other than the RAM disk") as e:
+        call("ramdisk_close", disk="0:71/4f3a", **NOTHING)
+    assert not e.value.data
 
 
 def test_the_apps_own_marks_are_nothing_saved(root, tmp_path, monkeypatch):  # noqa: F811
@@ -61,9 +142,9 @@ def test_the_apps_own_marks_are_nothing_saved(root, tmp_path, monkeypatch):  # n
     assert set(os.listdir(disk)) == set(helper.RAMDISK_MARKS)
     (disk / "page.html").write_text("x")
     with pytest.raises(helper.Refused, match="something was saved"):
-        call("ramdisk_close", name="TempBrowser", emptied=True)
+        call("ramdisk_close", name="TempBrowser", **NOTHING)
     (disk / "page.html").unlink()
-    assert call("ramdisk_close", name="TempBrowser", emptied=True)["closed"]
+    assert call("ramdisk_close", name="TempBrowser", **NOTHING)["closed"]
 
 
 @pytest.mark.parametrize("disk_name", ["TempBrowser", "RAMDisk"])
@@ -85,7 +166,7 @@ def test_a_file_of_the_users_by_the_name_of_a_mark_is_kept(root, disk_name, mark
     else:
         (disk / mark).write_text(what)
     with pytest.raises(helper.Refused, match="something was saved"):
-        call("ramdisk_close", name=disk_name, emptied=True)
+        call("ramdisk_close", name=disk_name, **NOTHING)
     assert os.path.lexists(disk / mark) and helper._mounted_at(f"/home/alice/{disk_name}")
 
 
@@ -98,19 +179,13 @@ def test_the_ram_disk_has_no_marks_of_the_apps(root, mark):  # noqa: F811
     disk.chmod(0o700)
     (disk / mark).write_text("0" * 32 + "\n" if mark == owner.TOKEN else "")
     with pytest.raises(helper.Refused, match="something was saved"):
-        call("ramdisk_close", emptied=True)
+        call("ramdisk_close", **NOTHING)
 
 
 @pytest.mark.parametrize("given", ["0:71/", "0:71/xyz", "71", "0:71/4f3a/1", "0:71 ", 71, ["0:71"]])
 def test_the_helper_takes_a_disks_own_name_only(root, given):  # noqa: F811
     with pytest.raises(helper.Refused, match="bad request"):
         call("ramdisk_close", disk=given)
-
-
-@pytest.mark.parametrize("given", ["yes", 2, None, []])
-def test_the_helper_takes_yes_or_no_only(root, given):  # noqa: F811
-    with pytest.raises(helper.Refused, match="bad request"):
-        call("ramdisk_close", emptied=given)
 
 
 def test_the_answer_says_so(root):  # noqa: F811
@@ -122,19 +197,71 @@ def test_the_answer_says_so(root):  # noqa: F811
     disk.chmod(0o700)
     (disk / "x").write_text("x")
     with pytest.raises(HelperError) as e:
-        privileged.call("ramdisk_close", {"name": "RAMDisk", "emptied": True})
+        privileged.call("ramdisk_close", {"name": "RAMDisk", **NOTHING})
     assert e.value.data == {"saved": True}
 
 
-def test_only_a_disk_left_empty_is_asked_for_as_one(host, monkeypatch):  # noqa: F811
+def test_what_the_overwrite_left_is_what_is_asked_for(host, monkeypatch):  # noqa: F811
     disk = open_ramdisk(host, name="RAMDisk")
     (disk / "x").write_text("x")
     w = B.users_or_wipe(host, disk)[1]
-    assert w.empty and R.closing(host, "RAMDisk", w.which, w.empty) == {"name": "RAMDisk", "emptied": True}
+    assert not w.left.anything and R.closing(host, "RAMDisk", w.which, w.left) == {"name": "RAMDisk", **NOTHING}
+    assert w.went() == "its files were overwritten and deleted"
     (disk / "x").write_text("in a folder that root made")
-    monkeypatch.setattr(trees, "empty", lambda folder, dev=None: None)
+    monkeypatch.setattr(trees, "empty", lambda *args: None)
     w = B.users_or_wipe(host, disk)[1]
-    assert w.files == 1 and not w.empty and R.closing(host, "RAMDisk", w.which, w.empty) == {"name": "RAMDisk"}
+    assert w.files == 1 and w.left.anything and R.closing(host, "RAMDisk", w.which, w.left) == {"name": "RAMDisk", **left_in(disk)}
+    assert w.went() == "its files were overwritten, but not all that is in it could be deleted"
+    w.failed.append("x")
+    assert w.went() == "its files couldn't all be overwritten and deleted"
+    w.left = R.Left("0" * 64, (), False)
+    assert w.went() == "its files were deleted, but couldn't all be overwritten first"
+
+
+@pytest.fixture
+def saving(monkeypatch):
+    """Something is saved after a folder was gone through, before what is in it is deleted."""
+    real, times = trees.empty, []
+
+    def empty(folder, *args):
+        times.append(1)
+        if len(times) == 1:
+            with open(f"/proc/self/fd/{folder}/letter.txt", "w") as f:
+                f.write("saved just now")
+        real(folder, *args)
+    monkeypatch.setattr(trees, "empty", empty)
+    return times
+
+
+def test_a_file_saved_during_the_overwrite_is_kept(cat, host, mounting, saving):  # noqa: F811
+    """It was deleted, neither overwritten nor said. Nobody is asked for a password for nothing."""
+    disk, asked = host.home / "RAMDisk", []
+
+    def ask():
+        asked.append(1)
+        return mounting
+    c = app_for(cat, host, start_helper=ask)
+    assert c.post("/api/tools/ramdisk/open", headers=H, json={"size_mb": 256, "noexec": True}).status_code == 200
+    disk.chmod(0o700)
+    (disk / "secret.txt").write_text("secret")
+    assert c.post("/api/admin/drop", headers=H, json={}).status_code == 200
+    r = c.post("/api/tools/ramdisk/close", headers=H, json={})
+    assert r.status_code == 409 and r.json()["wiped"]["files"] == 1 and len(asked) == 1
+    assert r.json()["error"].startswith("~/RAMDisk stays open: something was saved in it while its files were being overwritten. Take out")
+    assert [p.name for p in disk.iterdir()] == ["letter.txt"] and (disk / "letter.txt").read_text() == "saved just now"
+    r = c.post("/api/tools/ramdisk/close", headers=H, json={})
+    assert r.status_code == 200 and r.json()["wiped"]["files"] == 1 and not r.json()["ramdisk"]["open"]
+
+
+def test_closing_one_that_another_window_opened_again_says_so(cat, host, mounting, monkeypatch):  # noqa: F811
+    c = app_for(cat, host, start_helper=lambda: mounting)
+    assert c.post("/api/tools/ramdisk/open", headers=H, json={"size_mb": 256, "noexec": True}).status_code == 200
+    (host.home / "RAMDisk").chmod(0o700)
+    monkeypatch.setattr(helper, "_ramdisk_seen", lambda path, uid, disk=None: disk is None)
+    monkeypatch.setattr(R, "closing", lambda host, name, which, left: {"name": name, "disk": "0:71/4f3a", "left": left.digest})
+    r = c.post("/api/tools/ramdisk/close", headers=H, json={})
+    assert r.status_code == 409 and r.json()["error"].startswith("~/RAMDisk was closed by another window of the app")
+    assert r.json()["error"].endswith("The new one stays open.")
 
 
 def test_a_file_saved_while_the_password_is_typed_is_kept(cat, host, mounting):  # noqa: F811
@@ -167,7 +294,12 @@ class Closing:
 
     def call(self, action, args, timeout=None):
         self.calls.append(args)
-        if args.get("emptied") and os.listdir(self.disk):
+        fd = os.open(self.disk, os.O_RDONLY)
+        try:
+            there = helper.whats_in(fd, True, set(args["shut"]))[0]
+        finally:
+            os.close(fd)
+        if there != args["left"]:
             raise HelperError("something was saved in ~/TempBrowser after its files were overwritten", {"saved": True})
         return {"closed": True}
 
@@ -198,7 +330,50 @@ def test_on_quitting_what_is_saved_meanwhile_goes_as_the_rest_does(owned):
         return helper_
     said = B.close_disk(host, ask)
     assert said.startswith("~/TempBrowser was closed: ") and not os.listdir(disk) and not left
-    assert helper_.calls == [{"name": "TempBrowser", "emptied": True}] * 2
+    assert helper_.calls == [{"name": "TempBrowser", **NOTHING}] * 2
+
+
+def test_on_quitting_what_is_saved_during_the_overwrite_goes_too(owned, saving):
+    host, disk, left = owned  # noqa: F811
+    h = Closing(disk)
+    assert B.close_disk(host, lambda: h) == "~/TempBrowser was closed: 2 files overwritten and deleted." and not os.listdir(disk)
+    assert h.calls == [{"name": "TempBrowser", "left": "", "shut": []}, {"name": "TempBrowser", **NOTHING}] and not left
+
+
+def test_on_quitting_what_couldnt_be_done_isnt_said_to_be(owned, monkeypatch):
+    """The note for the next start said that the files were overwritten and deleted, whatever had become of them."""
+    host, disk, left = owned  # noqa: F811
+    monkeypatch.setattr(trees, "empty", lambda *args: None)
+    said = B.close_disk(host, lambda: None)
+    why = "its files were overwritten, but not all that is in it could be deleted, and it couldn't be unmounted without administrator access"
+    assert said == f"~/TempBrowser stays open: {why}." and left == [why]
+
+
+def test_on_quitting_one_that_couldnt_be_overwritten_keeps_what_is_saved_since(owned, monkeypatch):
+    host, disk, left = owned  # noqa: F811
+
+    def wipe(disk, **k):
+        raise OSError(24, "Too many open files")
+    monkeypatch.setattr(R, "wipe", wipe)
+
+    class Saving(Closing):
+        def call(self, action, args, timeout=None):
+            (self.disk / "late.txt").write_text("saved just now")
+            return super().call(action, args)
+    h = Saving(disk)
+    said = B.close_disk(host, lambda: h)
+    assert said.startswith("~/TempBrowser stays open: its files couldn't all be overwritten, and it couldn't be unmounted") and len(h.calls) == 1
+    assert (disk / "late.txt").exists()
+    assert "couldn't all be overwritten first" in B.close_disk(host, lambda: Closing(disk)) if owner.claim(host, "TempBrowser", disk) else False
+
+
+def test_on_quitting_one_opened_again_since_is_left_alone(owned):
+    host, disk, left = owned  # noqa: F811
+
+    class Another(Closing):
+        def call(self, action, args, timeout=None):
+            raise HelperError("~/TempBrowser was closed, and another one opened there since", {"another": True})
+    assert "another one opened there since" in B.close_disk(host, lambda: Another(disk)) and not left
 
 
 def test_on_quitting_a_disk_that_is_written_to_on_and_on_stays_open(owned):

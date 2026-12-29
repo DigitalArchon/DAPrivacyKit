@@ -4,6 +4,7 @@ unpacked safely, and started with its caches inside the RAM disk."""
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import shutil
@@ -57,6 +58,9 @@ TOR = {"tor-browser": None, "tor-browser/Browser": None, "tor-browser/Browser/st
 def mullvad(version="15.0.24"):
     return {"mullvad-browser/Browser/start-mullvad-browser": b"#!/bin/sh\n",
             "mullvad-browser/Browser/version.json": json.dumps({"version": version}).encode()}
+
+
+NOTHING = {"left": hashlib.sha256().hexdigest(), "shut": []}         # that the overwrite left in it, as the helper is told
 
 
 def open_ramdisk(host, noexec=False, name="TempBrowser"):
@@ -391,7 +395,7 @@ def test_quitting_closes_the_browsers_ramdisk_unless_the_browser_runs(host, monk
     monkeypatch.setattr(R, "users_of", lambda host, path: [])
     monkeypatch.setattr(B, "running", lambda host, b: [])
     msg = B.close_disk(host, Helper)
-    assert calls == [("ramdisk_close", {"name": "TempBrowser", "emptied": True})] and "1 file overwritten" in msg
+    assert calls == [("ramdisk_close", {"name": "TempBrowser", **NOTHING})] and "1 file overwritten" in msg
     assert not (disk / "tor-browser/page.html").exists()
 
 
