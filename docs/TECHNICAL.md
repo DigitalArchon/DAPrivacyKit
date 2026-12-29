@@ -2811,10 +2811,11 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
   (`_KNOWN_WORDS`), addresses that would take more than 16 times the data written out (a long `@base` before thousands of short ones), and other ways to write
   such data (Turtle and the like) that have the word in them. In microdata and RDFa a publisher's name is read inside the tag that says so
   (`itemscope`, `typeof`, a `rel` around it, each thing in it by what it says it is, and a company's own publisher in that company's); who is told about in another place of the page (`itemref`, `itemid`, `resource` and `about`,
-  a `<link>` too, a list in a `rel`) isn't followed, and where a name that isn't shown is in that place, in what the book is about as well, the part counts as not read; so it does where
+  a `<link>` too, a list in a `rel`) isn't followed, and where a name that isn't shown, or such an address of theirs, is in that place, in what the book is about as well, the part counts as not read; so it does where
   one says of itself what it made (`rev="author"`). A name in a tag that says it is a company's is that company's, but where that part of it is somebody else's as well (`itemref`). Two places are taken for the same by the end of their
-  addresses that way, but for the ones that reach somebody (`_REACHES`: `mailto:`, `tel:`, whatever has an @ in it): such an address of who made or published
-  the page is listed itself, from JSON-LD's `@id`, a tag's `resource`, `itemid`, `src`, `href` or `content`, and `<dc:publisher>`, unless a company is said to have the very same one;
+  addresses that way, but for the ones that reach somebody (`_REACHES`: `mailto:`, `tel:`, `skype:` and the like, a mail address, not every @: a picture is called logo@2x.png; and as an address the page of
+  an account, `_ACCOUNT`: `/@jane`, wa.me): such an address of who made or published
+  the page is listed itself, from JSON-LD's `@id`, a tag's `resource`, `itemid`, `src`, `href` or `content`, and `<dc:publisher>`, its text between any tags in it and what its own tag refers to (`rdf:resource`), unless a company is said to have the very same one;
   a link that says nothing of the kind is left alone. The rest are compared by their ends (`_place`: `/people/7/` and `https://example.org/people/7`), which can hold back a page for nothing, and never passes one over. Of
   those places a number is kept, not what they are called, for 200,000 at most (`MOST_PLACES`). The links in it (`LINKS`, `data-…`, `on…`) go to other parts of the book or of a
   site (`/home/news`), which are passed over there and nowhere else (`_OF_A_SITE`), unless a folder in one is of those only a home

@@ -176,8 +176,13 @@ _ABSOLUTE = re.compile(r"(?!_:)[a-z][a-z0-9+.-]*:", re.I)      # an address on i
 _SITE = re.compile(r"[a-z][a-z0-9+.-]*://[^/?#]*", re.I)           # a whole site's
 _UP = re.compile(r"^(?:(?:\.{0,2}/)+|\.{1,2}$)")                  # what one of the page's own site may start with, or be: ../, /, .
 _ORCID = re.compile(r"^https?://(?:www\.)?orcid\.org/", re.I)     # a person's, always
-# one that reaches somebody, by mail, telephone or an account of theirs, and no page about them
-_REACHES = re.compile(r"^\s*(?:mailto|acct|xmpp|sips?|im|matrix|tel|sms):|@", re.I)
+# one that reaches somebody, by mail, telephone or an account of theirs, and no page about them; not every "@" is in one: logo@2x.png is a
+# picture for a sharp screen, site@1.2 a version, "Books@Work" a name
+_REACHES = re.compile(r"""^\s*(?:mailto|acct|xmpp|sips?|im|matrix|tel|sms|skype|callto|facetime(?:-audio)?|whatsapp|viber|tg|sgnl):
+    |[\w.+%-]{1,64}@(?:[\w-]{1,63}\.){1,8}(?!(?:png|jpe?g|gif|svgz?|webp|avif|bmp|ico|tiff?|css|m?js|json|x?html?|pdf|mp[34]|woff2?|[ot]tf)\b)
+    (?:xn--[\w-]{1,59}|[^\W\d_]{2,24})(?![\w-])""", re.I | re.X)
+# and, in an address, an account's page (https://mastodon.example/@jane), or a telephone number or a name to write to
+_ACCOUNT = re.compile(r"/@[\w.-]|^\s*(?:https?:)?//(?:(?:wa|t|m|signal)\.me|api\.whatsapp\.com)/", re.I)
 # what such data may be wrapped in, from the outside in: the marks that hid it from old browsers or make a piece of it that isn't read as
 # XML, and those around these that make a comment of them (//, /**/). mat2 writes <![CDATA[ as text
 _HIDDEN = (("//", "//"), ("/*", "*/"), ("<!--", "-->"), ("//", "//"), ("<![CDATA[", "]]>"), ("*/", "/*"), ("//", "//"))
@@ -692,7 +697,7 @@ class _Reader:
                 followed.update((True, x) for x in (address, *sure))
                 there = known(address) if address else []
                 if address and not there and isinstance(one, (dict, int)):
-                    if _ORCID.search(address) or _REACHES.search(address):
+                    if _ORCID.search(address) or _reaches(address):
                         someone(one, of, False)
                     elif not _ABSOLUTE.match(address):
                         self.missed(part, _Cut())
@@ -812,8 +817,8 @@ class _Reader:
         whole_of: set[int] = set()              # the places that are said to be a part of who made it, with all that is in them (itemref=)
         agent = 0                               # and who has the rights in a picture in it (Creative Commons' Agent)
         issued = 0                              # and an element that says who published it (dc:publisher)
-        loosely = False                         # whether what is being read is one's text, which ends where a tag in it begins
-        reached: dict[str, None] = {}           # the mail addresses and the like of who made or published it, by reference (resource=)
+        issuing: list[str] = []                 # the text in it, from one tag to the next
+        reached: dict[str, bool] = {}           # the mail addresses and the like of who made or published it, by reference (resource=); a person's?
         companies: set[str] = set()             # and those said to be a company's, here or in another place
         within = 0 if only else -1              # and the tag that is `only` looked into
 
@@ -839,7 +844,7 @@ class _Reader:
             p.CharacterDataHandler = text
 
         def start(tag: str, attrs: dict[str, str]) -> None:
-            nonlocal around, named, whose, deep, agent, within, until, issued, loosely
+            nonlocal around, named, whose, deep, agent, within, issued
             space, _, name = tag.rpartition(SEP)
             deep += 1
             if deep > MOST_DEEP:
@@ -847,20 +852,19 @@ class _Reader:
             if not within:
                 within = deep if name == only else 0
                 return
+            issued_so_far()
             if attrs:
                 attributes(space, name, attrs)
             if page and (attrs or name.lower() == "script"):
                 in_page(name.lower(), {key.rpartition(SEP)[2].lower(): value for key, value in attrs.items()})
-            if loosely:
-                until, loosely, p.CharacterDataHandler = 0, False, None
             if until:
                 return
             if name == "publisher" and space in (DC, TERMS):
                 issued = issued or deep
-            if issued and not agent and name != "Agent":        # (a company's name, but whose is a mail address?)
-                read(lambda who: _REACHES.search(who) and self.person(whom, who, part))
-                loosely = True
-            elif name == "annotation":
+            if issued:                          # (a company's name, but whose is a mail address?)
+                p.CharacterDataHandler = issuer
+                reach({key.rpartition(SEP)[2]: value for key, value in attrs.items()}, "resource", "about", "href")
+            if name == "annotation":
                 around, named = COMMENT, True
             elif name == "change-info":
                 around, named = CHANGE, True
@@ -900,17 +904,30 @@ class _Reader:
                     "Author", "LastAuthor", "Manager", "Company"):          # (a page Word made)
                 read(lambda who: self.person(whom, who, part))
 
+        def issuer(data: str) -> None:
+            if len(issuing) < 5000:
+                issuing.append(data[:5000])
+
+        def issued_so_far() -> None:
+            """What was said since the last tag in an element for who published it: where that is an address, it is somebody's."""
+            if issuing:
+                who = "".join(issuing)[:5000]
+                issuing.clear()
+                if _REACHES.search(who):
+                    self.person(whom, who, part)
+
         def in_page(name: str, said: dict[str, str]) -> None:
             """A <meta>, a <link> or data for programs in a book's page, or in its contents and properties (<meta property="…">
             WHO</meta>), and whatever else a tag says that isn't shown. Code isn't looked at."""
-            nonlocal maker, subject, hanging, turned
+            nonlocal maker, subject, hanging, turned, unseen
             around_it = len(places)
             places.extend((deep, _place(said[k])) for k in ("id", "about", "resource", "itemid", *(("href", "src") if "rel" in said else ())) if said.get(k))
             if said.get("id"):
                 ids.append((deep, _place(said["id"])))
             if hanging and not (things and things[-1][0] > hanging):       # (the first in it: what is in that one is said of that one)
                 refer(said, "about", "resource", "href", "src")
-                reach(said, "about", "resource", *(() if name == "a" else ("href", "src")))
+                reach(said, "about", "resource", "href", "src")
+            unseen = unseen or "typeof" not in said and bool(_reaching(said, "about"))      # (whose book it is can be said there: rev="publisher")
             if {"typeof", "itemtype", "itemscope", "about", "resource", "itemid"} & said.keys():
                 things.append((deep, False))
             kind = said.get("type", "")[:MOST_CALLED] if name == "script" else ""
@@ -966,6 +983,8 @@ class _Reader:
                 turned = turned or any(_MADE_IT.search(x) or _PUBLISHED.search(x) for y in said.get("rev", "").split() for x in [_words(_last(y))])
             elif not names and shown.strip() and any(map(_NAMED.search, called)):
                 named_in()
+            elif not (names or maker or in_issuer) and {"property", "itemprop", "rel"} & said.keys() and _reaching(said, "resource", "href", "itemid", "content"):
+                named_in()                      # (whoever the place it is in is about: named in another one, by its number)
             if names or any(map(_MAIL.search, whole)):
                 def they(who: str) -> None:         # by mail: where it is an address
                     if names or _ADDRESS.search(who):
@@ -978,13 +997,15 @@ class _Reader:
                 if any(_MADE_IT.search(x) and x.lower() != "copyright" for x in called) or not made:
                     self.person(PAGE, "" if _ABOUT.match(title) else title, part) or self.person(PAGE, to, part)
                 else:                                   # whose rights: in words that say so; else a licence, or a page about them
-                    self.person(PAGE, title if _RIGHTS.search(title) else to if "@" in to else "", part)
+                    self.person(PAGE, title if _RIGHTS.search(title) else to if _reaches(to) else "", part)
             elif name == "link" and published:          # (its address is a company's as likely as not)
-                title, to = said.get("title", "")[:MOST_CALLED].strip(), said.get("href", "")[:MOST_CALLED]
-                self.person(PAGE, "" if _ABOUT.match(title) else title, part) or self.person(PAGE, to if "@" in to else "", part)
+                title = said.get("title", "")[:MOST_CALLED].strip()
+                self.person(PAGE, "" if _ABOUT.match(title) else title, part) or reach(said, "href")
             elif made:
                 self.person(PAGE, elsewhere(said.get("resource", "")) or elsewhere(said.get("itemid", "")), part)
             if made or published and not no_person or maker or in_issuer:       # (a <link>'s href was looked at)
+                if person:
+                    reach(said, "about", "resource", "itemid", person=True)
                 reach(said, "resource", "itemid", "src", "content", *(() if name == "link" and (made or published) else ("href",)))
             if name in ("ins", "del") and said.get("cite", "").lower().startswith("mailto:"):       # a change Word followed
                 self.person(PAGE, unquote(said["cite"][:300])[7:], part)
@@ -996,9 +1017,9 @@ class _Reader:
             if "rel" in said and (made or published and not no_person) and not hanging:
                 hanging = deep
 
-        def reach(said: dict[str, str], *by: str) -> None:
-            """Whom an address in `said` reaches: listed at the end, as another place can say that it is a company's."""
-            reached.update(dict.fromkeys(_reaching(said, *by)))
+        def reach(said: dict[str, str], *by: str, person: bool = False) -> None:
+            """Whom an address in `said` reaches: listed at the end, as another place can say that it is a company's (not where it is said to be a `person`'s)."""
+            reached.update({who: person or reached.get(who, False) for who in _reaching(said, *by)})
             if len(reached) > MOST_REACHED:
                 raise _Cut()
 
@@ -1029,7 +1050,7 @@ class _Reader:
         def elsewhere(to: str) -> str:
             """An address that is somebody's own page or mail; not a page of the book or the site, nor a wiki's of who wrote in it."""
             to = to[:MOST_CALLED]
-            return to if "@" in to or re.match(r"\s*(?:https?:)?//(?!\S*?(?:/Special:History/|/index\.php\?\S*?\baction=history\b))", to, re.I) else ""
+            return to if _reaches(to) or re.match(r"\s*(?:https?:)?//(?!\S*?(?:/Special:History/|/index\.php\?\S*?\baction=history\b))", to, re.I) else ""
 
         def carried(data: str, read_here: bool) -> None:
             try:
@@ -1089,7 +1110,9 @@ class _Reader:
                         self.person(CHANGE if "wordprocessingml" in space and name != "comment" else COMMENT, value, part)
 
         def end(tag: str) -> None:
-            nonlocal around, until, whose, deep, maker, subject, hanging, agent, within, issued, loosely
+            nonlocal around, until, whose, deep, maker, subject, hanging, agent, within, issued
+            issued_so_far()
+            of_one = issued
             deep -= 1
             maker, subject, hanging, agent, issued = (0 if deep < x else x for x in (maker, subject, hanging, agent, issued))
             for those in (places, ids, things, issuers):
@@ -1103,8 +1126,10 @@ class _Reader:
                 whose = False
             if until and deep < until and done is not None:
                 p.CharacterDataHandler = p.CommentHandler = None
-                until, loosely = 0, False
+                until = 0
                 done("".join(said))
+            if of_one and not until:            # (what was read in it was read to its end)
+                p.CharacterDataHandler = issuer if issued else None
 
         entities = 0
 
@@ -1142,8 +1167,8 @@ class _Reader:
             if not piece:
                 field_ends()
                 for who in reached:
-                    if who not in companies:
-                        self.person(PAGE, who, part)
+                    if who not in companies or reached[who]:
+                        self.person(whom, who, part)
                 if referred & hidden or turned and unseen or whole_of & in_companies:
                     raise _Cut()                # (told by what refers to what: said, not followed)
                 return
@@ -1151,9 +1176,14 @@ class _Reader:
                 raise _Cut()
 
 
+def _reaches(address: str) -> bool:
+    """Whether an address reaches somebody, or an account of theirs."""
+    return bool(_REACHES.search(address) or _ACCOUNT.search(address))
+
+
 def _reaching(said: dict[str, str], *by: str) -> list[str]:
-    """The addresses among a tag's that reach somebody."""
-    return [said[k][:MOST_CALLED].strip() for k in by if _REACHES.search(said.get(k, "")[:MOST_CALLED])]
+    """The addresses among a tag's that reach somebody (a picture's, or any text, has "@" in it for other reasons)."""
+    return [x.strip() for k in by if (x := said.get(k, "")[:MOST_CALLED]) and (_REACHES.search(x) or k not in ("src", "content") and _ACCOUNT.search(x))]
 
 
 def look(path: Path, seconds: float, check: Callable[[], None] = lambda: None) -> Inside:
