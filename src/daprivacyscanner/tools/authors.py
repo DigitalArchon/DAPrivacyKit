@@ -566,7 +566,8 @@ class _Reader:
         around = whom                           # an OpenDocument creator's: of the comment or the change it is in
         named = True                            # whether the last creator had a name: the initials of nobody are nobody's
         said: list[str] = []
-        until, done, most = 0, None, 0          # how deep the tag is whose text is being read, what to do with it, and how much of it is
+        done: Callable[[str], object] | None = None     # what to do with the text that is being read
+        until = most = 0                        # how deep the tag is whose text that is, and how much more of it is read
         whole = False                           # whether more than that is a part that couldn't be read, or is no name anyway
         code: list[str] = []                    # of a Word field: it can be in several pieces
         deep = 0

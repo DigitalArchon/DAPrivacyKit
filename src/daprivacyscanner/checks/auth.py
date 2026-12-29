@@ -11,13 +11,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .. import ini, kwallet
-from ..host import Host, Unreadable
+from ..host import FormatChanged, Host, Unreadable
 from ..model import Evidence, Note, Outcome
 from ..procnames import comm
 from ..privileged import HelperError
 from . import Check, Scan, register
-from ._util import (_cant_open, absent, children, chromium_dirs, chromium_profiles, failed, isdir, isfile, mode_of,
-                    mozilla_profiles, needs_root, passed, processes, read_json, read_text, sqlite_count, unknown,
+from ._util import (_cant_open, absent, children, chromium_dirs, chromium_profiles, failed, format_changed_note, isdir, isfile, mode_of,
+                    mozilla_profiles, needs_root, passed, processes, read_settings, read_text, sqlite_count, unknown,
                     sys_children, warned)
 
 
@@ -1299,9 +1299,18 @@ class FirefoxNoPrimaryPassword(Check):
         if not profiles:
             return absent("No Firefox or Thunderbird profiles were found.")
         ev, exposed, unsure = [], [], []
+        notes: list[Note] = []
         for p in profiles:
-            logins = read_json(scan.host, p.path / "logins.json")
-            n = len(logins.get("logins") or []) if isinstance(logins, dict) else 0
+            try:
+                saved = read_settings(scan.host, p.path / "logins.json").get("logins") or []
+                if not isinstance(saved, list):
+                    raise FormatChanged(p.path / "logins.json", "its saved passwords aren't a list of them")
+            except FormatChanged as e:
+                unsure.append(p.label)
+                notes.append(format_changed_note(scan.host, e))
+                ev.append(Evidence.val(p.label, "couldn't tell whether it has saved passwords"))
+                continue
+            n = len(saved)
             if not n:
                 continue
             has = has_primary_password(scan, p.path)
@@ -1314,9 +1323,9 @@ class FirefoxNoPrimaryPassword(Check):
                 exposed.append(p.label)
                 ev.append(Evidence.val(p.label, f"{n} saved passwords, no Primary Password"))
         if exposed:
-            return failed(f"Saved passwords without a Primary Password: {', '.join(exposed)}.", *ev)
+            return failed(f"Saved passwords without a Primary Password: {', '.join(exposed)}.", *ev, notes=notes, partial=bool(unsure))
         if unsure:
-            return unknown("Couldn't check whether a Primary Password is set.", *ev)
+            return unknown("Couldn't check whether a Primary Password is set.", *ev, notes=notes)
         if not ev:
             return passed("No saved passwords in Firefox or Thunderbird.",
                           Evidence.count("Profiles checked", len(profiles)))

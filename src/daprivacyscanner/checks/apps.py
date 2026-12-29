@@ -9,12 +9,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .. import ini
-from ..host import Unreadable
+from ..host import FormatChanged, Unreadable
 from ..model import Evidence, Note, Outcome
 from ..paths import Base
 from . import Check, Scan, register
-from ._util import (Tally, absent, children, cups_not_asked, failed, human_size, installed, isdir, isfile, mode_of,
-                    mozilla_profiles, needs_root, passed, read_json, read_text, sqlite_count, sqlite_rows, tally,
+from ._util import (Tally, absent, children, cups_not_asked, failed, format_changed_note, human_size, installed, isdir, isfile, mode_of,
+                    mozilla_profiles, needs_root, passed, read_settings, read_text, sqlite_count, sqlite_rows, tally,
                     unknown, warned)
 from .auth import SKIP_DIRS
 
@@ -98,6 +98,7 @@ class MessengersMail(Check):
 
     def detect(self, scan: Scan) -> Outcome:
         host, ev, plain_key, total = scan.host, [], [], 0
+        odd: list[FormatChanged] = []
         for label, base, rel, fp, snap in MESSENGERS:
             locs = evolution_locations(scan) if label == "Evolution" else \
                 scan.paths.locate(base, rel, flatpak=[fp], snap=[snap] if snap else [])
@@ -107,7 +108,12 @@ class MessengersMail(Check):
                 where = "" if loc.install == "native" else f" ({loc.install})"
                 ev.append(Evidence.val(f"{label}{where}", t.describe()))
                 if label == "Signal":
-                    cfg = read_json(host, loc.path / "config.json") or {}
+                    try:
+                        cfg = read_settings(host, loc.path / "config.json")
+                    except FormatChanged as e:
+                        cfg = {}
+                        odd.append(e)
+                        ev.append(Evidence.val(f"Signal{where}, the key to its database", "couldn't be told: its settings couldn't be read"))
                     if cfg.get("key") and not cfg.get("encryptedKey"):
                         plain_key.append(f"Signal{where}")
         for p in mozilla_profiles(host, scan.paths, ("Thunderbird",)):
@@ -121,10 +127,12 @@ class MessengersMail(Check):
                       "local passcode; Signal Desktop has no lock of its own. Signal and other Electron apps should "
                       "keep their database key in the keyring: Signal moves it there by itself at its next start "
                       "when a keyring is running and the \"basic\" password store isn't forced.",
-                      ("enc.fde_missing", "auth.chromium_basic_store"))]
+                      ("enc.fde_missing", "auth.chromium_basic_store")), *(format_changed_note(host, e) for e in odd)]
         if plain_key:
             return failed(f"{' and '.join(plain_key)} keep{'s' if len(plain_key) == 1 else ''} its database key in "
-                          "plain text next to the messages.", *ev, notes=notes)
+                          "plain text next to the messages.", *ev, notes=notes, partial=bool(odd))
+        if odd:
+            return unknown("Couldn't tell whether Signal keeps the key to its database in plain text next to the messages.", *ev, notes=notes)
         if total < 1024 * 1024:
             return passed("Messenger and mail apps hold little data here.", *ev, notes=notes)
         return warned("Messages and mail are stored locally by these apps.", *ev, notes=notes)

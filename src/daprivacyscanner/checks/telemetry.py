@@ -9,11 +9,11 @@ import tomllib
 import urllib.parse
 
 from .. import ini
-from ..host import Unreadable
+from ..host import FormatChanged, Unreadable
 from ..model import Evidence, Note, Outcome
 from . import Check, Scan, register
 from ._util import (absent, children, chromium_dirs, chromium_profiles, dig, failed, firefox_prefs,
-                    installed, mozilla_profiles, passed, read_json, read_jsonc, read_text, sqlite_count, systemctl_state,
+                    format_changed_note, installed, mozilla_profiles, passed, read_settings, read_text, sqlite_count, systemctl_state,
                     unknown, warned)
 
 
@@ -292,11 +292,20 @@ class BrowserTelemetry(Check):
             elif open_question:
                 unsure.append(p.label)
         for d, _ in chromium:
-            state = read_json(host, d.root.path / "Local State") or {}
             policy = chromium_policy(scan, d)               # a Flatpak or Snap doesn't read /etc's
-            what, not_known = [], []
-            if policy.get("MetricsReportingEnabled") is not False and dig(state, "user_experience_metrics", "reporting_enabled"):
-                what.append("usage statistics and crash reports")
+            what, not_known, odd = [], [], None
+            try:
+                state = read_settings(host, d.root.path / "Local State")
+            except FormatChanged as e:
+                state, odd = {}, e
+            reports = "usage statistics and crash reports"
+            if policy.get("MetricsReportingEnabled") is not False:
+                v = dig(state, "user_experience_metrics", "reporting_enabled")
+                if v is True:
+                    what.append(reports)
+                elif odd or v not in (None, False) or not isinstance(state.get("user_experience_metrics", {}), dict):
+                    not_known.append(reports)
+                    odd = odd or FormatChanged(d.root.path / "Local State", "what it says of usage statistics isn't kept as this version knows it")
             if d.browser.startswith("Brave"):
                 # both are on unless turned off in Brave Browser, or by its policy (which the guide offers): the policy
                 # wins over the profile's own switch. Brave Origin's P3A is off by default (p3a_service.cc registers
@@ -306,15 +315,21 @@ class BrowserTelemetry(Check):
                     if policy.get(name) is False:
                         continue
                     v = dig(state, "brave", *keys)
-                    if v is True or (v is None and d.browser == "Brave"):
+                    if odd or v not in (None, True, False):
+                        not_known.append(label)
+                        odd = odd or FormatChanged(d.root.path / "Local State", f"what it says of its {label} isn't kept as this version knows it")
+                    elif v is True or (v is None and d.browser == "Brave"):
                         what.append(label)
                     elif v is None and name == "BraveP3AEnabled" and d.browser.startswith("Brave Origin"):
                         pass                                          # off by default in Brave Origin
                     elif v is None:
                         not_known.append(label)
                         ev.append(Evidence.val(f"{d.label} {label}", "browser default (not confirmed for this edition)"))
+            why = "its settings aren't kept as this version knows them" if odd else "its default isn't known"
             ev.append(Evidence.val(d.label, ", ".join(what) + " on" if what else "off" if not not_known else
-                                   f"couldn't tell ({', '.join(not_known)}: its default isn't known)"))
+                                   f"couldn't tell ({', '.join(not_known)}: {why})"))
+            if odd:
+                notes.append(format_changed_note(host, odd))
             if what:
                 on.append(d.browser)
             elif not_known:
@@ -432,9 +447,16 @@ class Devtools(Check):
 
     def detect(self, scan: Scan) -> Outcome:
         host, ev, on, ai_off = scan.host, [], [], []
+        odd: list[FormatChanged] = []
         for rel in VSCODE_DIRS:
             for loc in scan.paths.config(rel, flatpak=["com.visualstudio.code"], snap=["code"]):
-                settings = read_jsonc(host, loc.path / "settings.json") or {}
+                try:
+                    settings = read_settings(host, loc.path / "settings.json", comments=True)
+                except FormatChanged as e:
+                    odd.append(e)
+                    ai_off.append(False)
+                    ev.append(Evidence.val(f"VS Code telemetry ({host.display(loc.path)})", "couldn't be told: its settings couldn't be read"))
+                    continue
                 ai_off.append(settings.get("chat.disableAIFeatures") is True)
                 level = settings.get("telemetry.telemetryLevel")
                 level = level if isinstance(level, str) else None       # VS Code takes no other for a level
@@ -473,8 +495,11 @@ class Devtools(Check):
                               "per workspace)."))
         if not ev:
             return absent("No developer tools with telemetry were found.")
+        notes += [format_changed_note(host, e) for e in odd[:5]]
         if on:
-            return failed(f"Developer tools send telemetry: {', '.join(dict.fromkeys(on))}.", *ev, notes=notes)
+            return failed(f"Developer tools send telemetry: {', '.join(dict.fromkeys(on))}.", *ev, notes=notes, partial=bool(odd))
+        if odd:
+            return unknown("Couldn't tell whether VS Code sends telemetry: its settings couldn't be read.", *ev, notes=notes)
         return passed("The developer tools the app knows have their telemetry off.", *ev, notes=notes)
 
 

@@ -392,6 +392,16 @@ def read_jsonc(host: Host, path: Path):
         raise FormatChanged(path, f"it isn't valid JSON, even allowing comments ({e})") from None
 
 
+def read_settings(host: Host, path: Path, comments: bool = False) -> dict:
+    """The settings one JSON file holds, by name; {} where there is none. FormatChanged as read_json, and for JSON that is
+    something else. A check that reads a file for each of several programs or profiles catches that for each: one damaged
+    file says nothing of the others, whose findings it would hide."""
+    data = (read_jsonc if comments else read_json)(host, path)
+    if data is not None and not isinstance(data, dict):
+        raise FormatChanged(path, "it isn't a list of settings")
+    return data or {}
+
+
 def strip_jsonc(text: str) -> str:
     return re.sub(r",(\s*[}\]])", r"\1", blank_comments(text))
 
@@ -1035,13 +1045,19 @@ CHROMIUM_POLICY_DIRS = {
 
 
 def chromium_policies(host: Host, browser: str) -> dict:
+    """The policies a Chromium-family browser finds in its managed folder, as it reads them (config_dir_policy_loader.cc): every
+    file there whatever its name is, comments, trailing commas and line breaks in a string allowed, and one it can't make sense
+    of passed over, not the others; of a policy in several files the last one's, by their names."""
     out: dict = {}
     d = next((v for k, v in CHROMIUM_POLICY_DIRS.items() if browser.startswith(k)), None)
     if not d:
         return out
     for f in children(host.sys_path(d)):     # as the user sees it: what the browser, run as the user, can't read
-        if f.suffix == ".json":
-            data = read_json(host, f)
+        if isfile(f):
+            try:
+                data = json.loads(strip_jsonc((read_text(host, f) or "").removeprefix("\ufeff")), strict=False)
+            except (ValueError, RecursionError):
+                continue
             if isinstance(data, dict):
                 out.update(data)
     return out

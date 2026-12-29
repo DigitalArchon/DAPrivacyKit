@@ -407,6 +407,15 @@ at all: rootless Podman's storage is full of them. A browser profile whose setti
 or policies can't be read is left out of the profile checks altogether (`ProfileCheck._without`) and said: judged by
 what was left, it had every setting at its default, which was a false pass in one check and a false finding in others.
 
+A file that can be read and isn't in the form it should be is told apart from one that says nothing, profile by profile
+(`_util.read_settings`: an object, or FormatChanged). For Chromium browsers `chromium_prefs` gives the preferences with
+only the ones asked for that are of their kind (`PREFS_FORM`; one of another kind is one Chromium itself ignores) and
+the names of those that aren't: such a profile is never a pass, and never ends the check for the other browsers. What
+the others show stays a finding, marked partial. Policy files are read as Chromium reads them (its source, 2026-12):
+every file in the managed folder whatever its name, with comments and trailing commas, the last by name winning, and a
+file it can't read either left out. Who is signed in to Chrome itself is `google.services.account_id`; the accounts
+listed beside it can be signed in to a Google website only.
+
 **Saved networks** are read through `nm.py` alone, by label (`nmcli -t -f FIELDS connection show UUID`), never by
 position: nmcli prints no line for a setting a profile doesn't have, so with `-g A,B` an open network's B was read as
 its A (NetworkManager 1.46, 1.54 and 1.58, tested). The UUID and the name are asked for last: an answer without them

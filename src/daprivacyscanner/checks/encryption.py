@@ -16,7 +16,7 @@ from typing import Literal
 from .. import blockdev, ini
 from ..context import NATIVE_FS, read_swaps
 from ..desktop import parse_gvariant
-from ..host import Host, Unreadable, unescape_mount
+from ..host import FormatChanged, Host, Unreadable, unescape_mount
 from ..model import Evidence, Note, Outcome, Status
 from ..privileged import HelperError
 from ..remote import gone_note
@@ -577,7 +577,12 @@ def other_backups(scan: Scan) -> list[tuple[str, str, str]]:
         elif total:
             out.append(("Vorta", "ok", f"{repos(total)}, encrypted"))
     for loc in scan.paths.config("pika-backup/config.json", flatpak=["org.gnome.World.PikaBackup"]):
-        data = read_json(host, loc.path)
+        try:
+            data = read_json(host, loc.path)
+        except FormatChanged:
+            data = {}
+        if data is not None and not isinstance(data, list):
+            out.append(("Pika Backup", "unsure", "its settings couldn't be read"))
         backups = data if isinstance(data, list) else []
         modes = [str(b.get("encryption_mode") or "") for b in backups if isinstance(b, dict)]
         if modes:

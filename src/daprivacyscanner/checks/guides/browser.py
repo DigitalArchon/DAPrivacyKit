@@ -35,8 +35,7 @@ def _chromium_flagged(scan, outcome, bad) -> set[str]:
 
 @guide("br.history_retention")
 def history_retention(check, scan, outcome):
-    from .._util import read_json
-    from ..browser import (_browsers, _ff_clears_history, chromium_exit_history, chromium_policy, policy_version,
+    from ..browser import (_browsers, _ff_clears_history, chromium_exit_history, chromium_policy, chromium_prefs, exit_prefs, policy_version,
                            ff_clear_on_shutdown_decides, ff_history_pref, ff_major, ff_policies)
     locked: list[str] = []
     partial: dict[MozProfile, dict[str, bool]] = {}
@@ -88,7 +87,7 @@ def history_retention(check, scan, outcome):
     policy_targets = set()          # 115 and later, by its Chromium version: the list alone
     for d, profiles in _browsers(scan)[1]:
         policy = chromium_policy(scan, d)
-        if all(chromium_exit_history(d, read_json(scan.host, prof / "Preferences") or {}, policy)[0] is True
+        if all(chromium_exit_history(d, chromium_prefs(scan, d, prof, *exit_prefs(d))[0], policy)[0] is True
                for prof in profiles):
             continue
         keeping_browsers.add(d.label)
@@ -215,10 +214,14 @@ def ad_features(check, scan, outcome):
                                                       "SearchSuggestEnabled": False},
                                        "Turn off ad topics, site-suggested ads, ad measurement and search suggestions",
                                        skip=lambda d: d.browser.startswith("Brave") or d.label not in flagged)
+    brave = any(d.browser.startswith("Brave") and d.label in flagged for d, *_ in states)
+    chromium += chromium_policy_options(check, scan, {"SearchSuggestEnabled": False}, "Turn off search suggestions",
+                                        skip=lambda d: not d.browser.startswith("Brave") or d.label not in flagged)
     steps = [Step("Firefox", options=opts, done=not opts),
              chromium_step(scan, "Settings → Privacy and security → Ads privacy: turn off Ad topics, "
                            "Site-suggested ads and Ad measurement; Settings → You and Google → Sync and Google services "
-                           "→ \"Make searches and browsing better\" and \"Autocomplete searches and URLs\" off.",
+                           "→ \"Make searches and browsing better\" and \"Autocomplete searches and URLs\" off."
+                           + (" In Brave: Settings → Search engine, the switch for search suggestions." if brave else ""),
                            chromium, not flagged)]
     if enhanced:
         in_dirs = {d.label for d, _, active, _ in states if ENHANCED_SAFE_BROWSING in active}

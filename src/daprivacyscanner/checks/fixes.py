@@ -16,13 +16,14 @@ from typing import Callable
 
 from .. import ini
 from ..desktop import parse_gvariant
+from ..host import FormatChanged
 from ..fix import (COPYQ_IN_USE, ClearCommand, ClearInFile, ClearRows, Command, CopyQCommand, CopyQTabSet, DeleteFiles,
                    FixPlan, GSettingsSet, HashKnownHosts, InUse, KConfigSet, NmSet, PlasmaTraySet, RootChange, WriteFile,
                    XfconfSet, guarded)
 from ..model import Outcome
 from . import Check, No, Scan
 from ._util import (blank_comments, children, chromium_in_use, files_under, holders, isdir, isfile, jsonc_value_at,
-                    own_dir, processes, read_jsonc, read_text, skipped_link, through_link, thumbnail_entries, uri_path)
+                    own_dir, processes, read_settings, read_text, skipped_link, through_link, thumbnail_entries, uri_path)
 
 
 @dataclass
@@ -447,7 +448,10 @@ def devtools(check, scan, outcome):
     a, effects = [], []
     for rel in VSCODE_DIRS:
         for loc in scan.paths.config(rel, flatpak=["com.visualstudio.code"], snap=["code"]):
-            settings = read_jsonc(scan.host, loc.path / "settings.json") or {}
+            try:
+                settings = read_settings(scan.host, loc.path / "settings.json", comments=True)
+            except FormatChanged:                       # said by the check; a file that isn't as it should be is left alone
+                continue
             if settings.get("telemetry.telemetryLevel") != "off":
                 a.append(WriteFile(loc.path / "settings.json",
                                    lambda old: set_jsonc_key(old, "telemetry.telemetryLevel", '"off"'),

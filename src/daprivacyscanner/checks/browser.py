@@ -8,14 +8,14 @@ import os
 import re
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping
+from typing import TYPE_CHECKING, Any, Callable, Collection, Literal, Mapping
 
 from ..host import FormatChanged, Unreadable
 from ..model import Evidence, Note, Outcome, Status
 from . import Check, Scan, register
 from ._util import (BrowserDir, MozProfile, Tally, absent, cant_read, children, chromium_dirs, chromium_policies,
                     chromium_profiles, dig, failed, firefox_policies, format_changed_note, firefox_prefs, isdir, isfile, listing, mozilla_cache,
-                    mozilla_profiles, passed, read_json, read_text, recent_files, recent_hrefs, strip_jsonc, tally,
+                    mozilla_profiles, passed, read_json, read_settings, read_text, recent_files, recent_hrefs, strip_jsonc, tally,
                     thumbnail_uris, unknown, uri_path, warned, xdg_user_dir)
 
 # Firefox's own add-ons; user-installed ones are in "app-profile". Firefox 1xx keeps its built-in
@@ -382,6 +382,60 @@ def _shaped(entry: dict, form: dict[str, Callable[[Any], bool]], always: tuple[s
     return {k: v for k, v in entry.items() if k not in bad}, bad
 
 
+# what the checks read of a Chromium-family profile's Preferences, as Chromium writes it. It takes a value of another kind for one
+# that isn't there and goes by its default (pref_value_store.cc, GetValueFromStoreWithType); but such a value is what a version
+# that keeps the setting differently leaves, too, and then neither its default nor anything else is known
+_on_off = lambda x: isinstance(x, bool)  # noqa: E731
+_table = lambda x: isinstance(x, dict)  # noqa: E731
+_text = lambda x: isinstance(x, str)  # noqa: E731
+_DEFAULTS, _EXCEPTIONS = "profile.default_content_setting_values.", "profile.content_settings.exceptions."
+PREFS_FORM: dict[str, Callable[[Any], bool]] = {
+    **{f"browser.clear_data.{k}_on_exit": _on_off for k in ("browsing_history", "cookies")},
+    **{_DEFAULTS + k: _is_int for k in ("cookies", "httpsUpgrades", "media_stream_camera", "media_stream_mic", "geolocation")},
+    **{_EXCEPTIONS + k: _table for k in ("media_stream_camera", "media_stream_mic", "geolocation")},
+    _EXCEPTIONS + "httpsUpgrades.*,*.setting": _is_int,
+    "profile.cookie_controls_mode": _is_int, "profile.block_third_party_cookies": _on_off, "webrtc.ip_handling_policy": _text,
+    "https_only_mode_enabled": _on_off, "https_first_balanced_mode_enabled": _on_off,
+    "account_info": lambda x: isinstance(x, list), "google.services.account_id": _text, "google.services.consented_to_sync": _on_off,
+    "sync.has_setup_completed": _on_off, "sync.requested": _on_off, "sync.cached_passphrase_type": _is_int,
+    "sync.encryption_bootstrap_token_per_account": _table, "sync.selected_types_per_account": _table,
+    "helium.private_sync.configuration": _table,
+    "privacy_sandbox.m1.topics_enabled": _on_off, "privacy_sandbox.m1.fledge_enabled": _on_off,
+    "privacy_sandbox.m1.ad_measurement_enabled": _on_off, "url_keyed_anonymized_data_collection.enabled": _on_off,
+    "search.suggest_enabled": _on_off, "safebrowsing.enhanced": _on_off}
+NOT_TOLD = "couldn't be told: its settings aren't kept as this version of the app knows them"
+
+
+def chromium_prefs(scan: Scan, d: BrowserDir, prof: Path, *keys: str,
+                   odd: list[tuple[str, FormatChanged]] | None = None) -> tuple[dict, set[str]]:
+    """A Chromium-family profile's Preferences, and which of `keys` (PREFS_FORM) can't be told from them: left out of what is
+    returned, so that nothing counts for them, but no "nothing is set" either. All of them where the file isn't one: that is
+    said of this profile, and what is found in the others stays. `odd` collects them, with the profile's name."""
+    odd = [] if odd is None else odd
+    file, label = prof / "Preferences", f"{d.label}, {prof.name}"
+    try:
+        prefs = read_settings(scan.host, file)
+    except FormatChanged as e:
+        odd.append((label, e))
+        return {}, set(keys)
+    bad: list[tuple[str, dict, str]] = []
+    for key in keys:
+        at, names = prefs, key.split(".")
+        for n, name in enumerate(names, 1):
+            if name not in at:
+                break
+            if not (PREFS_FORM[key](at[name]) if n == len(names) else isinstance(at[name], dict)):
+                bad.append((key, at, name))
+                break
+            at = at[name]
+    for _, at, name in bad:
+        at.pop(name, None)
+    if bad:
+        it = ("is", "it") if len(bad) == 1 else ("are", "them")
+        odd.append((label, FormatChanged(file, f"{', '.join(k for k, _, _ in bad[:3])} {it[0]}n't kept as this version knows {it[1]}")))
+    return prefs, {k for k, _, _ in bad}
+
+
 def _sites(data, *keys) -> tuple[list[str], bool]:
     """The names in a list kept under those keys, and whether that is all of it: something else there (one address in place
     of a list of them, null) is no "nothing", which is a key that isn't there; and what else is known still counts."""
@@ -597,6 +651,9 @@ def broad_extensions(scan: Scan, firefox, chromium, every: bool = False, pending
             data = read_json(scan.host, p.path / "extensions.json")
         except FormatChanged as err:
             not_read(p.label, err)
+            continue
+        if data is None and any(f.suffix == ".xpi" for f in children(p.path / "extensions")):
+            not_read(p.label, FormatChanged(p.path / "extensions.json", "it is empty or gone, and there are add-ons in the profile"))
             continue
         addons = [] if data is None else data.get("addons") if isinstance(data, dict) else None
         if not isinstance(addons, list) or not all(isinstance(a, dict) for a in addons):
@@ -837,6 +894,12 @@ def policy_version(d: BrowserDir) -> tuple[int, ...] | None:
     return chromium_version(d) if CHROMIUM_NUMBERED & set(d.ids) else None
 
 
+def exit_prefs(d: BrowserDir) -> list[str]:
+    """What of a profile's Preferences says what it clears as it closes."""
+    return [*([BRAVE_ON_EXIT.format(k) for k in ("browsing_history", "cookies")] if ON_EXIT_BROWSERS.intersection(d.ids) else []),
+            _DEFAULTS + "cookies"]
+
+
 def chromium_exit_history(d: BrowserDir, prefs: dict, policy: dict) -> tuple[bool | None, bool, bool]:
     """History cleared at exit, history cleared by policy, and cookies cleared at exit."""
     categories = policy.get("ClearBrowsingDataOnExitList")
@@ -868,6 +931,7 @@ class HistoryRetention(ProfileCheck):
 
     def judge(self, scan: Scan, firefox, chromium) -> Outcome:
         ev, keeping, unsure = [], [], []
+        odd: list[tuple[str, FormatChanged]] = []
         installed = installed_ids(scan) if chromium else set()
         for p in firefox:
             prefs = firefox_prefs(scan.host, p.path)
@@ -888,8 +952,12 @@ class HistoryRetention(ProfileCheck):
             days = chromium_default(d, "history_days", installed)
             kept = f"kept for {days} days" if isinstance(days, int) else "kept (for how long, the browser decides)"
             for prof in profiles:
-                prefs = read_json(scan.host, prof / "Preferences") or {}
+                prefs, untold = chromium_prefs(scan, d, prof, *exit_prefs(d), odd=odd)
                 clears, by_policy, cookies = chromium_exit_history(d, prefs, policy)
+                if untold - {_DEFAULTS + "cookies"} and not clears and policy.get("AllowDeletingBrowserHistory") is not False:
+                    ev.append(Evidence.val(f"{d.label}, {prof.name}", NOT_TOLD))
+                    unsure.append(f"{d.label}, {prof.name}")
+                    continue
                 if clears is None:
                     ev.append(Evidence.val(f"{d.label}, {prof.name}", "the policy lists browsing history, but whether "
                                            "this browser applies it with sync enabled is unknown"))
@@ -903,21 +971,24 @@ class HistoryRetention(ProfileCheck):
                     state = "history cleared when it closes, cookies and site data kept"
                 elif cookies:
                     state = f"cookies cleared when it closes{' (policy)' if policy.get('DefaultCookiesSetting') == 4 else ''}, history {kept}"
+                elif untold:
+                    state = f"history {kept}; whether it clears cookies {NOT_TOLD}"
                 else:
                     state = f"history {kept}, cookies and site data until they expire"
                 ev.append(Evidence.val(f"{d.label}, {prof.name}", state))
                 if not clears:
                     keeping.append(f"{d.label}, {prof.name}")
-        notes = [Note("info", "How long it is kept",
+        notes = _odd_notes(scan, odd)
+        notes += [Note("info", "How long it is kept",
                       "Firefox-based browsers keep history until you clear it; Chromium-based ones delete what is older "
                       "than 90 days (Chromium's own rule), and keep cookies until each expires.")] \
             if chromium and keeping else []
         if keeping:
             return failed(f"Browsing history and site data are kept on the disk in {len(keeping)} profile"
-                          f"{'s' if len(keeping) > 1 else ''}.", *ev, notes=notes)
+                          f"{'s' if len(keeping) > 1 else ''}.", *ev, notes=notes, partial=bool(odd))
         if unsure:
             return unknown(f"Couldn't tell whether {', '.join(unsure)} clear{'s' if len(unsure) == 1 else ''} history "
-                           "as it closes.", *ev)
+                           "as it closes.", *ev, notes=notes)
         return passed("Browsers clear history when they close.", *ev)
 
 
@@ -928,6 +999,7 @@ class TrackingProtection(ProfileCheck):
     def judge(self, scan: Scan, firefox, chromium) -> Outcome:
         from ..browsers import UNKNOWN
         ev, weak, custom, unsure = [], [], [], []
+        odd: list[tuple[str, FormatChanged]] = []
         for p in firefox:
             cat = ff_value(p, firefox_prefs(scan.host, p.path), "browser.contentblocking.category")
             if cat is UNKNOWN:
@@ -942,26 +1014,33 @@ class TrackingProtection(ProfileCheck):
         for d, profiles in chromium:
             policy = chromium_policy(scan, d)
             for prof in profiles:
-                prefs = read_json(scan.host, prof / "Preferences") or {}
-                forced, mode = policy.get("BlockThirdPartyCookies"), dig(prefs, "profile", "cookie_controls_mode")
+                forced, brave = policy.get("BlockThirdPartyCookies"), d.browser.startswith("Brave")
+                prefs, untold = ({}, set()) if isinstance(forced, bool) else chromium_prefs(
+                    scan, d, prof, "profile.cookie_controls_mode", *([] if brave else ["profile.block_third_party_cookies"]), odd=odd)
+                mode = dig(prefs, "profile", "cookie_controls_mode")
                 if isinstance(forced, bool):            # the policy decides either way: the profile's own is not used
                     blocked = forced
-                elif d.browser.startswith("Brave"):     # blocks them as it ships; 0 is "Allow all cookies" chosen there
+                elif brave:                             # blocks them as it ships; 0 is "Allow all cookies" chosen there
                     blocked = mode != 0
                 else:
                     blocked = dig(prefs, "profile", "block_third_party_cookies") is True or mode == 1
+                if untold and (brave or not blocked):
+                    ev.append(Evidence.val(f"{d.label}, {prof.name}", NOT_TOLD))
+                    unsure.append(f"{d.label}, {prof.name}")
+                    continue
                 ev.append(Evidence.val(f"{d.label}, {prof.name}", ("third-party cookies blocked" if blocked
                                        else "third-party cookies allowed")
                                        + (" (a policy)" if isinstance(forced, bool) else "")))
                 if not blocked:
                     weak.append(f"{d.label}, {prof.name}")
+        notes = _odd_notes(scan, odd)
         if weak:
             return failed(f"Tracking protection is at its weaker default in {len(weak)} profile"
-                          f"{'s' if len(weak) > 1 else ''}.", *ev)
+                          f"{'s' if len(weak) > 1 else ''}.", *ev, notes=notes, partial=bool(odd))
         if custom:
-            return warned("Firefox uses custom tracking protection settings.", *ev)
+            return warned("Firefox uses custom tracking protection settings.", *ev, notes=notes, partial=bool(odd))
         if unsure:
-            return unknown(f"Couldn't tell how strict tracking protection is in {', '.join(unsure)}.", *ev)
+            return unknown(f"Couldn't tell how strict tracking protection is in {', '.join(unsure)}.", *ev, notes=notes)
         return passed("Tracking protection is strict.", *ev)
 
 
@@ -1093,6 +1172,7 @@ class Webrtc(ProfileCheck):
     def judge(self, scan: Scan, firefox, chromium) -> Outcome:
         from ..browsers import UNKNOWN
         ev, exposed, unsure = [], [], []
+        odd: list[tuple[str, FormatChanged]] = []
         for p in firefox:
             ok, text = firefox_webrtc(p, firefox_prefs(scan.host, p.path))
             ev.append(Evidence.val(p.label, text))
@@ -1104,11 +1184,15 @@ class Webrtc(ProfileCheck):
         for d, profiles in chromium:
             policy = chromium_policy(scan, d).get("WebRtcIPHandling")
             for prof in profiles:
-                value = policy or dig(read_json(scan.host, prof / "Preferences") or {}, "webrtc", "ip_handling_policy")
-                own = value is None
-                if own:
-                    value = chromium_default(d, "webrtc.ip_handling_policy", installed)
                 label = f"{d.label}, {prof.name}"
+                value = policy if isinstance(policy, str) and policy else None
+                if value is None:
+                    prefs, untold = chromium_prefs(scan, d, prof, "webrtc.ip_handling_policy", odd=odd)
+                    if untold:
+                        ev.append(Evidence.val(label, NOT_TOLD))
+                        unsure.append(label)
+                        continue
+                    value = dig(prefs, "webrtc", "ip_handling_policy") or chromium_default(d, "webrtc.ip_handling_policy", installed)
                 if value is UNKNOWN:
                     # every policy but one keeps local addresses from websites, and that one is never a default: what
                     # isn't set is the browser's own, which is said as it is
@@ -1119,13 +1203,13 @@ class Webrtc(ProfileCheck):
                     exposed.append(label)
                 elif value not in SAFE_WEBRTC:
                     unsure.append(label)
-        notes = [Note("info", "What websites still see",
+        notes = [*_odd_notes(scan, odd), Note("info", "What websites still see",
                       "A site you allow to use the camera or microphone sees this computer's local addresses, as a call "
                       "needs them. Every site sees the public address your traffic leaves from: the VPN's, when a VPN "
                       "carries all your traffic.", ("net.vpn_leaks",))]
         if exposed:
             return failed(f"WebRTC shows websites your local address, or goes around your proxy, in {', '.join(exposed)}.",
-                          *ev, notes=notes)
+                          *ev, notes=notes, partial=bool(odd))
         if unsure:
             return unknown(f"Couldn't tell what WebRTC shows websites in {', '.join(unsure)}.", *ev, notes=notes)
         return passed("No browser profile is set to show websites your local addresses.", *ev, notes=notes)
@@ -1139,6 +1223,8 @@ HTTPS_ONLY_PREF = "dom.security.https_only_mode"
 # on Brave 1.97 (Chromium 155) and read back: profile.default_content_setting_values.httpsUpgrades. Chromium's own
 # page writes https_only_mode_enabled (seen on Chromium 153, with https_first_balanced_mode_enabled beside it).
 BRAVE_HTTPS_STRICT = 2
+HTTPS_PREFS = {True: (_DEFAULTS + "httpsUpgrades", _EXCEPTIONS + "httpsUpgrades.*,*.setting"),       # by whether it is Brave
+               False: ("https_only_mode_enabled", "https_first_balanced_mode_enabled")}
 
 
 def firefox_https_only(prefs: dict, app: str | MozProfile, policy) -> tuple[bool | None, str]:
@@ -1222,6 +1308,7 @@ class HttpsOnly(ProfileCheck):
 
     def judge(self, scan: Scan, firefox, chromium) -> Outcome:
         ev, silent, unsure = [], [], []
+        odd: list[tuple[str, FormatChanged]] = []
         for p in firefox:
             ok, text = firefox_https_only(firefox_prefs(scan.host, p.path), p, ff_policies(scan, p).get("HttpsOnlyMode"))
             ev.append(Evidence.val(p.label, text))
@@ -1233,7 +1320,12 @@ class HttpsOnly(ProfileCheck):
         for d, profiles in chromium:
             policy = chromium_policy(scan, d).get("HttpsOnlyMode")
             for prof in profiles:
-                ok, text = chromium_https_only(d, read_json(scan.host, prof / "Preferences") or {}, policy, installed)
+                brave = d.browser.startswith("Brave")
+                decided = not brave and policy in ("force_enabled", "force_balanced_enabled", "disallowed")
+                prefs, untold = ({}, set()) if decided else chromium_prefs(scan, d, prof, *HTTPS_PREFS[brave], odd=odd)
+                ok, text = chromium_https_only(d, prefs, policy, installed)
+                if untold and not (ok and (brave or any(prefs.get(k) is True for k in HTTPS_PREFS[False]))):
+                    ok, text = None, NOT_TOLD           # its default isn't what counts either
                 ev.append(Evidence.val(f"{d.label}, {prof.name}", text))
                 if ok is False:
                     silent.append(f"{d.label}, {prof.name}")
@@ -1242,10 +1334,10 @@ class HttpsOnly(ProfileCheck):
         if silent:
             n = len(silent)
             return failed(f"{n} browser profile{'s open' if n > 1 else ' opens'} unencrypted pages without asking "
-                          "first.", *ev)
+                          "first.", *ev, notes=_odd_notes(scan, odd), partial=bool(odd))
         if unsure:
             return unknown(f"Couldn't tell whether {', '.join(unsure)} ask{'s' if len(unsure) == 1 else ''} before "
-                           "opening an unencrypted page.", *ev)
+                           "opening an unencrypted page.", *ev, notes=_odd_notes(scan, odd))
         return passed("Every browser profile asks before opening an unencrypted page.", *ev)
 
 
@@ -1270,6 +1362,8 @@ class SitePerms:
     unsure: frozenset[str] = frozenset()    # those a policy lists sites for, where whether the browser follows it would
     #                                         change the answer and couldn't be told: `usable` is the fewest it can be
     listed_all: frozenset[str] = frozenset()    # those a policy's list allows every site, whatever the default is
+    untold: frozenset[str] = frozenset()    # those of which something in the profile isn't kept as this version knows it: at
+    #                                         least `counts` sites are allowed it
 
     @property
     def held_back(self) -> int:
@@ -1472,21 +1566,29 @@ def _site_reading(name: str, policy: dict, own: set[SitePattern] | None, preset:
                     rules.get(EVERY_SITE) == CHROMIUM_ASK, web in managed)
 
 
-def chromium_site_permissions(scan: Scan, d: BrowserDir, prof: Path) -> SitePerms:
+def chromium_site_permissions(scan: Scan, d: BrowserDir, prof: Path, odd: list[tuple[str, FormatChanged]] | None = None) -> SitePerms:
     """The sites a Chromium-family profile allows each permission: its Preferences', and those the policies of this
     computer allow without asking, whatever the profile says; and how many of them the policies let use it."""
     unread = cant_read(prof / "Preferences")
-    prefs = (None if unread else read_json(scan.host, prof / "Preferences")) or {}
-    exceptions = dig(prefs, "profile", "content_settings", "exceptions", default={}) or {}
+    bad: list[tuple[str, FormatChanged]] = []
+    prefs, not_told = ({}, set()) if unread else chromium_prefs(
+        scan, d, prof, *(base + key for _, _, key, _ in SITE_PERMISSIONS for base in (_DEFAULTS, _EXCEPTIONS)), odd=bad)
+    exceptions = dig(prefs, "profile", "content_settings", "exceptions", default={})
     policy = chromium_policy(scan, d)
     version = policy_version(d)
     readings: dict[str, _Reading] = {}
-    unsure = set()
+    unsure, untold = set(), set()
     for name, _, key, _ in SITE_PERMISSIONS:
-        sites = exceptions.get(key) if isinstance(exceptions, dict) else None
+        sites = exceptions.get(key) or {}
+        strange = [k for k, v in sites.items() if not isinstance(v, dict) or "setting" in v and not _is_int(v["setting"])]
         own = None if unread else {             # one in a form the app doesn't know still counts
             SitePattern.read(k.split(",")[0]) or SitePattern(host=k)
-            for k, v in (sites if isinstance(sites, dict) else {}).items() if isinstance(v, dict) and v.get("setting") == ALLOW}
+            for k, v in sites.items() if k not in strange and v.get("setting") == ALLOW}
+        if (strange or not_told & {_DEFAULTS + key, _EXCEPTIONS + key}) and _site_reading(name, policy, None, 0, True).usable is None:
+            untold.add(name)                    # and no policy says it for every site
+        if strange:
+            bad.append((f"{d.label}, {prof.name}", FormatChanged(prof / "Preferences", f"what it remembers of a site's {name} "
+                                                                 "isn't kept as this version knows it")))
         preset = dig(prefs, "profile", "default_content_setting_values", key, default=0)
         lists = name != "location" or version is None or version[0] >= LOCATION_LISTS_FROM
         r = _site_reading(name, policy, own, preset, lists)
@@ -1499,11 +1601,13 @@ def chromium_site_permissions(scan: Scan, d: BrowserDir, prof: Path) -> SitePerm
                 r = replace(r, usable=min(r.usable, known.usable),
                             default=r.default if known.default == ALLOW or r.default != ALLOW else 0)
         readings[name] = r
+    if odd is not None:
+        odd += bad[:1]
     return SitePerms({k: None if unread else r.count for k, r in readings.items()},
                      {k: r.default for k, r in readings.items()}, {k: r.managed for k, r in readings.items()},
                      {k: r.usable for k, r in readings.items()},
                      frozenset(k for k, r in readings.items() if r.asks), frozenset(unsure),
-                     frozenset(k for k, r in readings.items() if r.listed_all))
+                     frozenset(k for k, r in readings.items() if r.listed_all), frozenset(untold))
 
 
 def _permission_summary(perms: SitePerms) -> str:
@@ -1513,6 +1617,8 @@ def _permission_summary(perms: SitePerms) -> str:
         part = f"{name}: {'?' if n is None else n} site{'' if n == 1 else 's'}"
         if by_policy:
             part += f" ({'' if by_policy == n else f'{by_policy} '}by a policy)"
+        if name in perms.untold:
+            part += ", and what else is kept of it couldn't be told"
         k = perms.usable.get(name)
         if name in perms.unsure:
             part += ", but a policy also lists sites for it, and whether this browser goes by that list couldn't be told"
@@ -1539,9 +1645,10 @@ class SitePermissions(ProfileCheck):
     id = "br.site_permissions"
 
     def judge(self, scan: Scan, firefox, chromium) -> Outcome:
-        ev, allowed, managed, held, everyone, unread, unsure = [], 0, 0, 0, [], [], []
+        ev, allowed, managed, held, everyone, unread, unsure, untold = [], 0, 0, 0, [], [], [], []
+        odd: list[tuple[str, FormatChanged]] = []
         rows = [(p.label, firefox_site_permissions(scan, p)) for p in firefox]
-        rows += [(f"{d.label}, {prof.name}", chromium_site_permissions(scan, d, prof))
+        rows += [(f"{d.label}, {prof.name}", chromium_site_permissions(scan, d, prof, odd))
                  for d, profiles in chromium for prof in profiles]
         for label, perms in rows:
             ev.append(Evidence.val(label, _permission_summary(perms)))
@@ -1556,7 +1663,9 @@ class SitePermissions(ProfileCheck):
                 unread.append(label)
             if perms.unsure:
                 unsure.append(label)
-        notes = []
+            if perms.untold:
+                untold.append(label)
+        notes = _odd_notes(scan, odd)
         if unread:
             notes.append(Note("limitation", "Saved permissions couldn't be read",
                               f"{', '.join(unread)}: the sites the profile remembers couldn't be read (permissions.sqlite "
@@ -1579,16 +1688,19 @@ class SitePermissions(ProfileCheck):
         findings = {"site_default_allow": bool(everyone)}
         if everyone:
             return failed(f"Every website can use the camera, microphone or location without asking in "
-                          f"{', '.join(everyone)}.", *ev, findings=findings, notes=notes, partial=bool(unread or unsure))
+                          f"{', '.join(everyone)}.", *ev, findings=findings, notes=notes, partial=bool(unread or unsure or untold))
         if allowed:
             are = "are" if allowed > 1 else "is"
             how = f"{are} remembered" if not managed else f"{are} set by a policy on this computer" if managed == allowed \
                 else f"{are} remembered, {managed} of them set by a policy on this computer"
             return failed(f"{allowed} permission{'s' if allowed > 1 else ''} for websites to use your camera, microphone "
                           f"or location {how}." + (f" {held} more can't be used while a policy stands." if held else ""),
-                          *ev, findings=findings, notes=notes, partial=bool(unread or unsure))
+                          *ev, findings=findings, notes=notes, partial=bool(unread or unsure or untold))
         if unread:
             return unknown("Couldn't check all saved camera, microphone and location permissions.", *ev, notes=notes)
+        if untold:
+            return unknown(f"Couldn't tell which websites can use your camera, microphone or location in {', '.join(untold)}: its "
+                           "settings aren't in the form this check expects.", *ev, notes=notes)
         if unsure:
             return unknown(f"Couldn't tell which websites can use your location without asking in {', '.join(unsure)}: a "
                            "policy lists some, and whether the browser goes by it isn't known.", *ev, notes=notes)
@@ -1609,7 +1721,8 @@ class SyncState:
     label: str          # "Firefox profile abcd.default-release", "Google Chrome, Default"
     browser: str        # "Firefox", "Google Chrome", "Brave"...
     # "readable", "passphrase", "e2e", "account" (signed in without sync: Chrome keeps passwords, addresses and payment
-    # methods in the account), "signed_in" (signed in, sync not set up, what it keeps there not known) or "off"
+    # methods in the account), "signed_in" (signed in, sync not set up, what it keeps there not known), "untold" (its
+    # settings aren't kept as this version knows them) or "off"
     state: str
     detail: str = ""
 
@@ -1668,9 +1781,13 @@ def chromium_sync_state(d: BrowserDir, prefs: dict) -> tuple[str, str]:
             return "readable", ("syncing (the provider can read what is synced; passwords may be kept with on-device "
                                 "encryption, which it says it can't read)")
         return "readable", "syncing (the provider can read what is synced)"
+    b = _browser_of(d)
     if not signed_in:
         return "off", "not signed in"
-    b = _browser_of(d)
+    if b is not None and b.id == "chrome" and dig(prefs, "google", "services", "account_id") == "":
+        # Chrome is signed in to the account named there and to no other (primary_account_manager.cc, its constructor):
+        # one it only knows of is that of a website, Gmail say, and nothing is kept in it
+        return "off", "not signed in to Chrome (only to a Google website in it)"
     if b is not None and b.id == "chrome" and not d.browser.startswith(E2E_SYNC_BROWSERS):
         off = _account_types_off(prefs)
         if off is None:
@@ -1683,7 +1800,12 @@ def chromium_sync_state(d: BrowserDir, prefs: dict) -> tuple[str, str]:
     return "signed_in", "signed in, sync not set up (what the browser keeps in the account couldn't be told)"
 
 
-def sync_states(scan: Scan) -> list[SyncState]:
+SYNC_HOW = {"sync.cached_passphrase_type", "sync.encryption_bootstrap_token_per_account", "sync.selected_types_per_account",
+            "google.services.account_id"}
+SYNC_PREFS = ("account_info", "google.services.consented_to_sync", "sync.has_setup_completed", "sync.requested", *sorted(SYNC_HOW))
+
+
+def sync_states(scan: Scan, odd: list[tuple[str, FormatChanged]] | None = None) -> list[SyncState]:
     """Each browser profile's sync: whether the provider can read what it copies. Only whether an account is set
     up is read, never which."""
     firefox, chromium = _browsers(scan)
@@ -1695,7 +1817,12 @@ def sync_states(scan: Scan) -> list[SyncState]:
                              if signed_in else "not signed in"))
     for d, profiles in chromium:
         for prof in profiles:
-            state, detail = chromium_sync_state(d, read_json(scan.host, prof / "Preferences") or {})
+            prefs, untold = chromium_prefs(scan, d, prof, *SYNC_PREFS, *(["helium.private_sync.configuration"] if "helium" in d.ids
+                                                                         else []), odd=odd)
+            state, detail = chromium_sync_state(d, prefs)
+            # what is there still tells that it syncs; not how it is encrypted, or what else it keeps, where that is odd
+            if untold and state not in ("e2e", "passphrase") and (state in ("off", "signed_in") or untold & SYNC_HOW):
+                state, detail = "untold", NOT_TOLD
             out.append(SyncState(f"{d.label}, {prof.name}", d.browser, state, detail))
     return out
 
@@ -1711,26 +1838,32 @@ class AccountSync(ProfileCheck):
     id = "br.account_sync"
 
     def judge(self, scan: Scan, firefox, chromium) -> Outcome:
-        states = sync_states(scan)
+        odd: list[tuple[str, FormatChanged]] = []
+        states = sync_states(scan, odd)
+        notes = _odd_notes(scan, odd)
         ev = [Evidence.val(s.label, s.detail or SYNC_WORDS[s.state]) for s in states]
         readable = [s for s in states if s.state in ("readable", "account")]
         sealed = [s for s in states if s.state in ("e2e", "passphrase")]
         unsure = [s for s in states if s.state == "signed_in"]
+        untold = [s for s in states if s.state == "untold"]
         if readable:
             return failed(f"{len(readable)} profile{'s copy' if len(readable) > 1 else ' copies'} history, passwords or "
-                          "other browsing data to an online account whose provider can read them.", *ev)
+                          "other browsing data to an online account whose provider can read them.", *ev, notes=notes, partial=bool(untold))
         if sealed:
             # end-to-end encrypted: the provider holds only what it can't read, so a risk, not a problem
             return warned(f"{len(sealed)} profile{'s copy' if len(sealed) > 1 else ' copies'} history, passwords or "
                           "tabs to an online account, end-to-end encrypted: the provider can't read them.", *ev,
-                          notes=[Note("info", "What end-to-end encrypted sync still gives away",
+                          partial=bool(untold), notes=[*notes, Note("info", "What end-to-end encrypted sync still gives away",
                                       "The provider can't read what is synced, but it holds a copy, sees when and from "
                                       "where each device syncs, and anyone who learns the account's password (or the "
                                       "sync passphrase or code) can read everything. A strong password of its own, "
                                       "and two-step sign-in, keep it that way.")])
+        if untold:
+            return unknown(f"Couldn't tell whether {', '.join(s.label for s in untold)} sync{'s' if len(untold) == 1 else ''} to an "
+                           "online account: the settings aren't in the form this check expects.", *ev, notes=notes)
         if unsure:
             return unknown(f"{', '.join(s.label for s in unsure)}: signed in to an account without sync; what the "
-                           "browser keeps in that account couldn't be told.", *ev)
+                           "browser keeps in that account couldn't be told.", *ev, notes=notes)
         return passed("No browser profile syncs to an online account.", *ev)
 
 
@@ -1777,11 +1910,12 @@ FORCED_ON_BY = {"SearchSuggestEnabled": True, "UrlKeyedAnonymizedDataCollectionE
                 "SafeBrowsingProtectionLevel": 2}
 
 
-def _ad_settings(prefs: dict, table, policy: dict, get, default) -> tuple[list[str], list[str], list[str]]:
+def _ad_settings(prefs: dict, table, policy: dict, get, default,
+                 odd: Collection[str] = ()) -> tuple[list[str], list[str], list[str], list[str]]:
     """(features turned on in the profile, features on only as the browser's default, features whose default isn't
-    known for this browser)."""
+    known for this browser, features the profile says something of that the app can't make sense of: `odd`, or no yes or no)."""
     from ..browsers import UNKNOWN
-    on, defaults, unsure = [], [], []
+    on, defaults, unsure, untold = [], [], [], []
     for key, what, policy_name in table:
         name, off = policy_name if isinstance(policy_name, tuple) else (policy_name, False)
         now = policy.get(name) if name else None
@@ -1794,7 +1928,10 @@ def _ad_settings(prefs: dict, table, policy: dict, get, default) -> tuple[list[s
         if v is True:
             on.append(what)
             continue
-        if v is not None:
+        if key in odd or v is not None and v is not False:
+            untold.append(what)
+            continue
+        if v is False:
             continue
         d = default(key)
         if d is True:
@@ -1803,7 +1940,7 @@ def _ad_settings(prefs: dict, table, policy: dict, get, default) -> tuple[list[s
             defaults.append(f"{what} (browser default in some countries)")
         elif d is UNKNOWN:
             unsure.append(what)
-    return on, defaults, unsure
+    return on, defaults, unsure, untold
 
 
 # what no browser turns on by itself
@@ -1812,23 +1949,27 @@ CHROMIUM_OFF_UNLESS_SET = frozenset({k for k, _, _ in CHROMIUM_AD_PREFS} - {"sea
 
 def chromium_ad_states(scan: Scan, chromium) -> list[tuple[BrowserDir, Path, list[str], list[str]]]:
     """(browser folder, profile, features turned on, features on as the browser's default) of each Chromium-based
-    profile but Brave's, which ships with the Privacy Sandbox and suggestions off."""
-    return [(d, prof, on, defaults) for d, prof, on, defaults, _ in _chromium_ad_states(scan, chromium)]
+    profile."""
+    return [(d, prof, on, defaults) for d, prof, on, defaults, *_ in _chromium_ad_states(scan, chromium)]
 
 
-def _chromium_ad_states(scan: Scan, chromium):
+# Brave has none of the others (the Privacy Sandbox, Google's page addresses and Enhanced Safe Browsing), whatever a profile brought
+# over from Chrome says, and ships with this one off
+BRAVE_AD_PREFS = tuple(x for x in CHROMIUM_AD_PREFS if x[0] == "search.suggest_enabled")
+
+
+def _chromium_ad_states(scan: Scan, chromium, odd: list[tuple[str, FormatChanged]] | None = None):
     out = []
     installed = installed_ids(scan) if chromium else set()
     for d, profiles in chromium:
-        if d.browser.startswith("Brave"):
-            continue
-        policy = chromium_policy(scan, d)
+        policy, brave = chromium_policy(scan, d), d.browser.startswith("Brave")
+        table = BRAVE_AD_PREFS if brave else CHROMIUM_AD_PREFS
 
-        def default(key, d=d):
-            return False if key in CHROMIUM_OFF_UNLESS_SET else chromium_default(d, key, installed)
+        def default(key, d=d, brave=brave):
+            return False if brave or key in CHROMIUM_OFF_UNLESS_SET else chromium_default(d, key, installed)
         for prof in profiles:
-            out.append((d, prof, *_ad_settings(read_json(scan.host, prof / "Preferences") or {}, CHROMIUM_AD_PREFS,
-                                               policy, lambda prefs, key: dig(prefs, *key.split(".")), default)))
+            prefs, bad = chromium_prefs(scan, d, prof, *(key for key, _, _ in table), odd=odd)
+            out.append((d, prof, *_ad_settings(prefs, table, policy, lambda prefs, key: dig(prefs, *key.split(".")), default, bad)))
     return out
 
 
@@ -1837,10 +1978,14 @@ class AdFeatures(ProfileCheck):
     id = "br.ad_features"
 
     def judge(self, scan: Scan, firefox, chromium) -> Outcome:
-        ev, on, by_default, unsure = [], [], [], []
+        ev, on, by_default, unsure, untold = [], [], [], [], []
+        odd: list[tuple[str, FormatChanged]] = []
 
-        def add(label: str, active: list[str], defaults: list[str], unknown_defaults: list[str]) -> None:
-            ev.append(Evidence.val(label, ", ".join(active + defaults) or "off"))
+        def add(label: str, active: list[str], defaults: list[str], unknown_defaults: list[str], strange: list[str]) -> None:
+            ev.append(Evidence.val(label, "; ".join([*([", ".join(active + defaults)] if active or defaults else []), *(
+                [f"couldn't tell: {', '.join(strange)}" if len(strange) < 4 else NOT_TOLD] if strange else [])]) or "off"))
+            if strange:
+                untold.append(label)
             if active:
                 on.append(label)
             elif defaults:
@@ -1855,9 +2000,9 @@ class AdFeatures(ProfileCheck):
                                        lambda key, p=p: ff_value(p, {}, key)))
             if prefs.get("browser.ml.chat.provider"):
                 chat.append(p.label)
-        for d, prof, active, defaults, unknown_defaults in _chromium_ad_states(scan, chromium):
-            add(f"{d.label}, {prof.name}", active, defaults, unknown_defaults)
-        notes = []
+        for d, prof, active, defaults, unknown_defaults, strange in _chromium_ad_states(scan, chromium, odd):
+            add(f"{d.label}, {prof.name}", active, defaults, unknown_defaults, strange)
+        notes = _odd_notes(scan, odd)
         if by_default:
             notes.append(Note("info", "Some are on as the browser's default",
                               f"In {', '.join(by_default)}, features that send what you type or browse are on because "
@@ -1872,7 +2017,10 @@ class AdFeatures(ProfileCheck):
         notes.append(AI_NOTE)
         if on:
             return failed(f"Ad or suggestion features that report what you browse are turned on in {len(on)} profile"
-                          f"{'s' if len(on) > 1 else ''}.", *ev, notes=notes)
+                          f"{'s' if len(on) > 1 else ''}.", *ev, notes=notes, partial=bool(untold))
+        if untold:
+            return unknown(f"Couldn't tell whether features that report what you browse are turned on in {', '.join(untold)}: a setting "
+                           "isn't in the form this check expects.", *ev, notes=notes)
         return passed("Nothing that reports what you browse is turned on beyond the browsers' defaults."
                       if by_default or unsure else "Ad profiling and reporting suggestions are off.", *ev, notes=notes)
 
