@@ -573,8 +573,9 @@ def ufw_by_hand(ports: list[str]) -> list[str]:
     keeps a port closed, or may (a list or range of ports, an app's profile), or where ufw doesn't list its rules or say whether it
     is on, and a port let in already (limited, say) stays as it is. What it would do is asked before the first change
     (`ufw enable` asks after the rules are in). Set to be on and not loaded, ufw can't add a rule: it is turned off first. When
-    it can't be done to the end, the rules it added are taken out again and ufw's settings put back; those that can't be are
-    named, with the command for each; and none is taken out while ufw is on through this, or may be: one could be the connection's."""
+    it can't be done to the end, ufw is turned off again where it was (one that fails to load all of its rules says it is active, 0.36.2),
+    the rules it added are taken out and ufw's settings put back; those that can't be are named, with the command for each; and none
+    is taken out where it was off and may be on now: one could be the connection's."""
     script = "\n".join([
         'export LC_ALL=C',
         f'ports="{" ".join(ports)}"',
@@ -594,6 +595,7 @@ def ufw_by_hand(ports: list[str]) -> list[str]:
         '[ "$yes" = y ] || no "that was not a y."',
         'end() {',
         '  trap "" INT HUP TERM; [ $ok ] && return',
+        '  [ $on ] || ufw --force disable >/dev/null 2>&1',
         '  case $on/$(ufw status) in 1/*|/"Status: inactive"*)',
         '    for p in $added; do ufw delete allow $p >/dev/null 2>&1; done',
         '    [ $on ] || echo "$conf" >/etc/ufw/ufw.conf;; esac',

@@ -58,6 +58,8 @@ elif a[:2] == ["delete", "allow"]:
 elif a[-1:] in (["enable"], ["disable"]):
     if a[0] == "enable" and not s["on"]:
         sys.exit("it would ask here, with the rules in already")
+    if s["on"] and s["stuck"]:
+        sys.exit("ERROR: problem running")
     s["on"] = a[-1] == "enable"
     open(conf, "w").write("LOGLEVEL=low\nENABLED=" + ("yes" if s["on"] else "no") + "\n")
 else:
@@ -67,12 +69,13 @@ sys.exit(fails or 0)
 '''
 
 
-def by_hand(tmp_path, rules, ports=MANY, on=False, enabled=False, answer="y\n", fails=(), half=False, shows=None, lang="C.UTF-8"):
+def by_hand(tmp_path, rules, ports=MANY, on=False, enabled=False, answer="y\n", fails=(), half=False, stuck=False, shows=None, lang="C.UTF-8"):
     """The guide's own commands, run with this ufw and a sudo that only runs: (ufw's rules, whether it is on, what was said).
-    `fails`: the calls of ufw that do, `half` when what they were for is done; `shows`: what it says for its rules."""
+    `fails`: the calls of ufw that do, `half` when what they were for is done; `stuck`: it can't be turned off again;
+    `shows`: what it says for its rules."""
     (tmp_path / "bin").mkdir()
     (tmp_path / "ufw.json").write_text(json.dumps({
-        "rules": rules, "on": on, "fails": [fails] if isinstance(fails, str) else fails, "half": half, "shows": shows, "ran": []}))
+        "rules": rules, "on": on, "fails": [fails] if isinstance(fails, str) else fails, "half": half, "stuck": stuck, "shows": shows, "ran": []}))
     (tmp_path / "ufw.conf").write_text("# kept\nENABLED=yes\nLOGLEVEL=low\n" if enabled else "# kept\nENABLED=no\nLOGLEVEL=low\n")
     for name, text in (("ufw", FAKE_UFW % (sys.executable, str(tmp_path / "ufw.json"))), ("sudo", '#!/bin/sh\nexec "$@"\n')):
         (tmp_path / "bin" / name).write_text(text)
@@ -229,16 +232,23 @@ def test_by_hand_it_asks_before_the_first_change(tmp_path, on, enabled, answer):
 @pytest.mark.parametrize("fails", ["allow 8000", "allow 8005", "allow 22", "enable", "disable"])
 def test_by_hand_ufw_is_left_as_it_was_when_it_cant_be_done(tmp_path, on, enabled, fails, half):
     """Set to come on at the next start and not loaded, it was turned off first, and stayed so; and the rules added by then
-    stayed. `half`: ufw did it, and says it failed."""
+    stayed. `half`: ufw did it, and says it failed (with a line in before.rules that isn't one, 0.36.2 says it is active)."""
     rules, now, said = by_hand(tmp_path, MINE, FEW, on=on, enabled=enabled, fails=fails, half=half)
     if on and fails in ("enable", "disable") or fails == "allow 22":         # not needed, or there already
         assert now and rules == MINE + [f"ufw allow {p}" for p in FEW[1:]] and "It was not done" not in said
-    elif half and fails == "enable":                                        # on: a connection could need one of the rules
-        assert now and rules == MINE + [f"ufw allow {p}" for p in FEW[1:]]
-        assert said.count("  sudo ufw delete allow 80") == 6 and "It was not done to the end" in said and "ufw is on." in said
     else:
         assert rules == MINE and now is on and as_it_was(tmp_path, enabled)
         assert "your rules are as they were" in said and ("ufw is on." if on else "ufw is not on.") in said and "sudo ufw delete" not in said
+
+
+def test_by_hand_one_that_stays_on_keeps_the_rules(tmp_path):
+    """A connection could need one of them; with ufw off again, none does."""
+    rules, now, said = by_hand(tmp_path, MINE, FEW, fails=["enable", "disable"], half=True)
+    assert not now and rules == MINE
+    (tmp_path / "again").mkdir()
+    rules, now, said = by_hand(tmp_path / "again", MINE, FEW, fails=["enable"], half=True, stuck=True)
+    assert now and rules == MINE + [f"ufw allow {p}" for p in FEW[1:]]
+    assert said.count("  sudo ufw delete allow 80") == 6 and "It was not done to the end" in said and "ufw is on." in said
 
 
 @STATES
