@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+from typing import Any
 
 import pytest
 
@@ -170,6 +172,76 @@ def test_data_in_a_page_that_cant_be_told_is_said(tmp_path, data):
     assert [who for _, who, _ in got.people] == ([] if len(text) > authors.MOST_TEXT else [WHO])
 
 
+def lds(*pieces) -> str:
+    """A page with several pieces of such data, each in a <script> of its own."""
+    return page("".join(re.findall("<script.*?</script>", "".join(map(ld, pieces)), re.S)))
+
+
+COMPANY, SOMEBODY = {"@type": "Organization", "name": "Long Books"}, {"name": WHO}
+EX = [ORG, {"ex": "https://example.org/#"}]
+# (who it says published the book, what else is in the page): the name of that publisher is COMPANY's or SOMEBODY's
+REFERS: dict[str, Any] = {
+    "in another script": lambda who: lds({"@context": ORG, "@type": "Book", "publisher": {"@id": "#p"}}, {"@context": ORG, "@id": "#p", **who}),
+    "in one before it": lambda who: lds({"@context": ORG, "@id": "#p", **who}, {"@context": ORG, "@type": "Book", "publisher": {"@id": "#p"}}),
+    "a whole address in another script": lambda who: lds({"@context": ORG, "publisher": {"@id": "https://example.org/#p"}}, {"@id": "https://example.org/#p", **who}),
+    "a prefix, and the whole": lambda who: ld({"@context": EX, "@graph": [{"publisher": {"@id": "ex:p"}}, {"@id": "https://example.org/#p", **who}]}),
+    "the whole, and a prefix": lambda who: ld({"@context": EX, "@graph": [{"publisher": {"@id": "https://example.org/#p"}}, {"@id": "ex:p", **who}]}),
+    "id for @id": lambda who: ld({"@context": ORG, "@graph": [{"publisher": {"id": "#p"}}, {"id": "#p", **who}]}),
+    "@id for id": lambda who: ld({"@context": ORG, "@graph": [{"publisher": {"@id": "#p"}}, {"id": "#p", **who}]}),
+    "a word of its own for @id": lambda who: ld({"@context": [ORG, {"nr": "@id"}], "@graph": [{"publisher": {"nr": "#p"}}, {"@id": "#p", **who}]}),
+    "in data of its own words": lambda who: ld({"publisher": {"id": "#p"}, "x": [{"id": "#p", "type": who.get("@type"), "name": who["name"]}]}),
+    "@base": lambda who: ld({"@context": [ORG, {"@base": "https://example.org/"}], "@graph": [{"publisher": {"@id": "#p"}}, {"@id": "https://example.org/#p", **who}]}),
+    "@base in one of two": lambda who: lds({"@context": [ORG, {"@base": "https://example.org/a/"}], "publisher": {"@id": "p"}}, {"@id": "https://example.org/a/p", **who}),
+    "the page's own address": lambda who: ld([{"publisher": {"@id": "https://example.org/a.html#p"}}, {"@id": "#p", **who}]),
+    "a part of an address": lambda who: ld([{"publisher": {"@id": "https://example.org/p"}}, {"@id": "/p", **who}]),
+    "a plain address": lambda who: ld({"@context": [ORG, {"publisher": {"@id": "schema:publisher", "@type": "@id"}}], "@graph": [{"publisher": "#p"}, {"@id": "#p", **who}]}),
+    "in a list of one": lambda who: ld([{"@context": ORG, "publisher": {"@list": [{"@id": "#p"}]}}, {"@id": "#p", **who}]),
+    "with its type there": lambda who: ld([{"@context": ORG, "publisher": {"@id": "#p", "name": who["name"]}}, {"@id": "#p", "@type": who.get("@type", "Thing")}]),
+    "the other way around": lambda who: ld({"@context": ORG, **who, "@reverse": {"publisher": {"@type": "Book", "name": "The Long Road"}}}),
+    "a word for the other way around": lambda who: ld({"@context": [ORG, {"published": {"@reverse": "schema:publisher"}}], **who, "published": [{"name": "The Long Road"}]}),
+    "the other way around, by reference": lambda who: lds({"@context": ORG, "@id": "#p", "@reverse": {"publisher": {"@id": "#book"}}}, {"@id": "#p", **who}),
+    "one of a piece's own": lambda who: ld({"@graph": [{"publisher": {"@id": "_:p"}}, {"@id": "_:p", **who}]}),
+}
+
+
+@pytest.mark.parametrize("how", REFERS)
+def test_a_publisher_is_found_however_a_page_refers_to_it(tmp_path, how):
+    """The review of 2a4b87b: one that wasn't found was taken for a company, and the page for one that names nobody."""
+    got = look(tmp_path, "a.epub", book(REFERS[how](SOMEBODY)))
+    assert ([who for _, who, _ in got.people], got.unread) == ([WHO], "")
+    got = look(tmp_path, "a.epub", book(REFERS[how](COMPANY)))
+    assert ([who for _, who, _ in got.people], got.unread) == ([], "")
+
+
+@pytest.mark.parametrize("pieces", [
+    [{"publisher": {"@id": "#p"}}], [{"publisher": {"@id": "_:p"}}, {"@id": "_:p", **COMPANY}], [{"publisher": {"@id": "p"}}],
+    [{"publisher": {"@id": "#p"}}, {"@id": "https://example.org/#p", **COMPANY}], [{"@context": ORG, "publisher": [{"id": "#p"}, COMPANY]}],
+    [{"publisher": COMPANY}, '{"x": '], [{"x": {"@context": {"@base": "https://example.org/"}}, "publisher": COMPANY}],
+    [{"@id": "#p", "@reverse": {"publisher": {}}}]], ids=range(8))
+def test_a_publisher_that_should_be_in_the_page_and_isnt_is_said(tmp_path, pieces):
+    got = look(tmp_path, "a.epub", book(lds(*pieces)))
+    assert (got.people, got.unread) == ([], "OPS/pages/intro.xml")
+
+
+def test_whose_book_it_is_the_other_way_around(tmp_path):
+    for piece in ({"name": WHO, "@reverse": {"author": {"@id": "#book"}}}, {"@context": {"wrote": {"@reverse": "schema:author"}}, "name": WHO, "wrote": "#book"},
+                  {"publisher": {"@id": f"https://orcid.org/{WHO}"}}):
+        got = look(tmp_path, "a.epub", book(ld(piece)))
+        assert [WHO in who for _, who, _ in got.people] == [True] and got.unread == ""
+
+
+def test_things_with_the_same_number_arent_the_same_thing(tmp_path):
+    """An @id is one thing's; a plain "id" in data of its own words can be a shop's and a user's."""
+    got = look(tmp_path, "a.epub", book(ld({"publisher": {"id": "5"}, "shops": [{"id": "5", "type": "Store", "name": "S"}], "users": [{"id": "5", "name": WHO}]})))
+    assert [who for _, who, _ in got.people] == [WHO]
+
+
+def test_more_of_such_data_than_is_held_is_said(tmp_path):
+    much = [{"x": "y" * (authors.MOST_TEXT - 20)}] * 4
+    got = look(tmp_path, "a.epub", book(lds({"author": WHO}, *much, {"author": WHO + "2"})))
+    assert ([who for _, who, _ in got.people], got.unread) == ([WHO], "OPS/pages/intro.xml")
+
+
 @pytest.mark.parametrize("kind", ["text/turtle", "application/n-triples", "text/n3", "application/trig", "application/rdf+xml"])
 def test_other_ways_to_write_such_data_are_no_clean_page(tmp_path, kind):
     got = look(tmp_path, "a.epub", book(ld(f'[] <http://schema.org/author> "{WHO}" .', kind)))
@@ -184,7 +256,9 @@ def test_a_folder_of_somebodys_in_the_data_of_a_page(tmp_path, to):
 
 @pytest.mark.parametrize("data", [
     {"author": [WHO + str(n) for n in range(60_000)]}, {str(n): {"author": n, "@id": "x"} for n in range(25_000)},
-    '{"author": ' * 199 + "[%s]" % ",".join(["1"] * 400_000) + "}" * 199, {"@context": {str(n): f"x:{n + 1}" for n in range(40_000)}, "1": "x"}], ids=range(4))
+    '{"author": ' * 199 + "[%s]" % ",".join(["1"] * 400_000) + "}" * 199, {"@context": {str(n): f"x:{n + 1}" for n in range(40_000)}, "1": "x"},
+    [{"publisher": {"@id": "#p", "name": ""}, "author": {"@id": "#p"}, "@id": "#p"} for _ in range(14_000)],
+    [{"@id": "#p", "@reverse": {"publisher": {}, "author": 1}, "name": str(n)} for n in range(14_000)]], ids=range(6))
 def test_much_data_in_a_page_is_read_within_its_time(tmp_path, data):
     import time
     start = time.monotonic()

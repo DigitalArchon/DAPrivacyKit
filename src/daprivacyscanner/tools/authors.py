@@ -30,7 +30,7 @@ import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any, Callable, Iterator
-from urllib.parse import unquote
+from urllib.parse import unquote, urljoin
 from xml.parsers import expat
 
 from .. import untrusted
@@ -46,6 +46,7 @@ MOST_DEEP = 2000                    # tags in one another
 MOST_KINDS = 50_000                 # of tags and attributes, by name, in one part: Python and expat keep each
 MOST_CALLED = 5000                  # of what something is called (property="…"): longer, and it is no such thing
 MOST_TEXT = 1 << 20                 # of a formula, a field's code or a description; of a name, 5,000 are read
+MOST_DATA = 4 << 20                 # of the data for programs in one page, held until all of it is there
 MOST_NAMES = 200                    # of one file: enough to say it isn't clean, and to show
 PIECE = 1 << 16                     # read at a time: stopping is looked at in between
 SEP = " "                           # between a namespace and a name, as expat gives them: a namespace has none
@@ -161,6 +162,8 @@ SUBJECTS = frozenset(map(str.lower, _SUBJECT))
 # lists of words somewhere on the web, never fetched: of these it is known that an author is called so in them
 _KNOWN_WORDS = re.compile(r"(?:(?:https?:)?//)?(?:(?:[\w-]{1,30}\.)?schema\.org(?:[/#].*)?|www\.w3\.org/ns/(?:(?:pub|wp)-context|anno\.jsonld)"
                           r"|readium\.org/webpub-manifest/context\.jsonld)", re.I | re.S)
+_ABSOLUTE = re.compile(r"(?!_:)[a-z][a-z0-9+.-]*:", re.I)      # an address on its own; any other is of the page it is in
+_ORCID = re.compile(r"^https?://(?:www\.)?orcid\.org/", re.I)     # a person's, always
 # what such data may be wrapped in, from the outside in: the marks that hid it from old browsers or make a piece of it that isn't read as
 # XML, and those around these that make a comment of them (//, /**/). mat2 writes <![CDATA[ as text
 _HIDDEN = (("//", "//"), ("/*", "*/"), ("<!--", "-->"), ("//", "//"), ("<![CDATA[", "]]>"), ("*/", "/*"), ("//", "//"))
@@ -210,6 +213,124 @@ class _Styles:
 
     def end(self) -> None:
         self.look(self.left)
+
+
+def _unhidden(text: str) -> str:
+    """A page's data without what may be around it to hide it."""
+    text = text.strip()
+    for mark, its_end in _HIDDEN if text[:1] in ("/", "<") else ():
+        text = text.removeprefix(mark).removesuffix(its_end).strip()
+    return text
+
+
+class _Linked:
+    """One piece of the data a page carries for programs, and what its own words and addresses stand for (JSON-LD). Raises where
+    that can't be told."""
+
+    def __init__(self, data: Any, number: int, go_on: Callable[[], None]):
+        self.data, self.number, self.go_on = data, number, go_on
+        self.words: dict[str, str] = {}         # what the data itself says a key of its own stands for: {"w": "schema:author"}
+        self.back: set[str] = set()             # those said the other way around: {"wrote": {"@reverse": "schema:author"}}
+        self.base = ""                          # what its addresses start with, where it says so
+        self._known: dict[str, str] = {}
+        self._asked = 0
+        for item in self.everything():
+            for words_of in _listed(item.get("@context")) if isinstance(item, dict) else ():
+                if isinstance(words_of, str):
+                    if not _KNOWN_WORDS.fullmatch(words_of.strip()):
+                        raise _Cut()                    # it says elsewhere what its words mean
+                    self._stands_for("id", "@id")       # as all of the known ones have it
+                    self._stands_for("type", "@type")
+                for key, means in words_of.items() if isinstance(words_of, dict) else ():
+                    if key == "@import" or isinstance(means, dict) and not {*_listed(means.get("@container"))} <= {
+                            None, "@list", "@set", "@language"}:
+                        raise _Cut()                    # (or keys that are no words, but names)
+                    if key == "@base" and means:
+                        if item is not data or not isinstance(means, str) or self.base not in ("", means):
+                            raise _Cut()                # (for a part of it alone)
+                        self.base = means
+                    if isinstance(means, dict):
+                        if isinstance(means.get("@reverse"), str):
+                            self.back.add(key)
+                        means = means.get("@id") or means.get("@reverse")
+                    if isinstance(means, str) and key[:1] != "@":
+                        self._stands_for(key, means)
+
+    def _stands_for(self, key: str, means: str) -> None:
+        if self.words.setdefault(key, means) != means:
+            raise _Cut()
+
+    def everything(self) -> Iterator[Any]:
+        todo, n = [self.data], 0
+        while todo:
+            n += 1
+            if n % 1000 == 0:
+                self.go_on()
+            yield (item := todo.pop())
+            todo.extend(reversed(item.values() if isinstance(item, dict) else item if isinstance(item, list) else ()))
+
+    def word(self, key: str) -> str:
+        """What a key or a type is called in the end: author, of http://schema.org/author, schema:author or {"w": "schema:author"}."""
+        self._asked += 1
+        if self._asked % 1000 == 0:
+            self.go_on()
+        if (known := self._known.get(key)) is not None:
+            return known
+        means = key
+        for _ in range(20):
+            before, colon, after = means.partition(":")
+            if self.words.get(means, means) != means:
+                means = self.words[means]
+            elif colon and before in self.words and not after.startswith("//"):
+                means = self.words[before] + after
+            else:
+                self._known[key] = means = re.split("[/#:]", means[-300:].rstrip("/#"))[-1]
+                return means
+            if len(means) > MOST_CALLED:
+                break
+        raise _Cut()
+
+    def types(self, item: dict[str, Any]) -> list[str]:
+        return [self.word(x) for key in item if self.word(key) in ("@type", "type", "additionalType") for x in _listed(item[key])
+                if isinstance(x, str)]
+
+    def address(self, value: str) -> str:
+        """The whole of an address: https://example.org/#p, of ex:p with {"ex": "https://example.org/#"} or of #p with that @base. One
+        of the page itself stays #p; a number of this piece's own (_:p) isn't another piece's."""
+        value = value.strip()
+        for _ in range(20):
+            before, colon, after = value.partition(":")
+            if len(value) > MOST_CALLED:
+                break
+            if colon and before == "_":
+                return f"_:{self.number}:{after}"
+            if not colon or before not in self.words or after.startswith("//"):
+                return value if not self.base or _ABSOLUTE.match(value) else urljoin(self.base, value)
+            value = self.words[before] + after
+        raise _Cut()
+
+    def addresses(self, item: Any, sure: bool = False) -> list[str]:
+        """What a thing goes by. `sure`: by an @id, no number called id in data in words of its own."""
+        return [self.address(x) for key, x in item.items() if isinstance(x, str) and x.strip()
+                and self.word(key) in (("@id",) if sure else ("@id", "id"))] if isinstance(item, dict) else []
+
+    def says(self, item: Any) -> bool:
+        """Whether something is said of a thing in this place, besides its address and what it made."""
+        return isinstance(item, dict) and len(item) > 1 and any(
+            key not in self.back and self.word(key) not in ("@id", "id", "@reverse") for key in item if key != "@context")
+
+    def refers(self, one: Any) -> str:
+        """The address, where that is all that is said of somebody; else nothing."""
+        if isinstance(one, str):                # {"publisher": "#p"}, where it says that its publishers are addresses
+            return self.address(one) if len(one) < MOST_CALLED and not re.search(r"\s", one.strip()) and re.match(r"#|[\w-]*:", one.strip()) else ""
+        if isinstance(one, dict) and {self.word(key) for key in one if key != "@context"} in ({"@id"}, {"id"}):
+            return next(iter(self.addresses(one)), "")
+        return ""
+
+    def each(self, who: Any) -> list[Any]:
+        """One or a list of them, also as {"@list": […]}."""
+        return [y for x in _listed(who) for y in (_listed([*x.values()][0]) if isinstance(x, dict) and [*map(self.word, x)] in (["@list"], ["@set"])
+                                                  else [x])]
 
 
 class _Bounded:
@@ -450,79 +571,49 @@ class _Reader:
             styles.add(decoder.decode(piece))
         styles.end()
 
-    def data(self, text: str, part: str) -> None:
-        """Lists who made a page, or its book, by the data it carries for programs, `text`. Raises where that can't be told."""
-        text = text.strip()
-        for mark, its_end in _HIDDEN if text[:1] in ("/", "<") else ():
-            text = text.removeprefix(mark).removesuffix(its_end).strip()
-        if not text:
-            return
-        data = untrusted.loads(text, _once)
-        words: dict[str, str] = {}              # what the data itself says a key of its own stands for: {"w": "schema:author"}
-        said: dict[str, list[Any]] = {}         # what it says of the things it gives an address or a number (@id)
-        known_as: dict[str, str] = {}
-        asked = 0
+    def data(self, texts: list[str], part: str) -> None:
+        """Lists who made a page, or its book, by the data it carries for programs: `texts`, each a piece in a <script> of its own,
+        read together, for one may say no more of its publisher than the name (@id) they have in another. What can't be told is
+        said of the part."""
+        pieces: list[_Linked] = []
+        said: dict[str, list[tuple[Any, _Linked]]] = {}     # what is said of the things with an address or a number, in any of them
+        near: dict[str, list[tuple[Any, _Linked]]] = {}     # of those with none but a part of an address, by its end
+        for n, text in enumerate(texts):
+            try:
+                if text := _unhidden(text):
+                    piece = _Linked(untrusted.loads(text, _once), n, self.go_on)
+                    for item in piece.everything():
+                        for address in piece.addresses(item) if piece.says(item) else ():
+                            said.setdefault(address, []).append((item, piece))
+                            if not _ABSOLUTE.match(address):
+                                near.setdefault(address.rpartition("/")[2], []).append((item, piece))
+                    pieces.append(piece)
+            except Exception as e:  # noqa: BLE001 - said of this part; the others are read
+                self.missed(part, e)
+        followed: set[tuple[bool, str]] = set()         # (once each: thousands may name the same one)
 
-        def word(key: str) -> str:
-            """What a key or a type is called in the end: author, of http://schema.org/author, schema:author or {"w": "schema:author"}."""
-            nonlocal asked
-            asked += 1
-            if asked % 1000 == 0:
+        def known(address: str) -> list[tuple[Any, _Linked]]:
+            """What is said of it anywhere in the page; for a whole address, also under the end of it alone, as this page may be there."""
+            if address in said or not _ABSOLUTE.match(address):
+                return said.get(address, [])
+            end, number = address.rpartition("/")[2], address.partition("#")[2]
+            return end and near.get(end) or number and near.get("#" + number) or []
+
+        def one_of(parts: list[tuple[Any, _Linked]]) -> None:
+            """Somebody of whom more is said in several places: by the number (#p) only where none of them names them."""
+            if not any([someone(item, piece, False, False) for item, piece in parts]):
+                for item, piece in parts:
+                    someone(item, piece, False)
+
+        def someone(who: Any, of: _Linked, look_up: bool = True, by_number: bool = True) -> bool:
+            found = False
+            for one in of.each(who):
                 self.go_on()
-            if (known := known_as.get(key)) is not None:
-                return known
-            means = key
-            for _ in range(20):
-                before, colon, after = means.partition(":")
-                if words.get(means, means) != means:
-                    means = words[means]
-                elif colon and before in words and not after.startswith("//"):
-                    means = words[before] + after
-                else:
-                    known_as[key] = means = re.split("[/#:]", means[-300:].rstrip("/#"))[-1]
-                    return means
-                if len(means) > MOST_CALLED:
-                    break
-            raise _Cut()
-
-        def types(item: dict[str, Any]) -> list[str]:
-            return [word(x) for key in item if word(key) in ("@type", "type", "additionalType") for x in _listed(item[key]) if isinstance(x, str)]
-
-        def everything() -> Iterator[Any]:
-            todo, n = [data], 0
-            while todo:
-                n += 1
-                if n % 1000 == 0:
-                    self.go_on()
-                yield (item := todo.pop())
-                todo.extend(reversed(item.values() if isinstance(item, dict) else item if isinstance(item, list) else ()))
-
-        for item in everything():
-            for words_of in _listed(item.get("@context")) if isinstance(item, dict) else ():
-                if isinstance(words_of, str) and not _KNOWN_WORDS.fullmatch(words_of.strip()):
-                    raise _Cut()                        # it says elsewhere what its words mean
-                for key, means in words_of.items() if isinstance(words_of, dict) else ():
-                    if key == "@import" or isinstance(means, dict) and not {*_listed(means.get("@container"))} <= {
-                            None, "@list", "@set", "@language"}:
-                        raise _Cut()                    # (or keys that are no words, but names)
-                    means = (means.get("@id") or means.get("@reverse")) if isinstance(means, dict) else means
-                    if isinstance(means, str) and key[:1] != "@" and words.setdefault(key, means) != means:
-                        raise _Cut()
-        for item in everything():
-            if isinstance(item, dict) and len(item) > 1:
-                for key, value in item.items():
-                    if word(key) == "@id" and isinstance(value, str):
-                        said.setdefault(value, []).append(item)
-
-        def someone(who: Any, look_up: bool = True) -> None:
-            for one in _listed(who):
-                self.go_on()
-                if isinstance(one, dict) and look_up and len(one) == 1 and [*map(word, one)] == ["@id"]:
-                    known = said.get(str(*one.values()), [])
-                    for item in known:
-                        someone(item, False)
-                    if known:
-                        continue
+                if look_up and (address := of.refers(one)) and (there := known(address)):
+                    if (False, address) not in followed:
+                        followed.add((False, address))
+                        one_of(there)
+                    continue
                 names: list[str] = []
                 rest: list[str] = []                    # an address, whatever is there where there is no name
                 numbers: list[str] = []                 # what the data itself calls them by (#author), where there is nothing else
@@ -536,63 +627,111 @@ class _Reader:
                         todo.extend((x, named) for x in reversed(item))
                     elif isinstance(item, dict):
                         for key, x in reversed(item.items()):
-                            if (called := word(key)) in ("@id", "id") and isinstance(x, str) and x.startswith(("#", "_:")):
+                            if (called := of.word(key)) in ("@id", "id") and isinstance(x, str) and x.startswith(("#", "_:")):
                                 numbers.append(x)
-                            elif called not in ("@type", "type", "additionalType", "@context", "@language", "@direction"):
+                            elif called not in ("@type", "type", "additionalType", "@context", "@language", "@direction", "@reverse") \
+                                    and key not in of.back:
                                 todo.append((x, named or "name" in called.lower()))
-                any(self.person(PAGE, x, part) for x in [x for x in (*names, *rest) if x.strip()] or numbers)
+                found = any(self.person(PAGE, x, part) for x in [x for x in (*names, *rest) if x.strip()] or (numbers if by_number else ())) or found
+            return found
 
-        def published(who: Any) -> None:
+        def published(who: Any, of: _Linked) -> None:
             """A company's name is the publisher's, not a person's: all but what is said to be something else than a person, there or
-            in another place under the same @id. A reference to what isn't in here names nobody."""
-            for one in _listed(who):
-                if refers := isinstance(one, dict) and [*map(word, one)] == ["@id"]:
-                    known = said.get(str(*one.values()), [])
-                else:
-                    known = [one]
-                kinds = [x for item in known if isinstance(item, dict) for x in types(item)]
-                if any(x.lower() == "person" for x in kinds) or not any(_NO_PERSON.search(x) for x in kinds):
-                    for item in known:
-                        someone(item, not refers)
+            in another place under the same @id. A reference to a page elsewhere names nobody; one to what should be in here and
+            isn't can't be told."""
+            for one in of.each(who):
+                self.go_on()
+                address = of.refers(one)
+                there = known(address) if address else []
+                if address and (True, address) in followed:
+                    continue
+                followed.add((True, address))
+                if address and not there and isinstance(one, dict):
+                    if _ORCID.search(address):
+                        someone(one, of, False)
+                    elif not _ABSOLUTE.match(address):
+                        self.missed(part, _Cut())
+                    continue
+                there = there or [(one, of), *(x for address in of.addresses(one, sure=True) for x in known(address) if x[0] is not one)]
+                # a plain "id" is a number that things of two kinds may have; an @id is always the same thing
+                same = [there] if not address or all("@id" in map(piece.word, item) for item, piece in there) else [[x] for x in there]
+                for items in same:
+                    kinds = [x for item, piece in items if isinstance(item, dict) for x in piece.types(item)]
+                    if any(x.lower() == "person" for x in kinds) or not any(_NO_PERSON.search(x) for x in kinds):
+                        if len(items) > 1:
+                            one_of(items)
+                        else:
+                            someone(*items[0], not address)
 
-        def makers(item: dict[str, Any], called: dict[str, str], linked: bool) -> None:
+        def makers(item: dict[str, Any], called: dict[str, str], linked: bool, of: _Linked) -> None:
             """Those `item` itself names as who made something, or is about. `linked`: it is linked data."""
             self.go_on()
-            kinds = types(item)
+            kinds = of.types(item)
             company = any(_ORGANIZATION.search(x) for x in kinds)
             of_one = company or any(_NO_PERSON.search(x) for x in kinds)        # (with a legal name, which people have none of)
             if any(x.lower() == "person" for x in kinds):
-                someone(item, False)
-            spelled = {key: _words(name) for key, name in called.items()}
+                someone(item, of, False)
+            # said the other way around: whose book it is, in {"name": …, "@reverse": {"author": {"@id": the book}}}
+            back = [name for key, name in called.items() if key in of.back] + [
+                of.word(key) for key, name in called.items() if name == "@reverse" for x in _listed(item[key]) if isinstance(x, dict) for key in x]
+            if back:
+                they = {key: x for key, x in item.items() if key in called and key not in of.back and called[key] != "@reverse"}
+                for name in {*map(_words, back)}:
+                    if _MADE_IT.search(name) or _PRODUCED.search(name):
+                        someone(they, of)
+                    elif _PUBLISHED.search(name):
+                        published(they, of)
+            spelled = {key: _words(name) for key, name in called.items() if key not in of.back and name != "@reverse"}
             somebodys = any(_OF_A_PERSON.search(x) or _SOMEBODYS.search(x) for x in spelled.values())   # (once: there can be many keys)
             for key, name in spelled.items():
                 if _MADE_IT.search(name) or linked and _PRODUCED.search(name):
-                    someone(item[key])
+                    someone(item[key], of)
                 elif _PUBLISHED.search(name):
-                    published(item[key])
+                    published(item[key], of)
                 elif company or of_one and name.lower() in ("legal name", "legalname"):
                     continue
                 elif _OF_A_PERSON.search(name) or somebodys and _DISPLAYED.search(name):
-                    someone(item[key])
+                    someone(item[key], of)
                 elif _MAIL.search(name):                # {"email": {"@value": …}} too
                     someone([y for x in _listed(item[key]) for y in (x.values() if isinstance(x, dict) else [x])
-                             if isinstance(y, str) and _ADDRESS.search(y[:MOST_CALLED])])
+                             if isinstance(y, str) and _ADDRESS.search(y[:MOST_CALLED])], of)
 
-        todo: list[tuple[Any, bool, bool]] = [(data, True, False)]
-        while todo:
-            item, made, linked = todo.pop()
-            if isinstance(item, str):
-                self.place(item, part, True)
-            elif isinstance(item, list):
-                todo.extend((x, made, linked) for x in reversed(item))
-            elif isinstance(item, dict):
-                called = {key: word(key) for key in item if key != "@context"}
-                linked = linked or any(key[:1] == "@" for key in item)     # (elsewhere "references", say, is a word like others)
-                if made:
-                    makers(item, called, linked)
-                todo.extend((item[key], made and not (linked and name in _SUBJECT), linked) for key, name in reversed(called.items()))
+        def read(of: _Linked) -> None:
+            todo: list[tuple[Any, bool, bool]] = [(of.data, True, False)]
+            while todo:
+                item, made, linked = todo.pop()
+                if isinstance(item, str):
+                    self.place(item, part, True)
+                elif isinstance(item, list):
+                    todo.extend((x, made, linked) for x in reversed(item))
+                elif isinstance(item, dict):
+                    called = {key: of.word(key) for key in item if key != "@context"}
+                    linked = linked or any(key[:1] == "@" for key in item)     # (elsewhere "references", say, is a word like others)
+                    if made:
+                        makers(item, called, linked, of)
+                    for key, name in reversed(called.items()):
+                        within = item[key]
+                        if name == "@reverse":          # (what is in it isn't said of it, but of `item`)
+                            within = [x for y in _listed(within) for x in (y.values() if isinstance(y, dict) else [y])]
+                        todo.append((within, made and not (linked and name in _SUBJECT), linked))
+
+        for piece in pieces:
+            try:
+                read(piece)
+            except Exception as e:  # noqa: BLE001 - said of this part; the others are read
+                self.missed(part, e)
 
     def xml(self, f: IO[bytes], part: str, office: bool, page: bool = False, only: str = "") -> None:
+        linked: list[str] = []                  # the data for programs in a page, read once all of it is there
+        try:
+            self._xml(f, part, office, page, only, linked)
+        except Exception as why:
+            if why is not self.ending:
+                self.data(linked, part)
+            raise
+        self.data(linked, part)
+
+    def _xml(self, f: IO[bytes], part: str, office: bool, page: bool, only: str, linked: list[str]) -> None:
         """Lists whom one part names. `page`: it is a book's. `only`: what is in a tag of that name."""
         p = expat.ParserCreate(namespace_separator=SEP)
         p.buffer_text = True
@@ -744,7 +883,10 @@ class _Reader:
         def carried(data: str, read_here: bool) -> None:
             try:
                 if read_here:
-                    self.data(data, part)
+                    linked.append(data)
+                    if sum(map(len, linked)) > MOST_DATA:
+                        linked.pop()
+                        raise _Cut()
                 elif _IN_TRIPLES.search(data):
                     raise _Cut()
             except Exception as e:  # noqa: BLE001 - said of this part, which is read on
