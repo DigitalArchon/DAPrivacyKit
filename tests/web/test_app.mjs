@@ -71,7 +71,8 @@ const metaFiles = () => [metaSummary("/home/a/photo.jpg", "photo.jpg", [["locati
     metaSummary("/home/a/Documents/Trip/b.jpg", "Trip/b.jpg", []),
     metaSummary("/home/a/Documents/notes.xyz", "notes.xyz", [], false)] : [])];
 let ramOpen = false;
-const ramdisk = () => ({ path: "~/RAMDisk", full_path: "/home/a/RAMDisk", open: ramOpen, size: ramOpen ? "1024M" : "",
+let ramWhich = "0:71/4f3a", ramRefused = "";
+const ramdisk = () => ({ path: "~/RAMDisk", name: "RAMDisk", which: ramOpen ? ramWhich : "", full_path: "/home/a/RAMDisk", open: ramOpen, size: ramOpen ? "1024M" : "",
   noexec: true, noswap: true, used: ramOpen ? 2048 : 0, total: ramOpen ? 1073741824 : 0, files: ramOpen ? 2 : 0, other: "",
   leftover: false, notes: [], max_mb: 4000, default_mb: 1024, commands: {
     open: ["chmod 500 /home/a/RAMDisk", "mount -t tmpfs -o nosuid,nodev,noexec,size=1024M,mode=0700,uid=1000,gid=1000,noswap tmpfs /home/a/RAMDisk"],
@@ -208,7 +209,9 @@ Object.assign(routes, {
   "POST /api/tools/metadata/stop": () => ({ job: metaJob }),
   "POST /api/tools/metadata/open": (body) => { toolBodies.metaOpen = body; return { ok: true }; },
   "POST /api/tools/ramdisk/open": (body) => { toolBodies.open = body; ramOpen = true; return { ramdisk: ramdisk(), admin_active: true }; },
-  "POST /api/tools/ramdisk/close": () => { ramOpen = false; return { ramdisk: ramdisk(), wiped: { files: 2, bytes: 2048, failed: [] }, admin_active: true }; },
+  "POST /api/tools/ramdisk/close": (body) => { toolBodies.close = body;
+    if (ramRefused) return { __status: 409, data: { error: ramRefused } };
+    ramOpen = false; return { ramdisk: ramdisk(), wiped: { files: 2, bytes: 2048, failed: [] }, admin_active: true }; },
   "GET /api/tools/trim": () => ({ targets: [
       { mount: "/", fstype: "ext4", size: 1e12, free: 5e11, folder: "~/.local/share/daprivacyscanner/trim-test", blocked: "",
         known: "", notes: [], trim: "weekly", encrypted: true, vm: false, minutes: [10, 35], environment: [] },
@@ -1185,7 +1188,14 @@ $$(".modal .ramdisk button").find(b => b.textContent === "Close and overwrite…
 check($$(".modal").some(m => m.textContent.includes("What this doesn't reach")), "closing first says what it doesn't reach");
 check($$(".modal").some(m => m.textContent.includes("closing runs, as root:") && m.textContent.includes("umount /home/a/RAMDisk")),
       "and the command closing runs");
+ramWhich = "0:71/9b21"; ramRefused = "~/RAMDisk was closed, and another one opened there, since you were asked.";      // in another window
 $$(".modal button").find(b => b.textContent === "Close and overwrite").click(); await tick(); await tick(); await tick();
+check(toolBodies.close?.which === "0:71/4f3a" && toolBodies.close.disk === "tool", "closing says which disk the question was about");
+check($$("#toasts .toast").some(t => t.textContent.includes("another one opened there")), "another one there by now is left alone, and that is said");
+ramRefused = "";
+$$(".modal .ramdisk button").find(b => b.textContent === "Close and overwrite…").click(); await tick();
+$$(".modal button").find(b => b.textContent === "Close and overwrite").click(); await tick(); await tick(); await tick();
+check(toolBodies.close?.which === "0:71/9b21", "and the next question is about that one");
 check($$("#toasts .toast").some(t => t.textContent.includes("2 files (2 kB) overwritten and deleted")), "and then says what was overwritten");
 while ($$(".modal").length) { $$(".modal .buttons button").at(-1).click(); await tick(); }
 

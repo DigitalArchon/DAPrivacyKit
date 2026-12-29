@@ -4,7 +4,6 @@ unpacked safely, and started with its caches inside the RAM disk."""
 
 from __future__ import annotations
 
-import hashlib
 import io
 import json
 import shutil
@@ -21,7 +20,8 @@ from daprivacyscanner.tools import browser as B
 from daprivacyscanner.tools import ramdisk as R
 
 from fakes import mountinfo
-from test_server_tools import H, app_for, host  # noqa: F401 - the fixture
+from test_ramdisk import NOTHING
+from test_server_tools import H, app_for, close_disk, host  # noqa: F401 - the fixture
 
 INDEX = "https://aus1.torproject.org/torbrowser/update_3/release/download-linux-x86_64.json"
 ARCHIVE = "https://dist.torproject.org/torbrowser/15.0.24/tor-browser-linux-x86_64-15.0.24.tar.xz"
@@ -60,7 +60,12 @@ def mullvad(version="15.0.24"):
             "mullvad-browser/Browser/version.json": json.dumps({"version": version}).encode()}
 
 
-NOTHING = {"left": hashlib.sha256().hexdigest(), "shut": []}         # that the overwrite left in it, as the helper is told
+
+def closes(host, name="TempBrowser") -> tuple:
+    """What the helper is asked for once the disk open there was overwritten, and nothing is left in it."""
+    disk = R.look(host, host.home / name).disk
+    return "ramdisk_close", {"name": name, "disk": disk.device, **NOTHING}
+
 
 
 def open_ramdisk(host, noexec=False, name="TempBrowser"):
@@ -355,7 +360,7 @@ def test_closing_the_ramdisk_names_the_browser(cat, host, monkeypatch):  # noqa:
     monkeypatch.setattr(R, "holders_on_device", lambda host, path: {123: "firefox.real", 124: "tor", 200: "vim"})
     monkeypatch.setattr(B, "_browser_tree", lambda host, procs=None: {123, 124})
     monkeypatch.setattr(B, "running", lambda host, b: [123] if b.id == "tor" else [])
-    r = app_for(cat, host).post("/api/tools/ramdisk/close", headers=H, json={"disk": "browser"})
+    r = close_disk(app_for(cat, host), "browser")
     assert r.status_code == 409 and r.json()["error"].startswith("Close Tor Browser, vim first")
     assert "~/TempBrowser" in r.json()["error"]
 
@@ -395,7 +400,7 @@ def test_quitting_closes_the_browsers_ramdisk_unless_the_browser_runs(host, monk
     monkeypatch.setattr(R, "users_of", lambda host, path: [])
     monkeypatch.setattr(B, "running", lambda host, b: [])
     msg = B.close_disk(host, Helper)
-    assert calls == [("ramdisk_close", {"name": "TempBrowser", **NOTHING})] and "1 file overwritten" in msg
+    assert calls == [closes(host)] and "1 file overwritten" in msg
     assert not (disk / "tor-browser/page.html").exists()
 
 

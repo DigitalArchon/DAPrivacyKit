@@ -227,6 +227,14 @@ def test_a_file_name_that_isnt_utf8_goes_to_the_page_and_back(cat, host):
         assert os.path.exists(os.path.join(os.fsencode(host.home), b"Trip (cleaned)", b"bad\xffname.jpg"))
 
 
+def close_disk(client, disk="tool", which=None):
+    """The answer to "Close and overwrite", as the page asks for it: of the one it was shown just before, or of `which`."""
+    if which is None:
+        shown = client.get("/api/tools/travel", headers=H).json()["ramdisks"]
+        which = next(d["which"] for d in shown if d["name"] == ("TempBrowser" if disk == "browser" else "RAMDisk"))
+    return client.post("/api/tools/ramdisk/close", headers=H, json={"disk": disk, "which": which})
+
+
 @pytest.fixture
 def mounting(host, monkeypatch):
     root = host.root
@@ -261,14 +269,14 @@ def test_ramdisk_open_and_close_overwrites_first(cat, host, mounting, monkeypatc
     disk.chmod(0o700)                                  # the tmpfs's own root (the fake mount doesn't make one)
     (disk / "secret.txt").write_text("secret")
     monkeypatch.setattr(R, "users_of", lambda host, path: ["libreoffice"])
-    r = c.post("/api/tools/ramdisk/close", headers=H)
+    r = close_disk(c)
     assert r.status_code == 409 and "Close libreoffice first" in r.json()["error"]
     assert (disk / "secret.txt").read_text() == "secret"            # nothing touched
     monkeypatch.setattr(R, "users_of", lambda host, path: [])
     wiped = []
     real_wipe = R.wipe
     monkeypatch.setattr(R, "wipe", lambda own, **kw: wiped.append((disk / "secret.txt").read_text()) or real_wipe(own, **kw))
-    r = c.post("/api/tools/ramdisk/close", headers=H).json()
+    r = close_disk(c).json()
     assert r["wiped"]["files"] == 1 and not r["ramdisk"]["open"] and wiped == ["secret"]
     assert [a for a, _ in mounting.calls] == ["ramdisk_open", "ramdisk_close"]
     assert not disk.exists()
@@ -286,7 +294,7 @@ def test_ramdisk_close_waits_while_something_is_mounted_inside(cat, host, mounti
     (disk / "vault/precious.txt").write_text("the user's")
     with open(host.root / "proc/self/mounts", "a") as f:
         f.write("gocryptfs /home/alice/RAMDisk/vault fuse.gocryptfs rw,nosuid,nodev 0 0\n")
-    r = c.post("/api/tools/ramdisk/close", headers=H)
+    r = close_disk(c)
     assert r.status_code == 409 and r.json()["error"].startswith("Unmount ~/RAMDisk/vault first")
     assert r.json()["mounted"] == ["~/RAMDisk/vault"]
     assert (disk / "secret.txt").read_text() == "secret" and (disk / "vault/precious.txt").exists()

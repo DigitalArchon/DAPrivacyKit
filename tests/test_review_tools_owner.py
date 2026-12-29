@@ -20,7 +20,7 @@ from daprivacyscanner.tools import browser as B
 from daprivacyscanner.tools import owner, trial
 from daprivacyscanner.tools import ramdisk as R
 
-from test_browser_tool import NOTHING, open_ramdisk
+from test_browser_tool import closes, open_ramdisk
 from test_server_tools import host  # noqa: F401 - the fixture
 
 SRC = str(Path(__file__).resolve().parents[1] / "src")
@@ -111,7 +111,7 @@ def test_a_disk_whose_owner_ended_is_taken_over_by_the_copy_showing_the_panel(ho
     h = Helper()
     assert B.close_disk(host, lambda: h) == ""          # quitting without having shown the panel: not this copy's
     assert owner.claim(host, "TempBrowser", disk)       # the panel was shown here
-    assert "closed" in B.close_disk(host, lambda: h) and h.calls == [("ramdisk_close", {"name": "TempBrowser", **NOTHING})]
+    assert "closed" in B.close_disk(host, lambda: h) and h.calls == [closes(host)]
 
 
 def test_a_disk_closed_and_opened_again_by_another_copy_isnt_the_first_ones(host, other, monkeypatch):  # noqa: F811

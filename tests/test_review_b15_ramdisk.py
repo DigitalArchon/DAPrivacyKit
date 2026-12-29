@@ -21,7 +21,7 @@ from daprivacyscanner.tools import ramdisk as R
 from daprivacyscanner.tools import owner
 from fakes import mountinfo
 from test_browser_tool import open_ramdisk
-from test_server_tools import H, app_for, host  # noqa: F401 - the fixture
+from test_server_tools import H, app_for, close_disk, host  # noqa: F401 - the fixture
 
 SCRIPT = """
 import json, os, subprocess, sys
@@ -498,7 +498,7 @@ def test_quitting_says_why_a_hidden_disk_stays_open_and_the_page_doesnt_offer_it
             assert r.status_code >= 400, route
         assert theirs.read_text() == "precious" and (disk / "Outbox for Tor Browser/Originals/a").exists()
         assert [d["outbox_files"] for d in c.get("/api/tools/travel", headers=H).json()["ramdisks"]] == [[], []]
-        r = c.post("/api/tools/ramdisk/close", headers=H, json={"disk": "browser"})
+        r = close_disk(c, "browser")
         assert r.status_code == 409 and r.json()["error"] == f"{blocked} Nothing was closed."
         assert [d["blocked"] for d in c.get("/api/tools/travel", headers=H).json()["ramdisks"]] == ["", blocked]
         assert B.close_disk(host, lambda: pytest.fail("asked")).startswith(f"~/TempBrowser stays open: {blocked} Then close")

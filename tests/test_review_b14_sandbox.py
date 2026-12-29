@@ -17,7 +17,7 @@ from daprivacyscanner.tools import browser as B
 from daprivacyscanner.tools import owner, ramdisk, sandbox, trial
 from test_browser_tool import app_for, open_ramdisk
 from test_review_tools_lifecycle import Helper, quiet
-from test_server_tools import H, host  # noqa: F401 - host is a fixture
+from test_server_tools import H, close_disk, host  # noqa: F401 - host is a fixture
 
 DEPTH = 1100                                # past a process's usual 1,024 descriptors, and Python's recursion limit
 
@@ -179,7 +179,11 @@ def test_what_a_program_left_is_counted_and_listed_however_deep_it_goes(tmp_path
     gone = DeleteFiles(top, [top / "app"], "a cache", "~/.cache", whole=True)
     assert "2 files" in gone.preview()[0] and gone.describe().startswith("Delete 1 item")
     assert len(box._listing(top)) == DEPTH + 4 and sum(1 for _ in seccomp._tree_names(str(top))) == DEPTH + 4
-    assert ramdisk._count(top) == 3 and ramdisk._count(tmp_path / "none") == 0
+    fd = os.open(top, os.O_RDONLY)
+    try:
+        assert ramdisk._count(fd) == 3
+    finally:
+        os.close(fd)
     seen = [here for here, dirs, _ in trees.walk(top) if not dirs.clear()]
     assert seen == [str(top)]                       # cut by the caller, as os.walk's
     trees.delete(top)                               # which pytest can't, tidying up after later runs
@@ -199,7 +203,7 @@ def test_the_close_button_overwrites_it_all_too(cat, host, monkeypatch):  # noqa
     disk = open_ramdisk(host)
     quiet(monkeypatch)
     _browsed(disk)
-    app_for(cat, host).post("/api/tools/ramdisk/close", headers=H, json={"disk": "browser"})
+    close_disk(app_for(cat, host), "browser")
     assert list(disk.iterdir()) == []
 
 

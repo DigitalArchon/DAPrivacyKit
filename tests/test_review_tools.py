@@ -183,7 +183,7 @@ def test_the_helper_never_removes_a_folder_nothing_records_it_made(system_root):
     mine = r / "home/alice/RAMDisk"
     mine.mkdir(mode=0o755)
     mine.chmod(0o755)
-    res = helper_call("ramdisk_close")
+    res = helper_call("ramdisk_close", disk="0:0", left="", shut=[])
     assert res == {"closed": True, "was_open": False} and mine.is_dir() and stat.S_IMODE(mine.stat().st_mode) == 0o755
 
 

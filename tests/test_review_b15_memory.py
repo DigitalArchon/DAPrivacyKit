@@ -16,10 +16,10 @@ from daprivacyscanner.tools import browser as B
 from daprivacyscanner.tools import owner
 from daprivacyscanner.tools import ramdisk as R
 from fakes import mountinfo
-from test_browser_tool import NOTHING, open_ramdisk
-from test_ramdisk import call, root  # noqa: F401 - the fixture
+from test_browser_tool import closes, open_ramdisk
+from test_ramdisk import NOTHING, call, disk_at, root  # noqa: F401 - the fixture
 from test_review_b15_ramdisk import in_a_namespace
-from test_server_tools import H, app_for, host, mounting  # noqa: F401 - the fixtures
+from test_server_tools import H, app_for, close_disk, host, mounting  # noqa: F401 - the fixtures
 
 # ------------------------------------------------------------------ saved while the password is typed
 
@@ -198,7 +198,7 @@ def test_the_answer_says_so(root):  # noqa: F811
     disk.chmod(0o700)
     (disk / "x").write_text("x")
     with pytest.raises(HelperError) as e:
-        privileged.call("ramdisk_close", {"name": "RAMDisk", **NOTHING})
+        privileged.call("ramdisk_close", {"name": "RAMDisk", "disk": disk_at("/home/alice/RAMDisk"), **NOTHING})
     assert e.value.data == {"saved": True}
 
 
@@ -206,12 +206,12 @@ def test_what_the_overwrite_left_is_what_is_asked_for(host, monkeypatch):  # noq
     disk = open_ramdisk(host, name="RAMDisk")
     (disk / "x").write_text("x")
     w = B.users_or_wipe(host, disk)[1]
-    assert not w.left.anything and R.closing(host, "RAMDisk", w.which, w.left) == {"name": "RAMDisk", **NOTHING}
+    assert not w.left.anything and R.closing(host, "RAMDisk", w.which, w.left) == closes(host, "RAMDisk")[1]
     assert w.went() == "its files were overwritten and deleted"
     (disk / "x").write_text("in a folder that root made")
     monkeypatch.setattr(trees, "empty", lambda *args: None)
     w = B.users_or_wipe(host, disk)[1]
-    assert w.files == 1 and w.left.anything and R.closing(host, "RAMDisk", w.which, w.left) == {"name": "RAMDisk", **left_in(disk)}
+    assert w.files == 1 and w.left.anything and R.closing(host, "RAMDisk", w.which, w.left) == {**closes(host, "RAMDisk")[1], **left_in(disk)}
     assert w.went() == "its files were overwritten, but not all that is in it could be deleted"
     w.failed.append("x")
     assert w.went() == "its files couldn't all be overwritten and deleted"
@@ -255,11 +255,11 @@ def test_a_file_saved_during_the_overwrite_is_kept(cat, host, mounting, saving):
     (disk / "secret.txt").write_text("secret")
     more = saving(disk)
     assert c.post("/api/admin/drop", headers=H, json={}).status_code == 200
-    r = c.post("/api/tools/ramdisk/close", headers=H, json={})
+    r = close_disk(c)
     assert r.status_code == 409 and r.json()["wiped"]["files"] == 1 + more and len(asked) == 1
     assert r.json()["error"].startswith("~/RAMDisk stays open: something was saved in it while its files were being overwritten. Take out")
     assert {p.name for p in disk.iterdir()} - {"link.txt"} == {"letter.txt"} and (disk / "letter.txt").read_text() == "saved just now"
-    r = c.post("/api/tools/ramdisk/close", headers=H, json={})
+    r = close_disk(c)
     assert r.status_code == 200 and r.json()["wiped"]["files"] == 1 and not r.json()["ramdisk"]["open"]
 
 
@@ -268,10 +268,10 @@ def test_closing_one_that_another_window_opened_again_says_so(cat, host, mountin
     assert c.post("/api/tools/ramdisk/open", headers=H, json={"size_mb": 256, "noexec": True}).status_code == 200
     (host.home / "RAMDisk").chmod(0o700)
     monkeypatch.setattr(helper, "_ramdisk_seen", lambda path, uid, disk=None: disk is None)
-    monkeypatch.setattr(R, "closing", lambda host, name, which, left: {"name": name, "disk": "0:71/4f3a", "left": left.digest})
+    monkeypatch.setattr(R, "closing", lambda host, name, which, left: {"name": name, "disk": "0:71/4f3a", "left": left.digest, "shut": []})
     released: list[str] = []
     monkeypatch.setattr(owner, "release", lambda host, name: released.append(name))
-    r = c.post("/api/tools/ramdisk/close", headers=H, json={})
+    r = close_disk(c)
     assert released == ["RAMDisk"]                      # the new one is that window's
     assert r.status_code == 409 and r.json()["error"].startswith("~/RAMDisk was closed by another window of the app")
     assert r.json()["error"].endswith("The new one stays open.")
@@ -291,11 +291,11 @@ def test_a_file_saved_while_the_password_is_typed_is_kept(cat, host, mounting): 
     disk.chmod(0o700)
     (disk / "secret.txt").write_text("secret")
     assert c.post("/api/admin/drop", headers=H, json={}).status_code == 200
-    r = c.post("/api/tools/ramdisk/close", headers=H, json={})
+    r = close_disk(c)
     assert len(asked) == 2 and r.status_code == 409 and r.json()["wiped"]["files"] == 1
     assert r.json()["error"].startswith("~/RAMDisk stays open: something was saved in it after its files were overwritten")
     assert [p.name for p in disk.iterdir()] == ["letter.txt"] and (disk / "letter.txt").read_text() == "saved just now"
-    r = c.post("/api/tools/ramdisk/close", headers=H, json={})          # asked for again, seeing it
+    r = close_disk(c)          # asked for again, seeing it
     assert r.status_code == 200 and r.json()["wiped"]["files"] == 1 and not r.json()["ramdisk"]["open"]
 
 
@@ -341,14 +341,14 @@ def test_on_quitting_what_is_saved_meanwhile_goes_as_the_rest_does(owned, monkey
         return helper_
     said = B.close_disk(host, ask)
     assert said.startswith("~/TempBrowser was closed: ") and not os.listdir(disk) and not left
-    assert helper_.calls == [{"name": "TempBrowser", **NOTHING}] * 2
+    assert helper_.calls == [closes(host)[1]] * 2
 
 
 def test_on_quitting_what_is_saved_during_the_overwrite_goes_too(owned, saving):
     host, disk, left = owned  # noqa: F811
     h, more = Closing(disk), saving(disk)
     assert B.close_disk(host, lambda: h) == f"~/TempBrowser was closed: {2 + more} files overwritten and deleted." and not os.listdir(disk)
-    assert h.calls == [{"name": "TempBrowser", "left": "", "shut": []}, {"name": "TempBrowser", **NOTHING}] and not left
+    assert h.calls == [{**closes(host)[1], "left": ""}, closes(host)[1]] and not left
 
 
 def test_on_quitting_what_couldnt_be_done_isnt_said_to_be(owned, monkeypatch):

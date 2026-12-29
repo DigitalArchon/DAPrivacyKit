@@ -4,6 +4,7 @@ app's side (status, who is using it, the overwrite). Nothing here mounts anythin
 from __future__ import annotations
 
 import errno
+import hashlib
 import json
 import os
 import stat
@@ -75,7 +76,18 @@ def root(tmp_path, monkeypatch):
     return r, mounts, mount, umount
 
 
+NOTHING = {"left": hashlib.sha256().hexdigest(), "shut": []}         # that the overwrite left in it, as the helper is told
+
+
+def disk_at(path) -> str:
+    """The number of what is mounted there, as the app says which disk it overwrote."""
+    return next((m["dev"] for m in helper._watch_mountinfo() if m["mount"] == path), "0:0")
+
+
 def call(action, **args):
+    """What the helper answers. To close a disk, with all that the app says of it, but for what is given."""
+    if action == "ramdisk_close":
+        args = {"disk": disk_at(f"/home/alice/{args.get('name', 'RAMDisk')}"), **NOTHING, **args}
     reply = helper.handle(json.dumps({"id": 1, "action": action, "args": args}))
     if not reply["ok"]:
         raise helper.Refused(reply["error"], {k: v for k, v in reply.items() if k not in ("id", "ok", "error")})

@@ -58,12 +58,13 @@ class Status:
     over: str = ""                  # it is open, and something else is mounted over it: what that is
     blocked: str = ""               # it is open, and can't be used or closed as it is (that, or it can't be told apart): why
     inside: str = ""                # something is mounted inside it: what, and why nothing is put in it meanwhile
+    which: str = ""                 # which one it is (seen_as): what is asked of the user about it is about this one, and no other
     leftover: bool = False          # closed, and its empty folder is still there (after a reboot, or a logout)
     notes: list[str] = field(default_factory=list)
     init_on_free: bool = False      # the kernel clears freed memory: what the overwrite can't reach is cleared too
 
     def to_dict(self, home: Path) -> dict:
-        return {"path": "~/" + self.path.name, "name": self.path.name, "full_path": str(self.path), "open": self.open, "size": self.size,
+        return {"path": "~/" + self.path.name, "name": self.path.name, "full_path": str(self.path), "open": self.open, "which": self.which, "size": self.size,
                 "noexec": self.noexec, "noswap": self.noswap, "used": self.used, "total": self.total,
                 "files": self.files, "other": self.other, "blocked": self.blocked, "inside": self.inside, "leftover": self.leftover, "notes": self.notes,
                 "init_on_free": self.init_on_free}
@@ -237,11 +238,14 @@ def _is_the_disk(host: Host, path: Path, fd: int) -> None:
             raise NotTheDisk(f"What is at ~/{path.name} isn't what the list of what is mounted says is there. Try again.")
 
 
-def opened(host: Host, path: Path) -> int:
+NO_RIGHT_NEEDED = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+def opened(host: Host, path: Path, how: int = trees.O_DIR) -> int:
     """The RAM disk at `path`, opened (the caller closes it): what is opened is the mount the table says is the RAM disk, by
     the kernel's own number for it. Raises NotTheDisk where that can't be told, and OSError. It can't be unmounted
     meanwhile."""
-    fd = os.open(path, trees.O_DIR)
+    fd = os.open(path, how)
     try:
         _is_the_disk(host, path, fd)
         return fd
@@ -253,9 +257,8 @@ def opened(host: Host, path: Path) -> int:
 def let_in(host: Host, path: Path) -> None:
     """The top folder of the RAM disk at `path` given its owner's rights back (u+rwx), to close it: with one taken away
     (chmod -R 600) nothing in it could be opened, it never closed, and quitting said nothing of it. Raises as opened()."""
-    fd = os.open(path, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)       # (needs no right on it)
+    fd = opened(host, path, NO_RIGHT_NEEDED)
     try:
-        _is_the_disk(host, path, fd)
         st = os.fstat(fd)
         if st.st_uid == os.geteuid() and stat.S_IMODE(st.st_mode) & 0o700 != 0o700:
             os.chmod(f"/proc/self/fd/{fd}", stat.S_IMODE(st.st_mode) | 0o700)
@@ -301,6 +304,18 @@ def one_of_a_kind(which: str) -> bool:
     return "/" in which
 
 
+def seen_as(disk: int, name: str) -> str:
+    """Which RAM disk the one open as `disk` is, for a question about it that is answered later: "Close and overwrite", asked of
+    an empty one, was answered once another window had closed that one and opened the next, and what had been saved in it by
+    then was overwritten (the review of 90f51be). As (which); where the kernel has no id for it, with what is in it too:
+    the same answer then is the same files, whichever disk they are in. "" where that can't be told."""
+    it = which(disk)
+    if one_of_a_kind(it):
+        return it
+    digest = left_in(disk, name).digest
+    return f"{it}={digest}" if digest else ""
+
+
 @dataclass(frozen=True)
 class Left:
     """What an overwrite left in a RAM disk (helper.whats_in): nothing, mostly, or what was made in it with sudo, say."""
@@ -310,25 +325,33 @@ class Left:
     why: str = ""                                         # why it isn't to be closed as it is
 
 
-def left_in(disk: int, name: str, met: dict[int, tuple[int, int]] | None = None) -> Left:
+def left_in(disk: int, name: str, met: dict[int, tuple[int, int]] | None = None, kept: dict[int, str] | None = None) -> Left:
     """The same for the RAM disk open as `disk`. `met`: all the overwrite came by, by number, each as it left it (trees.changed);
-    anything else was saved in it meanwhile, in a file of its own or in one that was there."""
+    anything else was saved in it meanwhile, in a file of its own or in one that was there. `kept`: those that an error kept it
+    from overwriting, by number, with what is said of them."""
     from ..helper import whats_in
     try:
         digest, shut, numbers = whats_in(disk, name == BROWSER)
     except OSError as e:
         return Left(why=f"what is left in it couldn't be looked through ({e.strerror or type(e).__name__})")
-    if met is not None and not numbers.items() <= met.items():
+    kept = {n: said for n, said in (kept or {}).items() if n in numbers}
+    if met is not None and not {n: how for n, how in numbers.items() if n not in kept}.items() <= met.items():
         return Left(why="something was saved in it while its files were being overwritten")
-    return Left(digest, tuple(shut), bool(numbers))
+    more = f", and {len(kept) - 3} more" if len(kept) > 3 else ""
+    return Left(digest, tuple(shut), bool(numbers), f"{', '.join([*kept.values()][:3])}{more} couldn't be overwritten, so "
+                f"{'it was' if len(kept) == 1 else 'they were'} left in it (restarting the computer ends the RAM disk if that goes "
+                "on)" if kept else "")
 
 
-def closing(host: Host, name: str, which: str = "", left: Left | None = None) -> dict:
+def closing(host: Host, name: str, which: str, left: Left) -> dict:
     """What the helper is asked to unmount: the one that was overwritten (`which`), and no other that is there by then; and
     only while there is nothing in it but what the overwrite left there (`left`): what was saved in it while the password
-    was typed was dropped as it was, where a folder of root's was left (the review of 2a4b87b)."""
-    known = which and host.root == Path("/")              # a fixture's folder is on the disk of the tests
-    return {"name": name, **({"disk": which} if known else {}), **({} if left is None else {"left": left.digest, "shut": [*left.shut]})}
+    was typed was dropped as it was, where a folder of root's was left (the review of 2a4b87b). The helper unmounts nothing
+    without all of it."""
+    if host.root != Path("/"):                            # a fixture's folder is on the disk of the tests
+        disk = look(host, folder(host, name)).disk
+        which = disk.device if disk is not None else ""
+    return {"name": name, "disk": which, "left": left.digest, "shut": [*left.shut]}
 
 
 def status(host: Host, name: str = NAME) -> Status:
@@ -341,12 +364,17 @@ def status(host: Host, name: str = NAME) -> Status:
         opts = dict((o.split("=", 1) + [""])[:2] for o in f"{found.disk.flags},{found.disk.options}".split(","))
         st.open, st.size, st.noexec, st.noswap = True, opts.get("size", ""), "noexec" in opts, "noswap" in opts
         if not st.blocked:                                # what is seen there would be somebody else's
-            try:
-                v = os.statvfs(path)
-                st.total, st.used = v.f_blocks * v.f_frsize, (v.f_blocks - v.f_bfree) * v.f_frsize
-            except OSError:
-                pass
-            st.files = _count(path)
+            with contextlib.suppress(OSError):            # closed meanwhile, say
+                try:
+                    fd = opened(host, path)
+                except PermissionError:                   # (let_in, when it is closed)
+                    fd = opened(host, path, NO_RIGHT_NEEDED)
+                try:                                      # all of it of the one that is said to be there
+                    v = os.statvfs(fd)
+                    st.total, st.used = v.f_blocks * v.f_frsize, (v.f_blocks - v.f_bfree) * v.f_frsize
+                    st.which, st.files = seen_as(fd, name), _count(fd)
+                finally:
+                    os.close(fd)
     else:
         try:
             st.leftover = path.is_dir() and not path.is_symlink() and not any(path.iterdir()) and left_by_app(path)
@@ -371,8 +399,8 @@ def init_on_free(host: Host) -> bool:
     return bool(found) and found[-1].lower() in ("1", "y", "yes", "on")
 
 
-def _count(path: Path) -> int:
-    """The files in the RAM disk, as closing it overwrites and deletes them: on its own device, never in another
+def _count(disk: int) -> int:
+    """The files in the RAM disk open as `disk`, as closing it overwrites and deletes them: on its own device, never in another
     filesystem mounted inside it (the close dialog counted a vault's files there among them)."""
     n = 0
 
@@ -383,8 +411,8 @@ def _count(path: Path) -> int:
         n += sum(not folder for _, folder in kinds)
         return [name for name, folder in kinds if folder]
     try:
-        trees.descend(path, count)
-    except OSError:                             # not there, or closed while it was counted
+        trees.descend(".", count, dir_fd=disk)
+    except OSError:                             # its top folder can't be looked into
         pass
     return n
 
@@ -577,41 +605,44 @@ class Wipe:
             "its files were overwritten and deleted"
 
 
-def _overwrite(fd: int, size: int) -> int:
-    """Zeros over every data region of the file (holes have nothing to overwrite), in place."""
-    written, pos = 0, 0
+def _data(fd: int, size: int) -> Iterator[tuple[int, int]]:
+    """Where there is anything in the file, from and to (a hole has nothing in it). Only ENXIO says that there is no more: any error was
+    taken for that, and a file that nothing had been written over was said to be overwritten, and checked (the review of
+    90f51be)."""
+    pos = 0
     while pos < size:
         try:
             start = os.lseek(fd, pos, os.SEEK_DATA)
-        except OSError:
-            break                                         # ENXIO: no more data
-        end = os.lseek(fd, start, os.SEEK_HOLE)
+            pos = os.lseek(fd, start, os.SEEK_HOLE)
+        except OSError as e:
+            if e.errno == errno.ENXIO:                    # (or cut short meanwhile)
+                return
+            raise
+        yield start, pos
+
+
+def _overwrite(fd: int, size: int) -> int:
+    """Zeros over all the data in the file, in place."""
+    written = 0
+    for start, end in _data(fd, size):
         os.lseek(fd, start, os.SEEK_SET)
         left = end - start
         while left > 0:
             n = os.write(fd, ZEROS[:min(CHUNK, left)])
             left -= n
             written += n
-        pos = end
     os.fsync(fd)
     return written
 
 
 def _all_zeros(fd: int, size: int) -> bool:
     """Whether nothing but zeros is in the file now, holes too."""
-    pos = 0
-    while pos < size:
-        try:
-            start = os.lseek(fd, pos, os.SEEK_DATA)
-        except OSError:
-            break
-        end = os.lseek(fd, start, os.SEEK_HOLE)
+    for start, end in _data(fd, size):
         while start < end:
             there = os.pread(fd, min(CHUNK, end - start), start)
             if there != ZEROS[:len(there)]:
                 return False
             start += len(there) or end                    # (cut short meanwhile)
-        pos = end
     return True
 
 
@@ -625,9 +656,10 @@ def wipe(folder: Path | int, device: int | None = None, delete: bool = True, nam
     name in the folder goes)."""
     if isinstance(folder, int):
         met: dict[int, tuple[int, int]] = {}
-        w = _wipe(folder, os.fstat(folder).st_dev, delete, True, met)
+        kept: dict[int, str] = {}
+        w = _wipe(folder, os.fstat(folder).st_dev, delete, True, met, kept)
         w.which = which(folder)
-        w.left = left_in(folder, name, met)               # a folder of root's in it, made with sudo, can stay
+        w.left = left_in(folder, name, met, kept)         # a folder of root's in it, made with sudo, can stay
         return w
     root = trees.open_folder(folder)
     try:
@@ -636,11 +668,13 @@ def wipe(folder: Path | int, device: int | None = None, delete: bool = True, nam
         os.close(root)
 
 
-def _wipe(root: int, dev: int, delete: bool, whole: bool, met: dict[int, tuple[int, int]] | None = None) -> Wipe:
+def _wipe(root: int, dev: int, delete: bool, whole: bool, met: dict[int, tuple[int, int]] | None = None,
+          kept: dict[int, str] | None = None) -> Wipe:
     """`met` gets the number of all there is, each as it was once overwritten (trees.changed), and nothing else is deleted: what was
     saved after its folder was gone through, or in a file that had been overwritten already (as nano and a shell's > save: the
     same file), was deleted without being overwritten, and without a word. What was saved in one while it was being overwritten, behind
-    where that had got to, is seen by reading it again: its time is that of the overwriting, then."""
+    where that had got to, is seen by reading it again: its time is that of the overwriting, then. Nor is one deleted that an error
+    kept from being overwritten: `kept` gets those, with what is said of each."""
     w = Wipe()
     done: set[int] = set()                                # those overwritten, of a whole one: one with two names isn't twice
     # files with more than one name, by inode: how many names in all, and those met here
@@ -668,15 +702,20 @@ def _wipe(root: int, dev: int, delete: bool, whole: bool, met: dict[int, tuple[i
         try:
             now = os.fstat(fd)
             if now.st_dev == dev and stat.S_ISREG(now.st_mode) and now.st_ino == st.st_ino and trees.same_mount(fd, dfd):
-                w.bytes += _overwrite(fd, now.st_size)
-                w.files += 1
+                written = _overwrite(fd, now.st_size)
                 if met is not None:
                     done.add(st.st_ino)
                     after = os.fstat(fd)                  # (first: what is saved in it from here on gives it another time)
                     as_left = after.st_size == now.st_size and (not readable or _all_zeros(fd, after.st_size))
                     met[st.st_ino] = trees.changed(after) if as_left else (-1, -1)
-        except OSError:
+                w.bytes += written
+                w.files += 1
+        except OSError as e:
             w.failed.append("/".join([*names, name]))
+            if met is not None and kept is not None:
+                done.add(st.st_ino)
+                met[st.st_ino] = (-1, -1)                 # it stays
+                kept[st.st_ino] = f"{w.failed[-1]} ({e.strerror or type(e).__name__})"
         finally:
             os.close(fd)
 

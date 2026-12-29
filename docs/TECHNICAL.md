@@ -738,7 +738,9 @@ listening have changed also when the list of them has, though some still listen.
   matches in the order polkitd lists them, a hash table's, which differs between systems: so every action names its
   argument (`helper.START_ARGS`), and anything else run as the helper gets pkexec's own prompt. The actions are
   installed with the helper (`install_self`), so changing them bumps `PROTOCOL` (a test holds each protocol's
-  actions). Until it is installed
+  actions). So does changing what a request says, on a branch too, where the helper may be installed from it: two that both said
+  34 asked `ramdisk_close` for other things to be sure that nothing was saved meanwhile, and each did without what it wasn't
+  given (the review of 90f51be). What keeps an action safe is asked for, never optional. Until it is installed
   (or while the installed one is another version's, `PROTOCOL`), administrator access isn't available
   (`privileged.HelperNotInstalled`): the page, `--scan --admin` and the error say to install it, and the page offers
   it. Installing (`--install-helper`, the page, `packaging/install-helper.sh` with sudo) runs this version's
@@ -2290,10 +2292,16 @@ network isn't passed on.
    helper unmounts no other: not one mounted in its place meanwhile. Which one it is takes the id the kernel makes up for each
    (`f_fsid`, Linux 5.13 and later) beside its device number: the next RAM disk gets both the number and the mount number of the
    one just closed, every time (the review of 2026-12-29).
+
+   What the user says yes to is one of them too: the page sends back which one it showed (`Status.which`, `ramdisk.seen_as`), and it is
+   compared through the descriptor that is then wiped, before anything is touched. Asked of an empty one, "Close and overwrite"
+   was answered once another window had closed that one, opened the next and saved a draft in it, which was overwritten (the review
+   of 90f51be). Before Linux 5.13 what is in it stands in for the id (`whats_in`): the same files, or it is asked again.
 2. `ramdisk.wipe` walks the tree with `trees.descend` (section 4: however deep it is, never through a link), only on
    the tmpfs's own device (links and other filesystems mounted inside are skipped). Each regular file is opened `O_RDWR |
-   O_NOFOLLOW`, re-checked with `fstat`, and every data region (`SEEK_DATA` / `SEEK_HOLE`) is overwritten
-   with zeros in place, then `fsync`ed. Then everything on that device is deleted, deepest first, never
+   O_NOFOLLOW`, re-checked with `fstat`, and every data region (`SEEK_DATA` / `SEEK_HOLE`, whose end is `ENXIO` and no other
+   error) is overwritten with zeros in place, then `fsync`ed. A file that an error kept from being overwritten isn't deleted: the
+   disk stays open and says which (as the app quits, with nobody to ask, it is unmounted with it, and that is said). Then everything on that device is deleted, deepest first, never
    anything in another filesystem mounted inside. A folder or file the user closed (no write or search permission)
    is opened first, without following links, and changed by its own descriptor (`fchmod`; one it can't read is
    opened `O_PATH` and changed through `/proc/self/fd`, its own inode, no name looked up again), only while it is

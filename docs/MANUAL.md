@@ -482,7 +482,8 @@ A folder in memory, `~/RAMDisk`, for work that shouldn't touch the disk.
 2. Use `~/RAMDisk` like any folder.
 3. When you are done, click **Close and overwrite…**. The app overwrites every file in it, then removes it.
    Restarting the computer also ends it. A file saved in it while you type the password isn't lost: the RAM disk then stays open
-   and the app says so.
+   and the app says so. If you closed it and opened a new one in another window while the question was on the screen, your answer
+   doesn't count for the new one: the app says so and asks again.
 
 If a program still has a file open there, closing is refused and names the program ("Close X first"). If
 something is mounted inside it (a vault, a network share, a drive), closing waits until you unmount it: its files

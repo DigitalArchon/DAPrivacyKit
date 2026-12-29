@@ -1820,11 +1820,13 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
 
     @app.post("/api/tools/ramdisk/close", dependencies=[Depends(auth)])
     async def tools_ramdisk_close(request: Request):
-        """Body {"disk"} as for opening. Refused while a program uses it ("Close X first");
+        """Body {"disk"} as for opening, and {"which"}: the one the user was shown and said yes to (ramdisk.Status.which); another
+        that is there by now is left alone. Refused while a program uses it ("Close X first");
         otherwise every file in it is overwritten with zeros and deleted (as the user), then the
         helper unmounts it."""
         from .tools import ramdisk
-        name = disk_of(await body_of(request))
+        body = await body_of(request)
+        name, seen = disk_of(body), body.get("which")
         host = make_host()
         st = await asyncio.to_thread(ramdisk.status, host, name)
         if not st.open:
@@ -1832,6 +1834,11 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
             return JSONResponse({"error": f"~/{name} isn't open, so there is nothing to close."}, status_code=409)
         if st.blocked:                                  # what is seen there is, or may be, somebody else's
             return JSONResponse({"error": f"{st.blocked} Nothing was closed."}, status_code=409)
+        if not seen or not isinstance(seen, str):       # it couldn't be told when it was shown (its top folder shut, say)
+            with contextlib.suppress(OSError):
+                await asyncio.to_thread(ramdisk.let_in, host, st.path)
+            return JSONResponse({"error": f"It couldn't be told which ~/{name} you were asked about. See what is in it now, then close "
+                                 "it. Nothing was closed."}, status_code=409)
         if scan_lock.locked():
             return busy()
         from .tools import browser as B, owner
@@ -1854,7 +1861,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
                                          "mounted": inside}, status_code=409)
                 with changing():                        # the overwrite isn't cut short by quitting
                     try:                                # the TempOutboxes stopped meanwhile: their mat2 isn't a user
-                        users, w = await in_thread(B.users_or_wipe, host, st.path, name="ramdisk-wipe")
+                        users, w = await in_thread(B.users_or_wipe, host, st.path, seen=seen, name="ramdisk-wipe")
                     except B.OutboxBusy:
                         return JSONResponse({"error": "The TempOutbox is still cleaning a file: try again in a "
                                                       "few seconds. Nothing was closed."}, status_code=409)

@@ -20,9 +20,9 @@ from daprivacyscanner.tools import owner
 from daprivacyscanner.tools import ramdisk as R
 
 from fakes import mountinfo
-from test_browser_tool import NOTHING, open_ramdisk
+from test_browser_tool import closes, open_ramdisk
 from test_review_tools_owner import other  # noqa: F401 - another copy of the app, a real process
-from test_server_tools import H, host  # noqa: F401 - the fixture
+from test_server_tools import H, close_disk, host  # noqa: F401 - the fixture
 
 
 @pytest.fixture(autouse=True)
@@ -118,14 +118,14 @@ def test_quitting_closes_tempbrowser_with_a_prompt_that_says_so(cat, host, monke
                      start_closing_helper=start_closing)
     msg = app.state.close_browser_disk()
     assert "was closed: 1 file overwritten" in msg and not sessions
-    assert len(closing) == 1 and closing[0].calls == [("ramdisk_close", {"name": "TempBrowser", **NOTHING})] and closing[0].closed
+    assert len(closing) == 1 and closing[0].calls == [closes(host)] and closing[0].closed
     # administrator access open: no prompt at all, the session's helper closes it (and stays the session's)
     assert owner.claim(host, "TempBrowser", disk)                     # (the stand-in's close left it in the table)
     app = create_app("t0ken", cat, make_host=lambda: host, start_helper=start_session,
                      start_closing_helper=start_closing)
     assert app.state.admin.get(prompt=True) is sessions[0]
     assert "was closed" in app.state.close_browser_disk()
-    assert len(closing) == 1 and sessions[0].calls == [("ramdisk_close", {"name": "TempBrowser", **NOTHING})]
+    assert len(closing) == 1 and sessions[0].calls == [closes(host)]
     assert not sessions[0].closed
 
 
@@ -230,7 +230,7 @@ def test_the_tempoutboxs_own_mat2_isnt_a_program_using_tempbrowser(cat, host, mo
     h = Helper()
     msg = B.close_disk(host, lambda: h)
     t.join()
-    assert "1 file overwritten" in msg and h.calls == [("ramdisk_close", {"name": "TempBrowser", **NOTHING})]
+    assert "1 file overwritten" in msg and h.calls == [closes(host)]
     assert not (disk / "page.html").exists()
     (disk / "page.html").write_text("visited again")                   # opened again, and the page's Close
     assert owner.claim(host, "TempBrowser", disk)
@@ -243,7 +243,7 @@ def test_the_tempoutboxs_own_mat2_isnt_a_program_using_tempbrowser(cat, host, mo
             pass
     c = TestClient(create_app("t0ken", cat, make_host=lambda: host, start_helper=Admin))
     t = outbox_at_work(host, monkeypatch, held)
-    r = c.post("/api/tools/ramdisk/close", headers=H, json={"disk": "browser"})
+    r = close_disk(c, "browser")
     t.join()
     assert r.status_code == 200 and r.json()["wiped"]["files"] == 1 and not (disk / "page.html").exists()
 
@@ -415,12 +415,12 @@ def test_closing_is_refused_while_a_browser_is_set_up_here_or_in_another_copy(ca
     quiet(monkeypatch)
     c = TestClient(create_app("t0ken", cat, make_host=lambda: host, start_helper=lambda: Helper()))
     c.app.state.browser_job = {"state": "running", "name": "Tor Browser"}
-    r = c.post("/api/tools/ramdisk/close", headers=H, json={"disk": "browser"})
+    r = close_disk(c, "browser")
     assert r.status_code == 409 and "being set up" in r.json()["error"]
     assert (disk / ".downloads/tor-browser-linux-x86_64-15.0.24.tar.xz.part").exists()
     c.app.state.browser_job = None
     held = owner.hold(host, "browser-mullvad")                          # a start under way in this copy
-    r = c.post("/api/tools/ramdisk/close", headers=H, json={"disk": "browser"})
+    r = close_disk(c, "browser")
     assert r.status_code == 409 and "Mullvad Browser is being set up or started here" in r.json()["error"]
     owner.let_go(held)
     assert (disk / ".downloads/tor-browser-linux-x86_64-15.0.24.tar.xz.part").exists()
@@ -712,7 +712,7 @@ def test_closing_tempbrowser_puts_away_why_a_quit_left_it_open(cat, host, monkey
             pass
     c = TestClient(create_app("t0ken", cat, make_host=lambda: host, start_helper=Admin))
     assert c.get("/api/tools/browser", headers=H).json()["left_open"]["why"] == "x was still using it"
-    assert c.post("/api/tools/ramdisk/close", headers=H, json={"disk": "browser"}).status_code == 200
+    assert close_disk(c, "browser").status_code == 200
     assert c.get("/api/tools/browser", headers=H).json()["left_open"] is None
     B.note_left_open(host, "x was still using it")      # and a quit that closes it
     assert owner.claim(host, "TempBrowser", disk)

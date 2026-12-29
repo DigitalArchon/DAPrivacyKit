@@ -159,7 +159,7 @@ if TYPE_CHECKING:                   # annotations only: nothing more is imported
 # Bumped whenever the actions or their arguments change: an installed (root-owned) copy from an
 # older version is then refused with a clear message instead of failing on an unknown action. Also
 # bumped when an action's answer is corrected, so an installed copy is named out of date and replaced.
-PROTOCOL = 34
+PROTOCOL = 35
 # Prefix for every path the helper writes or journals. Empty in use; tests point it at a fixture
 # tree (and replace RUN), so nothing in the test suite touches the real system.
 ROOT = ""
@@ -3479,15 +3479,17 @@ def ramdisk_close(args: dict) -> dict:
     put the folder underneath back: removed if the helper made it, its permissions back otherwise. Refused
     while a program has a file open in it, when what is there isn't the one the app overwrote ("disk": _ramdisk_seen; "another" in
     the answer where it is one opened since), and when there is more in it than the overwrite left ("left" and "shut": whats_in;
-    "saved" in the answer); never a lazy unmount, which would leave the files reachable through what holds them."""
+    "saved" in the answer); never a lazy unmount, which would leave the files reachable through what holds them. All of these have to
+    be there: what one version of this asked for by another name, the next left out, and unmounted a disk with something saved in it
+    (the review of 90f51be)."""
     import errno
     _must_be_root()
     name, parts, state_file = _ramdisk(args)
-    disk, left, shut = args.get("disk"), args.get("left"), args.get("shut", [])
-    if left is not None and not (isinstance(left, str) and re.fullmatch(r"([0-9a-f]{64})?", left)) or not isinstance(shut, list) \
+    disk, left, shut = args.get("disk"), args.get("left"), args.get("shut")
+    if not (isinstance(left, str) and re.fullmatch(r"([0-9a-f]{64})?", left)) or not isinstance(shut, list) \
             or len(shut) > MOST_SHUT or not all(isinstance(n, int) and not isinstance(n, bool) and 0 <= n < 1 << 64 for n in shut):
         raise Refused("bad request")
-    if disk is not None and not (isinstance(disk, str) and re.fullmatch(r"[0-9]{1,10}:[0-9]{1,10}(/[0-9a-f]{1,16})?", disk)):
+    if not (isinstance(disk, str) and re.fullmatch(r"[0-9]{1,10}:[0-9]{1,10}(/[0-9a-f]{1,16})?", disk)):
         raise Refused("bad request")
     uid, gid, home = _caller()
     path = home + "/" + "/".join(parts)
@@ -3512,7 +3514,7 @@ def ramdisk_close(args: dict) -> dict:
         inside = sorted({p for p in points if p.startswith(path + "/")})
         if inside:
             raise Refused(f"something else is mounted inside ~/{name} ({', '.join(m[len(path) + 1:] for m in inside[:3])}): unmount it first")
-        if left is not None and _saved_since(path, name == "TempBrowser", left, shut):
+        if _saved_since(path, name == "TempBrowser", left, shut):
             raise Refused(f"something was saved in ~/{name} after its files were overwritten", {"saved": True})
         err = UMOUNT(_p(path))
         if err == errno.EBUSY:

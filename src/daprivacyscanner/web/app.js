@@ -3082,7 +3082,7 @@ function closeRamdisk(rd, reload) {
     el.disabled = true;
     el.textContent = "Overwriting…";
     try {
-      const r = await api("POST", "/api/tools/ramdisk/close", { disk: browserDisk ? "browser" : "tool" });
+      const r = await api("POST", "/api/tools/ramdisk/close", { disk: browserDisk ? "browser" : "tool", which: rd.which || "" });
       S.adminActive = !!r.admin_active; renderTop();
       close();
       const w = r.wiped;
@@ -3586,7 +3586,8 @@ const FOLLOW_AFTER = 20000;          // ms the panel keeps following after somet
 // swap in use): those would draw it again every few seconds.
 function browserShown(d) {
   const r = d.risks || {};
-  return JSON.stringify([d.ramdisk?.open, d.job?.state, d.left_open?.when, (d.kept?.copies || []).map(c => [c.browser, c.version, c.kept]),
+  // (which one it is, without what is in it: that changes all the time)
+  return JSON.stringify([d.ramdisk?.open, (d.ramdisk?.which || "").split("=")[0], d.job?.state, d.left_open?.when, (d.kept?.copies || []).map(c => [c.browser, c.version, c.kept]),
     { ...r, memory: null, swap: r.swap && { ...r.swap, used_mb: null } },
     (d.browsers || []).map(b => [b.running, b.installed,
     b.start_error, b.connection, b.downloads, b.downloads_other, b.uploads,

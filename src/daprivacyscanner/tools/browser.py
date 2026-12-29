@@ -2105,20 +2105,32 @@ class NotAgain(ramdisk.NotTheDisk):
     """~/TempBrowser isn't overwritten a second time: it is another window's by now, or may be another one."""
 
 
-def users_or_wipe(host: Host, path: Path, again: str = "") -> tuple[list[str], "ramdisk.Wipe | None"]:
+def _is_as_seen(disk: int, name: str, seen: str | None) -> None:
+    """Raises Another where the RAM disk open as `disk` isn't the one that the user was asked about (`seen`: ramdisk.seen_as)."""
+    if seen is None or seen == ramdisk.seen_as(disk, name):
+        return
+    raise ramdisk.Another((f"~/{name} was closed, and another one opened there, since you were asked." if ramdisk.one_of_a_kind(seen) else
+                           f"What is in ~/{name} has changed since you were asked, or it is another one.")
+                          + " See what is in it now, then close it.")
+
+
+def users_or_wipe(host: Host, path: Path, again: str = "", seen: str | None = None) -> tuple[list[str], "ramdisk.Wipe | None"]:
     """"Close and overwrite…" on a RAM disk, opened as itself first (ramdisk.held; NotTheDisk): (the programs still
     using it, None), or ([], its files overwritten and deleted). For ~/TempBrowser the TempOutboxes are stopped meanwhile,
     and a display of its own the browser left is ended (end_display). `again`: ~/TempBrowser was overwritten already, and
     only that one (ramdisk.which) is, once more: not one opened there since (ramdisk.Another), nor one that another copy
-    of the app has taken over meanwhile, nor where the kernel can't tell the two apart (NotAgain)."""
+    of the app has taken over meanwhile, nor where the kernel can't tell the two apart (NotAgain). `seen`: the one that the user
+    said yes to closing (ramdisk.Status.which), and no other is overwritten (ramdisk.Another)."""
     if path.name != DISK:
         with ramdisk.held(host, path) as disk:
+            _is_as_seen(disk, path.name, seen)
             users = disk_users(host, path)
             return (users, None) if users else ([], ramdisk.wipe(disk, name=path.name))
     with outboxes_stopped(), ramdisk.held(host, path, again) as disk:
         if again and (not ramdisk.one_of_a_kind(again) or owner.others(host, DISK, disk)):
             raise NotAgain("another window of the app uses it now" if ramdisk.one_of_a_kind(again) else
                            "whether it is still the same one couldn't be told")
+        _is_as_seen(disk, DISK, seen)
         end_display(host, path)                         # the browser has quit, and its own display not yet
         users = disk_users(host, path)
         return (users, None) if users else ([], wipe_disk(disk))
@@ -2253,7 +2265,7 @@ def close_disk(host: Host, helper: Callable[[], object]) -> str:
         from ..privileged import HelperError, HelperUnavailable
         for left in (2, 1, 0):
             try:
-                h.call("ramdisk_close", ramdisk.closing(host, DISK, which, w.left if w is not None else wiped.get("left")))
+                h.call("ramdisk_close", ramdisk.closing(host, DISK, which, w.left if w is not None else wiped["left"]))
                 break
             except (HelperError, HelperUnavailable) as e:                    # something was opened in it, or mounted over it, meanwhile
                 refused, saved = e, isinstance(e, HelperError) and bool(e.data.get("saved"))
