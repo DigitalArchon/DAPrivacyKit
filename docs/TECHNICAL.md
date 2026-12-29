@@ -852,10 +852,10 @@ keeps, gives the commands for all of them, and refuses an option that would leav
   and may still be on: the connection could need it. Setting ufw's service to start with the computer is their last step and not a command
   of its own: with ufw set to be on, starting the service turned it on after they had refused to. ufw is turned off first only where it is
   set to be on, as the helper does: `ufw disable` sets the kernel's own policies to accept, which are another firewall's where ufw is off.
-  A rule made while ufw had IPv6 off (`IPV6=no`) is for IPv4 alone, though `ufw show added` lists it as any other: with IPv6 on since, it
-  is refused with the command that makes it for both (`_ufw_for_ipv4_alone`), as adding it would make the user's own rule whole and
-  the revert take both out. While `IPV6=no` holds nothing gets in over IPv6: that is said, and turning ufw on is refused to who is
-  connected that way. (All of this tried against ufw 0.36.2 on Ubuntu 26.04.)
+  A rule made while ufw had IPv6 off (`IPV6=no`), or for any IPv4 address (`from 0.0.0.0/0`), is for IPv4 alone, though `ufw show added`
+  lists it as any other: with IPv6 on, turning ufw on is refused with the command that makes it for both and the one that keeps it so
+  (`_ufw_for_ipv4_alone`), as adding it would make the user's own rule whole and the revert take both out. While `IPV6=no` holds ufw
+  blocks IPv6 whole, out as well as in: that is said, and turning ufw on is refused to who is connected that way, without commands for it. (All of this tried against ufw 0.36.2 on Ubuntu 26.04.)
   Rules for one address or one network card aren't looked at. `ENABLED` in ufw.conf that couldn't be read is neither yes nor
   no (`_ufw_set_on`): no change is begun, and a revert that can't read it, before or after, stays in the journal; one failed
   read of it was taken for no, and the revert left ufw off for the next start. With ufw.service masked, ufw isn't turned on

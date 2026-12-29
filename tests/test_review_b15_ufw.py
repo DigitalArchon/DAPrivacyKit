@@ -491,13 +491,17 @@ def test_a_port_let_in_for_ipv4_alone(tmp_path, ufw, root, rule, both, ipv6):  #
     user6(tmp_path / "hand", kept)
     rules, on, said = by_hand(tmp_path / "hand", [f"ufw {rule}"], FEW, ipv6=ipv6)
     assert on is ok and rules == [f"ufw {rule}", *(f"ufw allow {p}" for p in FEW[1:] if ok)]
-    assert (f"for IPv4 alone. Make it again for both first: sudo ufw {rule}\n" in said) is not ok
+    assert (f"for IPv4 alone: nothing would get in there over IPv6. To keep it so, let the other ports in one by one, then: sudo ufw enable. "
+            f"To have it for both, make it again first: sudo ufw {rule}\n" in said) is not ok
     user6(root / "etc/ufw", kept)
     write(root, "/etc/default/ufw", f"IPV6={ipv6}\n")
     s = ufw(rules=[rule])
     reply = request("ufw_enable", allow=["22/tcp"])
     assert reply["ok"] is s.ufw_active is ok and s.rules == [f"ufw {rule}"]
-    assert ok or reply["error"].endswith(f"Make it again for both first: sudo ufw {rule}") and states() == []
+    assert ok or reply["error"].endswith("To keep it so, turn ufw on yourself (sudo ufw enable). To have it for both, make it again first: "
+                                         f"sudo ufw {rule}") and states() == []
+    if not ok:
+        assert "To keep it so, let 80/tcp in and turn ufw on yourself" in request("ufw_enable", allow=["22/tcp", "80/tcp"])["error"]
 
 
 @pytest.mark.parametrize("rule, kept", [("allow 20:30/tcp", "tcp 20:30"), ("allow to any", "any any"), ("limit OpenSSH", "tcp 22")])
@@ -513,12 +517,29 @@ def test_a_port_let_in_for_both_by_something_wider(ufw, root, rule, kept):  # no
 @pytest.mark.parametrize("ipv6, client, cut", [("no", "2001:db8::2", True), ("no", "10.0.0.2", False), ("no", "::ffff:10.0.0.2", False),
                                                ("yes", "2001:db8::2", False)])
 def test_a_connection_over_ipv6_that_ufw_leaves_out(cat, tmp_path, monkeypatch, ipv6, client, cut):
-    """With IPV6=no nothing gets in over IPv6, whatever ufw's rules let in."""
+    """With IPV6=no nothing gets in or out over IPv6, whatever ufw's rules let in. No commands then to do it by hand either: they cut the
+    connection as well, and the text said that it isn't."""
     from conftest import make_host
     from fakes import FakeSystem
     from test_guides import build, rooted
     host = rooted(make_host(tmp_path, files={"/etc/ufw/ufw.conf": "ENABLED=no\n", "/etc/default/ufw": f"IPV6={ipv6}\n"},
                             env={"SSH_CONNECTION": f"{client} 5000 10.0.0.1 22"}), FakeSystem({"ufw.service": ["enabled", "active"]}), monkeypatch)
-    step = next(s for s in build(cat, host, "net.firewall_off", listeners=listening([22])).steps)
-    assert any("over IPv6" in b for b in step.options[0].plan.blockers) is cut
-    assert any("leave IPv6 out" in e for e in step.options[0].plan.side_effects) is (ipv6 == "no")
+    for ports in ([22], [22, *range(8000, 8030)]):
+        step = next(s for s in build(cat, host, "net.firewall_off", listeners=listening(ports)).steps)
+        for o in step.options:
+            said = " ".join(o.plan.side_effects)
+            assert any("over IPv6" in b for b in o.plan.blockers) is cut and ("isn't cut" in said) is not cut
+            assert ("nothing gets in or out over IPv6" in said) is ("outgoing ones over IPv4 are unaffected" in said) is (ipv6 == "no")
+            assert ("the commands below" in said + "".join(o.plan.blockers)) is (len(ports) > 1 and o is step.options[-1] and not cut)
+        assert bool(step.commands) is bool(step.text) is (len(ports) > 1 and not cut)
+
+
+def test_a_rule_for_ipv4_alone_is_no_matter_where_ufw_is_on(tmp_path, ufw, root):  # noqa: F811
+    """Nothing is cut there by what is let in beside it."""
+    write(root, "/etc/default/ufw", "IPV6=yes\n")
+    user6(root / "etc/ufw", ["allow tcp 2222 ::/0 any ::/0 in"])
+    s = ufw(rules=["allow 22/tcp"], active=True)
+    assert request("ufw_enable", allow=["22/tcp", "80/tcp"])["ok"] and s.rules == ["ufw allow 22/tcp", "ufw allow 80/tcp"]
+    user6(tmp_path / "hand", [])
+    rules, on, said = by_hand(tmp_path / "hand", ["ufw allow 22/tcp"], ["22/tcp", "80/tcp"], ipv6="yes", on=True)
+    assert on and rules == ["ufw allow 22/tcp", "ufw allow 80/tcp"], said

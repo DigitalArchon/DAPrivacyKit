@@ -1838,8 +1838,8 @@ def _ufw_covers(rule: re.Match, port: str) -> bool | None:
 
 
 def _ufw_for_ipv4_alone(port: str) -> bool:
-    """Whether ufw's rules, though they let `port` in, don't over IPv6: one made while ufw had IPv6 off (IPV6=no) is kept for
-    IPv4 alone, and `ufw show added` lists it as any other. Not for a ufw that leaves IPv6 out now, nor one without the file."""
+    """Whether ufw's rules, though they let `port` in, don't over IPv6: one made while ufw had IPv6 off (IPV6=no), or for any IPv4
+    address (from 0.0.0.0/0), is kept for IPv4 alone, and `ufw show added` lists it as any other. Not for a ufw that leaves IPv6 out now, nor one without the file."""
     try:
         default, kept = ((_read(p) or b"").decode("utf-8", "replace") for p in ("/etc/default/ufw", UFW_RULES[1]))
     except (Refused, OSError) as e:
@@ -2036,10 +2036,12 @@ def ufw_enable(args: dict) -> dict:
         raise Refused(f"ufw has a rule of yours that keeps {', '.join(refused)} closed, or may, so nothing was changed. To let "
                       f"{them} in, remove the rule first: "
                       + "; ".join(dict.fromkeys(f"sudo ufw delete {m.group(1)}" for m in refused.values())))
-    half = {a: m for a, m in deciding.items() if m is not None and a not in refused and _ufw_for_ipv4_alone(a)}
+    half = {a: m for a, m in deciding.items() if m is not None and not active and _ufw_for_ipv4_alone(a)}      # (on already, nothing is cut)
     if half:                                # an `ufw allow` would make it whole, and putting that back would take out the user's too
-        raise Refused(f"ufw's rule of yours for {', '.join(half)} is for IPv4 alone (made while ufw had IPv6 off), so a connection over "
-                      "IPv6 would be cut, and nothing was changed. Make it again for both first: "
+        others = ", ".join(a for a, m in deciding.items() if m is None)
+        raise Refused(f"ufw's rule of yours for {', '.join(half)} is for IPv4 alone, so a connection over IPv6 would be cut, and nothing was "
+                      f"changed. To keep it so, {f'let {others} in and ' if others else ''}turn ufw on yourself (sudo ufw enable). To have it "
+                      "for both, make it again first: "
                       + "; ".join(dict.fromkeys(f"sudo {m.group(0)}" for m in half.values())))
     to_add = [a for a, m in deciding.items() if m is None]
     if active and not to_add and not unit_needed:
