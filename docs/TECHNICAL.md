@@ -835,8 +835,10 @@ keeps, gives the commands for all of them, and refuses an option that would leav
   helper against the same rules); they listed an `ufw allow` for each port, which replaced both (the review of 2026-12-28).
   They stop where ufw doesn't say whether it is on or doesn't list its rules (an empty answer was taken for no rules), ask it in
   English (`Status: active` is translated), and say what they would do and ask before the first change: `ufw enable` asks when the
-  rules are in already. When they don't get to their end (a rule fails, Ctrl+C), the rules they added are taken out and ufw.conf is
-  put back, and those that can't be are named with the command for each. None is taken out while ufw is on through them: the connection could need it.
+  rules are in already. When they don't get to their end (a rule fails, Ctrl+C), ufw is turned off again where it was off (a
+  line in before.rules that isn't one makes `ufw enable` fail and `ufw status` say active all the same: tried on Ubuntu 26.04), the rules they
+  added are taken out and ufw.conf is put back; those that can't be are named, with the command for each. None is taken out where ufw was off
+  and may still be on: the connection could need it.
   Rules for one address or one network card aren't looked at. `ENABLED` in ufw.conf that couldn't be read is neither yes nor
   no (`_ufw_set_on`): no change is begun, and a revert that can't read it, before or after, stays in the journal; one failed
   read of it was taken for no, and the revert left ufw off for the next start. With ufw.service masked, ufw isn't turned on
@@ -2562,7 +2564,8 @@ drive under that name (`same_drive`).
 **What systemd mounts** is read from its units as it reads them (`Backing._effective`, man systemd.unit): the file in the first of its
 folders that has one (`UNITS`, as `systemd-analyze unit-paths` lists them; an empty one, or a link to `/dev/null`, masks the others), or what
 fstab's line becomes, then every `*.conf` in `NAME.mount.d`, in `foo-.mount.d` for each beginning of the name that ends in a dash and in
-`mount.d`, from all the folders, by the file's name, the first folder's standing for its namesakes, and the last `What=` in `[Mount]` counts.
+`mount.d`, from all the folders, by the file's name, the first folder's standing for its namesakes (one in `mount.d` for none of the unit's
+own), and the last `What=` in `[Mount]` counts: compared with systemd 262 on 1,200 made-up units.
 Only the unit's file was read, and a drive that `keys.mount.d/local.conf` named was offered (review of 2026-12-29). What can't be read, or has a
 specifier of systemd's in it, may be any drive: never left out. A part of the system (`/boot`, `/home`) that only a unit names and that
 isn't mounted now makes its drive the system's, as a line of fstab does: nothing in use on a drive doesn't make it one that can be
