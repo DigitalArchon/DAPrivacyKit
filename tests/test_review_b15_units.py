@@ -95,6 +95,10 @@ ON_SDB = {
     "for a time, by systemctl edit": {f"{ETC}/keys.mount": OTHER, "/run/systemd/system.control/keys.mount.d/50-x.conf": SDB},
     "the last by its name": {f"{ETC}/keys.mount": OTHER, f"{KEYS_D}/90-b.conf": SDB, "/run/systemd/system/keys.mount.d/10-a.conf": SDA},
     "of two of one name, the first folder's": {f"{ETC}/keys.mount": OTHER, f"{KEYS_D}/a.conf": SDB, "/usr/lib/systemd/system/keys.mount.d/a.conf": SDA},
+    "its own before one of the same name for every mount": {f"{ETC}/keys.mount": OTHER, "/usr/lib/systemd/system/keys.mount.d/a.conf": SDB,
+                                                            f"{ETC}/mount.d/a.conf": SDA},
+    "a backslash at the very end": {f"{ETC}/keys.mount": OTHER, f"{KEYS_D}/a.conf": "[Mount]\nWhat=/dev/sdb1\\"},
+    "and at the end of its last line": {f"{ETC}/keys.mount": OTHER, f"{KEYS_D}/a.conf": "[Mount]\nWhat=/dev/sdb1\\\n"},
     "for every mount": {f"{ETC}/keys.mount": OTHER, f"{ETC}/mount.d/x.conf": SDB},
     "for every mount, fstab's too": {"/etc/fstab": "/dev/sda2 /keys ext4 noauto 0 0\n", f"{ETC}/mount.d/x.conf": SDB},
     "set twice": {f"{ETC}/keys.mount": OTHER.replace("What=/dev/sda2", "What=/dev/sda2\nWhat=\nWhat = /dev/sdb1")},
@@ -107,6 +111,8 @@ ELSEWHERE = {
     "moved off it": {f"{ETC}/keys.mount": OURS, f"{KEYS_D}/local.conf": SDA},
     "masked": {f"{ETC}/keys.mount": "", "/usr/lib/systemd/system/keys.mount": OURS, f"{KEYS_D}/local.conf": SDB},
     "of two of one name, the first folder's": {f"{ETC}/keys.mount": OTHER, f"{KEYS_D}/a.conf": SDA, "/usr/lib/systemd/system/keys.mount.d/a.conf": SDB},
+    "its own before one of the same name for every mount": {f"{ETC}/keys.mount": OTHER, "/usr/lib/systemd/system/keys.mount.d/a.conf": SDA,
+                                                            f"{ETC}/mount.d/a.conf": SDB},
     "for another place": {f"{ETC}/keys.mount": OTHER, f"{ETC}/keys-two.mount.d/a.conf": SDB, f"{ETC}/keys-.mount.d/a.conf": SDB}}
 
 

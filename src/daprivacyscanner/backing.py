@@ -503,7 +503,7 @@ class Backing:
         if lines is None or os.access(self.host.sys_path(m.source), os.X_OK) or not lines and self._gone(m.source):
             return [None]                       # a program, a directory service
         named: dict[str, list[str]] = {}
-        for line in re.sub(r"\\\n", " ", "\n".join(lines)).splitlines():
+        for line in re.sub(r"\\(?:\n|\Z)", " ", "\n".join(lines)).splitlines():
             if line.lstrip().startswith("+"):
                 return [None]                   # another map with it
             entry = re.match(r"""\s*(?:"([^"]*)"|((?:\\.|[^\s\\])+))\s+(.*)""", line)
@@ -544,12 +544,12 @@ class Backing:
 
     def _settings(self, path: str) -> list[tuple[str, str]] | None:
         """What a unit's file, or one that adds to it, sets of the mount, in order; None when it can't be read. A line that ends in a
-        backslash goes on in the next."""
+        backslash goes on in the next; the last one's is dropped."""
         lines = self._lines(path)
         if lines is None:
             return None
         out, section = [], ""
-        for line in re.sub(r"\\\n", " ", "\n".join(lines)).splitlines():
+        for line in re.sub(r"\\(?:\n|\Z)", " ", "\n".join(lines)).splitlines():
             line = line.strip()
             if line.startswith("["):
                 section = line
@@ -561,8 +561,8 @@ class Backing:
     def _effective(self, unit: str) -> list[Mount]:
         """What systemd would mount by a unit: its file in the first folder that has one (none when that is empty or a link to
         /dev/null: masked), or what it makes of fstab's line, then every *.conf in the folders beside it (NAME.mount.d; those of
-        each beginning of its name that ends in a dash, foo-.mount.d; mount.d), by the name of the file, the last What= standing. With
-        one more, of no source, where a file that may say something else couldn't be read. A drive that only NAME.mount.d names had
+        each beginning of its name that ends in a dash, foo-.mount.d; mount.d), by the name of the file, the last What= standing; of two
+        files of one name mount.d's is left out, wherever it is, and else the later folder's (compared with systemd 262). With one more, of no source, where a file that may say something else couldn't be read. A drive that only NAME.mount.d names had
         the one header of another's volume, and was offered for erasing (review of 2026-12-29)."""
         point = self._place_of_unit(unit)
         names = self._unit_names()
@@ -573,8 +573,8 @@ class Backing:
             beside.append(f"{stem}-.mount.d")
         added: dict[str, str] = {}
         unread = any(there is None for there in names.values())
-        for folder, there in names.items():
-            for d in (d for d in (*beside, "mount.d") if d in (there or ())):
+        for ds in (beside, ["mount.d"]):
+            for folder, d in ((folder, d) for folder, there in names.items() for d in ds if d in (there or ())):
                 try:
                     confs = [n for n in os.listdir(self.host.sys_path(f"{folder}/{d}")) if n.endswith(".conf")]
                 except (FileNotFoundError, NotADirectoryError):
@@ -582,7 +582,7 @@ class Backing:
                 except OSError:
                     unread = True
                     continue
-                for n in confs:                 # of two of one name, the first folder's
+                for n in confs:
                     added.setdefault(n, f"{folder}/{d}/{n}")
         line = next((x for x in self._fstab() or () if x.point == point and x.fstype != "swap"), None) if not base else None
         if not base and not added:
