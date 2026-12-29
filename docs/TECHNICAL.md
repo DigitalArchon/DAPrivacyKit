@@ -2719,12 +2719,15 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
   1 MB in each) is read as such (`_Reader.data`): a key that says who made something
   (`_MADE_IT`, of the words in a key, a tag's `property` or a `<meta>`'s name: `author`, `created_by`, `schema:colorist`,
   `article:author:name`; not `creatorTool` or `sortBy`), a person's own name or mail address (`_OF_A_PERSON`, `_MAIL`, which has to be one; not a
-  company's), a publisher that isn't said to be something else than a person (`_NO_PERSON`; an `Agent` may be one), there or where its `@id` is described, whatever address, prefix or word of its own it is written with (`@context`, never fetched), what a reference to it (`@id`) stands
+  company's), a publisher that isn't said to be something else than a person (`_NO_PERSON`; an `Agent` may be one), there or where its `@id` is described, whatever address, prefix or word of its own it is written with (`@context`, never fetched; a relative one is matched by as much of it as there is, http is https, and `{"id": 5}` is one), what a reference to it (`@id`) stands
   for, and anybody called a `Person`; none of these in what the page is about or cites (`_SUBJECT`; in JSON that isn't linked data, with no key that begins with `@` around it, those are
   words like any other, and what is in them counts), and none that is a licence (`_LICENCE`: "CC BY 4.0"). What is left out as no name is left
   out as a whole word: `contributorTypesetter` was missed as a kind of `contributorType`, and the copy called clean. Where that can't be told, the part counts as not read and its copy is
   held back: JSON that isn't, a key given twice, a list of words elsewhere on the web that isn't one of those known to call an author so
-  (`_KNOWN_WORDS`), and other ways to write such data (Turtle and the like) that have the word in them. The links in it (`LINKS`, `data-…`, `on…`) go to other parts of the book or of a
+  (`_KNOWN_WORDS`), addresses that would take more than 16 times the data written out (a long `@base` before thousands of short ones), and other ways to write
+  such data (Turtle and the like) that have the word in them. In microdata and RDFa a publisher's name is read inside the tag that says so
+  (`itemscope`, `typeof`, a `rel` around it); who is told about in another place of the page (`itemref`, `resource` and `about`) isn't followed, and
+  where a name that isn't shown is in that place the part counts as not read. The links in it (`LINKS`, `data-…`, `on…`) go to other parts of the book or of a
   site (`/home/news`), which are passed over there and nowhere else (`_OF_A_SITE`), unless a folder in one is of those only a home
   folder has (`/home/jane/Pictures/`); what else such a link names (`file:`, `C:\Users\`) counts as anywhere. Each part is read as a stream, up to
   512 MB unpacked, 512 MB of archives inside others is held at once, 120 seconds in all, Stop looked at every 64 KB, a tar

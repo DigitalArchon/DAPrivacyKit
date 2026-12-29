@@ -106,7 +106,7 @@ _MADE_IT = re.compile(r"""author(?!ing|i[tzs]|ed\b)|(?:creator|contributor)(?!\ 
     |^(?:aut|cre|edt|trl|nrt|cph)$|(?:chang|creat|modifi|edit|writt?|review|publish)\w{0,3}by\b
     |^(?!(?:a11y\ )?certified\ by$|.*\b(?:sort|group|order|filter|stack|index(?!ed)|split|search|partition|aggregat|multipl|divid|scal|step|increment
         |offset|shift|rotat|power|generat|follow|limit|describ|label)\w*\ by\b).*\bby\b""", re.I | re.X)
-_PUBLISHED = re.compile(r"publisher$", re.I)
+_PUBLISHED = re.compile(r"publishers?(?:\ name)?$", re.I)
 _PRODUCED = re.compile(r"\bproducer$|\bdirector$", re.I)         # elsewhere than in data in the words of schema.org, a program
 _OF_A_PERSON = re.compile(r"""(?:(?:user|full|first|last|sur|nick|given|family|middle|additional|real|legal|\bpen|maiden)\ ?
     |(?:user|person|people|member|account|profile|customer|client|contact)\ ?display\ ?)names?(?:\ ?\d{1,3}|\ (?!id)[a-z]{2})?$""", re.I | re.X)
@@ -137,6 +137,12 @@ def _last(called: str) -> str:
     return re.split("[/#:.]", called.rstrip("/#"))[-1]
 
 
+def _place(to: str, said_by: str) -> str:
+    """What a place in a page is called where another refers to it: #p, of id="p", about="#p", resource="https://example.org/a.html#p"."""
+    to = to.strip()[:MOST_CALLED].strip("[]")
+    return "#" + to if said_by == "id" else "#" + to.partition("#")[2] if "#" in to else to
+
+
 def _whole(called: str) -> str:
     """All it is called but the address of its list of words, for a name that says whose in front: article:author:name, author.name."""
     return re.split("[/#]", called.rstrip("/#"))[-1] if "://" in called else called
@@ -163,6 +169,7 @@ SUBJECTS = frozenset(map(str.lower, _SUBJECT))
 _KNOWN_WORDS = re.compile(r"(?:(?:https?:)?//)?(?:(?:[\w-]{1,30}\.)?schema\.org(?:[/#].*)?|www\.w3\.org/ns/(?:(?:pub|wp)-context|anno\.jsonld)"
                           r"|readium\.org/webpub-manifest/context\.jsonld)", re.I | re.S)
 _ABSOLUTE = re.compile(r"(?!_:)[a-z][a-z0-9+.-]*:", re.I)      # an address on its own; any other is of the page it is in
+_UP = re.compile(r"(?:\.{0,2}/)+")                                # what one of the page's own site may start with: ../, /
 _ORCID = re.compile(r"^https?://(?:www\.)?orcid\.org/", re.I)     # a person's, always
 # what such data may be wrapped in, from the outside in: the marks that hid it from old browsers or make a piece of it that isn't read as
 # XML, and those around these that make a comment of them (//, /**/). mat2 writes <![CDATA[ as text
@@ -227,8 +234,10 @@ class _Linked:
     """One piece of the data a page carries for programs, and what its own words and addresses stand for (JSON-LD). Raises where
     that can't be told."""
 
-    def __init__(self, data: Any, number: int, go_on: Callable[[], None]):
+    def __init__(self, data: Any, number: int, go_on: Callable[[], None], size: int = MOST_TEXT):
         self.data, self.number, self.go_on = data, number, go_on
+        self.room = 16 * size + 10_000          # for its addresses written out: each can be 5,000 long, for one of 5 in the data
+        self._whole: dict[str, str] = {}
         self.words: dict[str, str] = {}         # what the data itself says a key of its own stands for: {"w": "schema:author"}
         self.back: set[str] = set()             # those said the other way around: {"wrote": {"@reverse": "schema:author"}}
         self.base = ""                          # what its addresses start with, where it says so
@@ -246,8 +255,8 @@ class _Linked:
                             None, "@list", "@set", "@language"}:
                         raise _Cut()                    # (or keys that are no words, but names)
                     if key == "@base" and means:
-                        if item is not data or not isinstance(means, str) or self.base not in ("", means):
-                            raise _Cut()                # (for a part of it alone)
+                        if item is not data or not isinstance(means, str) or self.base not in ("", means) or len(means) > MOST_CALLED:
+                            raise _Cut()                # (for a part of it alone, or longer than an address is)
                         self.base = means
                     if isinstance(means, dict):
                         if isinstance(means.get("@reverse"), str):
@@ -296,8 +305,16 @@ class _Linked:
 
     def address(self, value: str) -> str:
         """The whole of an address: https://example.org/#p, of ex:p with {"ex": "https://example.org/#"} or of #p with that @base. One
-        of the page itself stays #p; a number of this piece's own (_:p) isn't another piece's."""
-        value = value.strip()
+        of the page itself stays #p; a number of this piece's own (_:p) isn't another piece's. http is taken for https: the same page."""
+        if (whole := self._whole.get(value)) is None:
+            whole = re.sub(r"^http:", "https:", self._address(value.strip()), flags=re.I)
+            self.room -= len(whole)
+            if self.room < 0:
+                raise _Cut()
+            self._whole[value] = whole
+        return whole
+
+    def _address(self, value: str) -> str:
         for _ in range(20):
             before, colon, after = value.partition(":")
             if len(value) > MOST_CALLED:
@@ -310,8 +327,8 @@ class _Linked:
         raise _Cut()
 
     def addresses(self, item: Any, sure: bool = False) -> list[str]:
-        """What a thing goes by. `sure`: by an @id, no number called id in data in words of its own."""
-        return [self.address(x) for key, x in item.items() if isinstance(x, str) and x.strip()
+        """What a thing goes by. `sure`: by an @id, no number called id in data in words of its own ({"id": 5})."""
+        return [self.address(str(x)) for key, x in item.items() if (isinstance(x, str) and x.strip() or type(x) is int)
                 and self.word(key) in (("@id",) if sure else ("@id", "id"))] if isinstance(item, dict) else []
 
     def says(self, item: Any) -> bool:
@@ -323,6 +340,8 @@ class _Linked:
         """The address, where that is all that is said of somebody; else nothing."""
         if isinstance(one, str):                # {"publisher": "#p"}, where it says that its publishers are addresses
             return self.address(one) if len(one) < MOST_CALLED and not re.search(r"\s", one.strip()) and re.match(r"#|[\w-]*:", one.strip()) else ""
+        if type(one) is int:                    # {"publisher": 5}, where {"id": 5} is somebody
+            return self.address(str(one))
         if isinstance(one, dict) and {self.word(key) for key in one if key != "@context"} in ({"@id"}, {"id"}):
             return next(iter(self.addresses(one)), "")
         return ""
@@ -577,27 +596,30 @@ class _Reader:
         said of the part."""
         pieces: list[_Linked] = []
         said: dict[str, list[tuple[Any, _Linked]]] = {}     # what is said of the things with an address or a number, in any of them
-        near: dict[str, list[tuple[Any, _Linked]]] = {}     # of those with none but a part of an address, by its end
+        near: dict[str, dict[str, list[tuple[Any, _Linked]]]] = {}  # of those with none but a part of an address, by its end
         for n, text in enumerate(texts):
             try:
                 if text := _unhidden(text):
-                    piece = _Linked(untrusted.loads(text, _once), n, self.go_on)
+                    piece = _Linked(untrusted.loads(text, _once), n, self.go_on, len(text))
                     for item in piece.everything():
                         for address in piece.addresses(item) if piece.says(item) else ():
                             said.setdefault(address, []).append((item, piece))
                             if not _ABSOLUTE.match(address):
-                                near.setdefault(address.rpartition("/")[2], []).append((item, piece))
+                                near.setdefault(address.rpartition("/")[2], {}).setdefault(_UP.sub("", address, count=1), []).append((item, piece))
                     pieces.append(piece)
             except Exception as e:  # noqa: BLE001 - said of this part; the others are read
                 self.missed(part, e)
         followed: set[tuple[bool, str]] = set()         # (once each: thousands may name the same one)
 
         def known(address: str) -> list[tuple[Any, _Linked]]:
-            """What is said of it anywhere in the page; for a whole address, also under the end of it alone, as this page may be there."""
+            """What is said of it anywhere in the page; for a whole address, also under the end of it alone, as this page may be there:
+            the longest there is, as /people/1 is somebody else than /companies/1."""
             if address in said or not _ABSOLUTE.match(address):
                 return said.get(address, [])
             end, number = address.rpartition("/")[2], address.partition("#")[2]
-            return end and near.get(end) or number and near.get("#" + number) or []
+            ends = end and near.get(end) or number and near.get("#" + number) or {}
+            longest = max((x for x in ends if x[:1] == "#" or address.endswith("/" + x)), key=len, default="")
+            return ends[longest] if longest else []
 
         def one_of(parts: list[tuple[Any, _Linked]]) -> None:
             """Somebody of whom more is said in several places: by the number (#p) only where none of them names them."""
@@ -609,11 +631,13 @@ class _Reader:
             found = False
             for one in of.each(who):
                 self.go_on()
-                if look_up and (address := of.refers(one)) and (there := known(address)):
-                    if (False, address) not in followed:
+                if look_up and (address := of.refers(one)):
+                    if (False, address) in followed:
+                        continue
+                    if there := known(address):
                         followed.add((False, address))
                         one_of(there)
-                    continue
+                        continue
                 names: list[str] = []
                 rest: list[str] = []                    # an address, whatever is there where there is no name
                 numbers: list[str] = []                 # what the data itself calls them by (#author), where there is nothing else
@@ -642,17 +666,18 @@ class _Reader:
             for one in of.each(who):
                 self.go_on()
                 address = of.refers(one)
-                there = known(address) if address else []
-                if address and (True, address) in followed:
+                sure = [] if address else of.addresses(one, sure=True)
+                if any((True, x) in followed for x in (address, *sure) if x):       # (all that is said of it was looked at)
                     continue
-                followed.add((True, address))
-                if address and not there and isinstance(one, dict):
+                followed.update((True, x) for x in (address, *sure))
+                there = known(address) if address else []
+                if address and not there and isinstance(one, (dict, int)):
                     if _ORCID.search(address):
                         someone(one, of, False)
                     elif not _ABSOLUTE.match(address):
                         self.missed(part, _Cut())
                     continue
-                there = there or [(one, of), *(x for address in of.addresses(one, sure=True) for x in known(address) if x[0] is not one)]
+                there = there or [(one, of), *(x for address in sure for x in known(address) if x[0] is not one)]
                 # a plain "id" is a number that things of two kinds may have; an @id is always the same thing
                 same = [there] if not address or all("@id" in map(piece.word, item) for item, piece in there) else [[x] for x in there]
                 for items in same:
@@ -749,6 +774,11 @@ class _Reader:
         properties = "docProps/" in part or part.endswith(("meta.xml", ".psmdcp"))
         whose = False                           # in a property the user made up that says whose something is
         maker = subject = 0                     # how deep the part of a page is that is about who made it (itemprop="author"), or about whom it is
+        issuer = 0                              # and who published it, where that isn't said to be something else than a person
+        of_rel = False                          # ... by a rel= alone: what they are is said by the first thing in it that says so
+        places: list[tuple[int, str]] = []      # the tags around with a name others can refer to (id, about, resource), how deep each is
+        referred: set[str] = set()              # by whom who made or published it is said to be told about in another place
+        hidden: set[str] = set()                # the places with a name in them that isn't shown
         agent = 0                               # and who has the rights in a picture in it (Creative Commons' Agent)
         within = 0 if only else -1              # and the tag that is `only` looked into
 
@@ -831,7 +861,9 @@ class _Reader:
         def in_page(name: str, said: dict[str, str]) -> None:
             """A <meta>, a <link> or data for programs in a book's page, or in its contents and properties (<meta property="…">
             WHO</meta>), and whatever else a tag says that isn't shown. Code isn't looked at."""
-            nonlocal maker, subject
+            nonlocal maker, subject, issuer, of_rel
+            around_it = len(places)
+            places.extend((deep, _place(said[k], k)) for k in ("id", "about", "resource") if said.get(k))
             kind = said.get("type", "")[:MOST_CALLED] if name == "script" else ""
             if (_DATA.search(kind) or _TRIPLES.search(kind)) and not until:
                 read(lambda data: carried(data, bool(_DATA.search(kind))), MOST_TEXT)
@@ -854,7 +886,21 @@ class _Reader:
             person = "a Person" in called
             made = person or any(_MADE_IT.search(x) for x in (*called, *whole) if not x.startswith("a "))
             shown = said.get("content", said.get("value", "") if name == "data" else "")
-            names = made or any(_PUBLISHED.search(x) or _OF_A_PERSON.search(x) or _DISPLAYED.search(x) or maker and x.lower() == "name" for x in called)
+            published = not made and any(_PUBLISHED.search(x) for x in called)
+            no_person = any(_NO_PERSON.search(x[2:]) for x in called if x.startswith("a "))
+            if no_person:
+                del places[around_it:]
+            if issuer and of_rel and "typeof" in said:
+                issuer, of_rel = 0 if no_person else issuer, False
+            typed, linking = "itemscope" in said or "typeof" in said, "rel" in said and name != "link" and not {"resource", "href", "src"} & said.keys()
+            one = published and not no_person and (typed or linking)            # who may be a person, about whom more is said in this tag
+            names = made or any(_PUBLISHED.search(x) or _OF_A_PERSON.search(x) or _DISPLAYED.search(x) or (maker or issuer) and x.lower() == "name" for x in called)
+            if made or published and not no_person:
+                referred.update(_place(x, "id") for x in said.get("itemref", "").split())
+                referred.update(_place(said[k], k) for k in ("resource", "href") if said.get(k) and ("property" in said or "rel" in said) and name != "link")
+            elif not names and shown.strip() and any(x.lower() == "name" for x in called):
+                hidden.update(x for _, x in places)
+                places.clear()
             if names or any(map(_MAIL.search, whole)):
                 def they(who: str) -> None:         # by mail: where it is an address
                     if names or _ADDRESS.search(who):
@@ -868,12 +914,17 @@ class _Reader:
                     self.person(PAGE, "" if _ABOUT.match(title) else title, part) or self.person(PAGE, to, part)
                 else:                                   # whose rights: in words that say so; else a licence, or a page about them
                     self.person(PAGE, title if _RIGHTS.search(title) else to if "@" in to else "", part)
+            elif name == "link" and published:          # (its address is a company's as likely as not)
+                title, to = said.get("title", "")[:MOST_CALLED].strip(), said.get("href", "")[:MOST_CALLED]
+                self.person(PAGE, "" if _ABOUT.match(title) else title, part) or self.person(PAGE, to if "@" in to else "", part)
             elif made:
                 self.person(PAGE, elsewhere(said.get("resource", "")) or elsewhere(said.get("itemid", "")), part)
             if name in ("ins", "del") and said.get("cite", "").lower().startswith("mailto:"):       # a change Word followed
                 self.person(PAGE, unquote(said["cite"][:300])[7:], part)
             if made and not maker:
                 maker = deep
+            if one and not issuer:
+                issuer, of_rel = deep, not typed
 
         def elsewhere(to: str) -> str:
             """An address that is somebody's own page or mail; not a page of the book or the site, nor a wiki's of who wrote in it."""
@@ -938,9 +989,11 @@ class _Reader:
                         self.person(CHANGE if "wordprocessingml" in space and name != "comment" else COMMENT, value, part)
 
         def end(tag: str) -> None:
-            nonlocal around, until, whose, deep, maker, subject, agent, within
+            nonlocal around, until, whose, deep, maker, subject, issuer, agent, within
             deep -= 1
-            maker, subject, agent = (0 if deep < x else x for x in (maker, subject, agent))
+            maker, subject, issuer, agent = (0 if deep < x else x for x in (maker, subject, issuer, agent))
+            while places and places[-1][0] > deep:
+                places.pop()
             within = 0 if deep < within else within
             name = tag.rpartition(SEP)[2]
             if name in ("annotation", "change-info"):
@@ -987,6 +1040,8 @@ class _Reader:
             p.Parse(piece, not piece)
             if not piece:
                 field_ends()
+                if referred & hidden:
+                    raise _Cut()                # (told by what refers to what: said, not followed)
                 return
             if size - p.CurrentByteIndex > MOST_TAG or len(p.intern) > MOST_KINDS:
                 raise _Cut()

@@ -200,6 +200,17 @@ REFERS: dict[str, Any] = {
     "the other way around": lambda who: ld({"@context": ORG, **who, "@reverse": {"publisher": {"@type": "Book", "name": "The Long Road"}}}),
     "a word for the other way around": lambda who: ld({"@context": [ORG, {"published": {"@reverse": "schema:publisher"}}], **who, "published": [{"name": "The Long Road"}]}),
     "the other way around, by reference": lambda who: lds({"@context": ORG, "@id": "#p", "@reverse": {"publisher": {"@id": "#book"}}}, {"@id": "#p", **who}),
+    "a number": lambda who: ld({"publisher": {"id": 5}, "x": [{"id": 5, "type": who.get("@type"), "name": who["name"]}]}, "application/json"),
+    "a number alone": lambda who: ld({"publisher": 5, "x": [{"id": 5, "type": who.get("@type"), "name": who["name"]}]}, "application/json"),
+    "several": lambda who: ld({"@context": ORG, "publishers": [who, COMPANY]}), "http for https": lambda who: ld([
+        {"publisher": {"@id": "http://example.org/#p"}}, {"@id": "https://example.org/#p", **who}]),
+    "the longest part of an address there is": lambda who: ld([{"publisher": {"@id": "https://example.org/people/1"}}, {"@id": "/people/1", **who}, {
+        "@id": "../companies/1", **(COMPANY if who == SOMEBODY else SOMEBODY)}, {"@id": "1", "@type": "Thing"}]),
+    "in microdata": lambda who: page("", f'<p itemprop="publisher" itemscope="" {"itemtype" if "@type" in who else "title"}="https://schema.org/Organization">'
+                                     f'<b><meta itemprop="name" content="{who["name"]}"/></b></p><i itemprop="offers"><meta itemprop="name" content="An offer"/></i>'),
+    "in RDFa": lambda who: page("", f'<p property="schema:publisher" typeof="foaf:{who.get("@type", "Agent")}"><meta property="foaf:name" content="{who["name"]}"/></p>'),
+    "in RDFa, by a rel": lambda who: page("", f'<p rel="dc:publisher"><b typeof="foaf:{who.get("@type", "Agent")}"><meta property="foaf:name" content="{who["name"]}"/>'
+                                          "</b></p>"),
     "one of a piece's own": lambda who: ld({"@graph": [{"publisher": {"@id": "_:p"}}, {"@id": "_:p", **who}]}),
 }
 
@@ -221,6 +232,25 @@ def test_a_publisher_is_found_however_a_page_refers_to_it(tmp_path, how):
 def test_a_publisher_that_should_be_in_the_page_and_isnt_is_said(tmp_path, pieces):
     got = look(tmp_path, "a.epub", book(lds(*pieces)))
     assert (got.people, got.unread) == ([], "OPS/pages/intro.xml")
+
+
+@pytest.mark.parametrize("who", ["author", "publisher"])
+@pytest.mark.parametrize("there", [
+    '<b itemprop="WHO" itemscope="" itemref="a p"></b>THERE', 'THERE<b property="schema:WHO" resource="#p"/>', '<a rel="schema:WHO" href="https://example.org/a.html#p">x</a>THERE',
+    '<b property="schema:WHO" typeof="Agent" resource="[_:p]"/>THERE'], ids=range(4))
+def test_who_made_a_page_told_about_in_another_place_of_it_is_said(tmp_path, who, there):
+    """In microdata and RDFa: what refers to what isn't followed, but the page isn't called one that names nobody."""
+    said = '<p id="p" about="_:p"><i><meta itemprop="name" content="%s"/></i></p>'
+    got = look(tmp_path, "a.epub", book(page("", there.replace("WHO", who).replace("THERE", said % WHO))))
+    assert got.unread == "OPS/pages/intro.xml" and not any(WHO in x for _, x, _ in got.people)
+    for other in (said.replace("<p ", '<p typeof="Organization" ') % "Long Books", '<p id="q"><meta itemprop="name" content="The Long Road"/></p>'):
+        assert look(tmp_path, "a.epub", book(page("", there.replace("WHO", who).replace("THERE", other)))).unread == ""
+
+
+def test_a_link_to_its_publisher(tmp_path):
+    for link, name in ((f'title="{WHO}" href="https://example.org/"', [WHO]), (f'href="mailto:{WHO}@example.org"', [f"mailto:{WHO}@example.org"]),
+                       ('title="About us" href="https://example.org/"', [])):
+        assert [x for _, x, _ in look(tmp_path, "a.epub", book(page(f'<link rel="publisher" {link}/>'))).people] == name
 
 
 def test_whose_book_it_is_the_other_way_around(tmp_path):
@@ -248,6 +278,22 @@ def test_other_ways_to_write_such_data_are_no_clean_page(tmp_path, kind):
     assert (got.people, got.unread) == ([], "OPS/pages/intro.xml")
 
 
+@pytest.mark.parametrize("words", [{"@base": "https://example.org/" + "a" * 900_000}, {"@base": "https://example.org/" + "a/" * 2000}, {"x": "https://example.org/" + "a" * 4000}])
+def test_short_addresses_that_stand_for_long_ones_arent_all_written_out(tmp_path, words):
+    """The third look at 2a4b87b's fixes: 15,000 of them behind a @base of 600 KB took all the memory there was."""
+    pre, made = "x:" if "x" in words else "", 0
+    whole = authors._Linked.address
+
+    def counted(self, value):
+        nonlocal made
+        made += len(whole(self, value))
+        return whole(self, value)
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(authors._Linked, "address", counted)
+        got = look(tmp_path, "a.epub", book(ld({"@context": words, "@graph": [{"@id": f"{pre}{n}", "name": "x"} for n in range(15_000)], "author": WHO})))
+    assert got.unread == "OPS/pages/intro.xml" and made < 20_000_000
+
+
 @pytest.mark.parametrize("to", [*LINKS[:-1], *FOLDERS], ids=lambda t: t[-60:])
 def test_a_folder_of_somebodys_in_the_data_of_a_page(tmp_path, to):
     got = look(tmp_path, "a.epub", book(ld({"@context": ORG, "url": [{"x": to}]})))
@@ -264,6 +310,14 @@ def test_much_data_in_a_page_is_read_within_its_time(tmp_path, data):
     start = time.monotonic()
     got = look(tmp_path, "a.epub", book(ld(data)), seconds=3)
     assert time.monotonic() - start < 6 and len(got.people) <= authors.MOST_NAMES
+
+
+@pytest.mark.parametrize("publisher", [{"@id": "https://example.org/#p", **COMPANY}, {"@id": "https://example.org/#p"}], ids=["in full", "a reference"])
+def test_thousands_of_works_of_one_publisher_are_read_whole(tmp_path, publisher):
+    """Each time it was named, all that is said of it was looked at again: 4,000 took 16 seconds."""
+    works = [{"n": n, "publisher": publisher} for n in range(5_000)] + [{"@id": "#p", **COMPANY}] * 5_000
+    got = look(tmp_path, "a.epub", book(ld(works)), seconds=5)
+    assert (got.people, got.unread) == ([], "")
 
 
 @pytest.mark.parametrize("ext", ["xhtml", "ncx"])
