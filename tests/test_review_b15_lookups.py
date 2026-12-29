@@ -9,7 +9,7 @@ from conftest import detect, ev, make_scan
 from daprivacyscanner import report
 from daprivacyscanner.checks import load_all
 from daprivacyscanner.checks import network as N
-from daprivacyscanner.host import CANT_RUN, CommandResult
+from daprivacyscanner.host import CANT_RUN, CommandResult, NoAnswer
 from daprivacyscanner.model import Status
 from daprivacyscanner.runner import Runner
 from daprivacyscanner.vpn import resolver_addresses
@@ -319,6 +319,18 @@ def test_without_a_system_bus_nothing_answers_there_either(cat, tmp_path, err, t
     assert N.resolved_answers(host) is (None if there else False)
     done = Runner(cat, host).scan(only=[*CHECKS]).results
     assert [done[c].status for c in CHECKS] == [Status.UNKNOWN if there else Status.PASS] * 2
+
+
+def test_but_one_that_resolv_conf_names_runs_somewhere(cat, tmp_path):
+    """A container that shares the computer's network and its resolv.conf: "DNS over TLS isn't configured", of settings that couldn't be asked for."""
+    host = resolving(tmp_path, STUB, "", **{"resolvectl status": CommandResult((), 1, "", NOBUS[0])})
+    with pytest.raises(NoAnswer):
+        N.resolved_links(host)
+    with pytest.raises(NoAnswer):                               # (which is "couldn't check" in the online tests)
+        T.run(cat, "net.dns_encryption_in_use", host, {})
+    host.sys_path("/etc/resolv.conf").unlink()
+    with pytest.raises(NoAnswer):                               # nor can it be told where that can't be read
+        N.resolved_links(host)
 
 
 @pytest.mark.parametrize("err", ["Failed to get delegate data for acmeworks: No such object path '/org/freedesktop/resolve1/dns_delegate/acmeworks'\n",

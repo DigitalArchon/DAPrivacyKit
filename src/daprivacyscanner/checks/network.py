@@ -1121,6 +1121,14 @@ NOT_RESOLVED = re.compile(r"\bnot found\b|not provided by any|not activatable|\b
 NO_BUS = re.compile(r"\bsd_bus_(?:open|default)_system|Failed to (?:connect to|get|open) (?:the )?(?:system )?(?:scope )?(?:D-?)?bus\b", re.I)
 
 
+def _stub_named(host: Host) -> bool | None:
+    """Whether /etc/resolv.conf names systemd-resolved's stub; None where it can't be read."""
+    conf = host.read_sys("/etc/resolv.conf")
+    if conf is None:
+        return None
+    return any(s.startswith(("127.0.0.53", "127.0.0.54")) for s in re.findall(r"^\s*nameserver\s+(\S+)", conf, re.M))
+
+
 def _never_there(host: Host, path: str) -> bool:
     """Whether nothing is at `path`; False where that can't be told."""
     try:
@@ -1143,7 +1151,9 @@ def resolved_links(host: Host) -> dict[str, dict]:
         r = host.run("resolvectl", "status")
         went = not r.ok and re.search(r"Failed to get (?:link|delegate) data", r.stderr or "")
     if not r.ok and (r.missing or r.returncode not in (TIMED_OUT, CANT_RUN) and (
-            NOT_RESOLVED.search(r.stderr or "") or NO_BUS.search(r.stderr or "") and _never_there(host, "/run/systemd/resolve"))):
+            NOT_RESOLVED.search(r.stderr or "")
+            # (one that resolv.conf names runs somewhere: the computer's, where this is a container that shares its network)
+            or NO_BUS.search(r.stderr or "") and _never_there(host, "/run/systemd/resolve") and _stub_named(host) is False)):
         return {}
     if went:                    # (its words have the name of the delegate, which can be an employer's: reports redact only what they know to be one)
         raise NoAnswer("resolvectl status didn't answer (a connection, or a DNS delegate, went while it listed them)")
@@ -1332,12 +1342,8 @@ def resolved_answers(host: Host) -> bool | None:
     """Whether programs' lookups go through systemd-resolved: /etc/resolv.conf names its stub (127.0.0.53, or
     127.0.0.54), or nsswitch.conf's hosts line asks it (nss-resolve) and it runs: Arch's names it as it comes, and
     without it the lookups go to resolv.conf's servers. None when resolv.conf can't be read, or that isn't known."""
-    conf = host.read_sys("/etc/resolv.conf")
-    if conf is None:
-        return None
-    servers = re.findall(r"^\s*nameserver\s+(\S+)", conf, re.M)
-    if any(s.startswith(("127.0.0.53", "127.0.0.54")) for s in servers):
-        return True
+    if (named := _stub_named(host)) is not False:
+        return named
     hosts = re.search(r"^\s*hosts:(.*)$", host.read_sys("/etc/nsswitch.conf") or "", re.M)
     if not hosts or not re.search(r"\bresolve\b", hosts.group(1)):
         return False

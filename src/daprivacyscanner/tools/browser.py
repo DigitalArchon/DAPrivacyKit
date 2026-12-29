@@ -2009,6 +2009,11 @@ def note_left_open(host: Host, why: str) -> None:
         pass
 
 
+def is_left_open_said(host: Host) -> bool:
+    path = _left_open_file(host)
+    return path is not None and os.path.lexists(path)
+
+
 def take_left_open(host: Host) -> dict | None:
     """What note_left_open kept, {"when", "why"}, or None; the file goes as it is read."""
     path = _left_open_file(host)

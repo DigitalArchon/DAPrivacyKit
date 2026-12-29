@@ -16,6 +16,7 @@ from daprivacyscanner.privileged import HelperDeclined
 from daprivacyscanner.tools import browser as B
 from daprivacyscanner.tools import owner
 from daprivacyscanner.tools import ramdisk as R
+from fakes import mountinfo
 from test_browser_tool import open_ramdisk
 from test_server_tools import H, app_for, close_disk, host, mounting  # noqa: F401
 
@@ -55,6 +56,13 @@ def mine(host, monkeypatch):  # noqa: F811
     assert owner.claim(host, "TempBrowser", disk)
     (disk / "draft").write_bytes(b"private")
     return disk
+
+
+def wait_for(what):
+    until = time.monotonic() + 10
+    while not what():
+        assert time.monotonic() < until
+        time.sleep(0.02)
 
 
 @contextlib.contextmanager
@@ -176,3 +184,104 @@ def test_a_helper_that_reads_nothing_is_told_once_and_waited_for_by_nobody():
         assert its.recv(1 << 20).count(b"\n") == 1
         h._inflight = (8, action)                               # the next request is told too
         assert h.cancel({action}) and b'"id": 8' in its.recv(1 << 20)
+
+
+# ------------------------------------------------------------------ what the next readers found
+
+def test_what_an_error_left_open_is_said_too(cat, host, monkeypatch):  # noqa: F811
+    """One that nobody thought of ended quitting's close: it stayed open with its files in it, and only a terminal was told."""
+    disk, notes = mine(host, monkeypatch), []
+
+    def wipe(*_a, **_kw):
+        raise MemoryError
+    monkeypatch.setattr(R, "wipe", wipe)
+    monkeypatch.setattr(B, "note_left_open", lambda _host, why: notes.append(why))
+    with app_for(cat, host, start_closing_helper=lambda: Helper([])) as c:
+        assert "MemoryError" in c.app.state.shutdown()["browser_disk"]
+    assert (disk / "draft").exists() and notes == ["it couldn't be closed, so some of its files may still be in it"]
+
+
+def gone(host):  # noqa: F811
+    """As the helper's unmounting leaves it."""
+    mounts = host.root / "proc/self/mounts"
+    mounts.write_text("".join(ln + "\n" for ln in mounts.read_text().splitlines() if "/TempBrowser " not in ln))
+    mountinfo(host.root, host.uid)
+
+
+def test_one_that_was_closed_as_quitting_stopped_waiting_isnt_said_to_be_open(cat, host, monkeypatch):  # noqa: F811
+    mine(host, monkeypatch)
+    closed, on, notes = threading.Event(), threading.Event(), []
+
+    class Closes(Helper):
+        def call(self, action, args, timeout=None):
+            gone(host)
+            closed.set()
+            assert on.wait(20)
+            return {}
+    monkeypatch.setattr(B, "note_left_open", lambda _host, why: notes.append(why))
+    with app_for(cat, host, start_helper=lambda: Closes([])) as c, beside(lambda: close_disk(c, "browser"), on):
+        assert closed.wait(10)
+        c.app.state.hurry_quit()
+        done = c.app.state.shutdown()
+        assert not done["settled"] and not done["browser_disk"] and not notes
+
+
+@pytest.mark.parametrize("ends", ["given back", "under way"])
+def test_one_whose_mark_goes_while_quitting_looks_at_it(cat, host, monkeypatch, ends):  # noqa: F811
+    """Quitting found it owned, and then nobody's: "another one was opened there since", which was the same one, open and with no note. Where the other
+    close gives it back, quitting closes it after all."""
+    disk = mine(host, monkeypatch)
+    real, looks, calls, notes, about, on = B.close_disk, [], [], [], threading.Event(), threading.Event()
+
+    def close(h, helper):
+        looks.append(1)
+        if len(looks) > 1:
+            return real(h, helper)
+        if ends == "given back":
+            on.set()
+            wait_for(lambda: owner.owns(host, "TempBrowser", disk) and not (disk / "draft").exists())
+            closing.join(20)
+        return "~/TempBrowser was closed elsewhere as the app quit, and another one opened there since: that one isn't this window's, and stays as it is."
+    monkeypatch.setattr(B, "close_disk", close)
+    monkeypatch.setattr(B, "note_left_open", lambda _host, why: notes.append(why))
+    wipe = R.wipe
+
+    def slowly(*a, **kw):
+        about.set()
+        assert on.wait(20)
+        return wipe(*a, **kw)
+    monkeypatch.setattr(R, "wipe", slowly)
+    with app_for(cat, host, start_closing_helper=lambda: Helper(calls)) as c, beside(lambda: close_disk(c, "browser"), on) as (closing, _):
+        assert about.wait(10)
+        c.app.state.hurry_quit()
+        done = c.app.state.shutdown()
+        assert "another one" not in done["browser_disk"] and len(notes) == 1 and len(looks) == (2 if ends == "given back" else 1)
+        assert ("without administrator access" if ends == "given back" else "still being closed") in notes[0]
+
+
+def test_a_hurry_that_comes_as_the_last_prompt_does_withdraws_it(cat, host, monkeypatch):  # noqa: F811
+    """Between the look at whether to hurry and the prompt's being there to withdraw: it stood for up to five minutes."""
+    mine(host, monkeypatch)
+    withdrawn = threading.Event()
+    monkeypatch.setattr(server.AdminSession, "cancel_prompt", lambda _self: withdrawn.set() if up.is_set() else None)
+    up = threading.Event()
+
+    def ask():
+        c.app.state.hurry_quit()                                # (nothing to withdraw yet)
+        up.set()
+        if withdrawn.wait(10):
+            raise HelperDeclined("withdrawn")
+        raise AssertionError("it stayed up")
+    with app_for(cat, host, start_closing_helper=ask) as c:
+        assert "without administrator access" in c.app.state.shutdown()["browser_disk"]
+
+
+@pytest.mark.parametrize("hurried", [True, False])
+def test_a_busy_helper_isnt_waited_for_in_a_hurry(monkeypatch, hurried):
+    monkeypatch.setattr(privileged, "BUSY_WAIT", 3.0 if hurried else 0.3)
+    h = privileged.PkexecHelper(SimpleNamespace(stdin=None, stdout=None, stderr=None, poll=lambda: None), [])
+    h.hurried = lambda: hurried
+    began = time.monotonic()
+    with h._lock, pytest.raises(privileged.HelperBusy):
+        h.call("ramdisk_close", {})
+    assert time.monotonic() - began < 1.5

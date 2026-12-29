@@ -3374,8 +3374,15 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         decision of 2026-10-17: unmounted properly rather than left mounted and empty), its files overwritten while
         the prompt waits (browser.close_disk). What happened is said on a terminal only: it names programs ("Tor
         Browser still uses it"), and off a terminal stderr is a log on the disk (~/.xsession-errors, the journal)."""
-        from .tools import browser
+        from .tools import browser, owner, ramdisk
         started: list[Privileged] = []
+        asked = threading.Event()
+
+        def withdraw_when_hurried() -> None:
+            """The prompt goes at a hurry that came as it was being put up, too: hurry_quit withdraws those there are, once."""
+            while not asked.wait(0.2):
+                if hurry.is_set():
+                    admin.cancel_prompt()
 
         def helper() -> Privileged | None:
             """The administrator access open now, or else a helper asked for with a prompt of its own that says why it
@@ -3384,27 +3391,45 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
             the files are overwritten and deleted all the same, and the disk stays mounted, which the panel says next
             time (browser.close_disk's note; a declined prompt raised here and left no note)."""
             h = admin.get(prompt=False)
+            if h is not None:
+                h.hurried = hurry.is_set                # it isn't waited for then, where it is busy with something else
             if h is not None or hurry.is_set():
                 return h
+            threading.Thread(target=withdraw_when_hurried, name="quit-prompt", daemon=True).start()
             try:
                 h = start_closing_helper()
             except HelperUnavailable:
                 return None
+            finally:
+                asked.set()
             if h is not None:
                 started.append(h)
             return h
-        try:
-            msg = browser.close_disk(make_host(), helper)
+        def closing() -> bool:
             with in_flight:
-                closing = changes["closing"] > 0
-            if closing and not msg:                     # a close asked for before, which wasn't waited for to its end: nobody said so
-                msg = "~/TempBrowser was still being closed as the app quit, so some of its files may still be in it."
-                browser.note_left_open(make_host(), "it was still being closed as the app quit, so some of its files may still be in it")
+                return changes["closing"] > 0
+
+        def there() -> bool:
+            return ramdisk.mounted(host, ramdisk.BROWSER, under=True)
+        host, why, before = make_host(), "", closing()
+        try:
+            if owner.has(ramdisk.BROWSER):              # (what an earlier quit said, which no panel was opened for)
+                browser.forget_left_open(host)
+                why = "it couldn't be closed, so some of its files may still be in it"
+            msg = browser.close_disk(host, helper)
+            if before and not closing() and there() and owner.has(ramdisk.BROWSER):     # given back meanwhile, by the close it was looked at in
+                msg = browser.close_disk(host, helper)
+            why = ""
         except Exception as e:  # noqa: BLE001 - quitting goes on; the page shows it open next time
             msg = f"~/TempBrowser couldn't be closed: {type(e).__name__}"   # no message: it can name a path
         finally:
             for h in started:
                 h.close()
+        if (closing() or why) and there() and not browser.is_left_open_said(host):
+            if closing():                               # a close asked for before, which wasn't waited for to its end: nobody said so
+                why = "it was still being closed as the app quit, so some of its files may still be in it"
+                msg = "~/TempBrowser was still being closed as the app quit, so some of its files may still be in it."
+            browser.note_left_open(host, why)
         if msg and sys.stderr.isatty():
             print(msg, file=sys.stderr)
         return msg

@@ -25,7 +25,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from . import helper
 
@@ -118,6 +118,9 @@ def cancel_prompts() -> int:
 class Privileged:
     """What checks and fixes may ask of root. The named methods are read-only detection;
     call() sends one of the helper's change actions (see helper.py)."""
+
+    # whether what asks can't wait any longer for the helper to be free (the app quitting, told to hurry)
+    hurried: Callable[[], bool] = staticmethod(lambda: False)
 
     def call(self, action: str, args: dict, timeout: float | None = None) -> Any:
         raise NotImplementedError
@@ -425,8 +428,10 @@ class PkexecHelper(Privileged):
 
     def _call(self, action: str, args: dict, timeout: float = CALL_TIMEOUT, wait: bool = True) -> Any:
         """One request, `timeout` seconds for its answer, once the helper is free: waited for BUSY_WAIT at most (or
-        its own timeout, if shorter), else HelperBusy and nothing is sent. With `wait` false, None at once if busy."""
-        got = self._lock.acquire(timeout=min(timeout, BUSY_WAIT)) if wait else self._lock.acquire(blocking=False)
+        its own timeout, if shorter; not at all once `hurried`), else HelperBusy and nothing is sent. With `wait` false, None at once if busy."""
+        until = time.monotonic() + min(timeout, BUSY_WAIT) if wait else 0.0
+        while not (got := self._lock.acquire(timeout=max(0.0, min(0.2, until - time.monotonic())))) and time.monotonic() < until and not self.hurried():
+            pass
         if not got:
             if not wait:
                 return None
