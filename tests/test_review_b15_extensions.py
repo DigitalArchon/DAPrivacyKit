@@ -228,6 +228,13 @@ def test_one_version_that_cant_be_read_leaves_it_unknown(cat, tmp_path, odd, bro
     ({"active_permissions": ["*://*/*"]}, Status.UNKNOWN),
     ({"withholding_permissions": True, "runtime_granted_permissions": {"explicit_host": "*://*/*"}}, Status.UNKNOWN),
     ({"withholding_permissions": True, "runtime_granted_permissions": "*://*/*"}, Status.UNKNOWN),
+    ({"withholding_permissions": True, "runtime_granted_permissions": {"hosts": ["<all_urls>"]}}, Status.UNKNOWN),
+    ({"withholding_permissions": True, "runtime_granted_permissions": {"hosts": ["https://a.example/*"]}}, Status.UNKNOWN),
+    ({"withholding_permissions": True, "runtime_granted_permissions": {"api": [], "manifest_permissions": [], "hosts": ["<all_urls>"]}}, Status.UNKNOWN),
+    ({"withholding_permissions": True, "runtime_granted_permissions": {"api": [], "manifest_permissions": []}}, Status.PASS),
+    ({"withholding_permissions": True, "runtime_granted_permissions": {"api": [], "explicit_host": ["https://a.example/*"], "later": [1]}}, Status.PASS),
+    ({"withholding_permissions": True, "runtime_granted_permissions": {}}, Status.PASS),
+    ({"active_permissions": {"api": ["tabs"], "hosts": "<all_urls>"}}, Status.UNKNOWN),
     # and what is known of it beside that still counts
     ({"active_permissions": {"api": [], "explicit_host": ["<all_urls>"], "scriptable_host": 7}}, Status.FAIL),
     ({"active_permissions": {"api": [], "explicit_host": [7, "<all_urls>"]}}, Status.FAIL),

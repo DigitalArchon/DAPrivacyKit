@@ -574,23 +574,24 @@ def _manifest_sites(m: dict) -> list[str]:
 
 
 def _recorded_sites(record) -> tuple[list[str], bool]:
-    """The sites in a record of the browser's own of what an extension may do, and whether that is all of it (_sites): the
-    lists beside them are lists too."""
+    """The sites in a record of the browser's own of what an extension may do, and whether that is all of it (_sites). It isn't in one
+    that isn't as the browser writes it: "api" and "manifest_permissions" in each, lists too, and the sites where there are any; nor
+    in one that names every site somewhere else."""
     (hosts, a), (scripts, b) = _sites(record, "explicit_host"), _sites(record, "scriptable_host")
-    return hosts + scripts, a and b and all(isinstance(record.get(k, []), list) for k in ("api", "manifest_permissions"))
+    written = {"api", "manifest_permissions", "explicit_host", "scriptable_host"}
+    return hosts + scripts, a and b and all(isinstance(record.get(k, []), list) for k in written) and (not record or not written.isdisjoint(
+        record)) and not any(_every([x for x in (v if isinstance(v, list) else [v]) if isinstance(x, str)]) for k, v in record.items() if k not in written)
 
 
 def _chromium_wide(st: dict, manifests: list[dict | None]) -> bool | None:
     """Whether an extension may read every site: `manifests`, that of the folder in use, or of each it may be, and the
     browser's own record of what it may do now, its manifest's with what was granted since. None when it can't be told: a manifest that
-    can't be read, or several that don't agree, and no such record; or a record that isn't as the browser writes it (it
-    writes "api" and "manifest_permissions" in each, and the sites where there are any)."""
+    can't be read, or several that don't agree, and no such record; or a record that isn't as the browser writes it."""
     if st.get("withholding_permissions"):                 # site access set to "on click" or chosen sites
         granted, whole = _recorded_sites(st.get("runtime_granted_permissions", {}))
         return True if _every(granted) else False if whole else None
     record = st.get("active_permissions", {})
     active, whole = _recorded_sites(record)
-    whole = whole and (not record or any(k in record for k in ("api", "manifest_permissions", "explicit_host", "scriptable_host")))
     if _every(active):                                    # and what it asked for later and was given (optional_host_permissions)
         return True
     asked = {None if m is None else _every(_manifest_sites(m)) for m in manifests} or {None}
@@ -1589,20 +1590,20 @@ def chromium_site_permissions(scan: Scan, d: BrowserDir, prof: Path, odd: list[t
     readings: dict[str, _Reading] = {}
     unsure, untold = set(), set()
     for name, _, key, _ in SITE_PERMISSIONS:
+        by_lists = [True] if name != "location" else [True, False] if version is None else [version[0] >= LOCATION_LISTS_FROM]
         sites = exceptions.get(key) or {}
         strange = [k for k, v in sites.items() if not isinstance(v, dict) or "setting" in v and not _is_int(v["setting"])]
         own = None if unread else {             # one in a form the app doesn't know still counts
             SitePattern.read(k.split(",")[0]) or SitePattern(host=k)
             for k, v in sites.items() if k not in strange and v.get("setting") == ALLOW}
-        if (strange or not_told & {_DEFAULTS + key, _EXCEPTIONS + key}) and _site_reading(name, policy, None, 0, True).usable is None:
-            untold.add(name)                    # and no policy says it for every site
+        if (strange or not_told & {_DEFAULTS + key, _EXCEPTIONS + key}) and any(_site_reading(name, policy, None, 0, x).usable is None for x in by_lists):
+            untold.add(name)                    # and no policy this browser goes by, or may, says it for every site
         if strange:
             bad.append((f"{d.label}, {prof.name}", FormatChanged(prof / "Preferences", f"what it remembers of a site's {name} "
                                                                  "isn't kept as this version knows it")))
         preset = dig(prefs, "profile", "default_content_setting_values", key, default=0)
-        lists = name != "location" or version is None or version[0] >= LOCATION_LISTS_FROM
-        r = _site_reading(name, policy, own, preset, lists)
-        if name == "location" and version is None:
+        r = _site_reading(name, policy, own, preset, by_lists[0])
+        if len(by_lists) > 1:
             # shown as if it didn't go by the lists, and sure only of what holds either way
             known, r = r, _site_reading(name, policy, own, preset, False)
             if known.usable is not None and r.usable is not None and \

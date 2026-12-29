@@ -226,3 +226,27 @@ def test_a_reading_without_the_lists_is_what_an_older_browser_has():
     new, old = (_site_reading("location", policy, own, 0, lists) for lists in (True, False))
     assert (new.count, new.usable, new.managed, new.default) == (2, 1, 1, BLOCK)
     assert (old.count, old.usable, old.managed, old.default) == (1, 1, 0, 0)
+
+
+@pytest.mark.parametrize("policy, by_version", [
+    ({"GeolocationBlockedForUrls": ["*"]}, {"159.0.0.0": Status.PASS, "144.0.0.0": Status.PASS, "143.0.0.0": Status.UNKNOWN, None: Status.UNKNOWN}),
+    ({"DefaultGeolocationSetting": BLOCK}, dict.fromkeys(("159.0.0.0", "143.0.0.0", None), Status.PASS)),
+    ({"DefaultGeolocationSetting": BLOCK, "GeolocationBlockedForUrls": ["*"]}, dict.fromkeys(("159.0.0.0", "143.0.0.0", None), Status.PASS)),
+    ({}, dict.fromkeys(("159.0.0.0", "143.0.0.0", None), Status.UNKNOWN))])
+@pytest.mark.parametrize("what", ["setting", "default"])
+def test_what_cant_be_read_is_decided_only_by_a_policy_the_browser_goes_by(cat, tmp_path, policy, by_version, what):
+    """The list of sites refused the location came with Chromium 144: for 143, and for one whose version isn't known, a list of all
+    sites made a pass of what the browser remembers and the app can't read (the review of 2a4b87b)."""
+    for n, (version, status) in enumerate(by_version.items()):
+        host = browser(tmp_path / str(n), policy, A, version=version, defaults={"geolocation": "1"} if what == "default" else None)
+        prefs = host.home / ".config/google-chrome/Default/Preferences"
+        data = json.loads(prefs.read_text())
+        kept = data["profile"]["content_settings"]["exceptions"]["geolocation"]
+        if what == "setting":
+            kept[f"{A},*"]["setting"] = "1"
+        else:
+            kept.clear()
+        prefs.write_text(json.dumps(data))
+        o = detect(cat, CHECK, make_scan(host))
+        assert o.status is status, (version, o.summary)
+        assert ("couldn't be told" in location(o)) is (status is Status.UNKNOWN)
