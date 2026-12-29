@@ -54,6 +54,7 @@ class Status:
     used: int = 0                   # bytes in use, and the total
     total: int = 0
     files: int = 0
+    uncounted: bool = False         # there may be more of them: a folder in it couldn't be looked into
     other: str = ""                 # something else is mounted there
     over: str = ""                  # it is open, and something else is mounted over it: what that is
     blocked: str = ""               # it is open, and can't be used or closed as it is (that, or it can't be told apart): why
@@ -66,7 +67,7 @@ class Status:
     def to_dict(self, home: Path) -> dict:
         return {"path": "~/" + self.path.name, "name": self.path.name, "full_path": str(self.path), "open": self.open, "which": self.which, "size": self.size,
                 "noexec": self.noexec, "noswap": self.noswap, "used": self.used, "total": self.total,
-                "files": self.files, "other": self.other, "blocked": self.blocked, "inside": self.inside, "leftover": self.leftover, "notes": self.notes,
+                "files": self.files, "uncounted": self.uncounted, "other": self.other, "blocked": self.blocked, "inside": self.inside, "leftover": self.leftover, "notes": self.notes,
                 "init_on_free": self.init_on_free}
 
 
@@ -308,12 +309,19 @@ def seen_as(disk: int, name: str) -> str:
     """Which RAM disk the one open as `disk` is, for a question about it that is answered later: "Close and overwrite", asked of
     an empty one, was answered once another window had closed that one and opened the next, and what had been saved in it by
     then was overwritten (the review of 90f51be). As (which); where the kernel has no id for it, with what is in it too:
-    the same answer then is the same files, whichever disk they are in. "" where that can't be told."""
+    the same answer then is the same files, whichever disk they are in, or, where there are too many or too deep to go through, how
+    many and how much (or it could never be closed). "" where its top folder can't be looked into."""
+    from ..helper import whats_in
     it = which(disk)
     if one_of_a_kind(it):
         return it
-    digest = left_in(disk, name).digest
-    return f"{it}={digest}" if digest else ""
+    try:
+        return f"{it}={whats_in(disk, name == BROWSER)[0]}"
+    except PermissionError:
+        return ""
+    except OSError:
+        v = os.statvfs(disk)
+        return f"{it}~{v.f_files - v.f_ffree}.{v.f_blocks - v.f_bfree}"
 
 
 @dataclass(frozen=True)
@@ -372,7 +380,7 @@ def status(host: Host, name: str = NAME) -> Status:
                 try:                                      # all of it of the one that is said to be there
                     v = os.statvfs(fd)
                     st.total, st.used = v.f_blocks * v.f_frsize, (v.f_blocks - v.f_bfree) * v.f_frsize
-                    st.which, st.files = seen_as(fd, name), _count(fd)
+                    st.which, (st.files, st.uncounted) = seen_as(fd, name), _count(fd)
                 finally:
                     os.close(fd)
     else:
@@ -399,9 +407,10 @@ def init_on_free(host: Host) -> bool:
     return bool(found) and found[-1].lower() in ("1", "y", "yes", "on")
 
 
-def _count(disk: int) -> int:
+def _count(disk: int) -> tuple[int, bool]:
     """The files in the RAM disk open as `disk`, as closing it overwrites and deletes them: on its own device, never in another
-    filesystem mounted inside it (the close dialog counted a vault's files there among them)."""
+    filesystem mounted inside it (the close dialog counted a vault's files there among them). And whether there may be more: "0 files" was
+    said, and asked about, of one whose top folder was shut."""
     n = 0
 
     def count(fd: int, _names: list[str]) -> list[str]:
@@ -411,10 +420,10 @@ def _count(disk: int) -> int:
         n += sum(not folder for _, folder in kinds)
         return [name for name, folder in kinds if folder]
     try:
-        trees.descend(".", count, dir_fd=disk)
-    except OSError:                             # its top folder can't be looked into
-        pass
-    return n
+        missed = trees.descend(".", count, dir_fd=disk)
+        return n, bool(missed)
+    except OSError:                             # its top folder can't be looked into, or one can be and not listed
+        return n, True
 
 
 def left_by_app(path: Path) -> bool:
@@ -674,12 +683,19 @@ def _wipe(root: int, dev: int, delete: bool, whole: bool, met: dict[int, tuple[i
     saved after its folder was gone through, or in a file that had been overwritten already (as nano and a shell's > save: the
     same file), was deleted without being overwritten, and without a word. What was saved in one while it was being overwritten, behind
     where that had got to, is seen by reading it again: its time is that of the overwriting, then. Nor is one deleted that an error
-    kept from being overwritten: `kept` gets those, with what is said of each."""
+    kept from being overwritten, or from being opened (a program of root's runs from it, no descriptor left): `kept` gets those, with what is
+    said of each. But for one of root's that the user may not write to, which only root could overwrite."""
     w = Wipe()
     done: set[int] = set()                                # those overwritten, of a whole one: one with two names isn't twice
     # files with more than one name, by inode: how many names in all, and those met here
     links: dict[int, tuple[int, list[str]]] = {}
     inside: set[int] = set()                              # those with every name in here (the second time through)
+
+    def stays(st: os.stat_result, e: OSError) -> None:
+        if met is not None and kept is not None:
+            done.add(st.st_ino)
+            met[st.st_ino] = (-1, -1)
+            kept[st.st_ino] = f"{w.failed[-1]} ({e.strerror or type(e).__name__})"
 
     def overwrite(dfd: int, name: str, names: list[str], st: os.stat_result) -> None:
         if st.st_ino in done:                             # (what was saved in it since is seen to by `met`)
@@ -696,8 +712,10 @@ def _wipe(root: int, dev: int, delete: bool, whole: bool, met: dict[int, tuple[i
                 fd, readable = os.open(name, os.O_RDWR | how, dir_fd=dfd), True
             except PermissionError:                       # one of root's that the user can write to, and no more
                 fd, readable = os.open(name, os.O_WRONLY | how, dir_fd=dfd), False
-        except OSError:
+        except OSError as e:
             w.failed.append("/".join([*names, name]))
+            if not isinstance(e, PermissionError):
+                stays(st, e)
             return
         try:
             now = os.fstat(fd)
@@ -712,10 +730,7 @@ def _wipe(root: int, dev: int, delete: bool, whole: bool, met: dict[int, tuple[i
                 w.files += 1
         except OSError as e:
             w.failed.append("/".join([*names, name]))
-            if met is not None and kept is not None:
-                done.add(st.st_ino)
-                met[st.st_ino] = (-1, -1)                 # it stays
-                kept[st.st_ino] = f"{w.failed[-1]} ({e.strerror or type(e).__name__})"
+            stays(st, e)
         finally:
             os.close(fd)
 

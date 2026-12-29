@@ -111,10 +111,10 @@ def _make_room(disk: Path) -> None:
         pass
 
 
-def _write_mark(disk: Path, token: str) -> None:
+def _write_mark(disk: Path | int, token: str) -> None:
     """The mark written, whole at once: another copy that came by one half written took it for nobody's, and both were told that
     the disk was theirs. OSError where there is one, or no room for it."""
-    folder = os.open(disk, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    folder = os.dup(disk) if isinstance(disk, int) else os.open(disk, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     try:
         out = os.open(".", os.O_WRONLY | os.O_TMPFILE | os.O_CLOEXEC, 0o600, dir_fd=folder)     # (without a name until it is)
         try:
@@ -179,6 +179,21 @@ def unmark(disk: int) -> None:
         os.unlink(TOKEN, dir_fd=disk)
     except OSError:
         pass
+
+
+def mark_of(disk: int) -> str:
+    """The mark of the disk open as `disk`, or "": what remark() puts back."""
+    return _token(disk) or ""
+
+
+def remark(disk: int, mark: str) -> None:
+    """The disk open as `disk` wasn't closed after all: the mark it had (unmark) is put back, so whoever owned it still does. Not over one
+    that a copy of the app has written since."""
+    if mark and _token(disk) is None:
+        try:
+            _write_mark(disk, mark)
+        except OSError:                                 # (written meanwhile, or no room)
+            pass
 
 
 def owner_running(host: Host, disk: Path | int) -> bool:

@@ -2973,6 +2973,9 @@ function blockedNote(rd) {
     rd.blocked);
 }
 
+// How many files are in a RAM disk; one folder that couldn't be looked into, and it is that many or more.
+const filesIn = (rd) => !rd.uncounted ? plural(rd.files, "file") : rd.files ? `at least ${plural(rd.files, "file")}` : "how many files couldn't be told";
+
 function ramdiskPanel(rd, reload, redraw = () => {}) {
   const ui = RAMDISK_UI;
   const notes = [...(rd.inside ? [rd.inside] : []), ...rd.notes].map((n, i) => h("div", { class: "notebox risk small", key: `note-${i}` }, n));
@@ -2985,7 +2988,7 @@ function ramdiskPanel(rd, reload, redraw = () => {}) {
     const pct = rd.total ? Math.round(rd.used / rd.total * 100) : 0;
     return h("div", { class: "ramdisk", key: "open" },
       h("div", { class: "orow" }, h("span", { class: "badge st-pass" }, "open"), h("code", {}, rd.path),
-        h("span", { class: "small muted" }, `${fmtSize(rd.used)} of ${fmtSize(rd.total)} used (${pct}%), ${plural(rd.files, "file")}`)),
+        h("span", { class: "small muted" }, `${fmtSize(rd.used)} of ${fmtSize(rd.total)} used (${pct}%), ${filesIn(rd)}`)),
       h("div", { class: "small muted" }, (rd.noexec ? "Programs can't run from it. " : "Programs can run from it. ")
         + (rd.noswap ? "Kept out of swap." : "This kernel can't keep it out of swap.")),
       notes,
@@ -3048,7 +3051,7 @@ function closeRamdisk(rd, reload) {
   const browserDisk = rd.name === "TempBrowser";
   let m = null;
   m = modal({ title: `Close ${rd.path || "~/RAMDisk"}?`, body: [
-    h("p", {}, `Every file still in ${rd.path || "~/RAMDisk"} (${plural(rd.files, "file")}) is overwritten with zeros where it lies `
+    h("p", {}, `Every file still in ${rd.path || "~/RAMDisk"} (${filesIn(rd)}) is overwritten with zeros where it lies `
       + "in memory, deleted, and the RAM disk is unmounted. This can't be undone."
       + (browserDisk ? " The browser goes with it: downloading it again takes a few minutes." : "")),
     // the TempOutboxes' originals and what couldn't be cleaned: maybe the user's only copy, deleted with the rest

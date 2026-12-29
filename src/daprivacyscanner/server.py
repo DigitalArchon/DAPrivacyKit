@@ -1848,6 +1848,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         held, why = (await asyncio.to_thread(B.hold_all, host)) if name == ramdisk.BROWSER else ([], "")
         if why:
             return JSONResponse({"error": why}, status_code=409)
+        was = None                                      # (its owner's mark goes before the overwrite)
         try:
             async with holding("A RAM disk is being closed"):
                 wiped = None
@@ -1859,18 +1860,22 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
                                          f"inside ~/{name}. {'Its' if one else 'Their'} files aren't the RAM disk's to "
                                          f"overwrite, and ~/{name} can't be unmounted around {'it' if one else 'them'}.",
                                          "mounted": inside}, status_code=409)
+                was = await asyncio.to_thread(B.marked_as, host, st.path) if name == ramdisk.BROWSER else None
                 with changing():                        # the overwrite isn't cut short by quitting
                     try:                                # the TempOutboxes stopped meanwhile: their mat2 isn't a user
                         users, w = await in_thread(B.users_or_wipe, host, st.path, seen=seen, name="ramdisk-wipe")
                     except B.OutboxBusy:
+                        was = None
                         return JSONResponse({"error": "The TempOutbox is still cleaning a file: try again in a "
                                                       "few seconds. Nothing was closed."}, status_code=409)
                     except ramdisk.NotTheDisk as e:     # changed since it was looked at above
+                        was = None
                         return JSONResponse({"error": f"{e.strerror} Nothing was closed."}, status_code=409)
                     except OSError as e:
                         return JSONResponse({"error": f"~/{name} stays open: its files couldn't all be overwritten "
                                                       f"({e.strerror or type(e).__name__})."}, status_code=409)
                 if users:
+                    was = None
                     return JSONResponse({"error": f"Close {', '.join(users)} first: "
                                          f"{'it is' if len(users) == 1 else 'they are'} using files in ~/{name}.",
                                          "users": users}, status_code=409)
@@ -1892,17 +1897,21 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
                                              "overwritten, while administrator access was asked for. Take out what you "
                                              "need of it, then close it again.", "wiped": wiped}, status_code=409)
                     if e.data.get("another"):           # by another window of the app; what is there now is somebody's to use
+                        was = None
                         if not owner.owns(host, name, st.path):
                             owner.release(host, name)
                         return JSONResponse({"error": f"~/{name} was closed by another window of the app while administrator access "
                                              "was asked for, and a new one opened there since. The new one stays open.",
                                              "wiped": wiped}, status_code=409)
                     return JSONResponse({"error": f"It couldn't be closed: {e}", "wiped": wiped}, status_code=400)
+                was = None
                 owner.release(host, name)
                 if name == ramdisk.BROWSER:             # why a quit left it open, if it did: no longer so
                     await asyncio.to_thread(B.forget_left_open, host)
                     app.state.left_open = None
         finally:
+            if was is not None:                         # overwritten, or in part, and still open: quitting closes it then, or says why not
+                await asyncio.to_thread(B.stays_open, host, st.path, was)
             for fd in held:
                 owner.let_go(fd)
         return {"ramdisk": await asyncio.to_thread(ramdisk_view, host, name), "wiped": wiped,

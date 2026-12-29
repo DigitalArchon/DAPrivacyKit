@@ -65,8 +65,11 @@ def close(seen):
 mount()
 number, seen = disk.stat().st_dev, status()
 if how != "the same":                                   # closed in another window, and opened again there
-    subprocess.run(["umount", str(disk)], check=True)
-    mount()
+    for _ in range(50):                                 # (a program beside this one can take the number that came free: once more, then)
+        subprocess.run(["umount", str(disk)], check=True)
+        mount()
+        if disk.stat().st_dev == number:
+            break
 (disk / "draft.txt").write_text("the draft")
 got = {"seen": [seen["open"], seen["files"]], "same number": disk.stat().st_dev == number, "first": close(seen)}
 if os.path.ismount(disk):
@@ -128,7 +131,7 @@ def test_one_whose_top_folder_is_shut_is_told_apart_too(cat, host, mounting, mon
     disk.chmod(0o700)
     (disk / "x").write_text("x")
     disk.chmod(0o600)
-    assert shown(c)["which"] and shown(c)["files"] == 0
+    assert shown(c)["which"] and (shown(c)["files"], shown(c)["uncounted"]) == (0, True)
     monkeypatch.setattr(R, "which", R.device_of)                        # what is in it can't be told then
     assert shown(c)["which"] == ""
     r = close_disk(c)

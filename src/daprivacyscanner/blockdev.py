@@ -775,13 +775,13 @@ def assess_fde(devices: list[Device]) -> FdeAssessment:
         return FdeAssessment("partial", root, plain, "/ is spread over several devices, and not all of them are encrypted",
                              mixed_root=True)
     if root.unsure and root.on_crypt:
-        return FdeAssessment(None, root, plain, "/ is spread over several devices, and which they are couldn't all be read")
+        return FdeAssessment(None, root, plain, "what / is on couldn't all be read, so whether all of it is encrypted can't be told")
     if not root.encrypted:
         return FdeAssessment("none", root, ["/"], "/ is not on an encrypted (dm-crypt) device")
     if plain:
         return FdeAssessment("partial", root, plain, "/ is encrypted; some other mounted filesystems are not")
     unsure = unsure_data_mounts(devices)
     if unsure:
-        return FdeAssessment(None, root, [], f"/ is encrypted, but {', '.join(unsure)} is spread over several devices, and "
-                                             "which they are couldn't all be read", unsure=unsure)
+        return FdeAssessment(None, root, [], f"/ is encrypted, but what {', '.join(unsure)} is on couldn't all be read, so "
+                                             "whether all of it is encrypted can't be told", unsure=unsure)
     return FdeAssessment("full", root, [], "/ and every other fixed data filesystem are encrypted")

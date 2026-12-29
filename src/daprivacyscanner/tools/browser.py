@@ -2105,10 +2105,36 @@ class NotAgain(ramdisk.NotTheDisk):
     """~/TempBrowser isn't overwritten a second time: it is another window's by now, or may be another one."""
 
 
-def _is_as_seen(disk: int, name: str, seen: str | None) -> None:
-    """Raises Another where the RAM disk open as `disk` isn't the one that the user was asked about (`seen`: ramdisk.seen_as)."""
+def marked_as(host: Host, path: Path) -> tuple[str, str]:
+    """Which ~/TempBrowser is open (ramdisk.which), and the mark of the copy of the app that owns it, for stays_open; ("", "") where that
+    can't be told."""
+    try:
+        with ramdisk.held(host, path) as disk:
+            return ramdisk.which(disk), owner.mark_of(disk)
+    except OSError:
+        return "", ""
+
+
+def stays_open(host: Host, path: Path, was: tuple[str, str]) -> None:
+    """After a close that left ~/TempBrowser open once its mark was gone (wipe_disk): it is the copy's again that owned it (`was`:
+    marked_as), or else this one's, which was asked to close it, where no copy that is running owns it. Quitting left it open, with what was
+    in it, and nobody said so. Another one that is open there by now stays as it is."""
+    try:
+        with ramdisk.held(host, path, was[0]) as disk:
+            owner.remark(disk, was[1])
+        owner.claim(host, DISK, path)
+    except OSError:
+        pass
+
+
+def _is_as_seen(host: Host, path: Path, disk: int, seen: str | None) -> list[str]:
+    """Raises Another where the RAM disk open as `disk` isn't the one that the user was asked about (`seen`: ramdisk.seen_as). Told by what is in
+    it, one that a program keeps writing to is never the same: the programs using it are the answer then."""
+    name = path.name
     if seen is None or seen == ramdisk.seen_as(disk, name):
-        return
+        return []
+    if not ramdisk.one_of_a_kind(ramdisk.which(disk)) and (users := disk_users(host, path)):
+        return users
     raise ramdisk.Another((f"~/{name} was closed, and another one opened there, since you were asked." if ramdisk.one_of_a_kind(seen) else
                            f"What is in ~/{name} has changed since you were asked, or it is another one.")
                           + " See what is in it now, then close it.")
@@ -2123,16 +2149,16 @@ def users_or_wipe(host: Host, path: Path, again: str = "", seen: str | None = No
     said yes to closing (ramdisk.Status.which), and no other is overwritten (ramdisk.Another)."""
     if path.name != DISK:
         with ramdisk.held(host, path) as disk:
-            _is_as_seen(disk, path.name, seen)
-            users = disk_users(host, path)
+            users = _is_as_seen(host, path, disk, seen) or disk_users(host, path)
             return (users, None) if users else ([], ramdisk.wipe(disk, name=path.name))
     with outboxes_stopped(), ramdisk.held(host, path, again) as disk:
         if again and (not ramdisk.one_of_a_kind(again) or owner.others(host, DISK, disk)):
             raise NotAgain("another window of the app uses it now" if ramdisk.one_of_a_kind(again) else
                            "whether it is still the same one couldn't be told")
-        _is_as_seen(disk, DISK, seen)
-        end_display(host, path)                         # the browser has quit, and its own display not yet
-        users = disk_users(host, path)
+        users = _is_as_seen(host, path, disk, seen)
+        if not users:
+            end_display(host, path)                     # the browser has quit, and its own display not yet
+            users = disk_users(host, path)
         return (users, None) if users else ([], wipe_disk(disk))
 
 
