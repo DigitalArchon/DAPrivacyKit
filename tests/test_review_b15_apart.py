@@ -77,6 +77,30 @@ def test_the_tests_own_names_can_be_the_ones_that_go_elsewhere(cat, tmp_path, do
     assert out.status is Status.UNKNOWN and f"wlp0s20f3 (names under {domain.strip('~')})" in out.summary
 
 
+OUTSIDE = "Lookups that leave this computer outside the tunnel (its settings)"
+ON_LXD = ROUTED + "\nLink 9 (lxdbr0)\n    Current Scopes: DNS\n         Protocols: -DefaultRoute\n       DNS Servers: 10.77.0.1\n        DNS Domain: ~{}\n"
+
+
+@pytest.mark.parametrize("text, says, status", [
+    (with_domain("bash.ws"), "wlp0s20f3 (names under bash.ws)", Status.UNKNOWN), (with_domain("bash.ws", "lan"), "wlp0s20f3 (names under bash.ws)", Status.UNKNOWN),
+    (with_domain("lan"), "only names under lan", Status.PASS), (with_domain("corp.example"), "only names under corp.example", Status.WARN), (ROUTED, "none", Status.PASS),
+    (ON_LXD.format("bash.ws"), "couldn't be told", Status.UNKNOWN), (ON_LXD.format("lxd"), "only names under lxd", Status.PASS)])      # (a server on this computer: whom that asks isn't known)
+def test_what_the_online_test_says_of_this_computers_own_settings(cat, tmp_path, text, says, status):
+    out = T.run(cat, "net.dns_leak", resolving(tmp_path, "127.0.0.53", text), report("203.0.114.7", M247, CLOUDFLARE), vpn_active=True)
+    assert out.status is status and ev(out)[OUTSIDE] == says, out.summary
+
+
+@pytest.mark.parametrize("text, outside", [(with_domain("corp.example"), True), (ON_LXD.format("corp.example"), False)])
+def test_names_answered_on_this_computer_arent_said_to_leave_the_tunnel(cat, tmp_path, text, outside):
+    out = T.run(cat, "net.dns_leak", resolving(tmp_path, "127.0.0.53", text), report("203.0.114.7", M247, CLOUDFLARE), vpn_active=True)
+    assert out.status is Status.WARN and ("those lookups elsewhere, outside the tunnel." in out.summary) is outside
+
+
+def test_only_a_domain_of_the_wifis_that_isnt_a_home_networks_makes_it_a_warning(cat, tmp_path):
+    out = T.run(cat, "net.dns_leak", wifi_host(tmp_path, "lan", "corp.example"), report("203.0.114.7", M247, CLOUDFLARE), vpn_active=True)
+    assert out.status is Status.WARN and "doesn't hold for names under corp.example, which" in out.summary         # ("lan" is in the notes)
+
+
 @pytest.mark.parametrize("domain", ["lan", "~home.arpa", "fritz.box", "office.local", "~168.192.in-addr.arpa", "1.168.192.in-addr.arpa", "17.172.in-addr.arpa",
                                     "~d.f.ip6.arpa", "0.8.e.f.ip6.arpa"])
 def test_a_home_networks_own_names_leave_the_pass_with_the_exception_in_it(cat, tmp_path, domain):

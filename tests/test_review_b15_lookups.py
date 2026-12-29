@@ -243,6 +243,16 @@ def test_a_tunnels_own_server_on_this_computer_is_not_in_the_tunnel(cat, tmp_pat
     assert apart.links == ("tailscale0",) and apart.ways == () and said(cat, host)[0].status is Status.UNKNOWN
 
 
+def test_a_leak_that_is_known_is_said_beside_what_isnt(cat, tmp_path):
+    """One tunnel's own server asked outside it (an older systemd), and a server for the rest on this computer."""
+    text = RESOLVECTL_ROUTED.replace("  resolv.conf mode: stub\n", "  resolv.conf mode: stub\n       DNS Servers: 127.0.0.9\n        DNS Domain: ~.\n") + MESH + "~.\n"
+    host = mesh(tmp_path, text, 247)
+    assert N.dns_outside_tunnel(host) == [f"100.100.100.100 (through {CARD})"]
+    leaks, plain = said(cat, host)
+    assert leaks.status is Status.FAIL and f"100.100.100.100 (through {CARD})" in leaks.summary and "Where DNS lookups go couldn't all be told" in [n.title for n in leaks.notes]
+    assert plain.status is not Status.PASS and online(cat, host).status is Status.UNKNOWN
+
+
 def test_names_are_apart_only_where_every_other_goes_elsewhere(tmp_path):
     """Without a VPN, the one connection's own domain; and with one, a domain of the tunnel that carries the rest."""
     assert N.names_apart(resolving(tmp_path / "1", STUB, REAL.replace("     Default Route: yes", "        DNS Domain: corp.example").split("\nDelegate")[0]), [], []) == []
