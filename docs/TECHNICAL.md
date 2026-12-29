@@ -956,11 +956,12 @@ also through `online.Net`, and only when the user starts it. Check for updatesâ€
 a newer version of itself, also only when the user clicks it.
 
 An odd answer says nothing by itself. In the DNS leak test a resolver in the network the test saw this computer in is the
-VPN's only when that network is one (a VPN company's, a hosting network, a public DNS service's), or when this computer's
-routes and DNS settings both go into the tunnel (a VPN of one's own, at home or at work, comes out in an ordinary provider's
+VPN's only when that network is a VPN company's own, or when this computer's DNS settings all go into the tunnel: a hosting network
+or a public DNS service that the VPN comes out in can be the one the router asks, too, and then it is unknown. In an ordinary provider's
+network the routes have to go into the tunnel as well (a VPN of one's own, at home or at work, comes out in an ordinary provider's
 network); its page is reached over IPv6 round a tunnel for IPv4 alone, and then the network it saw is the internet provider's
 (`_reached_around`). A router that answers the UPnP search and says its description is at another address, or over https, isn't
-asked there, and is a router whose list couldn't be read, not "no router".
+asked there, and is a router whose list couldn't be read, not "no router"; so is one that names a list without its address (`<controlURL/>`).
 
 ### Check for updatesâ€¦
 
@@ -2689,7 +2690,7 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
   1 MB in each) is read as such (`_Reader.data`): a key that says who made something
   (`_MADE_IT`, of the words in a key, a tag's `property` or a `<meta>`'s name: `author`, `created_by`, `schema:colorist`,
   `article:author:name`; not `creatorTool` or `sortBy`), a person's own name or mail address (`_OF_A_PERSON`, `_MAIL`, which has to be one; not a
-  company's), a publisher that isn't said to be something else than a person (`_NO_PERSON`; an `Agent` may be one), whatever address, prefix or word of its own it is written with (`@context`, never fetched), what a reference to it (`@id`) stands
+  company's), a publisher that isn't said to be something else than a person (`_NO_PERSON`; an `Agent` may be one), there or where its `@id` is described, whatever address, prefix or word of its own it is written with (`@context`, never fetched), what a reference to it (`@id`) stands
   for, and anybody called a `Person`; none of these in what the page is about or cites (`_SUBJECT`; in JSON that isn't linked data, with no key that begins with `@` around it, those are
   words like any other, and what is in them counts), and none that is a licence (`_LICENCE`: "CC BY 4.0"). What is left out as no name is left
   out as a whole word: `contributorTypesetter` was missed as a kind of `contributorType`, and the copy called clean. Where that can't be told, the part counts as not read and its copy is

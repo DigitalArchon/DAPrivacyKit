@@ -77,9 +77,24 @@ def test_the_same_ordinary_network_is_no_proof_of_a_vpn(cat, tmp_path, name):
 
 @pytest.mark.parametrize("exit_", [M247, MULLVAD, CLOUDFLARE])
 def test_a_vpns_or_hosting_network_is_still_its_exit(cat, tmp_path, exit_):
-    assert leak(cat, tmp_path, report("203.0.114.7", exit_, exit_)).status is Status.PASS
-    assert T.run(cat, "net.dns_leak", make_host(tmp_path / "bare"), report("203.0.114.7", exit_, exit_),
-                 vpn_active=True).status is Status.PASS
+    out = leak(cat, tmp_path, report("203.0.114.7", exit_, exit_))
+    assert out.status is Status.PASS and "DNS goes through the VPN" in out.summary
+
+
+@pytest.mark.parametrize("exit_, sure", [(M247, False), (CLOUDFLARE, False), (MULLVAD, True)])
+@pytest.mark.parametrize("others", [(), (CLOUDFLARE,), (MULLVAD,)])
+def test_a_resolver_in_the_exits_own_network_may_have_been_asked_beside_the_tunnel(cat, tmp_path, exit_, sure, others):
+    """Cloudflare, or a hosting network, that both the VPN comes out in and the router asks: it was the VPN's, "DNS goes through the VPN",
+    with a note that some lookups don't (the review of 2a4b87b)."""
+    from daprivacyscanner.host import CommandResult
+    net = report("203.0.114.7", exit_, exit_, *others)
+    sure = sure and CLOUDFLARE not in others
+    out = leak(cat, tmp_path, net, **{"resolvectl status": CommandResult((), 0, RESOLVECTL_LEAK, "")})
+    assert out.status is (Status.PASS if sure else Status.UNKNOWN) and "DNS goes through the VPN" not in out.summary
+    assert "wlp0s20f3" in str(out.notes) if sure else (CLOUDFLARE if exit_ == MULLVAD else exit_) in out.summary and "wlp0s20f3" in out.summary
+    out = T.run(cat, "net.dns_leak", make_host(tmp_path / "bare"), net, vpn_active=True)      # and where they don't say
+    assert out.status is (Status.PASS if sure else Status.UNKNOWN) and "DNS goes through the VPN" not in out.summary
+    assert "settings" in out.summary
 
 
 # ------------------------------------------------------------------ a router that answers oddly
@@ -104,15 +119,35 @@ def test_a_router_that_describes_itself_oddly_ends_no_test(cat, tmp_path, where)
     assert out.status is Status.UNKNOWN and T.val(out, "UPnP router") == "192.168.1.1"
 
 
-@pytest.mark.parametrize("where", ["http://[", "//[", "http://10.9.9.9/ctl"])
+@pytest.mark.parametrize("where", ["http://[", "//[", "http://10.9.9.9/ctl", "", "  ", "KIND", "KIND<controlURL/>", "<controlURL>/ctl</controlURL>", "<serviceType/>"])
 def test_one_of_a_routers_two_lists_that_cant_be_asked_is_no_pass(cat, tmp_path, where):
     """It has one for each way it can be connected. The one that could be asked had nothing, and nothing was said of the other."""
-    second = f"<service><serviceType>urn:schemas-upnp-org:service:WANPPPConnection:1</serviceType><controlURL>{where}</controlURL></service>"
+    kind = "<serviceType>urn:schemas-upnp-org:service:WANPPPConnection:1</serviceType>"
+    second = f"<service>{where if where.startswith('<') else f'{kind}<controlURL>{where}</controlURL>'}</service>".replace("KIND", kind)
     text = T.IGD_XML if isinstance(T.IGD_XML, str) else T.IGD_XML.decode()
     both = text.replace("</service>", f"</service>{second}", 1)
     assert both != text
     out = T.run(cat, "net.upnp_forwards", make_host(tmp_path, commands=MINE), router("192.168.1.30", desc=HttpResult(200, both.encode())))
-    assert out.status is Status.UNKNOWN
+    assert out.status is Status.UNKNOWN and "names no list" in out.summary
+    out = T.run(cat, "net.upnp_forwards", make_host(tmp_path / "2", commands=MINE), router("192.168.1.20", desc=HttpResult(200, both.encode())))
+    assert out.status is Status.FAIL and "forwards 1 internet port " in out.summary                 # what the other says still counts
+
+
+def test_a_routers_other_services_are_no_lists(cat, tmp_path):
+    second = "<service><serviceType>urn:schemas-upnp-org:service:WANCommonInterfaceConfig:1</serviceType><controlURL/></service>"
+    net = router("192.168.1.30", desc=HttpResult(200, T.IGD_XML.replace("</service>", f"</service>{second}", 1).encode()))
+    assert T.run(cat, "net.upnp_forwards", make_host(tmp_path, commands=MINE), net).status is Status.PASS
+
+
+@pytest.mark.parametrize("address, reached", [("[2a02:1234::5]", True), ("[::]", True), ("*", True), ("[2a02:1234::6]", False), ("[fe80::5]%eth0", False), ("0.0.0.0", False),
+                                              ("[::ffff:192.168.1.20]", False), ("[::1]", False)])
+def test_a_service_on_the_public_address_alone_is_reached_there(cat, tmp_path, address, reached):
+    """Only those on every address were counted: "No service listens on IPv6 on all interfaces", and a pass."""
+    from daprivacyscanner.network import Listener
+    host = make_host(tmp_path, files={"/proc/net/if_inet6": "2a021234000000000000000000000005 02 40 00 00   eth0\n"},
+                     commands={"ip -o addr show": "2: eth0    inet6 2a02:1234::5/64 scope global\n2: eth0    inet6 fe80::5/64 scope link\n"})
+    out = T.run(cat, "net.ipv6_reachable", host, FakeNet(), listeners=[Listener("tcp", address, 8080, "web")], ipv6_global=True)
+    assert out.status is (Status.WARN if reached else Status.PASS)
 
 
 def test_a_second_router_that_answers_oddly_is_no_pass(cat, tmp_path):

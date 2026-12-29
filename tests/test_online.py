@@ -144,7 +144,7 @@ def test_dns_leak_with_a_vpn(cat, tmp_path):
     o = run(cat, "net.dns_leak", make_host(tmp_path), fake, vpn_active=True)
     assert o.status is Status.FAIL and "Telstra" in val(o, "Resolver")
     assert sum(1 for c in fake.contacted if c.startswith("dns:") and c.endswith(".z7hij91nf410831q.bash.ws")) == 10
-    assert run(cat, "net.dns_leak", make_host(tmp_path), leak_net("AS9009 M247"), vpn_active=True).status is Status.PASS
+    assert run(cat, "net.dns_leak", tunnel_host(tmp_path / "in"), leak_net("AS9009 M247"), vpn_active=True).status is Status.PASS
 
 
 def tunnel_host(tmp_path, resolvectl=None):
@@ -172,9 +172,10 @@ def test_a_public_resolver_is_a_pass_only_where_lookups_go_into_the_tunnel(cat, 
     assert o.status is Status.UNKNOWN and "wlp0s20f3" in o.summary
     o = run(cat, "net.dns_leak", make_host(tmp_path / "none"), leak_net(resolver), vpn_active=True)
     assert o.status is Status.UNKNOWN and "settings don't say" in o.summary
-    # the provider's own resolvers are no question, wherever the settings send the rest
-    o = run(cat, "net.dns_leak", tunnel_host(tmp_path / "own", RESOLVECTL_LEAK), leak_net("AS9009 M247"), vpn_active=True)
+    # the provider's own resolvers are no question, wherever the settings send the rest: which is said, and that it is
+    o = run(cat, "net.dns_leak", tunnel_host(tmp_path / "own", RESOLVECTL_LEAK), leak_net("AS62371 PROTON Proton AG"), vpn_active=True)
     assert o.status is Status.PASS and any(n.title == "Some lookups leave outside the tunnel" for n in o.notes)
+    assert "DNS goes through the VPN" not in o.summary and "let lookups out beside the tunnel" in o.summary
 
 
 def test_dns_leak_names_the_leaking_network(cat, tmp_path):

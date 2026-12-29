@@ -379,7 +379,9 @@ class DnsLeak(OnlineCheck):
                     "see you in the same network then, it is your provider's, and it sees every site you look up.", *ev)
             through = ("DNS goes through the VPN: this computer sends every lookup into the tunnel, and the resolvers that answered "
                        f"are in the network it comes out in ({exit_name[:80]}){beside}.")
-        unsure = [k for k in ("public", "hosting") if k in kinds]
+        # (the network websites see this computer in can be one as well: that a resolver is in it says no more of the way there)
+        shared = not data.network_owner(exit_name) and (data.is_datacentre(exit_name) or data.is_public_dns(exit_name))
+        unsure = [k for k in ("exit", "public", "hosting") if k in kinds and (k != "exit" or shared)]
         if unsure and outside != []:
             nets = sorted({e.get("asn") or e.get("isp") or "?" for k in unsure for e in kinds[k]})
             where = (f"this computer sends lookups outside the tunnel ({', '.join(outside)[:120]})" if outside else
@@ -401,6 +403,10 @@ class DnsLeak(OnlineCheck):
             notes.append(Note("info", "Resolvers in another hosting network",
                               "Some resolvers are in a hosting network other than the one your traffic comes out in. VPNs often rent "
                               "their DNS servers separately, so this is usual."))
+        if outside != []:                       # what answered this time, and no more than that
+            through = ("The resolvers that answered this time are in your VPN's own network: none is in an ordinary internet provider's. " + (
+                "This computer's settings let lookups out beside the tunnel, though." if outside else
+                "Whether every lookup goes into the tunnel couldn't be told from this computer's settings."))
         if outside:
             notes.append(Note("risk", "Some lookups leave outside the tunnel",
                               f"This computer's settings send lookups to {', '.join(outside)[:150]}, outside the tunnel. "
@@ -909,8 +915,8 @@ def _same_lan_host(url: str, host: str) -> bool:
 
 
 def upnp_controls(description: str, location: str) -> list[tuple[str, str]] | None:
-    """(service type, control URL) of the WAN connection services in an IGD description; None for one that can't be
-    read (cut short, not XML)."""
+    """(service type, control URL) of the WAN connection services in an IGD description, "" where it gives none, or doesn't say what
+    the service is; None for one that can't be read (cut short, not XML)."""
     try:
         root = ET.fromstring(description)
     except ET.ParseError:
@@ -920,9 +926,9 @@ def upnp_controls(description: str, location: str) -> list[tuple[str, str]] | No
     for svc in (e for e in root.iter() if e.tag.endswith("}service") or e.tag == "service"):
         kind = next((c.text or "" for c in svc if c.tag.endswith("serviceType")), "")
         ctrl = next((c.text or "" for c in svc if c.tag.endswith("controlURL")), "")
-        if any(w in kind for w in WAN_SERVICES) and ctrl:
+        if not kind.strip() or any(w in kind for w in WAN_SERVICES):
             try:
-                ctrl = urllib.parse.urljoin(base, ctrl.strip())
+                ctrl = urllib.parse.urljoin(base, ctrl.strip()) if kind.strip() and ctrl.strip() else ""
             except ValueError:                  # "http://[": it stays what it is, which is no address of the router's
                 pass
             out.append((kind.strip(), ctrl))
@@ -983,7 +989,7 @@ class UpnpForwards(OnlineCheck):
                 unread.append("its description " + (f"wasn't given (HTTP {d.status})" if d.status not in (None, 200) else
                                                     "couldn't be read"))
             elif not controls or not all(_same_lan_host(ctrl, host) for _, ctrl in controls):   # (it can have two)
-                unread.append("it names no list of them, or one at an address that isn't its own")
+                unread.append("it names no list of them, or one without an address or at one that isn't its own")
             for kind, ctrl in controls or []:
                 if not _same_lan_host(ctrl, host):
                     continue
@@ -1227,11 +1233,12 @@ class UpdatesRefreshed(OnlineCheck):
 # ------------------------------------------------------------------ reachable over IPv6
 
 def _v6_listeners(scan: Scan) -> list:
-    """Exposed services that also listen on IPv6 (net.exposed keeps one socket per port, which
-    may be the IPv4 one)."""
+    """Exposed services that also listen on IPv6, on every address or on a public one of this computer's (net.exposed keeps one
+    socket per port, which may be the IPv4 one)."""
     listeners = scan.context.listeners or []
-    v6 = {(s.proto, s.port) for s in listeners if s.wildcard and s.host_part in ("[::]", "*")}
-    return [s for s in net.exposed(listeners, net.ephemeral_range(scan.host)) if (s.proto, s.port) in v6]
+    public = {str(ipaddress.ip_address(a)) for found in net.global_ipv6(scan.host).values() for a in found}
+    v6 = {(s.proto, s.port) for s in listeners if 6 in s.families and (s.wildcard or s.ip.lower() in public)}
+    return [s for s in net.exposed(listeners, net.ephemeral_range(scan.host), net.address_interfaces(scan.host)) if (s.proto, s.port) in v6]
 
 
 @register
@@ -1249,7 +1256,7 @@ class Ipv6Reachable(OnlineCheck):
             return unknown("Couldn't list which services listen on the network, so which of them IPv6 reaches isn't known.")
         candidates = _v6_listeners(scan)
         if not candidates:
-            return passed("No service listens on IPv6 on all interfaces.")
+            return passed("No service listens on a public IPv6 address of this computer's.")
         tool, rules, why = firewall_rules(scan)
         ev = [Evidence.val("Host firewall", tool or "none")]
         if rules is not None:
