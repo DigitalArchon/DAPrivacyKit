@@ -486,7 +486,9 @@ A folder in memory, `~/RAMDisk`, for work that shouldn't touch the disk.
 If a program still has a file open there, closing is refused and names the program ("Close X first"). If
 something is mounted inside it (a vault, a network share, a drive), closing waits until you unmount it: its files
 are never overwritten or deleted. The same if something is mounted over it, or over your home folder: the RAM disk is
-then hidden, and what you see at `~/RAMDisk` isn't what is in it. Copies that other programs made (thumbnails, recent-file lists) are outside it;
+then hidden, and what you see at `~/RAMDisk` isn't what is in it. If a second memory disk is mounted at `~/RAMDisk` too, the
+app can't tell which is which and closes neither: take out what you need, unmount the upper one with the command it shows, and
+try again. Copies that other programs made (thumbnails, recent-file lists) are outside it;
 the tool says so.
 
 The system's log doesn't note the RAM disk being opened or closed (the app keeps systemd from logging it), but it
@@ -570,7 +572,8 @@ starts it without that entry.
 - **Add a file to upload…** copies one of your files into the browser's *To upload* folder, cleaned of
   metadata first by default. The file's name goes with it. A file you drag into *To upload* yourself goes
   as it is. A link inside `~/TempBrowser` is never followed (the browser could have made one that points at a
-  file of yours): choose the file itself.
+  file of yours): choose the file itself. While something else (a drive, a vault, another folder) is mounted inside
+  `~/TempBrowser`, nothing is copied in and no browser starts, as the files could end up there: the panel says what to unmount.
 - Finished downloads are listed in the panel. The app says what each really is, whatever its name (a
   program disguised as a PDF is named as a program). **Save…** copies one out to a folder you choose.
   **View offline…** opens a document or picture in your usual viewer with no network, so the document

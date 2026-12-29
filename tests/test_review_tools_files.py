@@ -184,7 +184,7 @@ def test_a_file_of_holes_or_larger_than_the_disk_isn_t_read(host, monkeypatch):
     assert [e.name for e in got] == ["small.pdf"] and other == 1
     with pytest.raises(T.TransferError, match="isn't a finished download"):
         T.snapshot(host, "tor-browser", "huge.pdf", "x")
-    monkeypatch.setattr(T, "_disk_size", lambda host: 1000)            # larger than the disk: not plain either
+    monkeypatch.setattr(T, "_disk_size", lambda fd: 1000)            # larger than the disk: not plain either
     assert T.downloads(host, "tor-browser") == ([], 2)
 
 

@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .. import blockdev, trees
+from ..fix import shell
 from ..host import Host
 from ..procnames import comm
 
@@ -56,6 +57,7 @@ class Status:
     other: str = ""                 # something else is mounted there
     over: str = ""                  # it is open, and something else is mounted over it: what that is
     blocked: str = ""               # it is open, and can't be used or closed as it is (that, or it can't be told apart): why
+    inside: str = ""                # something is mounted inside it: what, and why nothing is put in it meanwhile
     leftover: bool = False          # closed, and its empty folder is still there (after a reboot, or a logout)
     notes: list[str] = field(default_factory=list)
     init_on_free: bool = False      # the kernel clears freed memory: what the overwrite can't reach is cleared too
@@ -63,7 +65,7 @@ class Status:
     def to_dict(self, home: Path) -> dict:
         return {"path": "~/" + self.path.name, "name": self.path.name, "full_path": str(self.path), "open": self.open, "size": self.size,
                 "noexec": self.noexec, "noswap": self.noswap, "used": self.used, "total": self.total,
-                "files": self.files, "other": self.other, "blocked": self.blocked, "leftover": self.leftover, "notes": self.notes,
+                "files": self.files, "other": self.other, "blocked": self.blocked, "inside": self.inside, "leftover": self.leftover, "notes": self.notes,
                 "init_on_free": self.init_on_free}
 
 
@@ -84,7 +86,6 @@ def commands(host: Host, name: str = NAME, size_mb: int = DEFAULT_MB) -> dict[st
     after every file has been overwritten and deleted as the user."""
     import pwd
     from .. import helper
-    from ..fix import shell
     path = os.path.realpath(folder(host, name))
     try:
         gid = pwd.getpwuid(host.uid).pw_gid
@@ -178,6 +179,13 @@ def look(host: Host, path: Path) -> Look:
     if top.id != disk.id:
         where = f"~/{path.name}" if top.point == point else f"{top.point}, which hides ~/{path.name}"
         return Look(disk, over=top.fstype, blocked=f"Something else ({top.fstype}) is mounted over {where}. Unmount it first.")
+    # another on it, or under it, mounted as the RAM disk is or not: which of them is the RAM disk? Closing emptied the upper
+    # one, the wrong one (review of 2026-12-29). One listed twice, under two views of /home, has one device.
+    more = next((m for m in reversed(at) if m.device != disk.device), None)
+    if more is not None:
+        return Look(disk, over=more.fstype, blocked=f"Two filesystems ({more.fstype} and {disk.fstype}) are mounted on {name}, one over "
+                    "the other, so whether what is seen there is the RAM disk can't be told. Take out what you need of it, then "
+                    f"unmount the upper one (sudo umount {shell([point])}).")
     # one of this user's own that is mounted somewhere else as well (/run/user/UID bound there): whose files are they?
     place = blockdev.place_of(table, disk)
     twice = next((m for m in table if m.device == disk.device and m.root == "/" and m.id != disk.id
@@ -198,6 +206,15 @@ def mounts_inside(host: Host, path: Path) -> list[str]:
         [f"what is over ~/{Path(path).name}"] if look(host, path).over else [])
 
 
+def inside_note(host: Host, path: Path) -> str:
+    """Why nothing is copied into a RAM disk that has something mounted inside it, or "": the copy could end up there, on
+    a drive, and stay when the RAM disk is closed."""
+    inside = mounts_inside(host, path)
+    one = len(inside) == 1
+    return (f"{', '.join(inside)} {'is' if one else 'are'} mounted inside ~/{path.name}, so what is put there isn't in the RAM disk. "
+            f"Unmount {'it' if one else 'them'} first.") if inside else ""
+
+
 def mounted(host: Host, name: str = NAME, under: bool = False) -> bool:
     """Whether it is open, and what is written there goes into it: not one that something else hides, unless `under`.
     From the mount table alone: cheap enough to ask every few seconds."""
@@ -205,23 +222,44 @@ def mounted(host: Host, name: str = NAME, under: bool = False) -> bool:
     return found.disk is not None and (under or not found.blocked)
 
 
-@contextlib.contextmanager
-def held(host: Host, path: Path) -> Iterator[int]:
-    """The RAM disk at `path`, opened, for looking for its users and then wiping what was looked at (wipe takes the
-    descriptor): what is opened is the mount the table says is the RAM disk, by the kernel's own number for it. Raises
-    NotTheDisk where that can't be told, and OSError. Let go of before it is unmounted: it holds it."""
+def opened(host: Host, path: Path) -> int:
+    """The RAM disk at `path`, opened (the caller closes it): what is opened is the mount the table says is the RAM disk, by
+    the kernel's own number for it. Raises NotTheDisk where that can't be told, and OSError. It can't be unmounted
+    meanwhile."""
     fd = os.open(path, trees.O_DIR)
     try:
         found = look(host, path)
         if found.blocked or found.disk is None:
             raise NotTheDisk(found.blocked or f"~/{path.name} isn't open.")
         if host.root == Path("/"):                        # a fixture's folder is on the disk of the tests
-            dev = os.fstat(fd).st_dev
-            if str(trees.mount_id(fd)) != found.disk.id or f"{os.major(dev)}:{os.minor(dev)}" != found.disk.device:
+            if str(trees.mount_id(fd)) != found.disk.id or device_of(fd) != found.disk.device:
                 raise NotTheDisk(f"What is at ~/{path.name} isn't what the list of what is mounted says is there. Try again.")
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+@contextlib.contextmanager
+def held(host: Host, path: Path) -> Iterator[int]:
+    """The same for looking for its users and then wiping what was looked at (wipe takes the descriptor)."""
+    fd = opened(host, path)
+    try:
         yield fd
     finally:
         os.close(fd)
+
+
+def device_of(folder: int | Path) -> str:
+    """The number of the filesystem a folder (its descriptor) is on, as the mount table writes it (0:71)."""
+    dev = os.stat(folder).st_dev
+    return f"{os.major(dev)}:{os.minor(dev)}"
+
+
+def closing(host: Host, name: str, device: str = "") -> dict:
+    """What the helper is asked to unmount: the one that was overwritten (`device`), and no other that is there by then."""
+    known = device and host.root == Path("/")             # a fixture's folder is on the disk of the tests
+    return {"name": name, **({"device": device} if known else {})}
 
 
 def status(host: Host, name: str = NAME) -> Status:
@@ -245,6 +283,7 @@ def status(host: Host, name: str = NAME) -> Status:
             st.leftover = path.is_dir() and not path.is_symlink() and not any(path.iterdir()) and left_by_app(path)
         except OSError:
             st.leftover = False
+    st.inside = inside_note(host, path) if st.open and not st.blocked else ""
     st.notes = memory_notes(host, st)
     st.init_on_free = init_on_free(host)
     return st
@@ -457,6 +496,7 @@ class Wipe:
     bytes: int = 0
     failed: list[str] = field(default_factory=list)      # names that couldn't be overwritten
     linked: list[str] = field(default_factory=list)      # names of files left as they are: they have another name elsewhere
+    device: str = ""                                      # of a whole RAM disk: which one was emptied (device_of)
 
 
 def _overwrite(fd: int, size: int) -> int:
@@ -488,7 +528,9 @@ def wipe(folder: Path | int, device: int | None = None, delete: bool = True) -> 
     (OSError), and so are the contents of a file that has another name outside of it (Wipe.linked: a hard link; only the
     name in the folder goes)."""
     if isinstance(folder, int):
-        return _wipe(folder, os.fstat(folder).st_dev, delete, True)
+        w = _wipe(folder, os.fstat(folder).st_dev, delete, True)
+        w.device = device_of(folder)
+        return w
     root = trees.open_folder(folder)
     try:
         return _wipe(root, os.fstat(root).st_dev if device is None else device, delete, False)

@@ -66,7 +66,8 @@ Changes (each returns {"changed": bool, "change_id"}; the journal keeps what was
 
 The RAM disk (a tool: mounted on demand, nothing journalled, nothing written to /etc; a reboot ends it):
     ramdisk_open  {size_mb, noexec, name} mount the calling user's ~/RAMDisk or ~/TempBrowser (tmpfs, noswap where the kernel has it)
-    ramdisk_close {name}            unmount it (the app has overwritten its files first) and put the folder back
+    ramdisk_close {name, device}    unmount it (the app has overwritten its files first: those of `device`, and no other is
+                                    unmounted) and put the folder back
 
 Swap for a session (for the browser in memory: nothing journalled, nothing in /etc; a reboot turns it on):
     swap_off                        turn off every swap that reaches a disk (not zram without writeback), if
@@ -2811,12 +2812,15 @@ def _fstype_at(path: str) -> str | None:
     return types[-1] if types else None
 
 
-def _ramdisk_seen(path: str, uid: int) -> bool:
+def _ramdisk_seen(path: str, uid: int, device: str | None = None) -> bool:
     """Whether what is seen at `path` is a RAM disk as ramdisk_open mounts it for this user: a whole tmpfs, its top folder
-    theirs alone. Unmounting takes whatever is on top there, and something else can have been mounted over it, or over a
-    folder above it, since the app looked: while the password was typed, say."""
+    theirs alone, the only one there, and the one of that number (the one the app overwrote) when it is given. Unmounting
+    takes whatever is on top there, and something else can have been mounted over it, or over a folder above it, since the
+    app looked: while the password was typed, say."""
     table = _watch_mountinfo()
     there = [m for m in table if m["mount"] == path]
+    if len({m["dev"] for m in there}) > 1:              # two, one over the other: which of them is it?
+        return False
     if table and not ROOT:                              # by the kernel's number for what is opened there
         try:
             fd = os.open(path, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
@@ -2832,7 +2836,7 @@ def _ramdisk_seen(path: str, uid: int) -> bool:
         there = [m for m in there if m["id"] == number]
     elif not table:                                     # a fixture tree without mountinfo
         return _fstype_at(path) == "tmpfs"
-    if not there or there[-1]["fstype"] != "tmpfs" or there[-1]["root"] != "/":
+    if not there or there[-1]["fstype"] != "tmpfs" or there[-1]["root"] != "/" or device not in (None, there[-1]["dev"]):
         return False
     options = there[-1]["options"]
     return "mode=700" in options and next((o[4:] for o in options if o.startswith("uid=")), "0") == str(uid)     # root's isn't said
@@ -3314,13 +3318,16 @@ def ramdisk_open(args: dict) -> dict:
 
 
 def ramdisk_close(args: dict) -> dict:
-    """{"name"}: unmount the calling user's ~/RAMDisk or ~/TempBrowser (the app has overwritten its files first) and put the
-    folder underneath back: removed if the helper made it, its permissions back otherwise. Refused
-    while a program has a file open in it; never a lazy unmount, which would leave the files
-    reachable through what holds them."""
+    """{"name", "device"}: unmount the calling user's ~/RAMDisk or ~/TempBrowser (the app has overwritten its files first) and
+    put the folder underneath back: removed if the helper made it, its permissions back otherwise. Refused
+    while a program has a file open in it, and when what is there isn't the one the app overwrote ("device": its number, as
+    the mount table writes it); never a lazy unmount, which would leave the files reachable through what holds them."""
     import errno
     _must_be_root()
     name, parts, state_file = _ramdisk(args)
+    device = args.get("device")
+    if device is not None and not (isinstance(device, str) and re.fullmatch(r"[0-9]{1,10}:[0-9]{1,10}", device)):
+        raise Refused("bad request")
     uid, gid, home = _caller()
     path = home + "/" + "/".join(parts)
     try:
@@ -3335,7 +3342,7 @@ def ramdisk_close(args: dict) -> dict:
     if was_open:
         if fstype != "tmpfs":
             raise Refused(f"something other than the RAM disk is mounted on ~/{name}")
-        if not _ramdisk_seen(path, uid):
+        if not _ramdisk_seen(path, uid, device):
             raise Refused(f"something other than the RAM disk is mounted over ~/{name}, or over a folder above it: unmount that first")
         err = UMOUNT(_p(path))
         if err == errno.EBUSY:

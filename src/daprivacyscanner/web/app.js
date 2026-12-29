@@ -2975,7 +2975,7 @@ function blockedNote(rd) {
 
 function ramdiskPanel(rd, reload, redraw = () => {}) {
   const ui = RAMDISK_UI;
-  const notes = rd.notes.map((n, i) => h("div", { class: "notebox risk small", key: `note-${i}` }, n));
+  const notes = [...(rd.inside ? [rd.inside] : []), ...rd.notes].map((n, i) => h("div", { class: "notebox risk small", key: `note-${i}` }, n));
   if (rd.other) {
     return h("div", { class: "ramdisk" }, h("div", { class: "warnbox" }, `Something else (${rd.other}) is mounted on ~/RAMDisk, `
       + "so the RAM disk can't be used there."));
@@ -3641,6 +3641,7 @@ function browserRamdisk(data, reload, ui = BROWSER_UI) {
   }
   if (rd.open) {
     const free = rd.total - rd.used;
+    if (rd.inside) return h("div", { class: "notebox risk small", key: "ramdisk" }, rd.inside, h("div", { class: "orow" }, closeBtn()));
     return h("div", { class: "orow small", key: "ramdisk" }, h("span", { class: "badge st-pass" }, "~/TempBrowser open"),
       h("span", { class: "muted" }, `${fmtSize(free)} free of ${fmtSize(rd.total)}; programs can run from it.`),
       free < data.min_mb * 0.5 * 1048576 ? h("span", { class: "errmsg" }, "That may be too little: a browser needs about 500 MB.") : null,

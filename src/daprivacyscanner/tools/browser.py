@@ -551,7 +551,7 @@ def ready(host: Host) -> str | None:
     if rd.noexec:
         return (f"~/{DISK} is open with programs not allowed to run from it, so the browser couldn't start there. "
                 "Close it and open it again with that box unticked.")
-    return None
+    return rd.inside or None
 
 
 # ------------------------------------------------------------------ getting it
@@ -1233,25 +1233,23 @@ def tidy(host: Host, archive: Path) -> None:
 
 def _dir(host: Host, rel: str, create: bool = True) -> Path:
     """~/TempBrowser/<rel>, made when missing: every folder on the way opened without following
-    links, the user's own and on the RAM disk. Refuses anything else (the browser, run without the
+    links, the user's own and on the RAM disk, nothing mounted on it. Refuses anything else (the browser, run without the
     sandbox, could have put a link there)."""
     base = root(host)
-    dev = _ramdisk_dev(host)
-    fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        fd = transfer._disk(host)
+    except transfer.TransferError as e:
+        raise BrowserError(str(e)) from None
     try:
         for part in Path(rel).parts:
-            try:
-                nfd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
-            except FileNotFoundError:
-                if not create:
-                    raise
-                os.mkdir(part, 0o700, dir_fd=fd)
-                nfd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+            nfd = transfer._into(fd, part, create)
             os.close(fd)
             fd = nfd
-            st = os.fstat(fd)
-            if st.st_uid != host.uid or st.st_dev != dev:
+            if os.fstat(fd).st_uid != host.uid:
                 raise OSError("not the user's folder on the RAM disk")
+    except transfer.TransferError as e:                 # something is mounted on it
+        os.close(fd)
+        raise BrowserError(str(e)) from None
     except OSError:
         os.close(fd)
         raise BrowserError(f"~/{DISK}/{rel} isn't a folder of yours in the RAM disk any more (it may have been "
@@ -2167,6 +2165,7 @@ def close_disk(host: Host, helper: Callable[[], object]) -> str:
             def overwrite() -> None:
                 try:
                     with ramdisk.held(host, rd.path) as disk:
+                        wiped["device"] = ramdisk.device_of(disk)
                         wiped["w"] = wipe_disk(disk)
                 except BaseException as e:  # noqa: BLE001 - raised again below, in the caller's thread
                     wiped["error"] = e
@@ -2197,7 +2196,7 @@ def close_disk(host: Host, helper: Callable[[], object]) -> str:
                     "access.")
         from ..privileged import HelperError, HelperUnavailable
         try:
-            h.call("ramdisk_close", {"name": DISK})
+            h.call("ramdisk_close", ramdisk.closing(host, DISK, wiped.get("device", "")))
         except (HelperError, HelperUnavailable) as e:                        # something was opened in it, or mounted over it, meanwhile
             note_left_open(host, ("its files were overwritten and deleted" if w is not None else "its files couldn't all be "
                                   "overwritten") + ", but it couldn't be unmounted")

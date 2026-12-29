@@ -1969,6 +1969,15 @@ links (the browser could plant one between the check and the open), and only as 
 the RAM disk's own device, as a finished download. Save…'s folder is reached the same way (a folder link the
 browser planted could lead to an autostart folder).
 
+**On the RAM disk, every step of the way.** Each folder the app lists, copies into or deletes from is opened from the RAM
+disk's top (`ramdisk.opened`: the mount the table says is the RAM disk), one name at a time, and each has to be on the same
+mount as the one above it (`transfer._into`, `trees.open_folder`: by the mount's number, as a folder of the same filesystem
+bound there has the same device). A folder of the user's bound over To upload was listed as the browser's, took copies that
+stayed on the drive once `~/TempBrowser` was closed, and lost its files through Remove (the review of 2026-12-29). What is
+reached so is refused by name, a file with something mounted on it is left out of the lists, and the free space is that of the
+folder opened. With anything mounted inside `~/TempBrowser`, no browser is set up or started and nothing is added or opened
+(`browser.ready`, `ramdisk.inside_note`), and the panel says what has to be unmounted; closing waits for the same.
+
 **The TempOutbox** (`transfer.run_outbox`) does the same for files the user copies in with the file
 manager. Each browser has its own, `~/TempBrowser/Outbox for Tor Browser` or `… for Mullvad Browser`, at the
 RAM disk's top, which no sandbox is given, holding `Originals` and `Not cleaned`. It is made when the browser
@@ -2197,14 +2206,17 @@ network isn't passed on.
    path was counted, used and emptied in its place (found in the review of 2026-12-28). So the way to the folder is
    followed through the table as the kernel goes (`blockdev.visible`), and what it ends at has to be a tmpfs, whole, with
    the options the helper mounts it with (`mode=700`, `uid=` the user's), that isn't mounted at another place as well
-   (`blockdev.place_of`: `/run/user/UID` has the same options; the double view above has the same place). Otherwise the
+   (`blockdev.place_of`: `/run/user/UID` has the same options; the double view above has the same place), and nothing of
+   another device number at that folder: of two memory disks with the same options, one over the other, the one seen was taken
+   for the RAM disk, whichever it was (the review of 2026-12-29). Otherwise the
    disk is open but `blocked`: nothing there is counted, listed, used or closed (no browser in it, no file to upload, save or
    remove: `transfer._disk`), and the page and quitting say why; also where only `/proc/mounts` can be read, which can't say.
    Something mounted over `/` hides nothing: every program keeps the `/` it had. Closing opens the folder once (`ramdisk.held`),
    compares its mount number and device with that mount (`trees.mount_id`), and gives the wipe that descriptor, never the path;
    where that is refused, nothing is unmounted. The helper looks for itself before it unmounts (`_ramdisk_seen`: a whole tmpfs
-   with the options it mounted it with, by the mount number of what it opens there), since something can have been
-   mounted over it while the password was typed.
+   with the options it mounted it with, by the mount number of what it opens there, the only one there), since something can
+   have been mounted over it while the password was typed. The app says which one it overwrote (`device`: its number, as the
+   mount table writes it), and the helper unmounts no other: not one mounted in its place meanwhile.
 2. `ramdisk.wipe` walks the tree with `trees.descend` (section 4: however deep it is, never through a link), only on
    the tmpfs's own device (links and other filesystems mounted inside are skipped). Each regular file is opened `O_WRONLY |
    O_NOFOLLOW`, re-checked with `fstat`, and every data region (`SEEK_DATA` / `SEEK_HOLE`) is overwritten

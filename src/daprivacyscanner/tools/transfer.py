@@ -35,6 +35,7 @@ Both stay in the RAM disk until it is closed. Nothing is recorded."""
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -62,6 +63,10 @@ class TransferError(ValueError):
     pass
 
 
+class Elsewhere(TransferError):
+    """What is seen there isn't on ~/TempBrowser, or can't be told to be: something else is mounted there."""
+
+
 class Changed(TransferError):
     """A download isn't what the page showed any more (it was changed after it was listed)."""
 
@@ -81,44 +86,67 @@ def downloads_dir(host: Host, folder: str) -> Path:
 def prepare(host: Host, folder: str) -> None:
     """The two folders, made before the browser starts (the sandbox binds "To upload" read-only).
     Refuses when either is a link or not a folder: the browser could have put it there."""
-    _disk(host)
-    for d in (uploads_dir(host, folder), downloads_dir(host, folder)):
+    fd = _open_dir(host, _browser_home(host, folder))
+    try:
+        for name in (UPLOADS, DOWNLOADS):
+            try:
+                sub = _into(fd, name, create=True)
+                yours = os.fstat(sub).st_uid == host.uid
+                os.close(sub)
+            except OSError:
+                yours = False
+            if not yours:
+                raise TransferError(f"{name} in the browser's folder isn't a folder of yours any more. Close ~/TempBrowser "
+                                    "and set the browser up again.")
+    finally:
+        os.close(fd)
+
+
+def _disk(host: Host) -> int:
+    """The browser's RAM disk, opened (ramdisk.opened). Elsewhere while something else is mounted over it: what is seen
+    there isn't in it."""
+    try:
+        return ramdisk.opened(host, ramdisk.folder(host, ramdisk.BROWSER))
+    except ramdisk.NotTheDisk as e:
+        raise Elsewhere(e.strerror) from None
+
+
+def _into(dir_fd: int, name: str, create: bool = False) -> int:
+    """The folder `name` in the one open as `dir_fd`, on the RAM disk itself, opened (made first, with `create`, where there
+    is none): never through a link, nor one that something is mounted on. A folder of the user's bound over To upload was
+    listed as the browser's, copied into, and its files deleted (review of 2026-12-29). OSError, or Elsewhere."""
+    if create:
         try:
-            d.mkdir(mode=0o700)
+            os.mkdir(name, 0o700, dir_fd=dir_fd)
         except FileExistsError:
             pass
-        st = os.lstat(d)
-        if not stat.S_ISDIR(st.st_mode) or st.st_uid != host.uid:
-            raise TransferError(f"{d.name} in the browser's folder isn't a folder of yours any more. Close ~/TempBrowser "
-                                "and set the browser up again.")
-
-
-def _disk(host: Host) -> Path:
-    """The browser's RAM disk. TransferError while something else is mounted over it: what is seen there isn't in it."""
-    base = ramdisk.folder(host, ramdisk.BROWSER)
-    if blocked := ramdisk.look(host, base).blocked:
-        raise TransferError(blocked)
-    return base
+    try:
+        return trees.open_folder(name, dir_fd)
+    except OSError as e:
+        if e.errno != errno.EBUSY:
+            raise
+        raise Elsewhere(f"Something else is mounted on “{name}” in ~/{ramdisk.BROWSER}, so what is there isn't in it. Unmount it "
+                        "first.") from None
 
 
 def _open_dir(host: Host, path: Path) -> int:
-    """`path` (under the RAM disk) opened one name at a time from the RAM disk, never through a link."""
-    base = _disk(host)
-    rel = path.relative_to(base)
-    fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    """`path` (under the RAM disk) opened one name at a time from the RAM disk, never through a link, nor into anything
+    mounted inside it."""
     try:
-        for part in rel.parts:
-            nfd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+        fd = _disk(host)
+    except OSError as e:
+        raise TransferError(f"~/{ramdisk.BROWSER} can't be opened: {e.strerror or e}.") from None
+    try:
+        for part in path.relative_to(ramdisk.folder(host, ramdisk.BROWSER)).parts:
+            nfd = _into(fd, part)
             os.close(fd)
             fd = nfd
-    except OSError:
+        return fd
+    except BaseException as e:
         os.close(fd)
-        raise TransferError(f"{path.name} in the browser's folder isn't a folder any more (or is a link).") from None
-    return fd
-
-
-def _ramdisk_dev(host: Host) -> int:
-    return os.stat(ramdisk.folder(host, ramdisk.BROWSER), follow_symlinks=False).st_dev
+        if isinstance(e, OSError):
+            raise TransferError(f"{path.name} in the browser's folder isn't a folder any more (or is a link).") from None
+        raise
 
 
 def safe_name(name: str) -> str:
@@ -163,9 +191,15 @@ def digest(fd: int, limit: int | None = None) -> str:
     return h.hexdigest()
 
 
-def _disk_size(host: Host) -> int:
-    v = os.statvfs(ramdisk.folder(host, ramdisk.BROWSER))
+def _disk_size(fd: int) -> int:
+    """The bytes the RAM disk that `fd` is on can hold."""
+    v = os.fstatvfs(fd)
     return v.f_blocks * v.f_frsize
+
+
+def _room(fd: int) -> int:
+    v = os.fstatvfs(fd)
+    return v.f_bavail * v.f_frsize
 
 
 def plain(st: os.stat_result, dev: int, disk: int) -> bool:
@@ -194,7 +228,7 @@ def inspect(dirfd: int, name: str, disk: int | None = None,
         return None
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or (disk is not None and not plain(st, st.st_dev, disk)):
+        if not stat.S_ISREG(st.st_mode) or (disk is not None and not plain(st, st.st_dev, disk)) or not trees.same_mount(fd, dirfd):
             return None
         key = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
         with _SEEN_LOCK:
@@ -256,7 +290,7 @@ def downloads(host: Host, folder: str) -> tuple[list[Entry], int]:
     except (TransferError, ValueError, OSError):
         return [], 0
     try:
-        dev, disk, names = _ramdisk_dev(host), _disk_size(host), os.listdir(fd)
+        dev, disk, names = os.fstat(fd).st_dev, _disk_size(fd), os.listdir(fd)
         out: list[Entry] = []
         other, now = 0, time.time()
         deadline = time.monotonic() + BUDGET
@@ -290,22 +324,22 @@ def open_finished(host: Host, folder: str, name: str) -> int:
         raise TransferError("That isn't one of the browser's downloads.")
     dfd = _open_dir(host, downloads_dir(host, folder))
     try:
+        dev, disk = os.fstat(dfd).st_dev, _disk_size(dfd)
         try:
             st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
             fd = None
-            if finished(st, name, os.listdir(dfd), _ramdisk_dev(host), _disk_size(host), time.time()):
+            if finished(st, name, os.listdir(dfd), dev, disk, time.time()):
                 fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dfd)
         except OSError:
             fd = None
         if fd is None:
             raise TransferError(f"{name} isn't a finished download in the browser's folder.")
+        if not plain(os.fstat(fd), dev, disk) or not trees.same_mount(fd, dfd):
+            os.close(fd)
+            raise TransferError(f"{name} isn't a plain file in ~/TempBrowser.")
+        return fd
     finally:
         os.close(dfd)
-    st = os.fstat(fd)
-    if not plain(st, _ramdisk_dev(host), _disk_size(host)):
-        os.close(fd)
-        raise TransferError(f"{name} isn't a plain file in ~/TempBrowser.")
-    return fd
 
 
 def _free(dirfd: int, name: str) -> str:
@@ -364,12 +398,10 @@ class Snapshot:
 
 def _stage(host: Host, prefix: str) -> tuple[Path, int]:
     """A new folder `prefix`<random> at the RAM disk's top, opened without following links: (path, fd)."""
-    base = ramdisk.folder(host, ramdisk.BROWSER)
-    bfd = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    bfd = _disk(host)
     try:
         name = f"{prefix}{os.urandom(6).hex()}"
-        os.mkdir(name, 0o700, dir_fd=bfd)
-        return base / name, os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=bfd)
+        return ramdisk.folder(host, ramdisk.BROWSER) / name, _into(bfd, name, create=True)
     finally:
         os.close(bfd)
 
@@ -387,8 +419,7 @@ def snapshot(host: Host, folder: str, name: str, check: str | None, stage: tuple
     own = stage is None
     try:
         st = os.fstat(src)
-        free = os.statvfs(ramdisk.folder(host, ramdisk.BROWSER))
-        if st.st_size + (16 << 20) > free.f_bavail * free.f_frsize:
+        if st.st_size + (16 << 20) > _room(src):
             raise TransferError(f"There isn't room in ~/TempBrowser to check a copy of {name} first.")
         path, sfd = _stage(host, ".checking-") if stage is None else stage
         try:
@@ -477,13 +508,13 @@ def _open_chosen(host: Host, path: Path, folder: bool = False) -> int:
     dfd = _open_dir(host, ramdisk.folder(host, ramdisk.BROWSER).joinpath(*rel[:-1]))
     try:
         fd = os.open(rel[-1], flags, dir_fd=dfd)
+        st, there = os.fstat(fd), trees.same_mount(fd, dfd)
     except OSError as e:
         raise TransferError(f"{path.name} can't be {'opened' if folder else 'read'} (or is a link): "
                             f"{e.strerror or e}.") from None
     finally:
         os.close(dfd)
-    st = os.fstat(fd)
-    if st.st_dev != _ramdisk_dev(host) or (not folder and (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1)):
+    if not there or (not folder and (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1)):
         os.close(fd)
         raise TransferError(f"{path.name} isn't a plain file in ~/{ramdisk.BROWSER} (it has another name there too, "
                             "or isn't on it), so it isn't used.")
@@ -517,11 +548,10 @@ def _add_fd(host: Host, folder: str, sfd: int, src_name: str, clean: bool,
     st = os.fstat(sfd)
     if not stat.S_ISREG(st.st_mode):
         raise TransferError(f"{src_name} isn't a file.")
-    free = os.statvfs(ramdisk.folder(host, ramdisk.BROWSER))
-    if st.st_size * (2 if clean else 1) + (16 << 20) > free.f_bavail * free.f_frsize:
-        raise TransferError(f"There isn't room for {src_name} in ~/TempBrowser.")
     ufd = _open_dir(host, uploads_dir(host, folder))
     try:
+        if st.st_size * (2 if clean else 1) + (16 << 20) > _room(ufd):
+            raise TransferError(f"There isn't room for {src_name} in ~/TempBrowser.")
         name = safe_name(src_name)
         if not clean:
             return {"name": _copy(sfd, ufd, name, 0o600), "cleaned": False, "message": ""}
@@ -589,8 +619,7 @@ def make_outbox(host: Host, name: str) -> Path:
     """The TempOutbox for the browser called `name`, with its two folders; every folder opened from the
     RAM disk without following links."""
     box = outbox_dir(host, name)
-    base = _disk(host)
-    bfd = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    bfd = _disk(host)
     try:
         try:
             os.mkdir(box.name, 0o700, dir_fd=bfd)
@@ -603,10 +632,7 @@ def make_outbox(host: Host, name: str) -> Path:
         if os.fstat(fd).st_uid != host.uid:
             raise TransferError(f"{box.name} in ~/TempBrowser isn't a folder of yours.")
         for sub in (OUTBOX_ORIGINALS, OUTBOX_NOT_CLEANED):
-            try:
-                os.mkdir(sub, 0o700, dir_fd=fd)
-            except FileExistsError:
-                pass
+            os.close(_into(fd, sub, create=True))
     finally:
         os.close(fd)
     return box
@@ -616,7 +642,8 @@ def _outbox_files(fd: int) -> list[str]:
     out = []
     for n in sorted(os.listdir(fd)):
         try:
-            if not n.startswith(".") and stat.S_ISREG(os.stat(n, dir_fd=fd, follow_symlinks=False).st_mode):
+            if not n.startswith(".") and stat.S_ISREG(os.stat(n, dir_fd=fd, follow_symlinks=False).st_mode) \
+                    and not trees.mounted_at(n, fd):
                 out.append(n)
         except OSError:
             continue
@@ -665,15 +692,20 @@ def remove_outbox(host: Host, name: str) -> None:
     """Turns the TempOutbox off: removes its folder, refused while it holds files (an original there may be
     the user's only copy)."""
     box = outbox_dir(host, name)
+    bfd = _disk(host)
     try:
-        fd = _open_dir(host, box)
-    except TransferError:
+        fd = _into(bfd, box.name)
+    except OSError:
+        os.close(bfd)
         return
+    except TransferError:
+        os.close(bfd)
+        raise
     try:
         left = [*_outbox_files(fd)]
         for sub in (OUTBOX_ORIGINALS, OUTBOX_NOT_CLEANED):
             try:
-                sfd = os.open(sub, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+                sfd = _into(fd, sub)
             except FileNotFoundError:
                 continue
             try:
@@ -690,9 +722,10 @@ def remove_outbox(host: Host, name: str) -> None:
                 os.rmdir(sub, dir_fd=fd)
             except FileNotFoundError:
                 pass
+        os.rmdir(box.name, dir_fd=bfd)
     finally:
         os.close(fd)
-    os.rmdir(box)
+        os.close(bfd)
 
 
 def outbox_files(host: Host) -> list[dict]:
@@ -703,8 +736,12 @@ def outbox_files(host: Host) -> list[dict]:
     out: list[dict] = []
     base = ramdisk.folder(host, ramdisk.BROWSER)
     try:
-        boxes = sorted(n for n in os.listdir(base) if n.startswith(OUTBOX.format(name="")))
-    except OSError:
+        bfd = _disk(host)
+        try:
+            boxes = sorted(n for n in os.listdir(bfd) if n.startswith(OUTBOX.format(name="")))
+        finally:
+            os.close(bfd)
+    except (OSError, TransferError):
         return out
     for name in boxes:
         try:
@@ -717,8 +754,8 @@ def outbox_files(host: Host) -> list[dict]:
                 out.append({"folder": name, "files": waiting, "waiting": True})
             for sub in (OUTBOX_ORIGINALS, OUTBOX_NOT_CLEANED):
                 try:
-                    sfd = os.open(sub, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
-                except OSError:
+                    sfd = _into(fd, sub)
+                except (OSError, TransferError):
                     continue
                 try:
                     files = len(os.listdir(sfd))
@@ -765,8 +802,8 @@ def outbox_view(host: Host, folder: str, name: str) -> dict:
         view.update(on=True, waiting=sum(not _partial(n) for n in files), partial=sum(_partial(n) for n in files))
         for sub, key in ((OUTBOX_ORIGINALS, "originals"), (OUTBOX_NOT_CLEANED, "not_cleaned")):
             try:
-                sfd = os.open(sub, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
-            except OSError:
+                sfd = _into(fd, sub)
+            except (OSError, TransferError):
                 continue
             try:
                 names = sorted(n for n in os.listdir(sfd) if not n.startswith("."))
@@ -799,7 +836,10 @@ def run_outbox(host: Host, folder: str, name: str, settle: float = SETTLE) -> di
     except (TransferError, ValueError, OSError):
         return done
     try:
-        if os.fstat(fd).st_dev != _ramdisk_dev(host):
+        try:                                            # where each goes once it is done, or it would be cleaned at every look
+            for sub in (OUTBOX_ORIGINALS, OUTBOX_NOT_CLEANED):
+                os.close(_into(fd, sub, create=True))
+        except (OSError, TransferError):
             return done
         before, looks, ready = _LOOKS.get(folder, {}), {}, {}
         for entry in _outbox_files(fd):
@@ -850,11 +890,7 @@ def run_outbox(host: Host, folder: str, name: str, settle: float = SETTLE) -> di
                 finally:
                     os.close(sfd)
             sub = OUTBOX_ORIGINALS if got is not None else OUTBOX_NOT_CLEANED
-            try:
-                tfd = os.open(sub, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
-            except FileNotFoundError:
-                os.mkdir(sub, 0o700, dir_fd=fd)
-                tfd = os.open(sub, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+            tfd = _into(fd, sub, create=True)
             try:
                 os.rename(entry, _free(tfd, entry), src_dir_fd=fd, dst_dir_fd=tfd)
             finally:
@@ -886,7 +922,7 @@ def uploads(host: Host, folder: str) -> list[dict]:
                 st = os.stat(name, dir_fd=fd, follow_symlinks=False)
             except OSError:
                 continue
-            if stat.S_ISREG(st.st_mode):
+            if stat.S_ISREG(st.st_mode) and not trees.mounted_at(name, fd):
                 out.append({"name": name, "size": st.st_size})
         return out[:MAX_LISTED]
     finally:
@@ -899,8 +935,8 @@ def remove_upload(host: Host, folder: str, name: str) -> None:
     fd = _open_dir(host, uploads_dir(host, folder))
     try:
         st = os.stat(name, dir_fd=fd, follow_symlinks=False)
-        if not stat.S_ISREG(st.st_mode):
-            raise TransferError(f"{name} isn't a file.")
+        if not stat.S_ISREG(st.st_mode) or trees.mounted_at(name, fd):
+            raise TransferError(f"{name} isn't a file of the browser's.")
         os.unlink(name, dir_fd=fd)
     except FileNotFoundError:
         pass

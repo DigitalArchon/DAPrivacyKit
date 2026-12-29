@@ -1,4 +1,4 @@
-"""What the review of 7acb1d8 found in closing a RAM disk and discarding a trial: another folder or memory disk seen at the
+"""What the reviews of 7acb1d8 and d98ddb0 found in closing a RAM disk and discarding a trial: another folder or memory disk seen at the
 RAM disk's folder was emptied in its place, and a file with another name outside the trial was overwritten through the name
 inside. With real mounts, in a namespace of the test's own."""
 
@@ -58,6 +58,15 @@ def cover():
         mount("--bind", other, disk)
     elif how in ("a folder of another", "after it was looked at", "as it closes"):
         mount("--bind", other / name, disk)
+if how in ("a second like it", "a second like it as it closes"):    # one of its own, right on it, the same in everything but its number
+    def cover():
+        mount("-t", "tmpfs", "-o", OURS, "tmpfs", disk)
+        (disk / "sample").write_text("precious")
+    sample = disk / "sample"
+elif how == "a second like it, under it":
+    def cover():
+        mount("-t", "tmpfs", "-o", OURS, "tmpfs", disk)
+        (disk / "own.txt").write_text("of the RAM disk")
 (sample if how in ("the home folder", "a folder of another", "after it was looked at", "as it closes") else other / "sample").write_text("precious")
 if how == "after it was looked at":
     look = R.look
@@ -75,7 +84,7 @@ if how == "after it was looked at":
     st = R.status(host, name)
     R.look = lambda host, path, found=R.look(host, disk): found
     os.open = open_then
-elif how == "as it closes":                    # while its users are looked for, which takes seconds
+elif how in ("as it closes", "a second like it as it closes"):                    # while its users are looked for, which takes seconds
     st = R.status(host, name)
     users = B.disk_users
     def users_then_cover(*args):
@@ -87,15 +96,19 @@ else:
     st = R.status(host, name)
 where = lambda: next((p.read_text() for p in (sample, other / "sample") if p.exists()), None)
 got = {"entries": sum(m.point == str(disk) for m in blockdev.mount_table(host)), "open": st.open, "other": st.other,
-       "blocked": st.blocked, "files": st.files, "usable": R.mounted(host, name), "ready": B.ready(host), "owned": owned}
+       "blocked": st.blocked, "files": st.files, "usable": R.mounted(host, name), "ready": B.ready(host), "owned": owned,
+       "inside": R.mounts_inside(host, disk)}
 class Helper:
     calls = []
     def call(self, action, args, timeout=None):
         self.calls.append(action)
+        self.asked = args
 try:
     if how != "after it was looked at" and owned:
         B.note_left_open = lambda host, why: got.update(left=why)
-        got["quit"] = B.close_disk(host, Helper)
+        helper, device = Helper(), R.device_of(os.open(disk, os.O_PATH))
+        got["quit"] = B.close_disk(host, lambda: helper)
+        got["asked"] = helper.calls == [] or helper.asked == {"name": name, "device": device}
     users, w = B.users_or_wipe(host, disk)
     got["wiped"] = w.files
 except OSError as e:
@@ -129,6 +142,18 @@ def test_what_hides_the_ram_disk_is_never_emptied(tmp_path, name, how):
 
 
 @pytest.mark.parametrize("name", ["TempBrowser", "RAMDisk"])
+@pytest.mark.parametrize("how", ["a second like it", "a second like it, under it"])
+def test_of_two_that_are_mounted_alike_neither_is_emptied(tmp_path, name, how):
+    """The one seen was taken for the RAM disk, whichever it was: its files were overwritten and deleted."""
+    got = in_a_namespace(SCRIPT, tmp_path, name, how, os.getuid())
+    assert got["entries"] == 2 and got["open"] and not got["usable"] and not got["files"] and got["called"] == []
+    assert got["blocked"] == got["refused"] and got["ready"] == (got["blocked"] if name == "TempBrowser" else got["ready"])
+    assert "one over the other" in got["blocked"] and f"sudo umount {got['home']}/{name}" in got["blocked"]
+    assert got["inside"] == [f"what is over ~/{name}"]
+    assert got["own"] is (how != "a second like it") and (how != "a second like it" or got["sample"] == "precious")
+
+
+@pytest.mark.parametrize("name", ["TempBrowser", "RAMDisk"])
 def test_another_memory_disk_mounted_there_isnt_the_ram_disk(tmp_path, name):
     got = in_a_namespace(SCRIPT, tmp_path, name, "another memory disk, no RAM disk", os.getuid())
     assert got["sample"] == "precious" and not got["open"] and got["other"] == "tmpfs" and got["refused"] == f"~/{name} isn't open."
@@ -148,10 +173,11 @@ def test_what_is_mounted_there_after_the_table_was_read_isnt_emptied(tmp_path, n
     assert got["sample"] == "precious" and "isn't what the list of what is mounted says" in got["refused"]
 
 
-def test_what_is_mounted_over_it_as_it_closes_isnt_unmounted_in_its_place(tmp_path):
+@pytest.mark.parametrize("how, said", [("as it closes", "Something else (tmpfs)"), ("a second like it as it closes", "Two filesystems")])
+def test_what_is_mounted_over_it_as_it_closes_isnt_unmounted_in_its_place(tmp_path, how, said):
     """The overwrite was refused, and the other disk then unmounted all the same, and its files gone with it."""
-    got = in_a_namespace(SCRIPT, tmp_path, "TempBrowser", "as it closes", os.getuid())
-    assert got["sample"] == "precious" and got["called"] == [] and got["quit"].startswith("~/TempBrowser stays open: Something else (tmpfs)")
+    got = in_a_namespace(SCRIPT, tmp_path, "TempBrowser", how, os.getuid())
+    assert got["sample"] == "precious" and got["called"] == [] and got["quit"].startswith(f"~/TempBrowser stays open: {said}")
     assert "mounted over it as it was closed" in got["left"]
 
 
@@ -174,6 +200,19 @@ subprocess.run(["umount", disk], check=True)
 mount("-t", "tmpfs", "-o", "size=4m,mode=0700,uid=0,gid=0", "tmpfs", disk)
 look("the RAM disk")
 seen["another user's"] = helper._ramdisk_seen(str(disk), uid + 1)
+number = lambda: "{0}:{1}".format(*(f(disk.stat().st_dev) for f in (os.major, os.minor)))
+one = number()
+seen["the one overwritten"] = helper._ramdisk_seen(str(disk), uid, one)
+mount("-t", "tmpfs", "-o", "size=4m,mode=0700,uid=0,gid=0", "tmpfs", disk)
+look("two alike")
+seen["two alike, the upper one"] = helper._ramdisk_seen(str(disk), uid, number())
+two = number()
+subprocess.run(["umount", disk], check=True)
+subprocess.run(["umount", disk], check=True)
+mount("-t", "tmpfs", "-o", "size=4m,mode=0700,uid=0,gid=0", "tmpfs", other)     # takes the number that came free
+mount("-t", "tmpfs", "-o", "size=4m,mode=0700,uid=0,gid=0", "tmpfs", disk)
+subprocess.run(["umount", other], check=True)
+seen["another in its place"] = number() != one and helper._ramdisk_seen(str(disk), uid, one)
 mount("-t", "tmpfs", "-o", "size=4m", "none", disk)
 look("one over it")
 subprocess.run(["umount", disk], check=True)
@@ -188,6 +227,7 @@ print(json.dumps(seen))
 def test_the_helper_unmounts_the_ram_disk_and_nothing_else(tmp_path):
     assert in_a_namespace(HELPER, tmp_path, os.getuid()) == {
         "nothing": False, "another memory disk": False, "the RAM disk": True, "another user's": False, "one over it": False,
+        "the one overwritten": True, "two alike": False, "two alike, the upper one": False, "another in its place": False,
         "one over the home folder": False, "the RAM disk again": True}
 
 
@@ -225,6 +265,7 @@ def test_the_ram_disk_itself_is_emptied(tmp_path, name, how):
     assert got["sample"] == "precious" and not got["own"]
     if name == "TempBrowser":
         assert got["quit"] == "~/TempBrowser was closed: 1 file overwritten and deleted." and got["called"] == ["ramdisk_close"]
+        assert got["asked"]                                                             # for the one it overwrote
     else:
         assert got["wiped"] == 1
 
@@ -320,6 +361,119 @@ def test_a_disk_the_helper_couldnt_unmount_is_said_to_be_open(host):  # noqa: F8
     said = B.close_disk(host, Helper)
     assert said.startswith("~/TempBrowser stays open: its files were overwritten and deleted, but it couldn't be unmounted (something other")
     assert "couldn't be unmounted" in B.take_left_open(host)["why"]
+
+
+# ------------------------------------------------------------------ something mounted inside the browser's folder
+
+INSIDE = """
+import json, os, subprocess, sys
+from pathlib import Path
+from daprivacyscanner.host import FakeRunner, Host
+from types import SimpleNamespace
+from daprivacyscanner.tools import browser as B, ramdisk as R, transfer as T
+top, over, whose, uid = Path(sys.argv[1]), sys.argv[2], sys.argv[3], int(sys.argv[4])
+mount = lambda *args: subprocess.run(["mount", *map(str, args)], check=True)
+home = top / "home"
+disk = home / "TempBrowser"
+disk.mkdir(parents=True)
+runner = FakeRunner()
+runner.which = lambda name: "/usr/bin/" + name
+host = Host(home=home, environ={"HOME": str(home)}, runner=runner, uid=0)
+mine = R._is_ours                                       # the mount table names the user as the system does, outside of here
+R._is_ours = lambda host, m: mine(SimpleNamespace(uid=uid), m)
+mount("-t", "tmpfs", "-o", "size=64m,mode=0700,uid=0,gid=0", "tmpfs", disk)
+b = B.BROWSERS["tor"]
+start = disk / b.folder / b.start
+start.parent.mkdir(parents=True, exist_ok=True)
+start.write_text("x")
+T.prepare(host, b.folder)
+box = T.make_outbox(host, b.name)
+(box / "waiting.jpg").write_text("a photo")
+(disk / b.folder / "Browser/To upload/own.txt").write_text("own")
+(home / "chosen.txt").write_text("chosen")
+for f in (box / "waiting.jpg", disk / b.folder / "Browser/To upload/own.txt"):
+    os.utime(f, (1e9, 1e9))
+before = {"ready": B.ready(host), "uploads": [u["name"] for u in T.uploads(host, b.folder)]}
+
+place = disk / over.replace("BROWSER", b.folder)
+theirs = (disk if whose == "the same disk" else top) / "somebody else's"
+theirs.mkdir()
+if place.is_dir():
+    for path in ([start.relative_to(disk / b.folder)] if place == disk / b.folder else []):
+        (theirs / path).parent.mkdir(parents=True)
+        (theirs / path).write_text("x")
+    below = {"Browser": ["To upload", "Downloads"], b.folder: ["Browser/To upload", "Browser/Downloads"], box.name: ["Originals", "Not cleaned"]}
+    for name in ["", *below.get(place.name, [])]:
+        (theirs / name).mkdir(parents=True, exist_ok=True)
+        (theirs / name / "own.txt").write_text("precious")
+        os.utime(theirs / name / "own.txt", (1e9, 1e9))
+    mount("--bind", theirs, place)
+else:
+    (theirs / "file").write_text("precious")
+    os.utime(theirs / "file", (1e9, 1e9))
+    mount("--bind", theirs / "file", place)
+tree = lambda: {str(p.relative_to(theirs)): p.read_text() for p in sorted(theirs.rglob("*")) if p.is_file()}
+was, said = tree(), {}
+T._LOOKS[b.folder] = {"waiting.jpg": tuple(getattr((box / "waiting.jpg").stat(), n) for n in ("st_ino", "st_size", "st_mtime_ns"))} \\
+    if (box / "waiting.jpg").exists() else {}
+seen = []
+adding = T._add_fd
+T._add_fd = lambda host, folder, sfd, name, clean, settled=None: seen.append(name) or adding(host, folder, sfd, name, False)
+def ask(what, call):
+    try:
+        got = call()
+        said[what] = "done" if got is None or isinstance(got, (Path, tuple)) else got
+    except (T.TransferError, B.BrowserError) as e:
+        said[what] = "refused: " + str(e)
+ask("ready", lambda: B.ready(host))
+ask("uploads", lambda: [u["name"] for u in T.uploads(host, b.folder)])
+ask("downloads", lambda: [d.name for d in T.downloads(host, b.folder)[0]])
+ask("open a download", lambda: os.close(T.open_finished(host, b.folder, "own.txt")))
+ask("run the outbox", lambda: T.run_outbox(host, b.folder, b.name))
+ask("add", lambda: T.add(host, b.folder, home / "chosen.txt", False)["name"])
+ask("remove", lambda: T.remove_upload(host, b.folder, "own.txt"))
+ask("prepare", lambda: T.prepare(host, b.folder))
+ask("a folder", lambda: B._dir(host, b.folder + "/Browser/To upload"))
+ask("a chosen file", lambda: os.close(T._open_chosen(host, place / "own.txt" if place.is_dir() else place)))
+ask("make the outbox", lambda: T.make_outbox(host, b.name))
+ask("remove the outbox", lambda: T.remove_outbox(host, b.name))
+print(json.dumps({"before": before, "said": said, "theirs": tree() == was, "seen": seen}))
+"""
+
+NAMED = "Something else is mounted on “{}” in ~/TempBrowser, so what is there isn't in it. Unmount it first."
+UP = "BROWSER/Browser/To upload"
+
+
+@pytest.mark.parametrize("whose", ["another disk", "the same disk"])
+@pytest.mark.parametrize("over, refused", [
+    (UP, {"add", "remove", "prepare", "a folder"}),
+    ("BROWSER/Browser/Downloads", {"open a download", "prepare"}),
+    ("BROWSER/Browser", {"open a download", "add", "remove", "prepare", "a folder"}),
+    ("BROWSER", {"open a download", "add", "remove", "prepare", "a folder"}),
+    ("Outbox for Tor Browser", {"make the outbox", "remove the outbox"}),
+    ("Outbox for Tor Browser/Originals", {"make the outbox", "remove the outbox"}),
+    ("Outbox for Tor Browser/Not cleaned", {"make the outbox", "remove the outbox"}),
+    (UP + "/own.txt", {"remove"}),
+])
+def test_what_is_mounted_inside_the_browsers_folder_is_neither_listed_nor_changed(tmp_path, over, refused, whose):
+    """A folder of the user's bound over To upload was listed as the browser's, took copies that then stayed on the drive, and
+    lost its files; by the same path on the same filesystem, whose number says nothing, as well."""
+    got = in_a_namespace(INSIDE, tmp_path, over, whose, os.getuid())
+    said, name = got["said"], over.rsplit("/", 1)[-1]
+    assert got["before"] == {"ready": None, "uploads": ["own.txt"]} and got["theirs"], got
+    folder = {"BROWSER": "tor-browser"}.get(name, name)
+    assert said["ready"] == f"~/TempBrowser/{over.replace('BROWSER', 'tor-browser')} is mounted inside ~/TempBrowser, so what is put " \
+        "there isn't in the RAM disk. Unmount it first."
+    others = {k for k, v in said.items() if str(v).startswith("refused: ")}
+    assert others - {"a chosen file", "open a download", "remove the outbox"} == refused - {"open a download", "remove the outbox"}
+    assert refused <= others
+    for what in refused if name != "own.txt" else ():
+        assert said[what] == "refused: " + NAMED.format(folder), what
+    in_browser = over.startswith("BROWSER") and "Downloads" not in over
+    assert said["uploads"] == ([] if in_browser else ["own.txt"]) and said["downloads"] == []
+    if not over.startswith("BROWSER"):                                  # nothing is cleaned that couldn't be moved away then
+        assert got["seen"] == ["chosen.txt"] and said["run the outbox"] == {"cleaned": [], "not_cleaned": []}
+    assert said["a chosen file"].startswith("refused: ")
 
 
 # ------------------------------------------------------------------ hard links

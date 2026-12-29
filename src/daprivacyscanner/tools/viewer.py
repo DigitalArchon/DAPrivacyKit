@@ -370,8 +370,7 @@ def _keep(base: Path, name: str, held: set[tuple[int, int]], running: dict[int, 
 def _staging(host: Host) -> tuple[Path, int]:
     """A new folder of the app's own at the RAM disk's top for this view's copy (the previous views' removed
     first, unless _keep), opened without following links: (its path, its fd)."""
-    base = ramdisk.folder(host, ramdisk.BROWSER)
-    bfd = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    base, bfd = ramdisk.folder(host, ramdisk.BROWSER), transfer._disk(host)
     try:
         held, running, now = _held(host), launched(), time.time()
         for old in os.listdir(bfd):
@@ -380,8 +379,7 @@ def _staging(host: Host) -> tuple[Path, int]:
                 trees.delete(base / old)
                 _VIEWS.pop(old, None)
         name = f"{VIEW_PREFIX}{os.urandom(6).hex()}"
-        os.mkdir(name, 0o700, dir_fd=bfd)
-        return base / name, os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=bfd)
+        return base / name, transfer._into(bfd, name, create=True)
     finally:
         os.close(bfd)
 

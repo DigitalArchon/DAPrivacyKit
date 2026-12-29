@@ -1875,7 +1875,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
                         "wiped": wiped}, status_code=403)
                 try:
                     with changing():
-                        await asyncio.to_thread(host.privileged.call, "ramdisk_close", {"name": name})
+                        await asyncio.to_thread(host.privileged.call, "ramdisk_close", ramdisk.closing(host, name, w.device))
                 except HelperError as e:
                     return JSONResponse({"error": f"It couldn't be closed: {e}", "wiped": wiped}, status_code=400)
                 owner.release(host, name)
