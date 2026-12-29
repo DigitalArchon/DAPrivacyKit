@@ -303,3 +303,56 @@ def test_a_tag_at_every_letter_doesnt_keep_stop_waiting(tmp_path, letters):
     p.write_bytes(in_a_book(published(letters)))
     authors.look(p, 60, check)
     assert looks[0] > 9000
+
+
+# ------------------------------------------------------------------ what the last one of all found (2026-12-30)
+
+@pytest.mark.parametrize("text", [
+    # a long dash is between words, or between numbers
+    *(f"Long Books{dash}{x}" for dash in "\u2014\u2013\u2015" for x in ("Tel: 555-123-4567", "phone 020 7946 0123", "mailto:jane", "skype:jane.doe", "t.me/janesmith", "wa.me/61255501234", "orcid.org/0000-0002-1825-0097", "jane@example.org")),
+    "Tel: 555\u2013123\u20134567", "Tel \u2013 020 7946 0123", "+44 (0)20\u20137946\u20130123", "ORCID \u2013 0000\u20130002\u20131825\u20130097",
+    # and other words for a telephone, and for its number
+    "Tel. No.: 020 7946 0123", "Tel. Nr. 089 123456", "Telefon-Nr.: 089 123456", "Phone #: 555-123-4567", "Telephone (UK): 020 7946 0123", "Tel - 020 7946 0123", "Fon: 089 123456", "Celular: 555 123 4567",
+    "Cellulare: 347 123 4567", "T\u00e9l\u00e9copie : 01 23 45 67 89", "Telnr 089 123456", "Tel: 2019-2020", "Tel 55 12 34", "Cell 555-123-4567", "Mobile no. 0400 123 456", "Ph 02 9999 1234", "Mob. 0400123456"])
+def test_a_long_dash_and_other_words_for_a_telephone(tmp_path, text):
+    assert found(tmp_path, published(text)) == ([text], "") and found(tmp_path, page("", f'<div itemprop="publisher" itemscope=""><meta itemprop="sameAs" content="{text}"/></div>')) == ([text], "")
+
+
+@pytest.mark.parametrize("text", ["Cell 2019/2020", "Cell 176 (2019) 1-20", "Cell 181(2020) 1-20", "The Mob 1920-1933", "The Mob 1920\u20131933", "Mob 1920 - 1933", "Handy 2020 / 2021", "Mobile 2019-2020", "pH 7.4 (25)", "Cell 1\u201320",
+                                  "phone\u20142 pages", "Books\u20142019\u20132020", "Volume 12\u20141234567"])
+def test_a_journal_and_its_years_are_no_telephone(tmp_path, text):
+    assert found(tmp_path, published(text)) == ([], "")
+
+
+@pytest.mark.parametrize("point, names", [
+    *(({"@type": "ContactPoint", key: "Jane Doe", "email": THEIRS}, [THEIRS]) for key in ("contactPerson", "addressee", "Vorname", "attention", "name", "description")),
+    ({"@type": "ContactPoint", "givenName": "Jane", "email": THEIRS}, ["Jane", THEIRS]),
+    ({"@type": "PostalAddress", "streetAddress": "5 Main St", "addressLocality": "Sydney", "addressRegion": "NSW", "postalCode": "2000", "addressCountry": "AU", "email": OWN, "faxNumber": NUMBER}, []),
+    ({"@type": "ContactPoint", "contactType": "sales", "areaServed": "AU", "availableLanguage": ["en"], "hoursAvailable": {"@type": "OpeningHoursSpecification"}, "url": "https://longbooks.example/", "telephone": NUMBER, "email": OWN}, [])])
+def test_a_companys_contact_point_names_nobody_or_somebody(tmp_path, point, names):
+    """`contactPerson` is a name as `name` is, and any key that isn't known may have one."""
+    assert found(tmp_path, company(contactPoint=point)) == (names, "")
+
+
+def test_what_a_page_says_of_itself_isnt_said_of_the_company_it_is_about(tmp_path):
+    """<html itemscope itemtype="…/LocalBusiness"> and a <meta name="email">, which is the page's."""
+    email = f'<meta name="email" content="{THEIRS}"/>'
+    about = page(email).replace("<html", '<html itemscope="" itemtype="https://schema.org/LocalBusiness"', 1)
+    assert about != page(email) and found(tmp_path, about) == found(tmp_path, page(email)) == ([THEIRS], "")
+    for said in ('itemprop="email"', 'itemprop="email" name="email"', 'property="schema:email" name="email"'):
+        assert found(tmp_path, about.replace('name="email"', said)) == ([], "")
+
+
+# ... and conditions no test noticed the lack of
+
+@pytest.mark.parametrize("book, names", [
+    (page("", f'<p typeof="schema:Person schema:Organization"><meta property="schema:email" content="{THEIRS}"/></p>'), [THEIRS]),
+    # a picture that is in the page, or somewhere with an account's name in its address
+    (page("", f'<div itemprop="publisher" itemscope=""><img itemprop="image" src="data:image/svg+xml;utf8,{"a" * 5000}xmlns=http://www.w3.org/2000/svg"/></div>'), []),
+    (page("", '<div itemprop="publisher" itemscope=""><img itemprop="image" src="https://mastodon.example/@longbooks/avatar"/></div>'), []),
+    (page("", '<div itemprop="publisher" itemscope=""><meta itemprop="telephone" content="5550 1234"/></div>'), ["5550 1234"]),
+    # who made what a book is about, and what a program calls "references"
+    (ld({"@context": "https://schema.org", "@type": "Book", "about": {"@type": "Book", "isPartOf": {"@type": "Series", "author": {"name": "Jane Doe"}}}}), []),
+    (page("", '<script type="application/json">{"references": [{"author": "Jane Doe"}]}</script>'), ["Jane Doe"])])
+def test_what_no_test_noticed(tmp_path, book, names):
+    assert found(tmp_path, book) == (names, "")
