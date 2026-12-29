@@ -274,6 +274,22 @@ def test_what_has_no_type_may_be_a_closed_volume_that_nothing_names(tmp_path, wh
     assert may_hold(h, "sdc") is closed and offered(h) == ({"sdb"} if closed or "open" in what else {"sdb", "sdc"})
 
 
+@pytest.mark.parametrize("fs", ["crypto_LUKS", "LVM2_member", "linux_raid_member", "BitLocker", "bcache", None])
+@pytest.mark.parametrize("missing", ["home", "keys"])
+def test_an_old_line_of_swap_hides_no_volume(tmp_path, fs, missing):
+    """/dev/sdc1 was swap once and is a closed volume now: "nothing is in it", so sdc was offered with /home, or another volume's header, in it."""
+    h = computer(tmp_path, {**THREE, "sdd": ["sdd1"]}, [SYSTEM, SPARE, n("sdc", "disk", ch=[n("sdc1", fs=fs)]), n("sdd", "disk", ch=[n("sdd1", fs="ext4" if missing == "home" else None)])], ROOT, files={
+        "/etc/fstab": HOME if missing == "home" else "UUID=GONE /keys ext4 noauto,nofail 0 0\n",
+        "/etc/crypttab": "cryptswap /dev/sdc1 /dev/urandom swap\n" + ("vault /dev/sdd1 none luks,noauto,header=/keys/hdr\n" if missing == "keys" else "")})
+    named(h, by_uuid={"ROOT": "sda2"})
+    assert "sdc" in (Backing(h, blockdev.read_devices(h))._closed_drives() or ()) or fs is None
+    if missing == "home":
+        assert may_hold(h, *(["sdc"] if fs else [])) and ("sdc" in offered(h)) is (fs is None)
+    else:                                       # (said beside the commands, or it is refused)
+        said = RT.find(h, "sdc")
+        assert bool(RT.blocked(said) or said.needed) is (fs is not None), (RT.blocked(said), said.needed)
+
+
 def test_what_to_mount_is_what_isnt_mounted(tmp_path):
     """/opt is a link into /mnt/ssd, which isn't here: "mount /opt, or take its line out of /etc/fstab", which has none for it."""
     h = computer(tmp_path, THREE, [SYSTEM, SPARE, n("sdc", "disk", ch=[n("sdc1", fs="crypto_LUKS")])], ROOT, files={"/etc/fstab": "UUID=SSD /mnt/ssd ext4 nofail 0 2\n"})

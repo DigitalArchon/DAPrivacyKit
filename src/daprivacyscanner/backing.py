@@ -1030,7 +1030,8 @@ class Backing:
             nothing = {self.volume_is(f) for _, f in lines if "".join(f[2:3]) in NOTHING_KEPT}
             there = {blockdev.kernel_name(self.host, d.path) or d.name for d in self.devices
                      if (d.fstype in CLOSED or (d.fstype or "").endswith("_member")) and not d.children or d.fstype == "LVM2_member" and self._has_room(d)
-                     or d.fstype is None and not d.children and not d.mountpoints and self._may_be_closed(d)} - nothing
+                     or d.fstype is None and not d.children and not d.mountpoints and self._may_be_closed(d)
+                     and (blockdev.kernel_name(self.host, d.path) or d.name) not in nothing}       # (one with a type is what it says, whatever an old line of swap calls it)
             self._closed_there = {kernel: self.device(kernel) for kernel in there}
             # (where a volume's file is can be asked for by way of this one again: what is found of it so far is enough then, as each of these
             # drives counts in the end; what was found meanwhile isn't kept)

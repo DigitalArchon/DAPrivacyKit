@@ -763,7 +763,8 @@ def guide(host: Host, name: str, typed: str, kind: str | None = None, from_start
         g.steps.append(Step("Keep the keys other drives need", " ".join([*d.needed, *([
             f"{_listed(d.crypttab_shut)}, which says what encrypted volumes are opened with, can be read only by the administrator here. If a line of it "
             "names this drive or a partition of it (the second command lists their names) as the place of a key, in its third column, or "
-            "after header=, copy that to another drive first, and change the line."] if d.crypttab_shut else []),
+            "after header=, copy that to another drive first, and change the line. The same for an encrypted volume in a file on this drive, in its "
+            "second column."] if d.crypttab_shut else []),
             "Without its key or its header an encrypted volume can never be opened again."]),
             commands=[f"sudo cat {' '.join(d.crypttab_shut)}", f"lsblk -o PATH,UUID,LABEL,PARTUUID,PARTLABEL {d.dev}"] if d.crypttab_shut else
             [f'sudo findmnt -no SOURCE,TARGET -T "$(sudo realpath {shlex.quote(p)})"     # what {p} is on'
