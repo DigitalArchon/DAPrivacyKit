@@ -220,22 +220,114 @@ ADDRESSES = "2: eth0    inet 10.0.0.1/24 scope global eth0\n3: wg0    inet 10.8.
 @pytest.mark.parametrize("env, tunnel, wg, port, sure", [
     ("10.8.0.2 5000 10.8.0.1 22", "wg0", True, True, True), ("10.8.0.2 5000 10.8.0.1 22", "wg0", False, False, False),
     ("10.0.0.2 5000 10.0.0.1 22", "wg0", True, False, True), ("10.0.0.2 5000 10.0.0.1 22", "wg0", False, False, True), ("10.0.0.2 5000 10.0.0.1 22", "", True, False, True),
+    ("10.8.0.2 5000 10.0.0.1 22", "wg0", True, True, True), ("10.8.0.2 5000 10.0.0.1 22", "wg0", False, False, False), ("10.9.0.2 5000 10.0.0.1 22", "wg0", False, False, False),
     ("100.64.0.2 5000 100.64.0.1 22", "tailscale0", False, False, True)])
 def test_a_session_through_a_vpn_to_this_computer_needs_the_vpns_port(options, env, tunnel, wg, port, sure):
-    """WireGuard's port was named nowhere, and the connection through it "isn't cut": it couldn't come back once the tunnel had gone quiet."""
-    step, said, why = options(policies(), [SSH4, *([WG] if wg else [])], {"SSH_CONNECTION": env}, addresses=ADDRESSES, tunnel=tunnel)
+    """WireGuard's port was named nowhere, and the connection through it "isn't cut": it couldn't come back once the tunnel had gone quiet. One
+    through it can be to the address on the home network, and where the way back can't be told, it may be one."""
+    ways = {("ip", "route", "get", f"10.{n}.0.2"): f"10.{n}.0.2 dev {dev} src 10.0.0.1 uid 1000\n    cache\n" for n, dev in ((0, "eth0"), (8, "wg0"))}
+    step, said, why = options(policies(), [SSH4, *([WG] if wg else [])], {"SSH_CONNECTION": env}, addresses=ADDRESSES, tunnel=tunnel, commands=ways)
     allow = step.options[0].plan.actions[0].args["allow"]
     assert not why and allow == ["22/tcp", *(["51820/udp"] if port else [])] and ("so the connection isn't cut" in said) is sure
     assert ("let its port in too" in said) is not sure and ("These stop being reachable: 51820/udp (WireGuard)." in said) is (wg and not port)
 
 
-def test_the_vpn_this_computers_own_traffic_goes_out_by_is_no_way_in(options):
+def test_the_vpn_this_computers_own_traffic_goes_out_by_can_be_a_way_in(options):
+    """A network of one's own with a way out of it: others connect to this computer for it too."""
     route = {"ip -4 route get 1.1.1.1": "1.1.1.1 dev wg0 table 51820 src 10.0.0.2\n"}
     vnc = [Listener("tcp", "0.0.0.0", 5900, "x11vnc")]
-    _, said, _ = options(policies(), vnc, procs=["x11vnc"], tunnel="wg0")
-    assert "comes through a VPN (wg0)" in said
-    _, said, _ = options(policies(), vnc, procs=["x11vnc"], tunnel="wg0", commands=route)
-    assert "so the connection isn't cut" in said and "wg0" not in said
+    for commands in ({}, route):
+        step, said, _ = options(policies(), vnc, procs=["x11vnc"], tunnel="wg0", commands=commands)
+        assert "comes through a VPN (wg0)" in said and step.options[0].recommended                   # (not known to: no reason to advise against it)
+    step, said, _ = options(policies(), [SSH4, WG], {"SSH_CONNECTION": "10.8.0.2 5000 10.8.0.1 22"}, addresses=ADDRESSES, tunnel="wg0", commands=route)
+    assert step.options[0].plan.actions[0].args["allow"] == ["22/tcp", "51820/udp"] and "so the connection isn't cut" in said
+
+
+WIRE, NET = "DEVTYPE=wireguard\n", "/sys/class/net/"
+MORE = ADDRESSES + "5: tun0    inet 10.7.0.1/24 scope global tun0\n6: ppp0    inet 10.6.0.1/24 scope global ppp0\n7: tap0    inet 10.5.0.1/24 scope global tap0\n" \
+    "8: wg1    inet 10.9.0.1/24 scope global wg1\n9: he0    inet6 2001:db8:9::1/64 scope global\n11: vnet0    inet6 fe80::1/64 scope link\n"
+
+
+@pytest.mark.parametrize("client, files, listens, named", [
+    ("10.9.0", {"wg0/uevent": WIRE, "wg1/uevent": WIRE}, [WG, Listener("udp", "0.0.0.0", 51821)], "wg1"),          # 51820 is one of the two's
+    ("10.9.0", {"wg1/uevent": WIRE}, [Listener("udp", "0.0.0.0", 51821)], "wg1"), ("10.7.0", {"wg0/uevent": WIRE, "tun0/tun_flags": "0x1001\n"}, [WG, Listener("udp", "0.0.0.0", 1194)], "tun0"),
+    ("10.5.0", {"tap0/tun_flags": "0x1002\n"}, [], "tap0"), ("10.6.0", {"ppp0/uevent": "DEVTYPE=ppp\n"}, [Listener("udp", "0.0.0.0", 1701)], "ppp0"),
+    ("10.6.0", {"ppp0/type": "512\n"}, [], "ppp0"), ("10.0.0", {}, [Listener("udp", "0.0.0.0", 4500)], "IPsec"), ("2001:db8:9:", {"he0/type": "776\n"}, [], "he0"),
+    ("10.0.0", {"wg0/uevent": WIRE, "tap0/tun_flags": "0x1002\n", "sit0/type": "776\n", "vnet0/tun_flags": "0x1002\n"}, [], "")])
+def test_a_vpn_whose_port_isnt_known_is_promised_nothing(options, client, files, listens, named):
+    """51820, or anything by WireGuard's name, was taken for the port of whichever VPN the session uses."""
+    end, server = (f"{client}:2", f"{client}:1") if ":" in client else (f"{client}.2", f"{client}.1")
+    dev = {"10.9.0": "wg1", "10.7.0": "tun0", "10.6.0": "ppp0", "10.5.0": "tap0", "10.0.0": "eth0"}.get(client, "he0")
+    ways = {("ip", "route", "get", end): f"{end} dev {dev} src {server} uid 1000\n    cache\n"}
+    ssh = Listener("tcp", "*", 22)
+    step, said, why = options(policies(), [ssh, *listens], {"SSH_CONNECTION": f"{end} 5000 {server} 22"}, addresses=MORE, commands=ways, more={NET + k: v for k, v in files.items()})
+    assert not why and ("so the connection isn't cut" in said) is (not named) and (f"through a VPN ({named}) can be cut off" in said) is bool(named)
+    assert not (named and named != "IPsec") or not any(o.recommended for o in step.options)
+
+
+def test_the_way_to_the_internet_by_ppp_is_no_vpn(options):
+    """PPPoE: this computer dials it."""
+    ways = {("ip", "route", "get", "198.51.100.2"): "198.51.100.2 dev ppp0 src 10.6.0.1\n", "ip -4 route get 1.1.1.1": "1.1.1.1 dev ppp0 src 10.6.0.1\n"}
+    _, said, _ = options(policies(), [SSH4], {"SSH_CONNECTION": "198.51.100.2 5000 10.6.0.1 22"}, addresses=MORE, commands=ways, more={NET + "ppp0/type": "512\n"})
+    assert "so the connection isn't cut" in said
+
+
+@pytest.mark.parametrize("lets, listens, blocked", [("22", [SSH4, WG], True), ("51820", [SSH4, WG], False), ("22", [SSH4], False)])
+def test_firewalld_lets_in_what_the_vpn_needs(cat, tmp_path, monkeypatch, lets, listens, blocked):
+    """It was started, and advised, for who came through WireGuard, with its port closed in the default zone."""
+    from conftest import make_host
+    from fakes import FakeSystem
+    from test_guides import build, rooted
+    zone = f'<?xml version="1.0"?><zone><port protocol="tcp" port="22"/><port protocol="{"udp" if lets != "22" else "tcp"}" port="{lets}"/></zone>'
+    files = {NET + "wg0/uevent": WIRE, "/usr/lib/systemd/system/firewalld.service": "", "/etc/firewalld/firewalld.conf": "DefaultZone=public\n", "/usr/lib/firewalld/zones/public.xml": zone}
+    host = rooted(make_host(tmp_path, files=files, env={"SSH_CONNECTION": "10.8.0.2 5000 10.8.0.1 22"}, commands={("ip", "-o", "addr", "show"): ADDRESSES}),
+                  FakeSystem({"firewalld.service": ["disabled", "inactive"]}), monkeypatch)
+    step = build(cat, host, "net.firewall_off", listeners=listens).steps[0]
+    plan = step.options[0].plan
+    assert ("doesn't let 51820/udp in" in " ".join(plan.blockers)) is blocked is ("sudo firewall-offline-cmd --add-port=51820/udp" in step.commands) is bool(plan.blockers)
+    unsure = WG not in listens
+    assert ("One that comes through a VPN (wg0) can be cut off" in " ".join(step.side_effects)) is unsure is not step.options[0].recommended
+
+
+@pytest.mark.parametrize("ini, listens, procs, ports, unknown, through", [
+    ("port=tcp://127.0.0.1:3389", [("127.0.0.1", 3389), ("0.0.0.0", 22)], ["xrdp", "sshd"], ["22/tcp"], False, True),
+    ("port=tcp://.:3390", [("127.0.0.1", 3390), ("0.0.0.0", 22)], ["xrdp", "sshd-session"], ["22/tcp"], False, True),
+    ("port=3389", [("127.0.0.1", 3389), ("0.0.0.0", 2222)], ["xrdp", "sshd"], [], True, True), ("port=3389", [("[::1]", 3389)], ["xrdp"], [], True, False),
+    ("port=tcp6://:3390 tcp://.:3391", [("[::]", 3390), ("127.0.0.1", 3391)], ["xrdp", "sshd"], ["3390/tcp"], False, False),
+    ("[Xvnc]\nport=-1", [("0.0.0.0", 3389)], ["xrdp"], ["3389/tcp"], False, False), ("port=3390\n[Old]\nport=5901", [("0.0.0.0", 3390), ("0.0.0.0", 5901)], ["xrdp"], ["3390/tcp"], False, False)])
+def test_xrdp_on_this_computer_alone_is_reached_through_ssh(options, ini, listens, procs, ports, unknown, through):
+    """Its port was let in, which nothing comes to from elsewhere, and SSH's named among what stops."""
+    step, said, why = options(policies(), [Listener("tcp", a, p) for a, p in listens], XRDP, procs=["bash", *procs], more={"/etc/xrdp/xrdp.ini": f"[Globals]\n{ini}\n"})
+    assert step.options[0].plan.actions[0].args["allow"] == ports and ("couldn't be found" in why) is unknown is bool(why)
+    assert ("so the connection isn't cut" in said) is (not unknown and not through) and ("one made that way isn't cut" in said) is (not unknown and through)
+
+
+def test_xrdp_that_only_runs_here_stops_nothing(options):
+    """Nobody comes in by it now, and on this computer alone nothing is to be let in for it."""
+    step, said, why = options(policies(), [Listener("tcp", "127.0.0.1", 3389)], procs=["xrdp", "sshd"])
+    assert not why and step.options[0].plan.actions[0].args["allow"] == [] and "isn't cut" not in said
+
+
+OWN = "gnome-remote-de"
+
+
+@pytest.mark.parametrize("running, listens, ports, unknown", [
+    (["--system"], [("*", 3389, "")], ["3389/tcp"], False), (["--system", ""], [("*", 3389, ""), ("*", 3390, OWN)], ["3389/tcp", "3390/tcp"], False),
+    (["--system", ""], [("*", 13389, ""), ("*", 3389, OWN)], ["3389/tcp"], True), (["--system", "--handover"], [("*", 13389, "")], [], True), (["--system"], [("*", 3399, "")], ["3399/tcp"], False),
+    ([""], [("*", 3389, ""), ("*", 13389, OWN)], ["13389/tcp"], False)])
+def test_gnomes_two_servers(options, monkeypatch, running, listens, ports, unknown):
+    """The desktop's own and the system's Remote Login are one name in /proc, each on a port of its own: the second one's was closed."""
+    proc = {f"/proc/{n}/{k}": v for n, how in enumerate(running, 700) for k, v in (("comm", OWN + "\n"), ("cmdline", f"/usr/libexec/gnome-remote-desktop-daemon\0{how}\0"))}
+    step, said, why = options(policies(), [Listener("tcp", a, p, n) for a, p, n in listens], more=proc)
+    assert step.options[0].plan.actions[0].args["allow"] == ports and ("couldn't be found" in why) is unknown is bool(why) and ("isn't cut" in said) is not unknown
+
+
+def test_what_only_keeps_gnomes_settings_is_no_way_in(options, monkeypatch):
+    from daprivacyscanner.checks import guides
+    monkeypatch.setattr(guides, "processes", lambda host, own=False: set() if own else {OWN})
+    more = {"/proc/700/comm": OWN + "\n", "/proc/700/cmdline": "/usr/libexec/gnome-remote-desktop-configuration-daemon\0"}
+    step, said, why = options(policies(), [WEB], more=more)
+    assert not why and "GNOME" not in said and step.options[0].plan.actions[0].args["allow"] == []
 
 
 @pytest.mark.parametrize("listens", [[], [Listener("tcp", "0.0.0.0", 7070, "anydesk")], [Listener("tcp", "[::]", 7070, "anydesk")]])
@@ -258,7 +350,7 @@ def test_what_this_machine_is_used_through_is_known(options, procs, env, listens
     22 isn't SSH's where nothing listens on it."""
     step, said, why = options(policies(), [Listener("tcp", a, p) for a, p in listens], env, procs=["bash", *procs], more=files)
     assert step.options[0].plan.actions[0].args["allow"] == ports
-    assert ("couldn't be found" in why) is unknown and bool(why) is unknown and ("so the connection isn't cut" in said) is (bool(ports) and not unknown)
+    assert ("couldn't be found" in why) is unknown and bool(why) is unknown and ("isn't cut" in said) is (bool(ports) and not unknown)
 
 
 def test_chromes_remote_desktop_is_a_relay(options):
@@ -283,7 +375,28 @@ def test_what_containers_publish_isnt_said_to_stop(options):
 
 def test_a_listed_port_of_a_container_whose_program_isnt_named(options, monkeypatch):
     from daprivacyscanner.checks.guides import network as guide
-    for ports, says in (({8080}, "stays reachable"), (None, "may stay reachable"), (set(), "")):
+    from daprivacyscanner.checks.network import Published
+    for ports, says in (({Published("tcp", 8080, "0.0.0.0")}, "stays reachable"), (None, "may stay reachable"), (set(), "")):
         monkeypatch.setattr(guide, "docker_published", lambda host, ports=ports: ports)
         _, said, _ = options(policies(), [Listener("tcp", "0.0.0.0", 8080)])
-        assert (says in said) and ("These stop being reachable" in said) is (ports != {8080}) and ("reachable, whatever ufw" in said) is (ports != set())
+        assert (says in said) and ("These stop being reachable" in said) is (not ports) and ("reachable, whatever ufw" in said) is (ports != set())
+
+
+HERE = "2: eth0    inet 10.0.0.1/24 scope global eth0\n3: eth1    inet 10.1.0.1/24 scope global eth1\n4: eth0    inet6 2001:db8::1/64 scope global\n"
+
+
+@pytest.mark.parametrize("ps, listens, docker", [
+    ("127.0.0.1:8080->80/tcp", [("tcp", "10.0.0.1")], False), ("0.0.0.0:8080->80/udp", [("tcp", "0.0.0.0")], False), ("0.0.0.0:8080->80/tcp", [("tcp", "0.0.0.0")], True),
+    ("0.0.0.0:8080->80/tcp, [::]:8080->80/tcp", [("tcp", "0.0.0.0"), ("tcp", "[::]")], True), ("0.0.0.0:8080->80/tcp, :::8080->80/tcp", [("tcp", "*")], True),
+    ("0.0.0.0:8080->80/tcp", [("tcp", "0.0.0.0"), ("tcp", "[::]")], False), ("10.0.0.1:8080->80/tcp", [("tcp", "10.0.0.1")], True), ("0.0.0.0:8000-8100->8000-8100/tcp", [("tcp", "10.1.0.1")], True),
+    ("10.0.0.1:8080->80/tcp", [("tcp", "10.0.0.1"), ("tcp", "10.1.0.1")], False), ("[2001:db8::1]:8080->80/tcp", [("tcp", "[2001:db8::1]")], True), ("80/tcp", [("tcp", "0.0.0.0")], False)])
+def test_a_containers_port_is_one_on_an_address(options, monkeypatch, ps, listens, docker):
+    """The user's own service on another address, or by the other protocol, was said to stay reachable: ufw closes it. In both places that ask."""
+    from daprivacyscanner.checks import network as checks
+    monkeypatch.setattr(checks, "installed", lambda host, name: name == "docker")
+    monkeypatch.setattr(checks.DockerBypass, "_podman", staticmethod(lambda host: False))
+    monkeypatch.setattr(checks.DockerBypass, "_docker_running", staticmethod(lambda host: True))
+    command = ("docker", "-H", "unix:///run/docker.sock", "ps", "--format", "{{.Ports}}")
+    step, said, _ = options(policies(), [Listener(p, a, 8080) for p, a in listens], addresses=HERE, commands={command: ps + "\n"})
+    assert ("stays reachable, whatever ufw blocks: 8080/tcp" in said) is docker and ("stop being reachable: 8080/tcp" in said) is not docker
+    assert len(step.options) == 2 - docker

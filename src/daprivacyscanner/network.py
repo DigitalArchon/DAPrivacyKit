@@ -154,9 +154,14 @@ def _bound_to_others(s: Listener, addresses: dict[str, str] | None) -> bool:
     return iface != "lo" and not HOST_ONLY_IFACES.match(iface)
 
 
+def reached(listeners: list[Listener], one: Listener, addresses: dict[str, str] | None = None) -> list[Listener]:
+    """The sockets behind a service (one of exposed(), which has each port once): on each address other machines reach it at."""
+    return [s for s in listeners if (s.proto, s.port) == (one.proto, one.port) and _bound_to_others(s, addresses)]
+
+
 def families(listeners: list[Listener], one: Listener, addresses: dict[str, str] | None = None) -> frozenset[int]:
-    """The versions of IP a service (one of exposed(), which has each port once) is reached over, on any address."""
-    return frozenset().union(*(s.families for s in listeners if (s.proto, s.port) == (one.proto, one.port) and _bound_to_others(s, addresses)))
+    """The versions of IP a service is reached over, on any address."""
+    return frozenset().union(*(s.families for s in reached(listeners, one, addresses)))
 
 
 def exposed(listeners: list[Listener], ephemeral: tuple[int, int] = DEFAULT_EPHEMERAL,
@@ -367,6 +372,30 @@ def vpn_links(host: Host) -> list[str]:
         except ValueError:
             pass
         out.append(name)
+    return out
+
+
+# /sys/class/net/NAME/type, linux/if_arp.h: IPv4 or IPv6 in IP, 6in4, GRE, and none of its own (TUN, WireGuard, IPsec's)
+_IN_OTHER_PACKETS = {"768", "769", "776", "778", "823", "65534"}
+
+
+def tunnel_links(host: Host, addresses: dict[str, str] | None = None) -> dict[str, bool]:
+    """Every interface that a connection can come in by inside another one (a VPN's, or a tunnel's), and whether it is WireGuard's: what
+    brings those in needs a port or protocol of its own. More than vpn_links: a TAP device with an address (OpenVPN's, ZeroTier's; a
+    virtual machine's has none), PPP that isn't this computer's own way to the internet, and tunnels of the kernel's."""
+    named = {i for a, i in (addresses or {}).items() if not a.lower().startswith("fe80:")}
+    out = {}
+    for name in _ifaces(host):
+        p = f"/sys/class/net/{name}"
+        event, kind = host.read_sys(f"{p}/uevent") or "", (host.read_sys(f"{p}/type") or "").strip()
+        wireguard, ppp = "DEVTYPE=wireguard" in event, "DEVTYPE=ppp" in event or kind == "512"
+        tun = (host.read_sys(f"{p}/tun_flags") or "").strip()
+        if not wireguard and not tun and not ppp and kind not in _IN_OTHER_PACKETS or HOST_ONLY_IFACES.match(name):
+            continue
+        idle = addresses is not None and name not in named          # (sit0 and tunl0 are there as soon as their module is)
+        if idle and not wireguard and (not tun or name not in vpn_links(host)) or ppp and name in internet_links(host):
+            continue
+        out[name] = wireguard
     return out
 
 

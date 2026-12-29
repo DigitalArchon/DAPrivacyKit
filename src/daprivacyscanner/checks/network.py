@@ -314,10 +314,10 @@ class ExposedServices(Check):
                 notes.append(Note("limitation", f"A firewall ({tool}) is active", text, ("net.firewall_off",)))
             elif tool and rules:
                 # Docker's proxy is root's: a socket whose program is named is someone else's
-                verdict = {s: True if s.port in (docker or ()) or s.process == "docker-proxy"
+                past = [s for s in exposed if past_the_firewall(docker or set(), listeners, s, addresses)]
+                verdict = {s: True if s in past
                            else None if docker is None and not s.process else rules.allows(s.port, s.proto)
                            for s in exposed}
-                past = [s for s in exposed if s.port in (docker or ()) or s.process == "docker-proxy"]
                 if past:
                     ev.append(Evidence.val("Published by Docker, past the firewall", ", ".join(s.label() for s in past)))
                 elif docker is None:
@@ -513,11 +513,29 @@ class DockerBypass(Check):
         return r.ok and "rootless" in r.stdout
 
 
-_PUBLISHED = re.compile(r"(?:^|,\s*)(?:\d+\.\d+\.\d+\.\d+|\[?[0-9a-fA-F:]*\]?):(\d+)(?:-(\d+))?->")
+_PUBLISHED = re.compile(r"(?:^|,\s*)(\d+\.\d+\.\d+\.\d+|\[?[0-9a-fA-F:]*\]?):(\d+)(?:-(\d+))?->[^/,\s]*(?:/(\w+))?")
 
 
-def docker_published(host: Host) -> set[int] | None:
-    """The host ports rootful Docker's containers publish (`docker ps`, as net.docker_bypass asks it: never when its
+class Published(NamedTuple):
+    """A port a container publishes on this computer: on one address of it, or on all of one version of IP (0.0.0.0, ::)."""
+    proto: str
+    port: int
+    address: str
+
+    def takes(self, s: net.Listener, family: int) -> bool:
+        """Whether what comes to that listener over IPv4 or IPv6 (`family`) goes to the container."""
+        return (self.proto, self.port) == (s.proto, s.port) and self.address in (s.ip.lower(), "::" if family == 6 else "0.0.0.0")
+
+
+def past_the_firewall(published: set[Published], listeners: list[net.Listener], one: net.Listener, addresses: dict[str, str] | None = None) -> bool:
+    """Whether a service (one of net.exposed(), which has each port once) is a container's that Docker lets in before the firewall is asked,
+    on every address it is reached at: a program of the user's can have the same number on another address, or for the other protocol."""
+    there = net.reached(listeners, one, addresses)
+    return bool(there) and all(s.process == "docker-proxy" or all(any(p.takes(s, f) for p in published) for f in s.families) for s in there)
+
+
+def docker_published(host: Host) -> set[Published] | None:
+    """What rootful Docker's containers publish (`docker ps`, as net.docker_bypass asks it: never when its
     service isn't running, which through docker.socket would start it), forwarded before the firewall's input rules;
     empty without Docker running, with rootless Docker, or with Podman running no container as root (their ports are
     ordinary sockets); None when they couldn't be listed (Podman's containers as root: only root can list them)."""
@@ -531,11 +549,11 @@ def docker_published(host: Host) -> set[int] | None:
         return set()
     if not r.ok:
         return None
-    ports: set[int] = set()
+    ports: set[Published] = set()
     for line in r.stdout.splitlines():
         for m in _PUBLISHED.finditer(line):
-            lo, hi = int(m.group(1)), int(m.group(2) or m.group(1))
-            ports.update(range(lo, min(hi, lo + 1000) + 1))
+            lo, hi = int(m.group(2)), int(m.group(3) or m.group(2))
+            ports.update(Published(m.group(4) or "tcp", n, m.group(1).strip("[]").lower()) for n in range(lo, min(hi, lo + 1000) + 1))
     if ports and DockerBypass._rootless_docker(host):
         return set()
     return ports

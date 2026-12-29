@@ -12,7 +12,7 @@ from ... import network as net
 from ...fix import BluetoothSet, Command, GSettingsSet, NmSet, RootChange, WriteFile, bus_reload, shell
 from ...guide import Guide, Option, Step
 from .._util import human_size, installed, isfile, processes, read_text, removed_while_running, systemctl_state
-from ..network import docker_published
+from ..network import docker_published, past_the_firewall
 from . import (RemoteAccess, guide, option, evidence, unit_exists, service_off, dropin, flathub_install, install, remove, remote_access,
                remote_ports_text, remote_session)
 
@@ -538,6 +538,34 @@ def _covered(need: str, lets: list[str]) -> bool:
     return False
 
 
+class ByVpn(NamedTuple):
+    """What remote access here needs where it may come through a VPN or tunnel that others connect to this computer for."""
+    needs: list[RemoteAccess] = []              # WireGuard's own ports
+    unsure: str = ""                            # said where not every one's is known
+    this_session: bool = False                  # ... and this session is known to have come in by one
+
+
+TAILSCALE = re.compile(r"tailscale\d+$")         # (its own rules let in what comes over it, before ufw's and firewalld's)
+
+
+def _by_vpn(host, remote: list[RemoteAccess], listeners: list, services: list, addresses: dict[str, str] | None) -> ByVpn:
+    """A firewall that lets in SSH's port alone cuts a session through such a VPN: at once, or once it has been quiet. WireGuard's port is told by
+    its usual number alone, and which of two has it by nothing: known only where there are as many as WireGuard's interfaces."""
+    tunnels = {t: wireguard for t, wireguard in net.tunnel_links(host, addresses).items() if not TAILSCALE.match(t)}
+    ways = {r.link for r in remote if r.ports}
+    through = [t for t in tunnels if ways & {"", t}]
+    ports = [s for s in services if net.silent(s) == "WireGuard"] if through else []
+    needs = [RemoteAccess("wireguard", "WireGuard, which it may come through", tuple(f"{s.port}/{s.proto}" for s in ports),
+                          families=frozenset().union(*(net.families(listeners, s, addresses) for s in ports)))] if ports else []
+    known = not through or all(tunnels[t] for t in through) and len(ports) >= sum(tunnels.values())
+    # (IPsec has no interface where it goes by the kernel's policies: its port is where others connect for it)
+    ipsec = ["IPsec"] if ways and any(s.proto == "udp" and s.port == 4500 for s in services) else []
+    if known and not ipsec:
+        return ByVpn(needs)
+    return ByVpn(needs, f"One that comes through a VPN ({', '.join([*([] if known else through), *ipsec])}) can be cut off where others connect to this "
+                        "computer for that VPN: let its port in too, then.", any(r.session and r.link in tunnels for r in remote))
+
+
 def _firewalld_remote(scan, remote) -> tuple[list[str], list[str]]:
     """(blockers, commands) for turning firewalld on while this machine is used from another one: refused unless its
     default zone lets in what that remote access needs, with the commands that let it in first and then start it
@@ -667,9 +695,8 @@ def _ufw_defaults(host) -> UfwDefaults:
 def firewall_off(check, scan, outcome):
     host = scan.host
     addresses = net.address_interfaces(host)
-    # (Tailscale's own rules let in what comes over it, before ufw's; the same socket's port on another address counts)
-    tailscale = re.compile(r"tailscale\d+$")
-    listeners = [s for s in scan.context.listeners or [] if not tailscale.match(s.interface or (addresses or {}).get(s.ip.lower(), ""))]
+    # (the same socket's port on another address than Tailscale's counts)
+    listeners = [s for s in scan.context.listeners or [] if not TAILSCALE.match(s.interface or (addresses or {}).get(s.ip.lower(), ""))]
     exposed = [s for s in net.exposed(listeners, net.ephemeral_range(host), addresses, with_silent=True) if net.silent(s) != "Tailscale"]
     steps = []
     has_ufw = isfile(host.sys_path("/usr/sbin/ufw")) or isfile(host.sys_path("/etc/ufw/ufw.conf"))
@@ -720,15 +747,8 @@ def firewall_off(check, scan, outcome):
         # used from another machine now (SSH, a remote desktop): what that needs is let in by every option, or the
         # option is refused when it can't be told
         remote = remote_access(scan)
-        # what comes through a VPN needs what the VPN itself does: where others connect to this computer for it, its port
-        # (not the VPN this computer's own traffic goes out by: it connects to that one itself)
-        vpns = [t for t in net.vpn_links(host) if not tailscale.match(t)]
-        vpns = [t for t in vpns if t not in net.carrying_vpn_links(host, vpns)]
-        through = [t for t in vpns if any(r.link in ("", t) and r.ports for r in remote)]
-        peers = [s for s in exposed if net.silent(s)] if through else []
-        if peers:
-            remote.append(RemoteAccess("wireguard", "WireGuard, which it may come through", tuple(f"{s.port}/{s.proto}" for s in peers),
-                                       families=frozenset().union(*(net.families(listeners, s, addresses) for s in peers))))
+        by_vpn = _by_vpn(host, remote, listeners, exposed, addresses)
+        remote += by_vpn.needs
         keep = list(dict.fromkeys(p for r in remote for p in r.ports))
         unknown = [r.label for r in remote if r.unknown]
         most = helper.UFW_PORTS
@@ -767,17 +787,16 @@ def firewall_off(check, scan, outcome):
             but = [f"If you are connected over IPv6, which couldn't be told, that connection {'is' if whole is not None else 'may be'} cut off."] if either else []
             if outgoing is not False:
                 but.append("One that comes through a VPN can be cut off, by what isn't let out.")
-            elif through and not peers:
-                but.append(f"One that comes through a VPN ({', '.join(through)}) can be cut off where others connect to this computer for that VPN: "
-                           "let its port in too, then.")
+            elif by_vpn.unsure:
+                but.append(by_vpn.unsure)
             kept = [f"It keeps letting in what remote access here uses ({remote_ports_text(remote)})" + (
-                ", so the connection isn't cut." if not but else (", over IPv4. " if either else ", so one made straight to this computer isn't cut. ") + " ".join(but))]
+                (", so one made that way isn't cut." if any(r.taken for r in remote) else ", so the connection isn't cut.") if not but else (", over IPv4. " if either else ", so one made straight to this computer isn't cut. ") + " ".join(but))]
         elif either and not cut_off and not keep:
             kept = [f"If {' or '.join(relays)} is connected over IPv6, which couldn't be told, that connection {'is' if whole is not None else 'may be'} cut off."]
         plain = (f"ufw allow {', '.join(keep[:most])}, then ufw --force enable" if keep else "ufw --force enable") + unit
         # what containers publish is let in by Docker's own rules, before ufw's are looked at (net.docker_bypass)
         docker = docker_published(host) if exposed else set()
-        past = [s for s in exposed if s.port in (docker or ()) or s.process == "docker-proxy"]
+        past = [s for s in exposed if past_the_firewall(docker or set(), listeners, s, addresses)]
         if past:
             kept.append(f"What containers publish stays reachable, whatever ufw blocks: {', '.join(s.label() for s in past)}.")
         elif docker is None and exposed:
@@ -799,7 +818,7 @@ def firewall_off(check, scan, outcome):
         cut = [s for s in others if f"{s.port}/{s.proto}" not in keep]
         opts = [option(check, "Turn on ufw, still allowing your remote access" if keep and not cut_off else "Turn on ufw",
                        [RootChange("ufw_enable", {"allow": keep[:most]}, plain)],
-                       side_effects=[x for x in (*effects, *kept, stops(cut)) if x], blockers=blocked, recommended=not cut and not only_v6)]
+                       side_effects=[x for x in (*effects, *kept, stops(cut)) if x], blockers=blocked, recommended=not cut and not only_v6 and not by_vpn.this_session)]
         if cut:
             allow = list(dict.fromkeys([*keep, *(f"{s.port}/{s.proto}" for s in others)]))[:most]
             still = [s for s in others if f"{s.port}/{s.proto}" in allow]
@@ -810,7 +829,7 @@ def firewall_off(check, scan, outcome):
                                side_effects=effects + kept + (
                                    [f"The app can let {most} ports in at most. {stops(lost)}"
                                     + ("" if cut_off else " To keep them, let them in first (the commands below).")] if lost else []),
-                               blockers=blocked, recommended=not lost and not only_v6))
+                               blockers=blocked, recommended=not lost and not only_v6 and not by_vpn.this_session))
         every = list(dict.fromkeys([*keep, *(f"{s.port}/{s.proto}" for s in exposed)]))
         by_hand = ufw_by_hand(every, [*([masked[1]] if masked else []), "sudo systemctl enable --now ufw.service"] if unit or masked else [])
         by_hand = by_hand if len(every) > most and not cut_off else []
@@ -824,13 +843,15 @@ def firewall_off(check, scan, outcome):
                           if by_hand else "", options=opts, commands=by_hand))
     elif firewalld_first:
         remote = remote_access(scan)
-        blocked, cmds = _firewalld_remote(scan, remote)
+        by_vpn = _by_vpn(host, remote, listeners, exposed, addresses)
+        blocked, cmds = _firewalld_remote(scan, [*remote, *by_vpn.needs])
         steps.append(Step("Turn on firewalld", options=[option(check, "Start and enable firewalld", [RootChange(
             "set_service", {"unit": "firewalld.service", "enable": True, "start": True},
-            "systemctl enable --now firewalld")], recommended=True, blockers=blocked)],
+            "systemctl enable --now firewalld")], recommended=not by_vpn.this_session, blockers=blocked)],
             commands=cmds,
             side_effects=["Fedora Workstation's default zone still allows ports 1025-65535; for a stricter one: "
                           "sudo firewall-cmd --set-default-zone=public"]
+            + ([f"This machine is used through {remote_ports_text(remote)}. {by_vpn.unsure}"] if by_vpn.unsure else [])
             + (["ufw is installed too: leave it off. Two firewalls with different defaults get in each other's way."]
                if has_ufw else [])))
     else:

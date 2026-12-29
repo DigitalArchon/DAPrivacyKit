@@ -867,9 +867,17 @@ keeps, gives the commands for all of them, and refuses an option that would leav
   IPv4 alone while its start script takes IPv6 for on, so IPv6 counts only where both say yes (`ufw_ipv6`); and with a policy it can't read, or
   where it takes IPv6 for on and the start script doesn't (`IPV6=Yes`), it doesn't start, which is said before. Where what goes out is blocked, or may
   be, that is said, and turning ufw on is refused to who comes in through a relay (TeamViewer, AnyDesk, RustDesk, Chrome Remote Desktop), which needs it.
-  A connection through a VPN that others connect to this computer for needs that VPN's port: WireGuard's is let in with SSH's, and where the
-  port isn't known nothing is promised (`RemoteAccess.link`). Not counted among what stops: what Docker publishes, which its own rules let in
-  before ufw's, and what listens on Tailscale's own address.
+  A connection that comes inside another one needs what brings that in (`_by_vpn`, for ufw and firewalld alike). Which it came by is told by
+  the way back to the other end as well as by the address it is to (`_came_by`: one through a VPN can be to the address on the home network);
+  what counts is any VPN's interface, a TAP device with an address, PPP that isn't the way to the internet, and the kernel's own tunnels
+  (`net.tunnel_links`). WireGuard's port is let in with SSH's, where there are as many as it has interfaces; for any other, and for IPsec (told by
+  its UDP port 4500, as it can have no interface), the port isn't known: that is said, nothing is promised, and turning the firewall on isn't
+  recommended to who is known to have come that way. With firewalld, whose zone doesn't let WireGuard's port in, it is refused with the commands.
+  A remote desktop on this computer alone is taken to be used through SSH, which is an assumption and worded as one ("so one made that way
+  isn't cut"). xrdp's ports are those of the first `port=` in xrdp.ini, which can be several; GNOME's Remote Login (`--system`) is another
+  account's, whose sockets have no name here, and moves on from 3389 where that is taken. Not counted among what stops: what Docker publishes
+  at the very address a port is reached at (`past_the_firewall`; one it publishes on 127.0.0.1 doesn't keep another program's on the network open),
+  which its own rules let in before ufw's, and what listens on Tailscale's own address.
   Rules for one address or one network card aren't looked at. `ENABLED` in ufw.conf that couldn't be read is neither yes nor
   no (`_ufw_set_on`): no change is begun, and a revert that can't read it, before or after, stays in the journal; one failed
   read of it was taken for no, and the revert left ufw off for the next start. With ufw.service masked, ufw isn't turned on
