@@ -1531,6 +1531,12 @@ checks:
     detect:
       - 'While a VPN is up: resolvectl status. A "~." routing domain on the VPN link (or globally) keeps every
         query off the other links (systemd-resolved(8)); without one, links with DefaultRoute are asked too'
+      - 'A longer domain on another link, or in the global settings, counts before "~.", for searching or for routing (a
+        company''s split DNS, a home router''s "lan", or one a network gives out to have those lookups): names under
+        it are asked outside the VPN. A finding for one that internet sites have ("com", "co.uk"), a risk for any other,
+        and a pass that says so for endings no site has ("lan", "home.arpa", private addresses looked up backwards)'
+      - 'No link and no setting with a DNS server that lookups are sent to: the fallback servers systemd-resolved was
+        built with, by their routes; where it lists none either, unknown'
       - 'Only when lookups go through systemd-resolved (its stub in /etc/resolv.conf, or resolve in nsswitch.conf''s
         hosts line); otherwise the nameservers in /etc/resolv.conf, by the interface `ip route get` sends each through'
       - 'A resolver on this computer other than those (dnsmasq, unbound, AdGuard Home on a loopback address, on this
@@ -1547,7 +1553,8 @@ checks:
         whose firewall rejects every lookup but to the servers it set, and all traffic outside the tunnel), with its
         daemon running and its tunnel carrying the traffic: a pass, and its lockdown setting read from the daemon
         (mullvad lockdown-mode get); a server it was set to on the local network (a custom DNS server, a Pi-hole) is
-        asked outside the tunnel: a risk'
+        asked outside the tunnel: a risk. A server that isn''t the app''s own (detect: resolvers) and whose route couldn''t
+        be read, or no server to be seen: unknown'
     fix: >
       Configure DNS routing to the VPN link and a kill switch where the VPN client supports it. Never tell the user to
       turn on a protection their app has always on with no setting (vpn-providers.yaml leak_protection).
@@ -1636,6 +1643,8 @@ checks:
       - 'A VPN tunnel that carries the traffic and takes every lookup (as net.vpn_leaks judges it: a "~." routing
         domain on its link, Mullvad VPN''s app sets one, or nameservers reached only through it): a pass, the lookups
         encrypted in the tunnel'
+      - 'Names under a longer domain of another link are asked there, whatever takes the others: a risk where that link
+        has no DNS over TLS; said beside the pass for endings no internet site has ("lan")'
       - 'Firefox-family profiles with network.trr.mode 2 or 3 (DNS over HTTPS): listed; when every profile uses it,
         plain system DNS is a warning (other programs'' lookups) rather than a failure'
     fix: Configure DNSOverTLS in resolved.conf.d with a chosen resolver, or use the browser's DoH.
@@ -4049,6 +4058,8 @@ checks:
     title: DNS queries leak outside the VPN
     category: network
     severity: 7
+    # only the names under one domain (a company's, say) are looked up outside the VPN: a risk (2)
+    warn_lower: 5
     modifiers:
       - when: "not vpn_active"
         severity: 1
@@ -4066,6 +4077,8 @@ checks:
         readily as ones from inside it: a pass only where this computer''s own settings send every lookup into the
         tunnel (as net.vpn_leaks reads them, Mullvad VPN''s rejected lookups aside); otherwise couldn''t tell, naming
         where they leave. That the exit is in the same network changes nothing, unless it is the VPN provider''s own. Lookups the settings send outside the tunnel are said beside a pass'
+      - 'The test looks up names under its own domain alone. Names under a domain that this computer''s settings send
+        elsewhere (net.vpn_leaks) are said to be left out: a risk, or beside the pass for endings no internet site has ("lan")'
       - 'Without a VPN: informational, shows who resolves your names. Whether one is on can''t be told: unknown, never "no
         VPN on"'
     fix: Use the VPN's DNS (its app's DNS leak protection), or route all DNS through the tunnel (resolved ~. on the VPN link).

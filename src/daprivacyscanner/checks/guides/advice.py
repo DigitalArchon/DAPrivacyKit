@@ -8,6 +8,7 @@ import re
 import shlex
 
 from ...guide import Guide, Step
+from ...model import Status
 from .._util import isfile, read_text
 from . import FLATHUB_ADD, append_line, evidence, family, guide, install, os_release
 
@@ -770,6 +771,7 @@ def vpn_leaks(check, scan, outcome):
             _protection_step(p, f"In {p.name}"),
             Step("Check", check_text, commands=commands),
         ])
+    names = _names_apart_steps(scan.host)
     app = (f"In {p.name}'s app, turn on its DNS leak protection and kill switch (\"block connections without VPN\")."
            if p else "Turn on its DNS leak protection and kill switch (\"block connections without VPN\"). Most "
            "commercial VPN apps have both.")
@@ -780,8 +782,37 @@ def vpn_leaks(check, scan, outcome):
              "Replace VPN with the connection's name, then reconnect.",
              commands=["nmcli connection modify VPN ipv4.dns-priority -50 ipv6.dns-priority -50 ipv4.dns-search '~.'",
                        "nmcli connection up VPN"]),
+        *names,
         Step("Check", check_text, commands=commands),
     ])
+
+
+def _names_apart_steps(host) -> list[Step]:
+    """What to do about a domain whose names are looked up outside the VPN (network.names_apart), devices of the local network's
+    own aside."""
+    from ...host import NoAnswer
+    from ...network import carrying_vpn_links, vpn_links
+    from ..network import names_apart, names_under
+    vpns = vpn_links(host)
+    try:
+        apart = [a for a in names_apart(host, vpns, carrying_vpn_links(host, vpns) if vpns else []) if not a.local]
+    except NoAnswer:
+        return []
+    links = [n for n in dict.fromkeys(n for a in apart for n in a.links) if n != "Global"]
+    steps = []
+    if links:
+        steps.append(Step(f"If you don't know the domain: {names_under([a for a in apart if set(a.links) & set(links)])}",
+                          "Its names are looked up on the network that gave it out, whatever the VPN takes. A workplace's or a home router's own "
+                          "domain is right as it is: its names are known only there. For any other, the first command lists every domain and the "
+                          "others take them off that connection, until it next connects: names of devices there stop being found by their short "
+                          "names too. For a VPN set up in NetworkManager, the DNS priority above does it for good, for every network.",
+                          commands=["resolvectl domain", *(f'sudo resolvectl domain {shlex.quote(n)} ""' for n in links)]))
+    if any("Global" in a.links for a in apart):
+        steps.append(Step(f"A domain in this computer's own settings: {names_under([a for a in apart if 'Global' in a.links])}",
+                          "Domains= in systemd-resolved's settings sends the names under it to the DNS servers set there, whatever the VPN takes. "
+                          "The command shows the settings and the file each is in; take the domain out if you don't need it.",
+                          commands=["systemd-analyze cat-config systemd/resolved.conf"]))
+    return steps
 
 
 def _protection_step(p, title: str, leaking: bool = False) -> Step:
@@ -1266,6 +1297,10 @@ def dns_leak(check, scan, outcome):
     seen = [str(v) for v in evidence(outcome, "Resolver")]
     intro = ("Lookups go to a resolver outside the VPN" + (f": {'; '.join(seen[:3])}" if seen else "") + ". Whoever "
              "runs it sees every site you look up, VPN or not. Make every lookup go through the tunnel.")
+    names = [] if _protected(p) else _names_apart_steps(scan.host)
+    if outcome.status is Status.WARN and names:         # the rest goes into the tunnel already
+        return Guide(check.id, "Keep DNS inside the VPN", "Lookups go through the VPN, but for the names under a domain that has a DNS server of its own.",
+                     [*names, _check_again(check.id, "No names should be left out of what it says then.")])
     if _protected(p):
         steps = [_protection_step(p, f"In {p.name}'s app", leaking=True)]
     else:
@@ -1293,6 +1328,7 @@ def dns_leak(check, scan, outcome):
                           "be told to send every lookup through it, until it is reconnected (then the VPN's own "
                           "start-up script must do it: wg-quick does with a DNS= line in its config).",
                           commands=[f"resolvectl domain {t} '~.'" for t in tunnels] + ["resolvectl status"]))
+    steps += names
     steps.append(_check_again(check.id, "Every resolver listed should then be in the VPN's network."))
     return Guide(check.id, "Keep DNS inside the VPN", intro, steps)
 

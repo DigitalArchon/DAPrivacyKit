@@ -524,7 +524,7 @@ def test_exposed_services_severity_follows_the_firewall(cat, tmp_path):
     assert (r.status.value, r.effective_severity) == ("warn", 2)    # 4 behind the firewall, a risk 2 lower
 
 
-MULLVAD_RESOLVECTL = RESOLVECTL_LEAK.replace("Link 5 (wg0)", "Link 5 (wg0-mullvad)")
+MULLVAD_RESOLVECTL = RESOLVECTL_LEAK.replace("Link 5 (wg0)", "Link 5 (wg0-mullvad)").replace("10.2.0.1", "10.64.0.1")
 
 
 def mullvad_host(tmp_path, *, daemon=True, lockdown="off", resolvectl=MULLVAD_RESOLVECTL):

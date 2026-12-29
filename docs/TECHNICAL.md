@@ -997,12 +997,23 @@ whom it asks, which aren't read: that is unknown too, here and in net.vpn_leaks.
 (`leak_protection`): Mullvad's firewall lets this computer's traffic and its containers' out to the internet through the tunnel alone, so wherever that resolver
 sends them there, lookups stay in it; that whom it asks isn't known is said in a note, and that with the app's local network sharing on it may be another device
 on the network, by any port but 53. A
-server's address may have its link behind it (`fe80::1%2`, by number, as systemd-resolved writes it), which counts before the route. A leak that is known is said all the same, with a line that the rest couldn't
+server's address may have its link behind it (`fe80::1%2`, by number, as systemd-resolved writes it), which counts before the route. No server
+that lookups are sent to, by systemd-resolved's own list, is no proof of a tunnel: its fallback servers are followed by their routes, and with none of
+those it is unknown (`_leaking`). So is a server set in such an app whose route can't be read, unless it is the provider's own in the tunnel
+(`app_servers_unsure`; `resolvers` in vpn-providers.yaml). A leak that is known is said all the same, with a line that the rest couldn't
 be told: an unknown never hides it. In an ordinary provider's
 network the routes have to go into the tunnel as well (a VPN of one's own, at home or at work, comes out in an ordinary provider's
 network); its page is reached over IPv6 round a tunnel for IPv4 alone, and then the network it saw is the internet provider's
 (`_reached_around`). A router that answers the UPnP search and says its description is at another address, or over https, isn't
 asked there, and is a router whose list couldn't be read, not "no router"; so is one that names a list without its address (`<controlURL/>`).
+
+**Names with a server of their own** (`names_apart`). systemd-resolved sends a name to the links with the longest domain it is under, whether that domain is for
+searching or for routing, and "~." is the shortest there is: a VPN that takes "every" lookup doesn't take those under a domain the Wi-Fi's router gave out.
+That can be meant (a company's split DNS, a home router's `lan`), or be a network's way to have them, so what is claimed is cut to what the
+tunnel takes, in net.vpn_leaks, net.dns_unencrypted and net.dns_leak alike. An ending no internet site has (`LOCAL_NAMES`, private addresses looked up
+backwards) leaves the pass standing, with the exception in it: nearly every home network has one. An ending sites of all kinds have (`com`, `co.uk`) is a
+finding, and any other a risk, with the domain named so that the user can tell whether it is theirs. A domain that may be an employer's is a
+name (`named` evidence), left out of a report that hides names. An app that rejects lookups to others' servers (Mullvad's) rejects these too.
 
 ### Check for updates…
 

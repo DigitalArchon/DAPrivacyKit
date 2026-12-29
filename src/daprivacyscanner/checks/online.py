@@ -361,13 +361,21 @@ class DnsLeak(OnlineCheck):
         notes = []
         # a public DNS service or a hosting network's resolver can be asked through the tunnel, or outside it by the
         # router, which passes the lookups on: only this computer's own settings tell which
-        from .network import dns_outside_tunnel
+        from .network import apart_evidence, apart_notes, dns_outside_tunnel, dns_ways, names_under
         try:
-            outside = dns_outside_tunnel(scan.host)
+            outside, apart = dns_outside_tunnel(scan.host), dns_ways(scan.host)[1]
         except NoAnswer:                        # what the resolvers showed still counts
-            outside = None
+            outside, apart = None, []
+        # names with a server of their own ("lan" at home, a company's domain) aren't among those the test looks up, unless
+        # the test's own are
+        tested = [a for a in apart if f".{domain}".endswith(f".{a.domain}")]
+        if tested and outside is not None:
+            outside = [*outside, *(f"{w} (names under {a.domain})" for a in tested for w in a.ways)] or (outside if all(a.ways for a in tested) else None)
+        apart = [a for a in apart if a not in tested]
+        every = f"every lookup except for {names_under(apart)}" if apart else "every lookup"
         ev.append(Evidence.val("Lookups that leave this computer outside the tunnel (its settings)",
-                               "couldn't be told" if outside is None else ", ".join(outside) or "none"))
+                               "couldn't be told" if outside is None else ", ".join(outside) or (f"only {names_under(apart)}" if apart else "none")))
+        ev += apart_evidence(apart)
         exit_name = _network(you)
         through = "DNS goes through the VPN: no resolver in an ordinary internet provider's network answered."
         if "exit" in kinds and not (data.network_owner(exit_name) or data.is_datacentre(exit_name)
@@ -381,7 +389,7 @@ class DnsLeak(OnlineCheck):
                     f"The resolvers that answered are in the network websites see you in ({exit_name[:80]}){beside}. Whether "
                     f"{'the first' if others else 'that'} is your VPN's or your internet provider's couldn't be told. Run this again with the VPN off: if websites "
                     "see you in the same network then, it is your provider's, and it sees every site you look up.", *ev)
-            through = ("DNS goes through the VPN: this computer sends every lookup into the tunnel, and the resolvers that answered "
+            through = (f"DNS goes through the VPN: this computer sends {every} into the tunnel, and the resolvers that answered "
                        f"are in the network it comes out in ({exit_name[:80]}){beside}.")
         # (the network websites see this computer in can be one as well: that a resolver is in it says no more of the way there)
         def anybodys(k: str) -> bool:           # (a VPN company's own that answers anybody: a router can be set to it)
@@ -406,7 +414,7 @@ class DnsLeak(OnlineCheck):
             notes.append(Note("info", "A public DNS service answers inside the tunnel",
                               "Your VPN sends lookups to a public DNS service "
                               f"({', '.join(sorted({e.get('asn') or '?' for e in kinds['public']}))[:120]}), and this "
-                              "computer sends every lookup into the tunnel. It sees the names you look up, but not your "
+                              f"computer sends {every} into the tunnel. It sees the names you look up, but not your "
                               "own address: the VPN's comes with them."))
         if "hosting" in kinds:
             notes.append(Note("info", "Resolvers in another hosting network",
@@ -421,6 +429,13 @@ class DnsLeak(OnlineCheck):
                               f"This computer's settings send lookups to {', '.join(outside)[:150]}, outside the tunnel. "
                               "None reached an internet provider's resolver in this test, but on the way they cross "
                               "your network, readable to it unless this computer encrypts them.", ("net.vpn_leaks",)))
+        if apart:
+            away = [a for a in apart if not a.local]
+            notes += apart_notes(apart)
+            through += (f" That doesn't hold for {names_under(away or apart)}, which this test doesn't look up: this computer's settings send "
+                        "those lookups elsewhere" + (", outside the tunnel." if any(a.ways for a in away or apart) else "."))
+            if away:
+                return warned(through, *ev, notes=notes)
         return passed(through, *ev, notes=notes)
 
 
