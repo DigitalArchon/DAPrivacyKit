@@ -15,10 +15,10 @@ from daprivacyscanner.network import Listener
 from test_review_b14_helper import request, write
 from test_review_b15_answers import ALONE, CARDS, LINK, ONE_OF_THEM, SHUT, VNC, WIRED, trusted
 from test_review_b15_helper import root, ufw  # noqa: F401 - fixtures
-from test_review_b15_lockout import KNOWN, OFFLINE, RICH, START, firewalld  # noqa: F401
+from test_review_b15_lockout import KNOWN, OFFLINE, RICH, START, firewalld, listed  # noqa: F401
 from test_review_b15_narrow import FROM_LAN, NONE
 from test_review_b15_policies import POLICIES
-from test_review_b15_rules import HERE, MINE, SSHD, UNTOLD, ZONE, use
+from test_review_b15_rules import HERE, MINE, SSHD, UNTOLD, UUID, ZONE, use
 from test_review_b15_ufw import FEW, by_hand
 
 SSH = {"SSH_CONNECTION": "10.0.0.2 5000 10.0.0.1 22"}
@@ -125,6 +125,16 @@ def test_a_vpns_port_isnt_opened_in_a_zone_that_keeps_it_to_some(firewalld, file
     said, cmds = firewalld({**CARDS, **files}, WIRED, env={"SSH_CONNECTION": "10.8.0.2 5000 10.8.0.1 22"}, listeners=[SSHD, Listener("udp", "0.0.0.0", 51820)], procs=["sshd"])
     assert cmds[-1] == " && ".join([*(OFFLINE + x for x in steps), START])
     assert ("the one its packets come from, outside the VPN" in said) is ("ADDRESS" in cmds[-1])
+
+
+@pytest.mark.parametrize("zone, text, step", [
+    ("home", '<zone><service name="ssh"/></zone>', "--zone=home --add-port=51820/udp"), ("drop", '<zone target="DROP"/>', "--zone=drop " + wireguard()), ("mine", None, "--zone=mine " + wireguard())])
+def test_nor_in_one_of_firewallds_own_zones(firewalld, zone, text, step):  # noqa: F811
+    """A network card's zone, as NetworkManager has it, with no file in /etc/firewalld."""
+    commands = {**WIRED, **listed({UUID: ("802-3-ethernet", zone)}, {UUID: "eth0"})}
+    said, cmds = firewalld({**CARDS, **LETS, **({f"/usr/lib/firewalld/zones/{zone}.xml": text} if text else {})}, commands,
+                           env={"SSH_CONNECTION": "10.8.0.2 5000 10.8.0.1 22"}, listeners=[SSHD, Listener("udp", "0.0.0.0", 51820)], procs=["sshd"])
+    assert OFFLINE + step in cmds[-1].split(" && ") and cmds[-1].count("51820") == 1
 
 
 def test_networkmanager_is_asked_once(monkeypatch, firewalld):  # noqa: F811
