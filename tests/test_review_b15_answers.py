@@ -428,3 +428,65 @@ def test_a_port_nobody_is_known_to_use_is_left_with_a_word(monkeypatch, firewall
                            "To let it in for everyone: sudo firewall-offline-cmd --add-port=3389/tcp"]
     said, cmds = firewalld({**SHUT, **trusted('<source address="10.9.0.0/16"/>')}, KNOWN, **both)
     assert "doesn't let 22/tcp in; 22/tcp is let in for some" in said and "3389" not in cmds[-1] and "3389/tcp (xrdp" in know[-1][2][0]
+
+
+# ------------------------------------------------------------------ conditions no test noticed the lack of (each was taken out, one at a time)
+
+RDP_IN = {f"{MINE}public.xml": ZONE.format('<port port="3389" protocol="tcp"/>')}
+RELAY = {"env": {}, "listeners": [], "procs": ["anydesk"]}
+
+
+def test_what_cant_be_read_matters_to_who_is_there(firewalld):  # noqa: F811
+    broken = {"/etc/firewalld/policies/p.xml": "<policy>", f"{MINE}lan.xml": "<zone>"}
+    unused = {"env": {}, "listeners": tcp((3389, "xrdp")), "procs": ["xrdp"]}
+    assert firewalld({**RDP_IN, **broken}, KNOWN, **unused) == ("", [])             # (nobody is known to be)
+    said, cmds = firewalld(broken, KNOWN, **RELAY)
+    assert "p.xml in /etc/firewalld/policies couldn't be read; lan.xml in /etc/firewalld/zones couldn't be read" in said
+    assert [x.split("  ")[0] for x in cmds if "p --list" in x or "lan --list" in x] == [OFFLINE + "--policy=p --list-all", OFFLINE + "--zone=lan --list-all"]
+    assert "its settings in /etc/firewalld, which can have more" in firewalld({}, KNOWN, closed=True, **RELAY)[0]
+    assert "which can have more" not in firewalld({}, KNOWN, closed=True, **unused)[0]
+
+
+def test_which_zone_a_card_is_in_without_networkmanager(firewalld):  # noqa: F811
+    files = {**SHUT, f"{MINE}home.xml": '<zone><interface name="eth0"/><service name="ssh"/></zone>'}
+    assert firewalld(files, CARD) == ("", [])
+    assert "public, doesn't let 22/tcp in" in firewalld(files, {}, env={"SSH_TTY": "/dev/pts/0"})[0]                  # (the card isn't known)
+    assert "public, doesn't let 22/tcp in" in firewalld(files, CARD, procs=["NetworkManager"])[0]                     # (it is there, and didn't say)
+
+
+def test_what_a_relay_connects_out_by(firewalld):  # noqa: F811
+    def said(whose, into, target, inner=""):
+        return firewalld({"/etc/firewalld/policies/p.xml": f'<policy target="{target}"><ingress-zone name="{whose}"/><egress-zone name="{into}"/>{inner}</policy>'}, KNOWN, **RELAY)
+    for inner in ("<rule><drop/></rule>", "<rule><reject/></rule>"):
+        assert "its policy p turns away some of what this computer connects to" in said("HOST", "ANY", "CONTINUE", inner)[0] and said("home", "ANY", "CONTINUE", inner) == ("", [])
+    assert said("home", "ANY", "REJECT") == ("", []) and said("HOST", "ANY", "CONTINUE", "<rule><accept/></rule>") == ("", [])
+
+
+def test_a_rule_by_a_service_that_has_no_port(firewalld):  # noqa: F811
+    """IPsec's is a protocol alone: a rule against that one isn't against everything."""
+    service = {"/usr/lib/firewalld/services/ipsec.xml": '<service><protocol value="esp"/></service>'}
+    assert firewalld({**service, f"{MINE}public.xml": ZONE.format('<rule><service name="ipsec"/><reject/></rule>')}, KNOWN) == ("", [])
+    assert "has rules that turn some" in firewalld({**service, f"{MINE}public.xml": ZONE.format("<rule><reject/></rule>")}, KNOWN)[0]
+
+
+def test_what_is_said_only_where_it_is_so(firewalld):  # noqa: F811
+    lan = {f"{MINE}lan.xml": '<zone><source address="10.0.0.0/8"/><rule><source address="10.0.0.2"/><reject/></rule></zone>'}
+    said = firewalld(lan, KNOWN)[0]
+    assert "and has rules that turn some connections away" in said and "doesn't let that in" not in said                     # (the one thing or the other)
+    assert "That doesn't help against" not in firewalld(SHUT, KNOWN)[0]
+    direct = {"/etc/firewalld/direct.xml": DIRECT.format("DROP")}
+    said = firewalld(direct, KNOWN, env={"XRDP_SESSION": "1"}, listeners=tcp((3389, "other")), procs=["xrdp"])[0]
+    assert "the port it takes connections on couldn't be found" in said and "That doesn't help against its direct rules" in said
+    # the default zone can't be read, and another one lets it in for some: there is no --add-port to say that of
+    said, cmds = firewalld({f"{MINE}public.xml": "<zone>", f"{MINE}work.xml": '<zone><source address="10.9.0.0/16"/><service name="ssh"/></zone>'}, KNOWN)
+    assert "lets in couldn't be read" in said and "--add-port" not in said + cmds[-1] and "let the address you connect from in there" in said
+
+
+@pytest.mark.parametrize("used, stops", [([HERE], False), ([V6], True), ([UNTOLD], True), ([HERE, V6], True)])
+def test_by_hand_the_files_of_the_version_that_is_used(tmp_path, monkeypatch, used, stops):
+    import test_review_b15_ufw
+    monkeypatch.setattr(test_review_b15_ufw, "ufw_by_hand", lambda ports, unit=None: network.ufw_by_hand(ports, unit, used))
+    for name, text in (("before.rules", STOCK), ("before6.rules", STOCK6.replace("COMMIT", "-A ufw6-before-input -p tcp -j DROP\nCOMMIT")), ("after.rules", AFTER), ("after6.rules", AFTER)):
+        (tmp_path / name).write_text(text)
+    _, on, said = by_hand(tmp_path, ["ufw allow 22/tcp"], [*FEW, "22/tcp"])
+    assert on is not stops and ("ufw6-before-input -p tcp -j DROP" in said) is stops
