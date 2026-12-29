@@ -686,7 +686,7 @@ NoMachine, Sunshine, and TeamViewer, AnyDesk and RustDesk, which go through thei
 incoming port unless they listen), each with the ports it listens on (its own sockets, else its usual ports). The
 SSH server and xrdp can't be turned off from inside their own session; SSH keys only, over SSH, needs a key in
 `~/.ssh/authorized_keys` and says to log in with it from a second terminal before closing the connection; turning
-ufw on lets the remote ports in (ufw_enable's allow list); firewalld is started only when its default zone, read
+ufw on lets the remote ports in (ufw_enable's allow list; over IPv4 alone where ufw leaves IPv6 out); firewalld is started only when its default zone, read
 from its files (`/etc/firewalld` first, then `/usr/lib/firewalld`), lets them in, else the step gives the
 `firewall-offline-cmd --add-port` commands that do so first. A remote desktop program of another account's whose
 port can't be told refuses both firewalls. Saved Wi-Fi networks someone set to the hardware address are an option
@@ -855,7 +855,14 @@ keeps, gives the commands for all of them, and refuses an option that would leav
   A rule made while ufw had IPv6 off (`IPV6=no`), or for any IPv4 address (`from 0.0.0.0/0`), is for IPv4 alone, though `ufw show added`
   lists it as any other: with IPv6 on, turning ufw on is refused with the command that makes it for both and the one that keeps it so
   (`_ufw_for_ipv4_alone`), as adding it would make the user's own rule whole and the revert take both out. While `/etc/default/ufw` doesn't say `IPV6=yes`
-  (or `YES`; nothing else counts) ufw blocks IPv6 whole, out as well as in: that is said, and turning ufw on is refused to who is connected that way, without commands for it. (All of this tried against ufw 0.36.2 on Ubuntu 26.04.)
+  (or `YES`; nothing else counts) ufw blocks IPv6 whole, out as well as in: that is said, and turning ufw on is refused, without commands
+  for it, to who is connected that way (`RemoteAccess.families`: by the other end's address over SSH, else by what listens on the ports of
+  xrdp, a remote desktop program, or SSH where only `SSH_TTY` is left). Where it could be IPv4 or IPv6, only IPv4 is promised, and a
+  service that listens over IPv6 alone is named as one that stops being reachable. (All of this tried against ufw 0.36.2 on Ubuntu 26.04.)
+  What ufw blocks by default, in and out, is read from `/etc/default/ufw` and then `ufw.conf`, as its start script does (a shell: the last
+  assignment counts, in single quotes, double or none; `helper.shell_setting`). A setting made by a command or from another one, one
+  missing, and a file that can't be read are said to be unknown, never taken for the package's own. Where what goes out is blocked, or may
+  be, that is said, and turning ufw on is refused to who comes in through a relay (TeamViewer, AnyDesk, RustDesk), which needs it.
   Rules for one address or one network card aren't looked at. `ENABLED` in ufw.conf that couldn't be read is neither yes nor
   no (`_ufw_set_on`): no change is begun, and a revert that can't read it, before or after, stays in the journal; one failed
   read of it was taken for no, and the revert left ufw off for the next start. With ufw.service masked, ufw isn't turned on

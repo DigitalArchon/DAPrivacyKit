@@ -1837,14 +1837,27 @@ def _ufw_covers(rule: re.Match, port: str) -> bool | None:
     return None if None in found else not closes
 
 
+def shell_setting(text: str, key: str) -> str | None:
+    """What a file a shell reads has set `key` to by its end ("" when nothing does, or to nothing); None when that can't be told: it is
+    set by a command, from something else, or in a way this doesn't know."""
+    said: str | None = ""
+    word = r"""(?:[^\s"'\\$`;&|<>()#~]|"[^"\\$`]*"|'[^']*'|(?<=\S)#)*"""        # (a # begins a comment only after a space)
+    for line in text.split("\n"):
+        if line.lstrip().startswith("#") or not re.search(rf"(?<![\w-]){key}(?![\w-])", line.partition(" #")[0]):
+            continue
+        plain = re.fullmatch(rf"[ \t]*(?:export[ \t]+)?{key}=({word})[ \t]*;?[ \t]*(?:(?<=[\s;])#.*)?", line)
+        said = re.sub(r"\"([^\"]*)\"|'([^']*)'", lambda m: m.group(1) or m.group(2) or "", plain.group(1)) if plain else None
+    return said
+
+
 def _ufw_for_ipv4_alone(port: str) -> bool:
     """Whether ufw's rules, though they let `port` in, don't over IPv6: one made while ufw had IPv6 off (IPV6=no), or for any IPv4
     address (from 0.0.0.0/0), is kept for IPv4 alone, and `ufw show added` lists it as any other. Not for a ufw that leaves IPv6 out now, nor one without the file."""
     try:
-        default, kept = ((_read(p) or b"").decode("utf-8", "replace") for p in ("/etc/default/ufw", UFW_RULES[1]))
+        default, conf, kept = ((_read(p) or b"").decode("utf-8", "replace") for p in ("/etc/default/ufw", UFW_CONF, UFW_RULES[1]))
     except (Refused, OSError) as e:
         raise Refused(f"ufw's rules for IPv6 couldn't be read ({e if isinstance(e, Refused) else _why(e)})") from None
-    if not kept or not re.search(r"^IPV6=\W*yes", default, re.M | re.I):
+    if not kept or shell_setting(f"{default}\n{conf}", "IPV6") not in ("yes", "YES", None):      # (it takes nothing else for one)
         return False
     let_in = re.findall(r"^### tuple ### (?:allow|limit)\S* (\w+) (\S+) ::/0 any ::/0(?: \S+ -)?(?: in)?(?: comment=\S*)?$", kept, re.M)
     return not any(ports == "any" and proto in ("any", port.split("/")[1])

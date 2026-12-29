@@ -514,6 +514,9 @@ def test_a_port_let_in_for_both_by_something_wider(ufw, root, rule, kept):  # no
     assert request("ufw_enable", allow=["22/tcp"])["ok"] and s.ufw_active and s.rules == [f"ufw {rule}"]
 
 
+POLICIES = 'DEFAULT_INPUT_POLICY="DROP"\nDEFAULT_OUTPUT_POLICY="ACCEPT"\nDEFAULT_FORWARD_POLICY="DROP"\n'
+
+
 @pytest.mark.parametrize("ipv6, client, cut", [("no", "2001:db8::2", True), ("no", "10.0.0.2", False), ("no", "::ffff:10.0.0.2", False),
                                                ("yes", "2001:db8::2", False)])
 def test_a_connection_over_ipv6_that_ufw_leaves_out(cat, tmp_path, monkeypatch, ipv6, client, cut):
@@ -522,7 +525,7 @@ def test_a_connection_over_ipv6_that_ufw_leaves_out(cat, tmp_path, monkeypatch, 
     from conftest import make_host
     from fakes import FakeSystem
     from test_guides import build, rooted
-    host = rooted(make_host(tmp_path, files={"/etc/ufw/ufw.conf": "ENABLED=no\n", "/etc/default/ufw": f"IPV6={ipv6}\n"},
+    host = rooted(make_host(tmp_path, files={"/etc/ufw/ufw.conf": "ENABLED=no\n", "/etc/default/ufw": f"IPV6={ipv6}\n{POLICIES}"},
                             env={"SSH_CONNECTION": f"{client} 5000 10.0.0.1 22"}), FakeSystem({"ufw.service": ["enabled", "active"]}), monkeypatch)
     for ports in ([22], [22, *range(8000, 8030)]):
         step = next(s for s in build(cat, host, "net.firewall_off", listeners=listening(ports)).steps)
@@ -534,14 +537,14 @@ def test_a_connection_over_ipv6_that_ufw_leaves_out(cat, tmp_path, monkeypatch, 
         assert bool(step.commands) is bool(step.text) is (len(ports) > 1 and not cut)
 
 
-@pytest.mark.parametrize("text, off", [("", False), ("IPV6=yes\n", False), ('IPV6="YES" # x\n', False), ("IPV6=no\nIPV6=yes\n", False), ("#IPV6=yes\n", True), ("IPV6=off\n", True),
+@pytest.mark.parametrize("text, off", [("", True), ("IPV6=yes\n", False), ('IPV6="YES" # x\n', False), ("IPV6=no\nIPV6=yes\n", False), ("#IPV6=yes\n", True), ("IPV6=off\n", True),
                                        ("IPV6=Yes\n", True), ("IPV6=yes\nIPV6=\n", True), ("DEFAULT_INPUT_POLICY=\"ACCEPT\"\nIPV6=no\n", True)])
 def test_ipv6_is_left_out_unless_it_says_yes(cat, tmp_path, monkeypatch, text, off):
     """ufw-init-functions: anything but yes and YES drops all of it. Only a "no" was taken for that, and the connection would have been cut."""
     from conftest import make_host
     from fakes import FakeSystem
     from test_guides import build, rooted
-    host = rooted(make_host(tmp_path, files={"/etc/ufw/ufw.conf": "ENABLED=no\n", "/etc/default/ufw": text}, env={"SSH_CONNECTION": "2001:db8::2 5000 2001:db8::1 22"}),
+    host = rooted(make_host(tmp_path, files={"/etc/ufw/ufw.conf": "ENABLED=no\n", "/etc/default/ufw": POLICIES + text}, env={"SSH_CONNECTION": "2001:db8::2 5000 2001:db8::1 22"}),
                   FakeSystem({"ufw.service": ["enabled", "active"]}), monkeypatch)
     plan = next(s for s in build(cat, host, "net.firewall_off", listeners=listening([22])).steps).options[0].plan
     said = " ".join(plan.side_effects)

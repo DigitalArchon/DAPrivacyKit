@@ -50,6 +50,13 @@ class Listener:
         return self.host_part in WILDCARDS and self.interface in (None, "")
 
     @property
+    def families(self) -> frozenset[int]:
+        """The versions of IP it can be reached over: ss writes * for a socket that takes both, [::] for one of IPv6 alone."""
+        if self.host_part.lower().startswith("[::ffff:"):
+            return frozenset({4})
+        return frozenset({6}) if self.host_part.startswith("[") else frozenset({4, 6}) if self.host_part in ("*", "::") else frozenset({4})
+
+    @property
     def ip(self) -> str:
         """The address alone: [2001:db8::5] -> 2001:db8::5, 192.168.1.5 -> 192.168.1.5."""
         return self.host_part.strip("[]")
@@ -145,6 +152,11 @@ def _bound_to_others(s: Listener, addresses: dict[str, str] | None) -> bool:
     if not iface:
         return False
     return iface != "lo" and not HOST_ONLY_IFACES.match(iface)
+
+
+def families(listeners: list[Listener], one: Listener, addresses: dict[str, str] | None = None) -> frozenset[int]:
+    """The versions of IP a service (one of exposed(), which has each port once) is reached over, on any address."""
+    return frozenset().union(*(s.families for s in listeners if (s.proto, s.port) == (one.proto, one.port) and _bound_to_others(s, addresses)))
 
 
 def exposed(listeners: list[Listener], ephemeral: tuple[int, int] = DEFAULT_EPHEMERAL,

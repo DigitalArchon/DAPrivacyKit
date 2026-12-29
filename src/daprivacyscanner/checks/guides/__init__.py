@@ -208,12 +208,15 @@ REMOTE_PROGRAMS = {
 class RemoteAccess:
     """A way this machine is being used from another one, now: this session's own (SSH, xrdp, from the session's
     environment), or a remote desktop program running here. `ports`: the incoming ports it needs ("22/tcp"), which a
-    firewall turned on must let in; `unknown`: it needs some, and which couldn't be told."""
+    firewall turned on must let in; `unknown`: it needs some, and which couldn't be told. `families`: the versions of IP the
+    connection can be over, one where that is known: a firewall can block all of one."""
     name: str
     label: str
     ports: tuple[str, ...] = ()
     unknown: bool = False
     session: bool = False                   # this session came in through it
+    families: frozenset[int] = frozenset({4, 6})
+    relay: bool = False                     # it can come through its maker's servers, which this machine connects to
 
 
 def _in_range(port: int, proto: str, spec: str) -> bool:
@@ -241,16 +244,22 @@ def remote_access(scan: Scan) -> list[RemoteAccess]:
     user's own sockets only), else what listens on its usual ports; a program that needs incoming connections and
     runs as another account, with nothing on its usual ports, may listen elsewhere: `unknown`. One that goes through
     its maker's relay servers (TeamViewer, AnyDesk, RustDesk) needs no incoming port unless it listens for direct
-    connections."""
+    connections. Whether it is over IPv4 or IPv6 is told by the other end's address, or by what listens on those ports."""
     env = scan.host.environ
     out: list[RemoteAccess] = []
     reach = _reachable(scan.context.listeners)
+
+    def over(ports) -> frozenset[int]:
+        return frozenset().union(*(s.families for s in reach if f"{s.port}/{s.proto}" in ports)) or frozenset({4, 6})
     if env.get("SSH_CONNECTION") or env.get("SSH_TTY") or env.get("SSH_CLIENT"):
         # SSH_CONNECTION: "client address, client port, server address, server port"; SSH_CLIENT, the older one,
         # has no server address
         conn, client = (env.get("SSH_CONNECTION") or "").split(), (env.get("SSH_CLIENT") or "").split()
         port = conn[3] if len(conn) == 4 else client[2] if len(client) == 3 else "22"
-        out.append(RemoteAccess("ssh", "SSH", (f"{port if port.isdigit() else '22'}/tcp",), session=True))
+        ports = [f"{port if port.isdigit() else '22'}/tcp"]
+        other = next(iter(conn or client), "").lower()          # (::ffff:10.0.0.2 is IPv4's)
+        families = over(ports) if not other else frozenset({6} if ":" in other and not other.startswith("::ffff:") else {4})
+        out.append(RemoteAccess("ssh", "SSH", tuple(ports), session=True, families=families))
     procs, own = processes(scan.host), processes(scan.host, own=True)
     if env.get("XRDP_SESSION") or "xrdp" in procs:
         ports = sorted({f"{s.port}/{s.proto}" for s in reach if s.process == "xrdp"}) \
@@ -258,7 +267,7 @@ def remote_access(scan: Scan) -> list[RemoteAccess]:
             or [p for p in (_xrdp_port(scan),) if p]
         known = [p for p in ports if p]
         out.append(RemoteAccess("xrdp", "xrdp (remote desktop)", tuple(known), unknown=not known,
-                                session=bool(env.get("XRDP_SESSION"))))
+                                session=bool(env.get("XRDP_SESSION")), families=over(known)))
     seen: dict[str, RemoteAccess] = {}
     for comm, prog in REMOTE_PROGRAMS.items():
         if comm not in procs:
@@ -276,7 +285,8 @@ def remote_access(scan: Scan) -> list[RemoteAccess]:
         if prev is not None:
             ports = sorted(set(prev.ports) | set(ports))
             unknown = (prev.unknown or unknown) and not ports
-        seen[prog.name] = RemoteAccess(prog.name, prog.label if prev is None else prev.label, tuple(ports), unknown)
+        seen[prog.name] = RemoteAccess(prog.name, prog.label if prev is None else prev.label, tuple(ports), unknown,
+                                       families=over(ports), relay=prog.how == "relay")
     return out + list(seen.values())
 
 
