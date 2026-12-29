@@ -1876,7 +1876,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
                 try:
                     with changing():
                         await asyncio.to_thread(host.privileged.call, "ramdisk_close",
-                                                ramdisk.closing(host, name, w.device, w.empty))
+                                                ramdisk.closing(host, name, w.which, w.empty))
                 except HelperError as e:
                     if e.data.get("saved"):             # it may be wanted: never overwritten without being asked again
                         return JSONResponse({"error": f"~/{name} stays open: something was saved in it after its files were "

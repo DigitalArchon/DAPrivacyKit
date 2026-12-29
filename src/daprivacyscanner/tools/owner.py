@@ -41,9 +41,11 @@ def _locks(host: Host) -> Path:
     return d
 
 
-def _token(path: Path) -> str | None:
+def _token(disk: Path | int) -> str | None:
+    """The mark of the disk mounted at a path, or open as a descriptor (which stays the same disk whatever is mounted there)."""
     try:
-        fd = os.open(path / TOKEN, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = os.open(TOKEN, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=disk) if isinstance(disk, int) else \
+            os.open(disk / TOKEN, os.O_RDONLY | os.O_NOFOLLOW)
     except OSError:
         return None
     try:
@@ -74,11 +76,16 @@ def _drop(host: Host, name: str) -> None:
     os.close(fd)
 
 
-def owns(host: Host, name: str, path: Path) -> bool:
-    """Whether this copy owns the disk mounted at `path` now (and not an earlier one of that name)."""
+def owns(host: Host, name: str, disk: Path | int) -> bool:
+    """Whether this copy owns the disk mounted at a path now, or open as a descriptor (and not an earlier one of that name)."""
     with _LOCK:
         held = _HELD.get(name)
-        return held is not None and _token(path) == held[1]
+        return held is not None and _token(disk) == held[1]
+
+
+def others(host: Host, name: str, disk: int) -> bool:
+    """Whether the disk open as `disk` has a mark that isn't this copy's: another one took it over."""
+    return _token(disk) is not None and not owns(host, name, disk)
 
 
 def claim(host: Host, name: str, path: Path) -> bool:

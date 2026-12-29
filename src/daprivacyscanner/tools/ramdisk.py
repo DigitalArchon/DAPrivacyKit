@@ -240,11 +240,18 @@ def opened(host: Host, path: Path) -> int:
         raise
 
 
+class Another(NotTheDisk):
+    """The RAM disk open there isn't the one that was meant (which): that one was closed, and another opened since."""
+
+
 @contextlib.contextmanager
-def held(host: Host, path: Path) -> Iterator[int]:
-    """The same for looking for its users and then wiping what was looked at (wipe takes the descriptor)."""
+def held(host: Host, path: Path, only: str = "") -> Iterator[int]:
+    """The same for looking for its users and then wiping what was looked at (wipe takes the descriptor). `only`: the
+    one it has to be (which); Another where it is a different one."""
     fd = opened(host, path)
     try:
+        if only and which(fd) != only:
+            raise Another(f"~/{path.name} was closed, and another one opened there since.")
         yield fd
     finally:
         os.close(fd)
@@ -256,12 +263,26 @@ def device_of(folder: int | Path) -> str:
     return f"{os.major(dev)}:{os.minor(dev)}"
 
 
-def closing(host: Host, name: str, device: str = "", empty: bool = False) -> dict:
-    """What the helper is asked to unmount: the one that was overwritten (`device`), and no other that is there by then;
-    where nothing was left in it (`empty`), only while that is so. What was saved in it while the password was typed was
-    dropped as it was, and the kernel gives a number again: another window's next RAM disk had the first one's."""
-    known = device and host.root == Path("/")             # a fixture's folder is on the disk of the tests
-    return {"name": name, **({"device": device} if known else {}), **({"emptied": True} if empty else {})}
+def which(disk: int) -> str:
+    """Which RAM disk the one open as `disk` is: its number, and the id the kernel made up for it when it was mounted
+    (0:71/4f3a…), which no other has. A number is given again as soon as its disk is closed, and so is the mount's: the
+    next RAM disk had both of the first one's (the review of 2026-12-29). Before Linux 5.13 there is no such id, and what
+    this gives is the number alone (one_of_a_kind)."""
+    fsid = os.statvfs(disk).f_fsid
+    return device_of(disk) + (f"/{fsid:x}" if fsid else "")
+
+
+def one_of_a_kind(which: str) -> bool:
+    """Whether another RAM disk can't have the same (which)."""
+    return "/" in which
+
+
+def closing(host: Host, name: str, which: str = "", empty: bool = False) -> dict:
+    """What the helper is asked to unmount: the one that was overwritten (`which`), and no other that is there by then;
+    where nothing was left in it (`empty`), only while that is so: what was saved in it while the password was typed was
+    dropped as it was."""
+    known = which and host.root == Path("/")              # a fixture's folder is on the disk of the tests
+    return {"name": name, **({"disk": which} if known else {}), **({"emptied": True} if empty else {})}
 
 
 def status(host: Host, name: str = NAME) -> Status:
@@ -498,7 +519,7 @@ class Wipe:
     bytes: int = 0
     failed: list[str] = field(default_factory=list)      # names that couldn't be overwritten
     linked: list[str] = field(default_factory=list)      # names of files left as they are: they have another name elsewhere
-    device: str = ""                                      # of a whole RAM disk: which one was emptied (device_of)
+    which: str = ""                                       # of a whole RAM disk: the one that was emptied (which)
     empty: bool = False                                   # of a whole one: nothing at all was left in it
 
 
@@ -532,7 +553,7 @@ def wipe(folder: Path | int, device: int | None = None, delete: bool = True) -> 
     name in the folder goes)."""
     if isinstance(folder, int):
         w = _wipe(folder, os.fstat(folder).st_dev, delete, True)
-        w.device = device_of(folder)
+        w.which = which(folder)
         w.empty = not os.listdir(folder)                  # a folder of root's in it, made with sudo, can stay
         return w
     root = trees.open_folder(folder)

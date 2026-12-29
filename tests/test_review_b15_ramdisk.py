@@ -106,9 +106,9 @@ class Helper:
 try:
     if how != "after it was looked at" and owned:
         B.note_left_open = lambda host, why: got.update(left=why)
-        helper, device = Helper(), R.device_of(os.open(disk, os.O_PATH))
+        helper, which = Helper(), R.which(os.open(disk, os.O_PATH))
         got["quit"] = B.close_disk(host, lambda: helper)
-        got["asked"] = helper.calls == [] or helper.asked == {"name": name, "device": device, "emptied": True}
+        got["asked"] = helper.calls == [] or helper.asked == {"name": name, "disk": which, "emptied": True}
     users, w = B.users_or_wipe(host, disk)
     got["wiped"] = w.files
 except OSError as e:
@@ -181,10 +181,86 @@ def test_what_is_mounted_over_it_as_it_closes_isnt_unmounted_in_its_place(tmp_pa
     assert "mounted over it as it was closed" in got["left"]
 
 
+AGAIN = """
+import json, os, subprocess, sys
+from pathlib import Path
+from daprivacyscanner.host import FakeRunner, Host
+from daprivacyscanner.privileged import HelperError
+from daprivacyscanner.tools import browser as B, owner, ramdisk as R
+top, how, uid = Path(sys.argv[1]), sys.argv[2], int(sys.argv[3])
+mount = lambda folder: subprocess.run(["mount", "-t", "tmpfs", "-o", "size=4m,mode=0700,uid=0,gid=0", "tmpfs", str(folder)], check=True)
+home, other = top / "home", top / "other"
+disk = home / "TempBrowser"
+for folder in (disk, other, top / "run"):
+    folder.mkdir(parents=True)
+host = Host(home=home, environ={"HOME": str(home), "XDG_RUNTIME_DIR": str(top / "run")}, runner=FakeRunner(), uid=uid)
+mount(disk)
+(disk / "own.txt").write_text("of the RAM disk")
+assert owner.claim(host, "TempBrowser", disk)
+before, numbers, left = disk.stat().st_dev, [], []
+B.note_left_open = lambda host, why: left.append(why)
+
+def another():                                          # closed in another window, and opened again there
+    subprocess.run(["umount", str(disk)], check=True)
+    if "another number" in how:
+        mount(other)                                    # it takes the number that came free
+    mount(disk)
+    numbers.append(disk.stat().st_dev == before)
+    (disk / "letter.txt").write_text("precious")
+
+class Helper:
+    calls = []
+    def call(self, action, args, timeout=None):
+        self.calls.append(args)
+        if len(self.calls) > 1 and not os.listdir(disk):
+            return {"closed": True}
+        if "opened again" in how:
+            another()
+        elif not (disk / "letter.txt").exists():
+            (disk / "letter.txt").write_text("saved just now")
+        if how == "taken over":
+            (disk / owner.TOKEN).write_text("0123456789abcdef" * 2 + "\\n")
+        raise HelperError("something was saved in ~/TempBrowser", {"saved": how != "refused, and opened again"})
+
+if how == "before it was overwritten":
+    users = B.disk_users
+    B.disk_users = lambda *a: (another(), users(*a))[1]
+if how == "no id of its own":
+    R.which = R.device_of
+said = B.close_disk(host, Helper)
+letter = disk / "letter.txt"
+print(json.dumps({"said": said, "left": left, "letter": letter.read_text() if letter.exists() else None, "same number": numbers,
+                  "calls": len(Helper.calls)}))
+"""
+
+
+@pytest.mark.parametrize("how, calls", [("opened again", 1), ("opened again, another number", 1), ("refused, and opened again", 1),
+                                        ("before it was overwritten", 0)])
+def test_the_one_opened_in_its_place_as_the_app_quits_is_left_alone(tmp_path, how, calls):
+    """The kernel gives the next RAM disk the first one's numbers: it was overwritten for something saved since in the first."""
+    got = in_a_namespace(AGAIN, tmp_path, how, os.getuid())
+    assert got["letter"] == "precious" and got["same number"] == ["another number" not in how] and got["calls"] == calls
+    assert got["said"].startswith("~/TempBrowser was closed elsewhere as the app quit, and another one opened there") and not got["left"]
+
+
+@pytest.mark.parametrize("how, why", [("taken over", "another window of the app uses it now"),
+                                      ("no id of its own", "whether it is still the same one couldn't be told")])
+def test_what_may_be_another_windows_by_then_isnt_overwritten_again(tmp_path, how, why):
+    got = in_a_namespace(AGAIN, tmp_path, how, os.getuid())
+    assert got["letter"] == "saved just now" and got["said"].startswith("~/TempBrowser stays open: its files were overwritten and deleted")
+    assert got["left"] == [f"its files were overwritten and deleted, but it couldn't be unmounted: something was saved in it since, and {why}"]
+
+
+def test_what_was_saved_in_the_same_one_since_goes_as_the_rest_did(tmp_path):
+    got = in_a_namespace(AGAIN, tmp_path, "saved", os.getuid())
+    assert got["letter"] is None and got["said"] == "~/TempBrowser was closed: 2 files overwritten and deleted." and got["calls"] == 2
+
+
 HELPER = """
 import json, os, subprocess, sys
 from pathlib import Path
 from daprivacyscanner import helper
+from daprivacyscanner.tools import ramdisk as R
 top, uid = Path(sys.argv[1]), int(sys.argv[2])
 mount = lambda *args: subprocess.run(["mount", *map(str, args)], check=True)
 home, other = top / "home", top / "other"
@@ -201,8 +277,19 @@ mount("-t", "tmpfs", "-o", "size=4m,mode=0700,uid=0,gid=0", "tmpfs", disk)
 look("the RAM disk")
 seen["another user's"] = helper._ramdisk_seen(str(disk), uid + 1)
 number = lambda: "{0}:{1}".format(*(f(disk.stat().st_dev) for f in (os.major, os.minor)))
-one = number()
-seen["the one overwritten"] = helper._ramdisk_seen(str(disk), uid, one)
+def which():                                            # as the app does, through a descriptor
+    fd = os.open(disk, os.O_RDONLY)
+    try:
+        return R.which(fd)
+    finally:
+        os.close(fd)
+one, first = number(), which()
+seen["the one overwritten"] = helper._ramdisk_seen(str(disk), uid, first)
+seen["by its number alone"] = first != one and helper._ramdisk_seen(str(disk), uid, one)
+subprocess.run(["umount", disk], check=True)
+mount("-t", "tmpfs", "-o", "size=4m,mode=0700,uid=0,gid=0", "tmpfs", disk)
+seen["the next one, of the same number"] = number() != one or helper._ramdisk_seen(str(disk), uid, first)
+seen["the next one itself"] = helper._ramdisk_seen(str(disk), uid, which())
 mount("-t", "tmpfs", "-o", "size=4m,mode=0700,uid=0,gid=0", "tmpfs", disk)
 look("two alike")
 seen["two alike, the upper one"] = helper._ramdisk_seen(str(disk), uid, number())
@@ -227,7 +314,8 @@ print(json.dumps(seen))
 def test_the_helper_unmounts_the_ram_disk_and_nothing_else(tmp_path):
     assert in_a_namespace(HELPER, tmp_path, os.getuid()) == {
         "nothing": False, "another memory disk": False, "the RAM disk": True, "another user's": False, "one over it": False,
-        "the one overwritten": True, "two alike": False, "two alike, the upper one": False, "another in its place": False,
+        "the one overwritten": True, "by its number alone": True, "the next one, of the same number": False, "the next one itself": True,
+        "two alike": False, "two alike, the upper one": False, "another in its place": False,
         "one over the home folder": False, "the RAM disk again": True}
 
 

@@ -2247,8 +2247,10 @@ network isn't passed on.
    compares its mount number and device with that mount (`trees.mount_id`), and gives the wipe that descriptor, never the path;
    where that is refused, nothing is unmounted. The helper looks for itself before it unmounts (`_ramdisk_seen`: a whole tmpfs
    with the options it mounted it with, by the mount number of what it opens there, the only one there), since something can
-   have been mounted over it while the password was typed. The app says which one it overwrote (`device`: its number, as the
-   mount table writes it), and the helper unmounts no other: not one mounted in its place meanwhile.
+   have been mounted over it while the password was typed. The app says which one it overwrote (`disk`, `ramdisk.which`), and the
+   helper unmounts no other: not one mounted in its place meanwhile. Which one it is takes the id the kernel makes up for each
+   (`f_fsid`, Linux 5.13 and later) beside its device number: the next RAM disk gets both the number and the mount number of the
+   one just closed, every time (the review of 2026-12-29).
 2. `ramdisk.wipe` walks the tree with `trees.descend` (section 4: however deep it is, never through a link), only on
    the tmpfs's own device (links and other filesystems mounted inside are skipped). Each regular file is opened `O_WRONLY |
    O_NOFOLLOW`, re-checked with `fstat`, and every data region (`SEEK_DATA` / `SEEK_HOLE`) is overwritten
@@ -2266,10 +2268,14 @@ network isn't passed on.
    them; `EBUSY` is refused) and puts the folder back: removed if the helper made it, its old permissions
    restored otherwise (from the state in /run, or after a reboot from the folder's own attribute). Where the app left nothing in
    it (`Wipe.empty`, `emptied` in the request), the helper looks once more just before, and refuses (`saved`) while there is
-   something other than the app's own marks (`RAMDISK_MARKS`): a file saved while the password was typed went with the disk, not
-   overwritten, and nobody was told; and since the kernel gives a device number again, another window's next RAM disk could be
-   unmounted for the first one. The panel says that something was saved, and leaves it; as the app quits, with nobody to ask, it is
-   overwritten as the rest was, three times at most. A file or folder that the user can't delete (made in it with `sudo`) doesn't
+   something other than the app's own marks (`RAMDISK_MARKS`: in `~/TempBrowser` only, each a file with what the app writes in it
+   and nothing else, so a file or folder of the user's by such a name counts): a file saved while the password was typed went with
+   the disk, not overwritten, and nobody was told. The panel says that something was saved, and leaves it; as the app quits, with
+   nobody to ask, it is overwritten as the rest was, three times at most, and only while it is the same disk (`ramdisk.which`), with
+   no mark of another window's on it (`owner.others`): `~/TempBrowser` closed and opened again in another window meanwhile was
+   overwritten in its place (the review of 2026-12-29). Where the kernel gives no id, it stays open instead. The first overwrite,
+   too, looks for this window's own mark through the descriptor it overwrites through; and a disk that couldn't be opened to be
+   overwritten isn't unmounted. A file or folder that the user can't delete (made in it with `sudo`) doesn't
    keep the disk open: it is said among those not overwritten.
 
 Overwriting is meaningful here (rule 8's exception) because a tmpfs's files are memory pages that a write

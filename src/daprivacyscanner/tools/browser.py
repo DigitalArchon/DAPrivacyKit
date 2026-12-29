@@ -2101,15 +2101,24 @@ def wipe_disk(disk: int) -> "ramdisk.Wipe":
     return w
 
 
-def users_or_wipe(host: Host, path: Path) -> tuple[list[str], "ramdisk.Wipe | None"]:
+class NotAgain(ramdisk.NotTheDisk):
+    """~/TempBrowser isn't overwritten a second time: it is another window's by now, or may be another one."""
+
+
+def users_or_wipe(host: Host, path: Path, again: str = "") -> tuple[list[str], "ramdisk.Wipe | None"]:
     """"Close and overwrite…" on a RAM disk, opened as itself first (ramdisk.held; NotTheDisk): (the programs still
     using it, None), or ([], its files overwritten and deleted). For ~/TempBrowser the TempOutboxes are stopped meanwhile,
-    and a display of its own the browser left is ended (end_display)."""
+    and a display of its own the browser left is ended (end_display). `again`: ~/TempBrowser was overwritten already, and
+    only that one (ramdisk.which) is, once more: not one opened there since (ramdisk.Another), nor one that another copy
+    of the app has taken over meanwhile, nor where the kernel can't tell the two apart (NotAgain)."""
     if path.name != DISK:
         with ramdisk.held(host, path) as disk:
             users = disk_users(host, path)
             return (users, None) if users else ([], ramdisk.wipe(disk))
-    with outboxes_stopped(), ramdisk.held(host, path) as disk:
+    with outboxes_stopped(), ramdisk.held(host, path, again) as disk:
+        if again and (not ramdisk.one_of_a_kind(again) or owner.others(host, DISK, disk)):
+            raise NotAgain("another window of the app uses it now" if ramdisk.one_of_a_kind(again) else
+                           "whether it is still the same one couldn't be told")
         end_display(host, path)                         # the browser has quit, and its own display not yet
         users = disk_users(host, path)
         return (users, None) if users else ([], wipe_disk(disk))
@@ -2150,6 +2159,8 @@ def close_disk(host: Host, helper: Callable[[], object]) -> str:
         return f"~/{DISK} stays open: {rd.blocked} Then close ~/{DISK} in the app's Tools panel, or restart the computer."
     if not rd.open or not owner.owns(host, DISK, rd.path):
         return ""
+    another = (f"~/{DISK} was closed elsewhere as the app quit, and another one opened there since: that one isn't this window's, "
+               "and stays as it is.")
     held, why = hold_all(host, quitting=True)
     if why:                                             # another copy sets a browser up in it: that copy takes it over
         return f"~/{DISK} stays open: {why}"
@@ -2182,7 +2193,9 @@ def close_disk(host: Host, helper: Callable[[], object]) -> str:
             def overwrite() -> None:
                 try:
                     with ramdisk.held(host, rd.path) as disk:
-                        wiped["device"] = ramdisk.device_of(disk)
+                        if not owner.owns(host, DISK, disk):    # looked at by its path until here
+                            raise ramdisk.Another(another)
+                        wiped["which"] = ramdisk.which(disk)
                         wiped["w"] = wipe_disk(disk)
                 except BaseException as e:  # noqa: BLE001 - raised again below, in the caller's thread
                     wiped["error"] = e
@@ -2197,9 +2210,16 @@ def close_disk(host: Host, helper: Callable[[], object]) -> str:
         if error is not None and not isinstance(error, OSError):
             raise error
         why = (error.strerror or type(error).__name__) if error is not None else ""
+        if isinstance(error, ramdisk.Another):
+            return another
         if isinstance(error, ramdisk.NotTheDisk):       # since it was looked at: never unmounted in the RAM disk's place
             note_left_open(host, "something else was mounted over it as it was closed, so its files are still in it")
             return f"~/{DISK} stays open: {why} Then close ~/{DISK} in the app's Tools panel, or restart the computer."
+        which = wiped.get("which", "")
+        if not which:                                   # it couldn't even be opened: what is unmounted could be another one by now
+            note_left_open(host, "it couldn't be opened to overwrite its files, so they are still in it")
+            return (f"~/{DISK} stays open: it couldn't be opened to overwrite its files ({why}). Close it in the app's Tools panel "
+                    "later, or restart the computer.")
         if h is None and w is None:
             note_left_open(host, "its files couldn't all be overwritten, and it couldn't be unmounted without "
                                  "administrator access, so some are still in it")
@@ -2214,20 +2234,29 @@ def close_disk(host: Host, helper: Callable[[], object]) -> str:
         from ..privileged import HelperError, HelperUnavailable
         for left in (2, 1, 0):
             try:
-                h.call("ramdisk_close", ramdisk.closing(host, DISK, wiped.get("device", ""), w is not None and w.empty))
+                h.call("ramdisk_close", ramdisk.closing(host, DISK, which, w is not None and w.empty))
                 break
             except (HelperError, HelperUnavailable) as e:                    # something was opened in it, or mounted over it, meanwhile
                 refused, saved = e, isinstance(e, HelperError) and bool(e.data.get("saved"))
-            more = None
-            if saved and left:                          # while administrator access was asked for: it goes as the rest did
-                with contextlib.suppress(OSError, OutboxBusy):
-                    more = users_or_wipe(host, rd.path)[1]
+            more, but = None, ""
+            try:
+                if saved and left:                      # while administrator access was asked for: it goes as the rest did
+                    more = users_or_wipe(host, rd.path, which)[1]
+                else:                                   # refused for what is there now
+                    with ramdisk.held(host, rd.path, which):
+                        pass
+            except ramdisk.Another:
+                return another
+            except NotAgain as e:
+                but = f", and {e.strerror}"
+            except (OSError, OutboxBusy):
+                pass
             if w is not None and more is not None:
                 w.files, w.empty = w.files + more.files, more.empty
                 continue
             note_left_open(host, ("its files were overwritten and deleted" if w is not None else "its files couldn't all be "
                                   "overwritten") + ", but it couldn't be unmounted" +
-                           (": something was saved in it since" if saved else ""))
+                           (f": something was saved in it since{but}" if saved else ""))
             return (f"~/{DISK} stays open: " + ("its files were overwritten and deleted" if w is not None else
                     f"its files couldn't all be overwritten ({why})") + f", but it couldn't be unmounted ({refused}). Close it in "
                     "the app's Tools panel later, or restart the computer.")

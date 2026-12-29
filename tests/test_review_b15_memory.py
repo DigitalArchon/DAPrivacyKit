@@ -9,6 +9,7 @@ import time
 
 import pytest
 
+from conftest import make_host
 from daprivacyscanner import helper, trees
 from daprivacyscanner.privileged import FakePrivileged, HelperError
 from daprivacyscanner.tools import browser as B
@@ -45,20 +46,65 @@ def test_what_the_app_could_not_delete_never_keeps_it_open(root):  # noqa: F811
     assert call("ramdisk_close")["closed"]
 
 
-def test_the_apps_own_marks_are_nothing_saved(root):  # noqa: F811
+def test_the_apps_own_marks_are_nothing_saved(root, tmp_path, monkeypatch):  # noqa: F811
     """A window that shows the browser panel while the password is typed marks the emptied disk as its own."""
     top, *_ = root
-    assert helper.RAMDISK_MARKS == {owner.TOKEN, *B.UNINDEXED}
+    assert set(helper.RAMDISK_MARKS) == {owner.TOKEN, *B.UNINDEXED}
     call("ramdisk_open", size_mb=512, noexec=False, name="TempBrowser")
     disk = top / "home/alice/TempBrowser"
     disk.chmod(0o700)
-    for mark in helper.RAMDISK_MARKS:
-        (disk / mark).write_text("")
+    host = make_host(tmp_path / "window")
+    assert owner.claim(host, "TempBrowser", disk)                       # what the app itself writes
+    owner.release(host, "TempBrowser")
+    monkeypatch.setattr(B, "root", lambda host: disk)
+    B._unindexed(host)
+    assert set(os.listdir(disk)) == set(helper.RAMDISK_MARKS)
     (disk / "page.html").write_text("x")
     with pytest.raises(helper.Refused, match="something was saved"):
         call("ramdisk_close", name="TempBrowser", emptied=True)
     (disk / "page.html").unlink()
     assert call("ramdisk_close", name="TempBrowser", emptied=True)["closed"]
+
+
+@pytest.mark.parametrize("disk_name", ["TempBrowser", "RAMDisk"])
+@pytest.mark.parametrize("mark, what", [
+    (owner.TOKEN, "my own notes"), (owner.TOKEN, ""), (owner.TOKEN, "0" * 32 + "\nand more"), (owner.TOKEN, None), (".nomedia", None),
+    (".nomedia", "an album's list"), (".trackerignore", "*.tmp\n"), (".trackerignore", None), (".nomedia", os.symlink), (".nomedia", os.mkfifo)])
+def test_a_file_of_the_users_by_the_name_of_a_mark_is_kept(root, disk_name, mark, what):  # noqa: F811
+    """Whatever had one of the three names went with the disk, a folder and all that was in it too."""
+    top, *_ = root
+    call("ramdisk_open", size_mb=512, noexec=False, name=disk_name)
+    disk = top / "home/alice" / disk_name
+    disk.chmod(0o700)
+    if what is None:
+        (disk / mark).mkdir()
+    elif what is os.symlink:
+        os.symlink("letter.txt", disk / mark)
+    elif what is os.mkfifo:
+        os.mkfifo(disk / mark)
+    else:
+        (disk / mark).write_text(what)
+    with pytest.raises(helper.Refused, match="something was saved"):
+        call("ramdisk_close", name=disk_name, emptied=True)
+    assert os.path.lexists(disk / mark) and helper._mounted_at(f"/home/alice/{disk_name}")
+
+
+@pytest.mark.parametrize("mark", helper.RAMDISK_MARKS)
+def test_the_ram_disk_has_no_marks_of_the_apps(root, mark):  # noqa: F811
+    """The app writes them in ~/TempBrowser only."""
+    top, *_ = root
+    call("ramdisk_open", size_mb=512, noexec=True)
+    disk = top / "home/alice/RAMDisk"
+    disk.chmod(0o700)
+    (disk / mark).write_text("0" * 32 + "\n" if mark == owner.TOKEN else "")
+    with pytest.raises(helper.Refused, match="something was saved"):
+        call("ramdisk_close", emptied=True)
+
+
+@pytest.mark.parametrize("given", ["0:71/", "0:71/xyz", "71", "0:71/4f3a/1", "0:71 ", 71, ["0:71"]])
+def test_the_helper_takes_a_disks_own_name_only(root, given):  # noqa: F811
+    with pytest.raises(helper.Refused, match="bad request"):
+        call("ramdisk_close", disk=given)
 
 
 @pytest.mark.parametrize("given", ["yes", 2, None, []])
@@ -84,11 +130,11 @@ def test_only_a_disk_left_empty_is_asked_for_as_one(host, monkeypatch):  # noqa:
     disk = open_ramdisk(host, name="RAMDisk")
     (disk / "x").write_text("x")
     w = B.users_or_wipe(host, disk)[1]
-    assert w.empty and R.closing(host, "RAMDisk", w.device, w.empty) == {"name": "RAMDisk", "emptied": True}
+    assert w.empty and R.closing(host, "RAMDisk", w.which, w.empty) == {"name": "RAMDisk", "emptied": True}
     (disk / "x").write_text("in a folder that root made")
     monkeypatch.setattr(trees, "empty", lambda folder, dev=None: None)
     w = B.users_or_wipe(host, disk)[1]
-    assert w.files == 1 and not w.empty and R.closing(host, "RAMDisk", w.device, w.empty) == {"name": "RAMDisk"}
+    assert w.files == 1 and not w.empty and R.closing(host, "RAMDisk", w.which, w.empty) == {"name": "RAMDisk"}
 
 
 def test_a_file_saved_while_the_password_is_typed_is_kept(cat, host, mounting):  # noqa: F811

@@ -66,7 +66,7 @@ Changes (each returns {"changed": bool, "change_id"}; the journal keeps what was
 
 The RAM disk (a tool: mounted on demand, nothing journalled, nothing written to /etc; a reboot ends it):
     ramdisk_open  {size_mb, noexec, name} mount the calling user's ~/RAMDisk or ~/TempBrowser (tmpfs, noswap where the kernel has it)
-    ramdisk_close {name, device, emptied} unmount it (the app has overwritten its files first: those of `device`, and no
+    ramdisk_close {name, disk, emptied} unmount it (the app has overwritten its files first: those of `disk`, and no
                                     other is unmounted, nor one with something in it again) and put the folder back
 
 Swap for a session (for the browser in memory: nothing journalled, nothing in /etc; a reboot turns it on):
@@ -2835,11 +2835,13 @@ def _fstype_at(path: str) -> str | None:
     return types[-1] if types else None
 
 
-def _ramdisk_seen(path: str, uid: int, device: str | None = None) -> bool:
+def _ramdisk_seen(path: str, uid: int, disk: str | None = None) -> bool:
     """Whether what is seen at `path` is a RAM disk as ramdisk_open mounts it for this user: a whole tmpfs, its top folder
-    theirs alone, the only one there, and the one of that number (the one the app overwrote) when it is given. Unmounting
+    theirs alone, the only one there, and the one the app overwrote when that is given (`disk`, tools/ramdisk.which: its
+    number, which the next one can have, and the id the kernel made up for it, which none can). Unmounting
     takes whatever is on top there, and something else can have been mounted over it, or over a folder above it, since the
     app looked: while the password was typed, say."""
+    device, _, fsid = (disk or "").partition("/")
     table = _watch_mountinfo()
     there = [m for m in table if m["mount"] == path]
     if len({m["dev"] for m in there}) > 1:              # two, one over the other: which of them is it?
@@ -2852,14 +2854,17 @@ def _ramdisk_seen(path: str, uid: int, device: str | None = None) -> bool:
         try:
             with open(f"/proc/self/fdinfo/{fd}", encoding="ascii") as f:
                 number = next((ln.split()[1] for ln in f if ln.startswith("mnt_id:")), "")
+            own_id = f"{os.statvfs(fd).f_fsid:x}"
         except (OSError, IndexError):
             return False
         finally:
             os.close(fd)
         there = [m for m in there if m["id"] == number]
+        if fsid not in ("", own_id):
+            return False
     elif not table:                                     # a fixture tree without mountinfo
         return _fstype_at(path) == "tmpfs"
-    if not there or there[-1]["fstype"] != "tmpfs" or there[-1]["root"] != "/" or device not in (None, there[-1]["dev"]):
+    if not there or there[-1]["fstype"] != "tmpfs" or there[-1]["root"] != "/" or device not in ("", there[-1]["dev"]):
         return False
     options = there[-1]["options"]
     return "mode=700" in options and next((o[4:] for o in options if o.startswith("uid=")), "0") == str(uid)     # root's isn't said
@@ -3340,17 +3345,28 @@ def ramdisk_open(args: dict) -> dict:
     return {"path": path, "size_mb": size, "noexec": noexec, "noswap": noswap}
 
 
-# what the app itself writes at a RAM disk's top, which may come back between its overwrite and the close: a window that
-# shows the browser panel meanwhile marks the disk as its own (tools/owner.TOKEN, tools/browser.UNINDEXED)
-RAMDISK_MARKS = {".daprivacyscanner-owner", ".trackerignore", ".nomedia"}
+# what the app itself writes at the top of ~/TempBrowser, which may come back between its overwrite and the close: a window
+# that shows the browser panel meanwhile marks the disk as its own (tools/owner.TOKEN, tools/browser.UNINDEXED). Each with
+# what is in it: a file, or a folder, of the user's own by that name is theirs
+RAMDISK_MARKS = {".daprivacyscanner-owner": rb"[0-9a-f]{32}\n", ".trackerignore": b"", ".nomedia": b""}
 
 
-def _holds_something(path: str) -> bool:
-    """Whether there is anything in the RAM disk at `path` but the app's own marks; also when that can't be read."""
+def _is_mark(name: str, folder: int) -> bool:
+    """Whether what has that name in the folder open there is the app's own mark, as the app writes it."""
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=folder)
+    try:
+        return stat.S_ISREG(os.fstat(fd).st_mode) and re.fullmatch(RAMDISK_MARKS[name], os.read(fd, 64)) is not None
+    finally:
+        os.close(fd)
+
+
+def _holds_something(path: str, marks: bool) -> bool:
+    """Whether there is anything in the RAM disk at `path`, but the app's own marks where it writes them; also when that
+    can't be read."""
     try:
         fd = os.open(_p(path), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
         try:
-            return bool(set(os.listdir(fd)) - RAMDISK_MARKS)
+            return any(not (marks and name in RAMDISK_MARKS and _is_mark(name, fd)) for name in os.listdir(fd))
         finally:
             os.close(fd)
     except OSError:
@@ -3358,18 +3374,18 @@ def _holds_something(path: str) -> bool:
 
 
 def ramdisk_close(args: dict) -> dict:
-    """{"name", "device", "emptied"}: unmount the calling user's ~/RAMDisk or ~/TempBrowser (the app has overwritten its files first) and
+    """{"name", "disk", "emptied"}: unmount the calling user's ~/RAMDisk or ~/TempBrowser (the app has overwritten its files first) and
     put the folder underneath back: removed if the helper made it, its permissions back otherwise. Refused
-    while a program has a file open in it, and when what is there isn't the one the app overwrote ("device": its number, as
-    the mount table writes it) or has something in it again ("emptied": the app left nothing; "saved" in the answer); never
+    while a program has a file open in it, and when what is there isn't the one the app overwrote ("disk": _ramdisk_seen) or
+    has something in it again ("emptied": the app left nothing; "saved" in the answer); never
     a lazy unmount, which would leave the files reachable through what holds them."""
     import errno
     _must_be_root()
     name, parts, state_file = _ramdisk(args)
-    device, emptied = args.get("device"), args.get("emptied", False)
+    disk, emptied = args.get("disk"), args.get("emptied", False)
     if emptied not in (True, False):
         raise Refused("bad request")
-    if device is not None and not (isinstance(device, str) and re.fullmatch(r"[0-9]{1,10}:[0-9]{1,10}", device)):
+    if disk is not None and not (isinstance(disk, str) and re.fullmatch(r"[0-9]{1,10}:[0-9]{1,10}(/[0-9a-f]{1,16})?", disk)):
         raise Refused("bad request")
     uid, gid, home = _caller()
     path = home + "/" + "/".join(parts)
@@ -3385,9 +3401,9 @@ def ramdisk_close(args: dict) -> dict:
     if was_open:
         if fstype != "tmpfs":
             raise Refused(f"something other than the RAM disk is mounted on ~/{name}")
-        if not _ramdisk_seen(path, uid, device):
+        if not _ramdisk_seen(path, uid, disk):
             raise Refused(f"something other than the RAM disk is mounted over ~/{name}, or over a folder above it: unmount that first")
-        if emptied and _holds_something(path):
+        if emptied and _holds_something(path, name == "TempBrowser"):
             raise Refused(f"something was saved in ~/{name} after its files were overwritten", {"saved": True})
         err = UMOUNT(_p(path))
         if err == errno.EBUSY:
