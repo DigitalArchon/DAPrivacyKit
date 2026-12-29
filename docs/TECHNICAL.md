@@ -2750,8 +2750,9 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
   held back: JSON that isn't, a key given twice, a list of words elsewhere on the web that isn't one of those known to call an author so
   (`_KNOWN_WORDS`), addresses that would take more than 16 times the data written out (a long `@base` before thousands of short ones), and other ways to write
   such data (Turtle and the like) that have the word in them. In microdata and RDFa a publisher's name is read inside the tag that says so
-  (`itemscope`, `typeof`, a `rel` around it); who is told about in another place of the page (`itemref`, `resource` and `about`) isn't followed, and
-  where a name that isn't shown is in that place the part counts as not read. The links in it (`LINKS`, `data-…`, `on…`) go to other parts of the book or of a
+  (`itemscope`, `typeof`, a `rel` around it, each thing in it by what it says it is); who is told about in another place of the page (`itemref`, `itemid`, `resource` and `about`,
+  a `<link>` too) isn't followed, and where a name that isn't shown is in that place, in what the book is about as well, the part counts as not read. Of
+  those places a number is kept, not what they are called, for 200,000 at most (`MOST_PLACES`). The links in it (`LINKS`, `data-…`, `on…`) go to other parts of the book or of a
   site (`/home/news`), which are passed over there and nowhere else (`_OF_A_SITE`), unless a folder in one is of those only a home
   folder has (`/home/jane/Pictures/`); what else such a link names (`file:`, `C:\Users\`) counts as anywhere. Each part is read as a stream, up to
   512 MB unpacked, 512 MB of archives inside others is held at once, 120 seconds in all, Stop looked at every 64 KB, a tar

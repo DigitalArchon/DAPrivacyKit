@@ -47,6 +47,7 @@ MOST_KINDS = 50_000                 # of tags and attributes, by name, in one pa
 MOST_CALLED = 5000                  # of what something is called (property="…"): longer, and it is no such thing
 MOST_TEXT = 1 << 20                 # of a formula, a field's code or a description; of a name, 5,000 are read
 MOST_DATA = 4 << 20                 # of the data for programs in one page, held until all of it is there
+MOST_PLACES = 200_000               # in one page that a maker is told about in, or a name is: a number is kept of each (32 bytes)
 MOST_NAMES = 200                    # of one file: enough to say it isn't clean, and to show
 PIECE = 1 << 16                     # read at a time: stopping is looked at in between
 SEP = " "                           # between a namespace and a name, as expat gives them: a namespace has none
@@ -137,10 +138,11 @@ def _last(called: str) -> str:
     return re.split("[/#:.]", called.rstrip("/#"))[-1]
 
 
-def _place(to: str, said_by: str) -> str:
-    """What a place in a page is called where another refers to it: #p, of id="p", about="#p", resource="https://example.org/a.html#p"."""
+def _place(to: str, said_by: str) -> int:
+    """What a place in a page is called where another refers to it: #p, of id="p", about="#p", resource="https://example.org/a.html#p". A number
+    made of it, as only whether two are the same is asked, and a page can have millions, long ones."""
     to = to.strip()[:MOST_CALLED].strip("[]")
-    return "#" + to if said_by == "id" else "#" + to.partition("#")[2] if "#" in to else to
+    return hash("#" + to if said_by == "id" else "#" + to.partition("#")[2] if "#" in to else to)
 
 
 def _whole(called: str) -> str:
@@ -169,7 +171,7 @@ SUBJECTS = frozenset(map(str.lower, _SUBJECT))
 _KNOWN_WORDS = re.compile(r"(?:(?:https?:)?//)?(?:(?:[\w-]{1,30}\.)?schema\.org(?:[/#].*)?|www\.w3\.org/ns/(?:(?:pub|wp)-context|anno\.jsonld)"
                           r"|readium\.org/webpub-manifest/context\.jsonld)", re.I | re.S)
 _ABSOLUTE = re.compile(r"(?!_:)[a-z][a-z0-9+.-]*:", re.I)      # an address on its own; any other is of the page it is in
-_UP = re.compile(r"(?:\.{0,2}/)+")                                # what one of the page's own site may start with: ../, /
+_UP = re.compile(r"^(?:\.{0,2}/)+")                               # what one of the page's own site may start with: ../, /
 _ORCID = re.compile(r"^https?://(?:www\.)?orcid\.org/", re.I)     # a person's, always
 # what such data may be wrapped in, from the outside in: the marks that hid it from old browsers or make a piece of it that isn't read as
 # XML, and those around these that make a comment of them (//, /**/). mat2 writes <![CDATA[ as text
@@ -775,10 +777,12 @@ class _Reader:
         whose = False                           # in a property the user made up that says whose something is
         maker = subject = 0                     # how deep the part of a page is that is about who made it (itemprop="author"), or about whom it is
         issuer = 0                              # and who published it, where that isn't said to be something else than a person
-        of_rel = False                          # ... by a rel= alone: what they are is said by the first thing in it that says so
-        places: list[tuple[int, str]] = []      # the tags around with a name others can refer to (id, about, resource), how deep each is
-        referred: set[str] = set()              # by whom who made or published it is said to be told about in another place
-        hidden: set[str] = set()                # the places with a name in them that isn't shown
+        of_rel = False                          # ... by a rel= alone: what they are is said by each of the things in it that says so
+        typed_in = 0                            # ... how deep the one of these is that it is in now,
+        company = False                         # ... and whether that is something else than a person
+        places: list[tuple[int, int]] = []      # the tags around with a name others can refer to (id, about, resource), how deep each is
+        referred: set[int] = set()              # by whom who made or published it is said to be told about in another place
+        hidden: set[int] = set()                # the places with a name in them that isn't shown
         agent = 0                               # and who has the rights in a picture in it (Creative Commons' Agent)
         within = 0 if only else -1              # and the tag that is `only` looked into
 
@@ -861,9 +865,9 @@ class _Reader:
         def in_page(name: str, said: dict[str, str]) -> None:
             """A <meta>, a <link> or data for programs in a book's page, or in its contents and properties (<meta property="…">
             WHO</meta>), and whatever else a tag says that isn't shown. Code isn't looked at."""
-            nonlocal maker, subject, issuer, of_rel
+            nonlocal maker, subject, issuer, of_rel, typed_in, company
             around_it = len(places)
-            places.extend((deep, _place(said[k], k)) for k in ("id", "about", "resource") if said.get(k))
+            places.extend((deep, _place(said[k], k)) for k in ("id", "about", "resource", "itemid") if said.get(k))
             kind = said.get("type", "")[:MOST_CALLED] if name == "script" else ""
             if (_DATA.search(kind) or _TRIPLES.search(kind)) and not until:
                 read(lambda data: carried(data, bool(_DATA.search(kind))), MOST_TEXT)
@@ -879,28 +883,33 @@ class _Reader:
                     raise _Cut()
                 called += [("a " if k in ("typeof", "itemtype") else "") + _words(_last(x)) for x in says[k].split()]
                 whole += [_words(_whole(x)) for x in says[k].split() if k in ("itemprop", "property")]
-            if not subject and any(x.replace(" ", "").lower() in SUBJECTS for x in called):
-                subject = deep
-            if subject:
-                return
-            person = "a Person" in called
-            made = person or any(_MADE_IT.search(x) for x in (*called, *whole) if not x.startswith("a "))
             shown = said.get("content", said.get("value", "") if name == "data" else "")
-            published = not made and any(_PUBLISHED.search(x) for x in called)
             no_person = any(_NO_PERSON.search(x[2:]) for x in called if x.startswith("a "))
             if no_person:
                 del places[around_it:]
-            if issuer and of_rel and "typeof" in said:
-                issuer, of_rel = 0 if no_person else issuer, False
+            if not subject and any(x.replace(" ", "").lower() in SUBJECTS for x in called):
+                subject = deep
+            if subject:                             # (who made it can be whom it is about, and be told about there)
+                if shown.strip() and any(x.lower() == "name" for x in called):
+                    named_in()
+                return
+            person = "a Person" in called
+            made = person or any(_MADE_IT.search(x) for x in (*called, *whole) if not x.startswith("a "))
+            published = not made and any(_PUBLISHED.search(x) for x in called)
+            if issuer and of_rel and "typeof" in said and not typed_in:
+                typed_in, company = deep, no_person
             typed, linking = "itemscope" in said or "typeof" in said, "rel" in said and name != "link" and not {"resource", "href", "src"} & said.keys()
             one = published and not no_person and (typed or linking)            # who may be a person, about whom more is said in this tag
-            names = made or any(_PUBLISHED.search(x) or _OF_A_PERSON.search(x) or _DISPLAYED.search(x) or (maker or issuer) and x.lower() == "name" for x in called)
+            names = made or any(_PUBLISHED.search(x) or _OF_A_PERSON.search(x) or _DISPLAYED.search(x) or (maker or issuer and not company)
+                                and x.lower() == "name" for x in called)
             if made or published and not no_person:
                 referred.update(_place(x, "id") for x in said.get("itemref", "").split())
-                referred.update(_place(said[k], k) for k in ("resource", "href") if said.get(k) and ("property" in said or "rel" in said) and name != "link")
+                if {"property", "itemprop"} & said.keys() or "rel" in said and (made or name != "link"):    # (a page's <link rel="publisher"> is the site's)
+                    referred.update(_place(said[k], k) for k in ("resource", "href", "itemid") if said.get(k))
+                if len(referred) > MOST_PLACES:
+                    raise _Cut()
             elif not names and shown.strip() and any(x.lower() == "name" for x in called):
-                hidden.update(x for _, x in places)
-                places.clear()
+                named_in()
             if names or any(map(_MAIL.search, whole)):
                 def they(who: str) -> None:         # by mail: where it is an address
                     if names or _ADDRESS.search(who):
@@ -925,6 +934,13 @@ class _Reader:
                 maker = deep
             if one and not issuer:
                 issuer, of_rel = deep, not typed
+
+        def named_in() -> None:
+            """A name that isn't shown is in the places it is now in: somebody's, where who made the page is said to be told about in one of them."""
+            hidden.update(x for _, x in places)
+            places.clear()
+            if len(hidden) > MOST_PLACES:
+                raise _Cut()
 
         def elsewhere(to: str) -> str:
             """An address that is somebody's own page or mail; not a page of the book or the site, nor a wiki's of who wrote in it."""
@@ -989,9 +1005,10 @@ class _Reader:
                         self.person(CHANGE if "wordprocessingml" in space and name != "comment" else COMMENT, value, part)
 
         def end(tag: str) -> None:
-            nonlocal around, until, whose, deep, maker, subject, issuer, agent, within
+            nonlocal around, until, whose, deep, maker, subject, issuer, agent, within, typed_in, company
             deep -= 1
-            maker, subject, issuer, agent = (0 if deep < x else x for x in (maker, subject, issuer, agent))
+            maker, subject, issuer, agent, typed_in = (0 if deep < x else x for x in (maker, subject, issuer, agent, typed_in))
+            company = company and bool(typed_in)
             while places and places[-1][0] > deep:
                 places.pop()
             within = 0 if deep < within else within

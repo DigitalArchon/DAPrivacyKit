@@ -206,6 +206,12 @@ REFERS: dict[str, Any] = {
         {"publisher": {"@id": "http://example.org/#p"}}, {"@id": "https://example.org/#p", **who}]),
     "the longest part of an address there is": lambda who: ld([{"publisher": {"@id": "https://example.org/people/1"}}, {"@id": "/people/1", **who}, {
         "@id": "../companies/1", **(COMPANY if who == SOMEBODY else SOMEBODY)}, {"@id": "1", "@type": "Thing"}]),
+    **{f"a relative address: {to}": lambda who, to=to: ld([{"publisher": {"@id": f"https://example.org/{to.lstrip('./')}"}}, {"@id": to, **who}])
+       for to in ("people/1", "./people/1", "../people/1", "a.b/jane.html#me", "a/../people/1")},
+    "one after a company": lambda who: page("", f'<p rel="dc:publisher"><b typeof="foaf:Organization"><meta property="foaf:name" content="Long Books"/></b>'
+                                            f'<b {"typeof" if "@type" in who else "title"}="foaf:Organization"><meta property="foaf:name" content="{who["name"]}"/></b></p>'),
+    "one after somebody without a name": lambda who: page("", f'<p rel="dc:publisher"><b typeof="foaf:Person"></b><b typeof="foaf:{who.get("@type", "Agent")}">'
+                                                          f'<i about="#p"><meta property="foaf:name" content="{who["name"]}"/></i></b></p>'),
     "in microdata": lambda who: page("", f'<p itemprop="publisher" itemscope="" {"itemtype" if "@type" in who else "title"}="https://schema.org/Organization">'
                                      f'<b><meta itemprop="name" content="{who["name"]}"/></b></p><i itemprop="offers"><meta itemprop="name" content="An offer"/></i>'),
     "in RDFa": lambda who: page("", f'<p property="schema:publisher" typeof="foaf:{who.get("@type", "Agent")}"><meta property="foaf:name" content="{who["name"]}"/></p>'),
@@ -237,14 +243,36 @@ def test_a_publisher_that_should_be_in_the_page_and_isnt_is_said(tmp_path, piece
 @pytest.mark.parametrize("who", ["author", "publisher"])
 @pytest.mark.parametrize("there", [
     '<b itemprop="WHO" itemscope="" itemref="a p"></b>THERE', 'THERE<b property="schema:WHO" resource="#p"/>', '<a rel="schema:WHO" href="https://example.org/a.html#p">x</a>THERE',
-    '<b property="schema:WHO" typeof="Agent" resource="[_:p]"/>THERE'], ids=range(4))
+    '<b property="schema:WHO" typeof="Agent" resource="[_:p]"/>THERE', '<link property="schema:WHO" resource="#p"/>THERE', 'THERE<link itemprop="WHO" href="#p"/>',
+    '<a itemprop="WHO" href="https://example.org/a.html#p">x</a>THERE', '<link itemprop="WHO" href="#q"/><div itemscope="" itemid="#q">THERE</div>',
+    '<b property="schema:WHO" resource="#p"/><div property="schema:about" resource="#q">THERE</div>',
+    '<b itemprop="WHO" itemscope="" itemid="#p"/><i itemprop="about" itemscope="" itemid="#p"><meta itemprop="name" content="NAME"/></i>'], ids=range(10))
 def test_who_made_a_page_told_about_in_another_place_of_it_is_said(tmp_path, who, there):
     """In microdata and RDFa: what refers to what isn't followed, but the page isn't called one that names nobody."""
     said = '<p id="p" about="_:p"><i><meta itemprop="name" content="%s"/></i></p>'
-    got = look(tmp_path, "a.epub", book(page("", there.replace("WHO", who).replace("THERE", said % WHO))))
+    got = look(tmp_path, "a.epub", book(page("", there.replace("WHO", who).replace("THERE", said % WHO).replace("NAME", WHO))))
     assert got.unread == "OPS/pages/intro.xml" and not any(WHO in x for _, x, _ in got.people)
-    for other in (said.replace("<p ", '<p typeof="Organization" ') % "Long Books", '<p id="q"><meta itemprop="name" content="The Long Road"/></p>'):
-        assert look(tmp_path, "a.epub", book(page("", there.replace("WHO", who).replace("THERE", other)))).unread == ""
+    others = [said.replace("<p ", '<p typeof="Organization" ') % "Long Books", '<p id="q"><meta itemprop="name" content="The Long Road"/></p>']
+    if "#q" in there or "NAME" in there:            # (said in the very place that is a company's)
+        there, others = re.sub('(="#[pq]")>(THERE|<meta)', r'\1 typeof="Organization">\2', there), ['<meta itemprop="name" content="Long Books"/>']
+    for other in others:
+        at = there.replace("WHO", who).replace("THERE", other).replace("NAME", "Long Books")
+        assert look(tmp_path, "a.epub", book(page("", at))).unread == "", at
+
+
+@pytest.mark.parametrize("tag", ['<a id="%s" property="name" content="x"/>', '<a rel="author" href="#%s"/>'])
+def test_what_refers_to_what_in_a_long_page_is_held_in_bounds(tmp_path, monkeypatch, tag):
+    """Millions of places in a page were kept by their whole names: 1 GB for one of 240 MB, which is 2 MB in a file."""
+    import tracemalloc
+    at_most = 4000
+    monkeypatch.setattr(authors, "MOST_PLACES", at_most)
+    for many, unread in ((at_most, ""), (at_most + 1, "OPS/pages/intro.xml")):
+        (tmp_path / "b.epub").write_bytes(book(page("", "".join(tag % f"{n}{'a' * 4000}\U0001f600" for n in range(many)))))
+        tracemalloc.start()
+        got = authors.look(tmp_path / "b.epub", 60)
+        most = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        assert (got.people, got.unread) == ([], unread) and most < 20 << 20         # (64 MB; about 1 MB of it is the places)
 
 
 def test_a_link_to_its_publisher(tmp_path):
