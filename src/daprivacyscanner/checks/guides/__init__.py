@@ -226,6 +226,11 @@ class RemoteAccess:
     link: str = ""
     taken: bool = False
     itself: bool = False                    # its other end is this computer: another program here is what others connect to
+    # known for sure, else "": the card it came in by, the other end's address and this computer's. Only for the firewall's own rules to
+    # be held against, never kept
+    card: str = ""
+    client: str = ""
+    server: str = ""
 
 
 def _in_range(port: int, proto: str, spec: str) -> bool:
@@ -240,6 +245,32 @@ def _reachable(listeners) -> list:
                                                or s.host_part in ("[::1]", "::1"))]
 
 
+SSHD = frozenset({"sshd", "sshd-session", "dropbear"})      # (OpenSSH 9.8's second, one for each connection)
+
+
+def _may_be(s, *names: str) -> bool:
+    """Whether a socket can be one of these programs': ss names the program of the user's own sockets alone (or every one's, as root), and
+    systemd holds some for others. One with another program's name isn't theirs, whatever its port."""
+    return not s.process or s.process == "systemd" or s.process in names
+
+
+def _ssh_ports(scan: Scan, reach: list) -> tuple[list[str], bool]:
+    """The ports SSH's server takes connections at, and whether that couldn't be told: the sockets with its name, else the ports its settings
+    give, 22 without one. Where they can be read and 22 listens beside another one, or in its place, which it is isn't known: they count from
+    its next start."""
+    from ..network import sshd_lines
+    named = sorted({f"{s.port}/tcp" for s in reach if s.proto == "tcp" and s.process in SSHD})
+    if named:
+        return named, False
+    lines = sshd_lines(scan.host) or []
+    given = {v for k, v in lines if k == "port" and v.isdigit()} | {m.group(1) for k, v in lines if k == "listenaddress" and (
+        m := re.fullmatch(r"(?:\[[^\]]*\]|[^:\s]+):(\d+)(?:\s.*)?", v))}
+    free = {str(s.port) for s in reach if s.proto == "tcp" and _may_be(s)}
+    at = sorted((given or {"22"}) & free) or sorted({"22"} & free)
+    also = {"22"} & free if given else set()
+    return [f"{p}/tcp" for p in sorted({*at, *also})], not at or bool(also - given)
+
+
 def _xrdp_ports(scan: Scan) -> tuple[list[str], bool]:
     """By the first port= of xrdp.ini: 3389, tcp://:3389, tcp://.:3389 (this computer alone), tcp6://…, several with a space between. And
     whether it takes connections by none, only from the machine this virtual one runs on (vsock://-1:3389, or use_vsock with a number
@@ -252,19 +283,20 @@ def _xrdp_ports(scan: Scan) -> tuple[list[str], bool]:
     return [f"{p.group(1)}/tcp" for x in outside if (p := re.search(r"(?:^|:)(\d+)$", x))], bool(all_) and not outside
 
 
-def _came_by(scan: Scan, client: str, server: str) -> str:
+def _came_by(scan: Scan, client: str, server: str) -> tuple[str, bool]:
     """The interface a connection from `client` to `server`, an address of this computer's, came in by, "" where that isn't known. By
-    the way back to the client too: one through a VPN can be to the address on the home network."""
+    the way back to the client too: one through a VPN can be to the address on the home network. And whether both say so: with two on
+    one network, what comes in by one can go back by the other."""
     from ..network import route_link
     client, server = (a.lower().removeprefix("::ffff:") for a in (client, server))
     if client == "::1" or client.startswith("127."):
-        return "lo"                                             # from this computer itself: the end of a tunnel, whichever that is
+        return "lo", True                                       # from this computer itself: the end of a tunnel, whichever that is
     if not client:
-        return ""
+        return "", False
     addresses = net.address_interfaces(scan.host)
     back = client.partition("%")[2] or route_link(scan.host, client) or ""
     at = (addresses or {}).get(server.partition("%")[0], "")
-    return at if back != "lo" and at in net.tunnel_links(scan.host, addresses) else back    # (from here to the VPN's address: from here)
+    return (at if back != "lo" and at in net.tunnel_links(scan.host, addresses) else back), at == back    # (from here to the VPN's address: from here)
 
 
 def _system_grd(host) -> bool:
@@ -282,9 +314,11 @@ def _system_grd(host) -> bool:
 
 def remote_access(scan: Scan) -> list[RemoteAccess]:
     """Every way this machine is used from elsewhere now, with the incoming ports each needs. SSH: the port this
-    session came in on (SSH_CONNECTION's fourth field; 22 when only SSH_TTY says so and something listens there, else `unknown`).
-    xrdp: its listener, on the port in xrdp.ini or 3389. A remote desktop program running here: its own listening sockets (ss names a process for the
-    user's own sockets only), else what listens on its usual ports; a program that needs incoming connections and
+    session came in on (SSH_CONNECTION's fourth field; its server's when only SSH_TTY says so, _ssh_ports, else `unknown`).
+    xrdp: its listener by name, else what listens on the port in xrdp.ini or 3389; `unknown` where that isn't the one in xrdp.ini, which counts
+    from its next start. A remote desktop program running here: its own listening sockets (ss names a process for the
+    user's own sockets only), else what listens on its usual ports. What ss says is another program's is never taken for any of
+    these. A program that needs incoming connections and
     runs as another account, with nothing on its usual ports, may listen elsewhere: `unknown`. One that goes through
     its maker's relay servers (TeamViewer, AnyDesk, RustDesk) needs no incoming port unless it listens for direct
     connections. One that takes connections on this computer alone (xrdp too), where SSH's server runs, is taken to be used through SSH, and
@@ -295,42 +329,52 @@ def remote_access(scan: Scan) -> list[RemoteAccess]:
 
     def over(ports) -> frozenset[int]:
         return frozenset().union(*(s.families for s in reach if f"{s.port}/{s.proto}" in ports)) or frozenset({4, 6})
-    ssh_here = any(s.port == 22 and s.proto == "tcp" for s in reach)
+    ssh, no_ssh = _ssh_ports(scan, reach)
     if env.get("SSH_CONNECTION") or env.get("SSH_TTY") or env.get("SSH_CLIENT"):
         # SSH_CONNECTION: "client address, client port, server address, server port"; SSH_CLIENT, the older one,
         # has no server address
         conn, client = (env.get("SSH_CONNECTION") or "").split(), (env.get("SSH_CLIENT") or "").split()
-        port = conn[3] if len(conn) == 4 else client[2] if len(client) == 3 else "22"
-        ports = [f"{port if port.isdigit() else '22'}/tcp"]
+        port = conn[3] if len(conn) == 4 else client[2] if len(client) == 3 else ""
+        ports = [f"{port}/tcp"] if port.isdigit() else ssh or ["22/tcp"]
         other = next(iter(conn or client), "").lower()          # (::ffff:10.0.0.2 is IPv4's)
         # (from this computer itself: the end of a tunnel, over whichever that is)
         families = over(ports) if not other else frozenset({4, 6}) if other == "::1" or other.startswith(("127.", "::ffff:127.")) \
             else frozenset({6} if ":" in other and not other.startswith("::ffff:") else {4})
-        link = _came_by(scan, other, conn[2] if len(conn) == 4 else "")
+        link, surely = _came_by(scan, other, conn[2] if len(conn) == 4 else "")
         itself = link == "lo"                                   # (or by its address on the network)
         out.append(RemoteAccess("ssh", "SSH", tuple(ports), session=True, families=frozenset({4, 6}) if itself else families,
-                                unknown=not conn and not client and not ssh_here, link="" if itself else link, itself=itself))
+                                unknown=not port.isdigit() and no_ssh, link="" if itself else link, itself=itself,
+                                card=link if surely else "", client=other.removeprefix("::ffff:").partition("%")[0],
+                                server=conn[2].lower().removeprefix("::ffff:").partition("%")[0] if len(conn) == 4 else ""))
     procs, own = processes(scan.host), processes(scan.host, own=True)
-    by_ssh = any(p in procs for p in ("sshd", "sshd-session", "dropbear"))             # (OpenSSH 9.8's, one for each connection)
+    by_ssh = any(p in procs for p in SSHD)
     if env.get("XRDP_SESSION") or "xrdp" in procs:
         (configured, by_none), session, label = _xrdp_ports(scan), bool(env.get("XRDP_SESSION")), "xrdp (remote desktop)"
 
-        def at(s) -> bool:
-            return s.process == "xrdp" or f"{s.port}/{s.proto}" in (configured or ["3389/tcp"])
+        named = any(s.process == "xrdp" for s in scan.context.listeners or [])
+
+        def at(s, ports=tuple(configured) or (() if by_none else ("3389/tcp",))) -> bool:
+            return s.process == "xrdp" if named else f"{s.port}/{s.proto}" in ports and _may_be(s)
         known = sorted({f"{s.port}/{s.proto}" for s in reach if at(s)})
-        here = not known and any(at(s) for s in scan.context.listeners or [])       # on this computer alone
+        # it listens where it did until it is started again: at the usual port, perhaps, though its settings have another one by now. (Not
+        # where that is another remote desktop's, which has its own port let in.)
+        usual = {"3389/tcp"} - {*known} if not named and any(at(s, ("3389/tcp",)) for s in reach) and not (
+            "krdpserver" in procs or "gnome-remote-de" in procs and _system_grd(scan.host)) else set()
+        here = not known and not usual and any(at(s) for s in scan.context.listeners or [])       # on this computer alone
+        unsure = bool(usual) or not known and not by_none and (session or not here)
+        known = sorted({*known, *usual})
         if here and by_ssh and session:
-            known, label = ["22/tcp"] if ssh_here else [], f"{label}, through SSH"
-        elif not known and not here and scan.context.listeners is None:     # (it listens elsewhere until it is started again, where that was changed)
-            known = configured
-        out.append(RemoteAccess("xrdp", label, tuple(known), unknown=not known and not by_none and (session or not here), session=session, families=over(known),
-                                taken="SSH" in label))
+            known, unsure, label = ssh, no_ssh, f"{label}, through SSH"
+        elif not known and not here and scan.context.listeners is None:
+            known, unsure = configured, not configured and not by_none
+        out.append(RemoteAccess("xrdp", label, tuple(known), unknown=unsure, session=session, families=over(known), taken="SSH" in label))
     seen: dict[str, RemoteAccess] = {}
     for comm, prog in REMOTE_PROGRAMS.items():
         if comm not in procs:
             continue
         mine = sorted({f"{s.port}/{s.proto}" for s in reach if s.process == comm})
-        usual = sorted({f"{s.port}/{s.proto}" for s in reach for spec in prog.ports if _in_range(s.port, s.proto, spec)})
+        names = {c for c, p in REMOTE_PROGRAMS.items() if p.name == prog.name}
+        usual = sorted({f"{s.port}/{s.proto}" for s in reach for spec in prog.ports if _in_range(s.port, s.proto, spec) and _may_be(s, *names)})
         others = comm == "gnome-remote-de" and _system_grd(scan.host)       # (whose sockets have no name here)
         if comm == "gnome-remote-de" and not others and comm not in own:
             continue                                                        # only what keeps its settings
@@ -338,13 +382,13 @@ def remote_access(scan: Scan) -> list[RemoteAccess]:
         # the user's own program shows its sockets: none means it takes no connections. Another account's (a
         # system service) doesn't, and one whose port can be changed may be listening elsewhere; on its usual port
         # on loopback only, it is reached through a tunnel: SSH's, where its server runs
-        local = any(s.process == comm or _in_range(s.port, s.proto, spec) for s in scan.context.listeners or [] for spec in prog.ports)
+        local = any(s.process == comm or _in_range(s.port, s.proto, spec) and _may_be(s, *names) for s in scan.context.listeners or [] for spec in prog.ports)
         unknown = others and not set(usual) - set(mine) or not ports and ((prog.how == "any" and comm not in own and not local)
                                  or (scan.context.listeners is None and prog.how != "relay"))
         prev = seen.get(prog.name)
         label = prog.label if prev is None else prev.label
         if not ports and local and prog.how != "relay" and by_ssh and prev is None:
-            ports, unknown, label = ["22/tcp"], not ssh_here, f"{label}, through SSH"
+            ports, unknown, label = ssh or ["22/tcp"], no_ssh, f"{label}, through SSH"
         if prev is not None:
             ports = sorted(set(prev.ports) | set(ports))
             unknown = (prev.unknown or unknown) and not ports

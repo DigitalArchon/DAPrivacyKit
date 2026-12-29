@@ -54,7 +54,9 @@ Changes (each returns {"changed": bool, "change_id"}; the journal keeps what was
     set_service  {unit|units, enable, start}   systemctl enable/disable, start/stop, for SERVICES only (units together
                                     in one call; a change that fails part way is journalled first)
     set_sysctl   {key, value}       a live kernel setting, from SYSCTLS
-    ufw_enable   {allow}            turn ufw on, first allowing the given ports, and ufw.service with it (boot)
+    ufw_enable   {allow, used}      turn ufw on, first allowing the given ports, and ufw.service with it (boot); refused where
+                                    a rule of the user's turns away what this computer is used through (`used`: [{port, from, to,
+                                    on}, or {out: true} for a relay's], the addresses and card "" where they aren't known)
     browser_policy {browser, settings}   enterprise policies, from POLICIES
     mount_tmpfs  {target, size_mb, noexec, until}   keep one of the calling user's folders (IN_MEMORY) in memory
                                     with a systemd mount unit of the helper's own
@@ -149,7 +151,7 @@ import subprocess
 import sys
 import time
 import uuid
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 if TYPE_CHECKING:                   # annotations only: nothing more is imported when it runs
     import mmap
@@ -1901,6 +1903,112 @@ def _ufw_decides(rules: list[re.Match], port: str) -> re.Match | None:
     return next((m for m in rules if (c := _ufw_covers(m, port)) or c is None and m.group(2) in ("deny", "reject")), None)
 
 
+class _UfwRule(NamedTuple):
+    """One line of ufw's own files, as it writes and reads them (backend_iptables.py, 0.36.2): "### tuple ### deny_log tcp 22 0.0.0.0/0 any
+    10.0.0.0/8 OpenSSH - in_eth0 comment=...", an app's profile with the ports it had."""
+    action: str                             # deny_log-all: with what it logs
+    proto: str
+    port: str
+    to: str
+    its_port: str
+    source: str
+    app: str
+    its_app: str
+    way: str                                # in or out
+    card: str
+
+    def __str__(self) -> str:
+        """As ufw lists it, in its long form where that is another one: `ufw delete` takes both."""
+        def end(word: str, address: str, port: str, app: str) -> str:
+            named = f" app '{app}'" if app else f" port {port}" if port != "any" else ""
+            address = "any" if address in ("0.0.0.0/0", "::/0") else address
+            return f" {word} {address}{named}" if address != "any" or named else ""
+        action, _, log = self.action.partition("_")
+        card = f" {self.way} on {self.card}" if self.card else " out" if self.way == "out" else ""
+        ends = end("from", self.source, self.its_port, self.its_app) + end("to", self.to, self.port, self.app)
+        return (action + card + (f" {log}" if log else "") + (ends or ("" if self.card else " to any"))
+                + (f" proto {self.proto}" if self.proto != "any" and not self.app and not self.its_app else ""))
+
+
+def _ufw_kept(path: str) -> list[_UfwRule]:
+    """The rules of one of its files, in the order they are asked: `ufw show added` lists those for IPv6 alone after the others, whatever their place."""
+    try:
+        text = _read(path)
+    except (Refused, OSError) as e:
+        raise Refused(f"ufw's rules couldn't be read ({e if isinstance(e, Refused) else _why(e)})") from None
+    if text is None:
+        raise Refused(f"ufw's rules couldn't be read (there is no {path})")
+    out = []
+    for line in re.findall(r"^### tuple ###[ \t]*(.*)$", text.decode("utf-8", "replace"), re.M):
+        f = line.split(" comment=")[0].split()
+        if not 6 <= len(f) <= 9:
+            continue                        # (ufw leaves it out as well)
+        way, _, card = (f.pop() if len(f) in (7, 9) else "in").partition("_")
+        app, its = [x.replace("%20", " ") if x != "-" else "" for x in (f[6:] or ("-", "-"))]
+        if ":" not in f[0]:                 # (route:deny, for what only goes through)
+            out.append(_UfwRule(*f[:6], app, its, way, card))
+    return out
+
+
+def _ufw_meets(rule: _UfwRule, use: dict) -> bool | None:
+    """Whether a rule is for this connection; None when that can't be told."""
+    import ipaddress
+
+    def among(named: str, address: str) -> bool | None:
+        net = ipaddress.ip_network(named, strict=False)
+        return True if not net.prefixlen else ipaddress.ip_address(address) in net if address else None
+    try:
+        ways = [among(rule.source, use.get("from", "")), among(rule.to, use.get("to", ""))]
+    except ValueError:                      # (not an address, as ufw writes one)
+        ways = [None]
+    if "out" in use:                        # what a relay's program connects to isn't known: only a rule for all that goes out is for it
+        return rule.way == "out" and ways == [True, True] and {rule.port, rule.its_port} == {"any"} and (None if rule.card or rule.proto != "any" else True)
+    if rule.card:
+        ways.append(None if not use["on"] else use["on"].startswith(rule.card[:-1]) if rule.card.endswith("+") else use["on"] == rule.card)
+    ways.append(None if rule.its_port != "any" else True)       # (the other end's port is another one each time)
+    ways.append(rule.port == "any" or _ufw_among([rule.port], use["port"]))
+    ways.append(rule.way == "in" and rule.proto in ("any", use["port"].split("/")[1]))
+    return False if False in ways else None if None in ways else True
+
+
+def _ufw_turns_away(use: dict) -> tuple[_UfwRule, bool] | None:
+    """The user's rule that turns this connection away before one that lets it in, and whether that is sure: `ufw allow` adds the port's own
+    after all there are, and the first that is for a connection decides (the session went on, and nobody could connect again: the review of 90f51be)."""
+    import ipaddress
+    if not re.search(r"^ufw (?:deny|reject) ", _run(["ufw", "show", "added"]), re.M):
+        return None
+    ends = [ipaddress.ip_address(a).version for a in (use.get("from"), use.get("to")) if a]
+    six = ufw_ipv6("\n".join((_read(p) or b"").decode("utf-8", "replace") for p in ("/etc/default/ufw", UFW_CONF))) is not False
+    for version, path in zip((4, 6), UFW_RULES, strict=True):
+        if ends and version not in ends or version == 6 and not six:        # (without IPv6 it blocks all of it, and has none of those rules)
+            continue
+        for rule in _ufw_kept(path):
+            meets, closes = _ufw_meets(rule, use), rule.action.startswith(("deny", "reject"))
+            if closes and meets is not False:
+                return rule, meets is True
+            if meets and not closes:
+                break
+    return None
+
+
+def _ufw_used(used: Any) -> list[dict]:
+    """`used`, checked: what this computer is used through now."""
+    import ipaddress
+    if not isinstance(used, list) or len(used) > 100:
+        raise Refused("bad list of what this computer is used through")
+    for u in used:
+        good = isinstance(u, dict) and ({*u} == {"out"} and u["out"] is True or {*u} == {"port", "from", "to", "on"} and all(isinstance(v, str) for v in u.values())
+                                        and _PORT.match(u["port"]) and (not u["on"] or re.fullmatch(r"[^\s/]{1,15}", u["on"])))
+        try:
+            for a in (u["from"], u["to"]) if good and "port" in u else ():
+                a and ipaddress.ip_address(a)
+        except ValueError:
+            good = False
+        if not good:
+            raise Refused("bad list of what this computer is used through")
+    return used
+
+
 def _ufw_active() -> bool:
     """Whether its rules are loaded: `ufw status` says nothing else, whatever ufw is set to (_ufw_set_on). Refused when it
     doesn't say either (no answer isn't "inactive": a revert then left a firewall that was on off)."""
@@ -2046,6 +2154,7 @@ def ufw_enable(args: dict) -> dict:
     allow = args.get("allow") or []
     if not isinstance(allow, list) or len(allow) > UFW_PORTS or not all(isinstance(a, str) and _PORT.match(a) for a in allow):
         raise Refused(f"bad port list (at most {UFW_PORTS})")
+    used = _ufw_used(args.get("used") or [])
     active = _ufw_active()
     set_on = _ufw_set_on()
     if set_on is None:                      # putting the change back could then leave it off at the next start
@@ -2069,7 +2178,16 @@ def ufw_enable(args: dict) -> dict:
         raise Refused(f"ufw has a rule of yours that keeps {', '.join(refused)} closed, or may, so nothing was changed. To let "
                       f"{them} in, remove the rule first: "
                       + "; ".join(dict.fromkeys(f"sudo ufw delete {m.group(1)}" for m in refused.values())))
-    half = {a: m for a, m in deciding.items() if m is not None and not active and _ufw_for_ipv4_alone(a)}      # (on already, nothing is cut)
+    for use in used if not active else ():      # (on already, nothing is cut)
+        if away := _ufw_turns_away(use):
+            (rule, sure), (port, _, proto) = away, use.get("port", "").partition("/")
+            let_in = "" if "out" in use else (
+                f"let it in before that rule: sudo ufw prepend allow from {use['from'] or 'ADDRESS'} to any port {port} proto {proto}"
+                + ("" if use["from"] else " (with the address you connect from), then sudo ufw enable") + "; or ")
+            raise Refused(f"ufw has a rule of yours that {'blocks' if sure else 'may block'} what this computer is used through now, so nothing was "
+                          f"changed: {rule}. If you need that connection, {let_in}take the rule out: sudo ufw delete {rule}. If it isn't for that one, "
+                          "turn ufw on yourself: " + "".join(f"sudo ufw allow {a}; " for a, m in deciding.items() if m is None) + "sudo ufw enable")
+    half = {a: m for a, m in deciding.items() if m is not None and not active and _ufw_for_ipv4_alone(a)}
     if half:                                # an `ufw allow` would make it whole, and putting that back would take out the user's too
         others = ", ".join(a for a, m in deciding.items() if m is None)
         raise Refused(f"ufw's rule of yours for {', '.join(half)} is for IPv4 alone, so a connection over IPv6 would be cut, and nothing was "

@@ -6,6 +6,7 @@ from __future__ import annotations
 import errno
 import json
 import os
+import re
 import struct
 from pathlib import Path
 
@@ -33,6 +34,30 @@ class Ufw(FakeSystem):
         self.rules, self.stuck, self.gone = [f"ufw {r}" for r in rules], set(), False
         self.conf = write(Path(helper.ROOT), "/etc/ufw/ufw.conf", "")
         self.set(active if enabled is None else enabled)
+
+        self.keep()
+
+    def keep(self):
+        """The rules in ufw's own files too, as it writes them (backend_iptables.py, _write_rules), where one is for some of those who come in:
+        a test with others writes the files itself."""
+        if not any(re.search(r" (?:from|on|to) ", r) for r in self.rules):
+            return
+        lines: dict[int, list[str]] = {4: [], 6: []}
+        for rule in self.rules:
+            m = re.fullmatch(r"ufw (?P<route>route )?(?P<act>\w+)(?: in on (?P<card>\S+))?(?P<out> out(?: on (?P<to_card>\S+))?)?(?: (?P<log>log(?:-all)?))?(?: from (?P<src>\S+)(?: port (?P<sport>\S+))?)?"
+                             r"(?: to (?P<dst>\S+)(?: port (?P<dport>\S+))?)?(?: proto (?P<proto>\S+))?(?: (?P<short>[0-9:,]+)(?:/(?P<of>\w+))?)?(?: (?P<app>OpenSSH))?(?: comment .*)?", rule)
+            f = m.groupdict()
+            for v, every in ((4, "0.0.0.0/0"), (6, "::/0")):
+                ends = [every if f[k] in (None, "any") else f[k] for k in ("dst", "src")]
+                if any((":" in e) != (v == 6) for e in ends):
+                    continue
+                way = "out" if f["out"] and not f["route"] else "in"
+                card = f"in_{f['card']}!out_{f['to_card']}" if f["route"] else f"{way}_{f['card'] or f['to_card']}" if f["card"] or f["to_card"] else way
+                port, proto = ("22", "tcp") if f["app"] else (f["dport"] or f["short"] or "any", f["proto"] or f["of"] or "any")
+                lines[v].append(f"### tuple ### {'route:' if f['route'] else ''}{f['act']}{'_' + f['log'] if f['log'] else ''} {proto} {port} {ends[0]} {f['sport'] or 'any'} {ends[1]} "
+                                f"{f['app'] + ' - ' if f['app'] else ''}{card}{' comment=78' if ' comment ' in rule else ''}\n")
+        for v, name in ((4, "user.rules"), (6, "user6.rules")):
+            write(Path(helper.ROOT), f"/etc/ufw/{name}", "*filter\n### RULES ###\n\n" + "\n".join(lines[v]) + "\n### END RULES ###\n")
 
     def set(self, on):
         self.conf.write_text(f"# set to yes to start on boot\nENABLED={'yes' if on else 'no'}\nLOGLEVEL=low\n")

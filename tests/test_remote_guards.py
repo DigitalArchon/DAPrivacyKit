@@ -50,7 +50,7 @@ def test_xrdp_counts_for_the_firewall_but_is_this_sessions_only_with_xrdp_sessio
     assert "xrdp" in remote_session(scan_of(host))
     # changed in its settings, and not started again since: it still listens where it did, and which of these that is isn't known
     got = remote_access(scan_of(host, ss("tcp LISTEN 0 2 *:3389 *:*")))
-    assert [(r.name, r.ports, r.session, r.unknown) for r in got] == [("xrdp", (), True, True)]
+    assert [(r.name, r.ports, r.session, r.unknown) for r in got] == [("xrdp", ("3389/tcp",), True, True)]
 
 
 @pytest.mark.parametrize("comm,name,listen,ports", [
@@ -133,7 +133,7 @@ def test_ufw_over_ssh_lets_the_connection_in(cat, tmp_path, system, monkeypatch)
     g = build(cat, host, "net.firewall_off", listeners=[])
     assert list(options(g)) == ["Turn on ufw, still allowing your remote access"]
     plan = options(g)["Turn on ufw, still allowing your remote access"]
-    assert plan.actions[0].args == {"allow": ["2222/tcp"]} and not plan.blockers
+    assert plan.actions[0].args == {"allow": ["2222/tcp"], "used": [{"port": "2222/tcp", "from": "203.0.113.5", "to": "198.51.100.7", "on": ""}]} and not plan.blockers
     assert any("SSH (2222/tcp)" in s for s in plan.side_effects)
     log, res = apply(host, plan)
     assert system.ufw_active and system.ufw_rules == ["2222/tcp"]
@@ -172,7 +172,7 @@ def test_ufw_is_refused_when_a_remote_desktops_port_cant_be_told(cat, tmp_path, 
 def test_ufw_from_the_machine_itself_is_as_before(cat, tmp_path, system, monkeypatch):
     host = rooted(make_host(tmp_path, files=UFW), system, monkeypatch)
     plan = options(build(cat, host, "net.firewall_off", listeners=[]))["Turn on ufw"]
-    assert plan.actions[0].args == {"allow": []} and not plan.blockers
+    assert plan.actions[0].args == {"allow": [], "used": []} and not plan.blockers
 
 
 # ------------------------------------------------------------------ firewalld

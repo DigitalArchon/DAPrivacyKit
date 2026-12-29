@@ -353,7 +353,7 @@ def test_a_relays_own_connection_can_be_over_ipv6(options, listens):
     (["krdpserver"], {}, [("0.0.0.0", 3389)], {}, ["3389/tcp"], False), (["krdpserver"], {}, [], {}, [], False), (["vino-server"], {}, [("*", 5900)], {}, ["5900/tcp"], False),
     (["x11vnc", "sshd"], {}, [("127.0.0.1", 5900), ("0.0.0.0", 22)], {}, ["22/tcp"], False), (["x11vnc", "sshd"], {}, [("127.0.0.1", 5900), ("0.0.0.0", 2222)], {}, ["22/tcp"], True),
     (["x11vnc"], {}, [("127.0.0.1", 5900)], {}, [], False), (["krfb", "sshd"], {}, [("127.0.0.1", 5900), ("0.0.0.0", 5900), ("0.0.0.0", 22)], {}, ["5900/tcp"], False),
-    ([], {"XRDP_SESSION": "1"}, [("0.0.0.0", 3389), ("0.0.0.0", 3390)], {"/etc/xrdp/xrdp.ini": "[Globals]\nport=3390\n"}, ["3390/tcp"], False),
+    ([], {"XRDP_SESSION": "1"}, [("0.0.0.0", 5900), ("0.0.0.0", 3390)], {"/etc/xrdp/xrdp.ini": "[Globals]\nport=3390\n"}, ["3390/tcp"], False),
     ([], {"SSH_TTY": "/dev/pts/0"}, [("0.0.0.0", 2222)], {}, ["22/tcp"], True), ([], {"SSH_TTY": "/dev/pts/0"}, [("0.0.0.0", 22)], {}, ["22/tcp"], False)])
 def test_what_this_machine_is_used_through_is_known(options, procs, env, listens, files, ports, unknown):
     """KDE's own server wasn't known; one of VNC on loopback needs SSH's port; the port xrdp is set to comes before the usual one; and

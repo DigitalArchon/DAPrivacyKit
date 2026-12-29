@@ -504,22 +504,70 @@ def firewalld_default_zone(scan) -> tuple[str | None, list[str] | None]:
         return None, None
     m = re.search(r"^\s*DefaultZone\s*=\s*(\S+)\s*$", conf or "", re.M)
     zone = m.group(1) if m else "public"                  # firewalld's own default
+    return zone, _firewalld_zone(scan, zone)
+
+
+def _firewalld_zone(scan, zone: str) -> list[str] | None:
+    """What a zone lets in (firewalld_default_zone), None where that can't be read."""
+    import xml.etree.ElementTree as ET
     ok, text = _firewalld_file(scan, "zones", zone)
     if not ok or text is None:
-        return zone, None
+        return None
     try:
         root = ET.fromstring(text)
     except ET.ParseError:
-        return zone, None
+        return None
     if (root.get("target") or "").upper() == "ACCEPT":
-        return zone, ["*"]
+        return ["*"]
     lets = [f"{p.get('port')}/{p.get('protocol')}" for p in root.findall("port")]
     for svc in root.findall("service"):
         ports = _firewalld_service_ports(scan, svc.get("name") or "", set())
         if ports is None:
-            return zone, None
+            return None
         lets += ports
-    return zone, lets
+    return lets
+
+
+def _firewalld_others(scan, default: str, needs: list[str]) -> dict[str, str]:
+    """What the connection can meet other than what the default zone lets in, and why (the review of 90f51be, 7): a rule of the administrator's that turns some away, in that
+    zone or for what comes in to this computer from any, and a zone some networks, addresses or cards are given, by firewalld's files or
+    NetworkManager's connections, that doesn't let in what is needed. By the zone's name ("" for a rule beside them)."""
+    import xml.etree.ElementTree as ET
+    from ...host import Unreadable
+    from ...nm import NmSaved, nm_saved
+    from .._util import sys_children
+    from ..network import NM_KINDS
+    out: dict[str, str] = {}
+    given: dict[str, str] = {}
+    for kind in ("policies", "zones"):
+        try:
+            files = [p.name for p in sys_children(scan.host, f"/etc/firewalld/{kind}") if p.suffix == ".xml"]
+        except Unreadable:
+            return {default: "its own settings can't be read here"}
+        for name in (f.removesuffix(".xml") for f in sorted(files)):
+            ok, text = _firewalld_file(scan, kind, name)
+            try:
+                root = ET.fromstring(text or "")
+            except ET.ParseError:
+                out[name if kind == "zones" else ""] = f"{name}.xml in /etc/firewalld/{kind} couldn't be read"
+                continue
+            turns = any(r.find("reject") is not None or r.find("drop") is not None for r in root.iter("rule"))
+            if kind == "policies":
+                if any((e.get("name") or "") in ("HOST", "ANY") for e in root.findall("egress-zone")) and (turns or (root.get("target") or "").upper() in ("DROP", "REJECT")):
+                    out[""] = f"its policy {name} turns some connections away"
+            elif name == default and turns:
+                out[name] = f"the zone {name} has rules that turn some connections away"
+            elif name != default and any(root.find(x) is not None for x in ("interface", "source")):
+                given[name] = "some networks, addresses or network cards" + (", and has rules that turn some connections away" if turns else "")
+    for nm_kind in NM_KINDS:
+        for _, v in (nm_saved(scan.host, nm_kind, "connection.zone") or NmSaved()).read:
+            if v["connection.zone"] not in ("", default):
+                given.setdefault(v["connection.zone"], "some of NetworkManager's connections")
+    for name, whose in given.items():
+        lets = _firewalld_zone(scan, name)
+        if "turn some" in whose or lets is None or not all(_covered(p, lets) for p in needs):
+            out[name] = f"the zone {name} is for {whose}" + ("" if "turn some" in whose else ", and what it lets in couldn't be read" if lets is None else ", and doesn't let that in")
+    return out
 
 
 def _covered(need: str, lets: list[str]) -> bool:
@@ -571,6 +619,12 @@ def _by_vpn(host, remote: list[RemoteAccess], listeners: list, services: list, a
                         "computer for that VPN: let its port in too, then.", bool(inside) or any(r.session and r.link in tunnels for r in remote))
 
 
+def _in_use(remote: list[RemoteAccess]) -> list[RemoteAccess]:
+    """What others use this machine through now, from elsewhere: not a server nobody is known to use (remote_session)."""
+    now = [r for r in remote if not r.itself and (r.session or r.name not in ("xrdp", "wireguard"))]
+    return now + [r for r in remote if r.name == "wireguard" and any(x.ports for x in now)]
+
+
 def _firewalld_remote(scan, remote) -> tuple[list[str], list[str]]:
     """(blockers, commands) for turning firewalld on while this machine is used from another one: refused unless its
     default zone lets in what that remote access needs, with the commands that let it in first and then start it
@@ -581,7 +635,8 @@ def _firewalld_remote(scan, remote) -> tuple[list[str], list[str]]:
     unknown = [r.label for r in remote if r.unknown]
     zone, lets = firewalld_default_zone(scan)
     missing = keep if lets is None else [p for p in keep if not _covered(p, lets)]
-    if not missing and not unknown:
+    others = _firewalld_others(scan, zone, keep) if zone and lets is not None and any(r.ports for r in _in_use(remote)) else {}
+    if not missing and not unknown and not others:
         return [], []
     used = remote_ports_text(remote) or " and ".join(unknown)
     if unknown:
@@ -590,20 +645,34 @@ def _firewalld_remote(scan, remote) -> tuple[list[str], list[str]]:
     elif lets is None:
         why = (f"This machine is being used remotely ({used}), and firewalld's settings, which say what its default "
                "zone lets in, can only be read as administrator")
-    else:
+    elif missing:
         why = (f"This machine is being used remotely ({used}), and firewalld's default zone, {zone}, doesn't let "
                f"{', '.join(missing)} in")
+    else:
+        why = f"This machine is being used remotely ({used}), and {'; '.join(others.values())}"
     blockers = [why + ": starting firewalld could cut that connection off. Let it in first with the commands below, "
                 "then start firewalld with them (or from the machine itself)."]
     cmds = ["sudo firewall-offline-cmd --get-default-zone", "sudo firewall-offline-cmd --list-all     # what it lets in"]
     cmds += [f"sudo firewall-offline-cmd --add-port={p}" for p in missing]
     if unknown:
         cmds.append("sudo firewall-offline-cmd --add-port=PORT/tcp     # the port your remote desktop listens on")
+    cmds += [c for name in others if name for c in (
+        shell(["sudo", "firewall-offline-cmd", f"--zone={name}", "--list-all"]) + "     # and its rules: is what you are connected by among those?",
+        *([shell(["sudo", "firewall-offline-cmd", f"--zone={name}", f"--add-port={p}"]) for p in keep] if name != zone else []))]
+    if "" in others:
+        cmds.append("sudo firewall-offline-cmd --list-all-policies     # is what you are connected by among those?")
     cmds.append("sudo systemctl enable --now firewalld")
     return blockers, cmds
 
 
-def ufw_by_hand(ports: list[str], unit: list[str] | None = None) -> list[str]:
+def ufw_used(remote: list[RemoteAccess]) -> list[dict]:
+    """What this machine is used through now, for the helper to hold ufw's own rules against, which only root can read. Not one from this
+    computer itself: ufw lets in all that comes over loopback."""
+    now = _in_use(remote)
+    return [{"port": p, "from": r.client, "to": r.server, "on": r.card} for r in now for p in r.ports] + ([{"out": True}] if any(r.relay for r in now) else [])
+
+
+def ufw_by_hand(ports: list[str], unit: list[str] | None = None, used: list[dict] | None = None) -> list[str]:
     """The commands that turn ufw on with more ports let in than the app can (helper.UFW_PORTS), as the helper does it:
     `ufw allow` replaces the rule there is for a port, so the rules are looked at first. Nothing is changed where one
     keeps a port closed, or may (a list or range of ports, an app's profile), lets it in for IPv4 alone, or where ufw doesn't list
@@ -614,7 +683,8 @@ def ufw_by_hand(ports: list[str], unit: list[str] | None = None) -> list[str]:
     the rules it added are taken out and ufw's settings put back; those that can't be are named, with the command for each; and none
     is taken out where it was off and may be on now: one could be the connection's. `unit`: the commands that have ufw's service
     start with the computer. They are the script's last step, not commands of their own: starting the service of a ufw set to be on
-    turns it on, after the script had refused to."""
+    turns it on, after the script had refused to. `used`: what the machine is used through (ufw_used). A rule for some addresses or a network card
+    that turns away can be about that: it stops at any, and says which."""
     at_start = " && ".join(c.removeprefix("sudo ") for c in unit or ())
     script = "\n".join([
         'export LC_ALL=C LANGUAGE=',                                    # ufw's translations look at LANGUAGE first
@@ -629,6 +699,11 @@ def ufw_by_hand(ports: list[str], unit: list[str] | None = None) -> list[str]:
         'may="[0-9]+[:,][^ ]*|to any.*|[^[:alnum:]].*|[[:alpha:]][^ ]*"',
         'for p in $ports; do may="$may|${p%/*}(/${p#*/})?"; done',
         'rule "deny|reject" "$may" && no "the rules above keep ports closed, yours perhaps among them."',
+        *([f'[ -z "$on" ] && echo "$rules" | grep -E "^ufw (deny|reject) ({turns})" && no "the rules above turn some away, what you are connected through '
+           'perhaps among them. If one is, let that in first: sudo ufw prepend allow from ADDRESS to any port PORT proto tcp (the address you connect from). '
+           'When none is any more, let the ports in one by one, then: sudo ufw enable"']
+          if (turns := "|".join([*(["in on |((log|log-all) )?(from |to ([^a]|a[^n]))"] if any("port" in u for u in used or []) else []),
+                                 *(["out( on [^ ]+)?( log| log-all)?( to any)?( proto [a-z]+)?( comment .*)?\\$"] if {"out": True} in (used or []) else [])])) else []),
         'both=; [ $on ] || case $(IPV6=; { . /etc/default/ufw; . /etc/ufw/ufw.conf; } >/dev/null 2>&1; echo "$IPV6") in yes|YES)',      # as ufw reads it: both ways
         '  grep -hE "^IPV6=\\"?[[:alnum:]_-]" /etc/default/ufw /etc/ufw/ufw.conf | tail -n 1 | grep -Eiq "^IPV6=\\"?yes\\"?[[:space:]]*\\$" && both=1;; esac',
         'new=; for p in $ports; do',
@@ -769,6 +844,7 @@ def firewall_off(check, scan, outcome):
         # what no port let in helps: then no commands for it either, they would cut the connection too
         lost_v6 = [r for r in remote if no_ipv6 and r.families == {6}]
         relays = [r.label for r in remote if r.relay]
+        used = ufw_used(remote)
         cut_off = bool(lost_v6 or relays and outgoing is not False or wrong)
         if wrong:                               # (Missing policy for 'input', 0.36.2)
             place, only = (places[0], "all of ufw reads: IPV6=yes (or IPV6=no)") if wrong == "IPV6" else \
@@ -797,6 +873,8 @@ def firewall_off(check, scan, outcome):
                 but.append(by_vpn.unsure)
             kept = [f"It keeps letting in what remote access here uses ({remote_ports_text(remote)})" + (
                 (", so one made that way isn't cut." if any(r.taken for r in remote) else ", so the connection isn't cut.") if not but else (", over IPv4. " if either else ", so one made straight to this computer isn't cut. ") + " ".join(but))]
+            if used:
+                kept.append("If a rule of yours turns away the address or the network card it comes by, or may, nothing is changed, and that rule is named.")
         elif either and not cut_off and not keep:
             kept = [f"If {' or '.join(relays)} is connected over IPv6, which couldn't be told, that connection {'is' if whole is not None else 'may be'} cut off."]
         plain = (f"ufw allow {', '.join(keep[:most])}, then ufw --force enable" if keep else "ufw --force enable") + unit
@@ -823,28 +901,29 @@ def firewall_off(check, scan, outcome):
                                          else "If they are, these stop being reachable") + f": {named(what)}.")
         cut = [s for s in others if f"{s.port}/{s.proto}" not in keep]
         opts = [option(check, "Turn on ufw, still allowing your remote access" if keep and not cut_off else "Turn on ufw",
-                       [RootChange("ufw_enable", {"allow": keep[:most]}, plain)],
+                       [RootChange("ufw_enable", {"allow": keep[:most], "used": used}, plain)],
                        side_effects=[x for x in (*effects, *kept, stops(cut)) if x], blockers=blocked, recommended=not cut and not only_v6 and not by_vpn.this_session)]
         if cut:
             allow = list(dict.fromkeys([*keep, *(f"{s.port}/{s.proto}" for s in others)]))[:most]
             still = [s for s in others if f"{s.port}/{s.proto}" in allow]
             lost = [s for s in others if s not in still]
             opts.append(option(check, "Turn on ufw, still allowing " + named(still),
-                               [RootChange("ufw_enable", {"allow": allow},
+                               [RootChange("ufw_enable", {"allow": allow, "used": used},
                                            f"ufw allow {', '.join(allow)}, then ufw --force enable" + unit)],
                                side_effects=effects + kept + (
                                    [f"The app can let {most} ports in at most. {stops(lost)}"
                                     + ("" if cut_off else " To keep them, let them in first (the commands below).")] if lost else []),
                                blockers=blocked, recommended=not lost and not only_v6 and not by_vpn.this_session))
         every = list(dict.fromkeys([*keep, *(f"{s.port}/{s.proto}" for s in exposed)]))
-        by_hand = ufw_by_hand(every, [*([masked[1]] if masked else []), "sudo systemctl enable --now ufw.service"] if unit or masked else [])
+        by_hand = ufw_by_hand(every, [*([masked[1]] if masked else []), "sudo systemctl enable --now ufw.service"] if unit or masked else [], used)
         by_hand = by_hand if len(every) > most and not cut_off else []
         steps.append(Step("Turn on ufw", f"To let in more than the {most} ports the app can: look at the rules you have first. The "
                           "second command then lets in each port that no rule of yours is for, and turns ufw on"
                           + (", at every start of the computer too" if unit or masked else "") + ". It says which ports "
                           "those are and asks first, and takes the rules it added out again if ufw can't be turned on. It stops, "
-                          "changing nothing, when one of your rules (deny or reject) keeps some of them closed, or may: it shows "
-                          "that rule, and you decide whether to remove it (sudo ufw delete, then the rule as shown after ufw) or, "
+                          "changing nothing, when one of your rules (deny or reject) keeps some of them closed, or may, and shows that rule. "
+                          + ("The same where one turns some addresses or a network card away, which can be about what you are connected through. " if used else "")
+                          + "You decide whether to remove it (sudo ufw delete, then the rule as shown after ufw) or, "
                           "if it is for other ports, let yours in one by one (sudo ufw allow PORT/tcp, then sudo ufw enable)."
                           if by_hand else "", options=opts, commands=by_hand))
     elif firewalld_first:

@@ -688,9 +688,13 @@ incoming port unless they listen), each with the ports it listens on (its own so
 SSH server and xrdp can't be turned off from inside their own session; SSH keys only, over SSH, needs a key in
 `~/.ssh/authorized_keys` and says to log in with it from a second terminal before closing the connection; turning
 ufw on lets the remote ports in (ufw_enable's allow list; over IPv4 alone where ufw leaves IPv6 out); firewalld is started only when its default zone, read
-from its files (`/etc/firewalld` first, then `/usr/lib/firewalld`), lets them in, else the step gives the
-`firewall-offline-cmd --add-port` commands that do so first. A remote desktop program of another account's whose
-port can't be told refuses both firewalls. Saved Wi-Fi networks someone set to the hardware address are an option
+from its files (`/etc/firewalld` first, then `/usr/lib/firewalld`), lets them in, no rule of the administrator's there turns some connections away, and no
+network, address or card has a zone of its own (firewalld's or NetworkManager's `connection.zone`) that doesn't let them in (`_firewalld_others`), else the step gives the
+`firewall-offline-cmd` commands that do so first, or show what to look at. A remote desktop program of another account's whose
+port can't be told refuses both firewalls. What `ss` says is another program's socket is never taken for one of these, whatever its port
+(`_may_be`): xrdp's named socket comes first, else what listens on the port in xrdp.ini, and where 3389 listens too, or instead, xrdp may not have been started
+again since that was changed, so the port isn't known (but for a second remote desktop, which has 3389 by right); SSH's is the
+named one's, else those of sshd_config, 22 without one (`_ssh_ports`). Saved Wi-Fi networks someone set to the hardware address are an option
 of their own in net.mac_permanent's guide, never part of its Easy fix.
 
 An online test's guide is never built by running the test: `Runner.plan_fix(stored=…)` takes the result the
@@ -869,6 +873,13 @@ keeps, gives the commands for all of them, and refuses an option that would leav
   IPv4 alone while its start script takes IPv6 for on, so IPv6 counts only where both say yes (`ufw_ipv6`); and with a policy it can't read, or
   where it takes IPv6 for on and the start script doesn't (`IPV6=Yes`), it doesn't start, which is said before. Where what goes out is blocked, or may
   be, that is said, and turning ufw on is refused to who comes in through a relay (TeamViewer, AnyDesk, RustDesk, Chrome Remote Desktop), which needs it.
+  A rule for some of those who come in (`deny from 10.0.0.0/8`, `reject in on eth0`) stays before the port's own, which `ufw allow` adds last, and
+  the first that is for a connection decides: a session went on, and nobody could connect again from there. So the app tells the helper what the
+  machine is used through (`used`: the ports, and over SSH the other end's address, this one's and the card, where the address and the way back
+  both say so; none of it is kept), and the helper holds each rule of ufw's own files against it (`_ufw_turns_away`; `ufw show added` lists
+  the rules for IPv6 alone after the others, whatever their place). One that blocks it, or may where the other end isn't known, stops it before
+  anything changes: the rule is named, with the command that lets the connection in before it (`ufw prepend`), the one that takes it out, and those for turning ufw on by hand.
+  The commands for doing it by hand stop at any such rule. A relay's is stopped by a rule for all that goes out.
   A connection that comes inside another one needs what brings that in (`_by_vpn`, for ufw and firewalld alike). Which it came by is told by
   the way back to the other end as well as by the address it is to (`_came_by`: one through a VPN can be to the address on the home network);
   what counts is any VPN's interface, a TAP device with an address, PPP that isn't the way to the internet, and the kernel's own tunnels
@@ -878,8 +889,7 @@ keeps, gives the commands for all of them, and refuses an option that would leav
   containers' ports can't be listed. One whose other end is this computer (`RemoteAccess.itself`) is made by a program here, which has
   the connection from outside (sslh, a web terminal): at which port isn't known, and nothing is promised. With firewalld, whose zone doesn't let WireGuard's port in, it is refused with the commands.
   A remote desktop on this computer alone is taken to be used through SSH, which is an assumption and worded as one ("so one made that way
-  isn't cut"). xrdp's ports are those of the first `port=` in xrdp.ini, which can be several, where something listens there (it may have been
-  changed since xrdp started: then the port isn't known). By vsock alone (`vsock://-1:3389`, Hyper-V's enhanced session) it needs none: that
+  isn't cut"). xrdp's ports are those of the first `port=` in xrdp.ini, which can be several, where something that isn't another program listens there. By vsock alone (`vsock://-1:3389`, Hyper-V's enhanced session) it needs none: that
   is from the machine a virtual one runs on, past any firewall in it. GNOME's Remote Login (`--system`) is another
   account's, whose sockets have no name here, and moves on from 3389 where that is taken. Not counted among what stops: what Docker publishes
   at the very address a port is reached at, which its own rules let in before ufw's, and what listens on Tailscale's own address. One it publishes
