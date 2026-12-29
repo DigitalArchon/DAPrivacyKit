@@ -258,10 +258,10 @@ def test_two_volumes_each_in_a_file_in_the_other_end_nowhere(tmp_path):
     assert may_hold(h, "sdb") and offered(h) == {"sdc"}
 
 
-@pytest.mark.parametrize("what, closed", [("a partition", True), ("a drive", True), ("an empty list of partitions", False), ("something open on it", False), ("no more there", False)])
+@pytest.mark.parametrize("what, closed", [("a partition", True), ("a drive", True), ("an empty list of partitions", False), ("something open on it", False), ("nothing missing", False)])
 def test_what_has_no_type_may_be_a_closed_volume_that_nothing_names(tmp_path, what, closed):
     """VeraCrypt's, dm-crypt's plain ones and one whose header is kept apart show as nothing, and crypttab needn't have them: sdc was offered, with
-    /home in it, unless crypttab couldn't be read."""
+    /home in it, unless crypttab couldn't be read. Where nothing that is named is missing, there is nothing it could have in it."""
     whole = what in ("a drive", "an empty list of partitions")
     h = computer(tmp_path, {**THREE, "sdc": [] if whole else ["sdc1"]}, [SYSTEM, SPARE, n("sdc", "disk", ch=[] if whole else [n("sdc1")])], ROOT, files={
         "/etc/fstab": HOME if closed or whole or "open" in what else "", "/etc/crypttab": "# none\n"}, dm=[("dm-0", "by-hand", ["sdc1"])] if "open" in what else [])
@@ -270,8 +270,8 @@ def test_what_has_no_type_may_be_a_closed_volume_that_nothing_names(tmp_path, wh
         (h.root / "sys/class/block/sdc/dev").write_text("8:32\n")
         (h.root / "run/udev/data").mkdir(parents=True, exist_ok=True)
         (h.root / "run/udev/data/b8:32").write_text("E:ID_SERIAL=x\n" + ("" if closed else "E:ID_PART_TABLE_TYPE=gpt\n"))
-    assert may_hold(h, "sdc") and offered(h) == {"sdb"} if closed else Backing(h, blockdev.read_devices(h))._closed_drives() == set() and "sdb" in offered(h)
-    assert closed or "open" in what or "sdc" in offered(h)
+    assert Backing(h, blockdev.read_devices(h))._closed_drives() == ({"sdc"} if closed or what == "nothing missing" else set())
+    assert may_hold(h, "sdc") is closed and offered(h) == ({"sdb"} if closed or "open" in what else {"sdb", "sdc"})
 
 
 def test_what_to_mount_is_what_isnt_mounted(tmp_path):
