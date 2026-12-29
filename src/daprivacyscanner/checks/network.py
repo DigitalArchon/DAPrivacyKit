@@ -12,6 +12,7 @@ from typing import NamedTuple
 from ..procnames import comm
 from .. import ini
 from .. import network as net
+from ..blockdev import sys_text
 from ..host import CANT_RUN, TIMED_OUT, Host, NoAnswer, Unreadable
 from ..model import Evidence, Note, Outcome
 from ..network import carrying_vpn_links, vpn_links
@@ -314,7 +315,8 @@ class ExposedServices(Check):
                 notes.append(Note("limitation", f"A firewall ({tool}) is active", text, ("net.firewall_off",)))
             elif tool and rules:
                 # Docker's proxy is root's: a socket whose program is named is someone else's
-                past = [s for s in exposed if past_the_firewall(docker or set(), listeners, s, addresses)]
+                past = [there[0] for s in exposed if (there := by_containers(docker or set(), listeners, s, addresses)[0])]
+                exposed = [next((p for p in past if (p.proto, p.port) == (s.proto, s.port)), s) for s in exposed]     # (at the address that stays open)
                 verdict = {s: True if s in past
                            else None if docker is None and not s.process else rules.allows(s.port, s.proto)
                            for s in exposed}
@@ -527,11 +529,17 @@ class Published(NamedTuple):
         return (self.proto, self.port) == (s.proto, s.port) and self.address in (s.ip.lower(), "::" if family == 6 else "0.0.0.0")
 
 
-def past_the_firewall(published: set[Published], listeners: list[net.Listener], one: net.Listener, addresses: dict[str, str] | None = None) -> bool:
-    """Whether a service (one of net.exposed(), which has each port once) is a container's that Docker lets in before the firewall is asked,
-    on every address it is reached at: a program of the user's can have the same number on another address, or for the other protocol."""
-    there = net.reached(listeners, one, addresses)
-    return bool(there) and all(s.process == "docker-proxy" or all(any(p.takes(s, f) for p in published) for f in s.families) for s in there)
+def by_containers(published: set[Published], listeners: list[net.Listener], one: net.Listener,
+                  addresses: dict[str, str] | None = None) -> tuple[list[net.Listener], list[net.Listener]]:
+    """(the sockets behind a service that are a container's, which Docker lets in before the firewall is asked; those that aren't, which a
+    firewall closes). A service is one of net.exposed(), which has each port once: a program of the user's can have the same number on
+    another address, or over the other version of IP, and then it is both. (Told as one, a container's open port was said to be closed.)"""
+    containers, own = [], []
+    for s in net.reached(listeners, one, addresses) or [one]:
+        taken = [s.process == "docker-proxy" or any(p.takes(s, f) for p in published) for f in s.families]
+        containers += [s] if any(taken) else []
+        own += [s] if not all(taken) else []
+    return containers, own
 
 
 def docker_published(host: Host) -> set[Published] | None:
@@ -1237,14 +1245,20 @@ def traffic_around(host: Host, vpns: list[str], family: int) -> list[str] | None
     return sorted(i for i in links if i not in vpns and (have is None or i in have))
 
 
+def _link_by_number(host: Host, number: str) -> str | None:
+    """The interface that has a number (systemd-resolved writes a server's as one in /etc/resolv.conf: fe80::1%2)."""
+    return next((p.name for p in children(host.sys_path("/sys/class/net")) if sys_text(host, f"/sys/class/net/{p.name}/ifindex") == number), None)
+
+
 def _resolver_by(host: Host, server: str) -> str | None:
-    """The interface a DNS server is asked through ("1.1.1.1", "192.168.1.1:5353", "[2001:db8::1]:53", "fe80::1%eth0"), None where that can't be told; "lo"
+    """The interface a DNS server is asked through ("1.1.1.1", "192.168.1.1:5353", "[2001:db8::1]:53", "fe80::1%eth0", "fe80::1%2", "[fe80::1]:53%2"), None where that can't be told; "lo"
     for one on this computer, in a container or a virtual machine of its own too: whom that one asks in turn is in settings of its own, which aren't read."""
     a = server[1:].split("]")[0] if server.startswith("[") else server.split(":")[0] if server.count(":") == 1 else server
-    a, _, scope = a.partition("%")
+    a, scope = a.partition("%")[0], server.partition("%")[2].partition("]")[0]
     if a.startswith("127.") or a == "::1":
         return "lo"
-    via = scope if scope and not scope.isdigit() else route_link(host, a)
+    # (by its number too: a router's own, asked by the route alone, was one in the tunnel, which can have addresses of the kind as well)
+    via = _link_by_number(host, scope) if scope.isdigit() else scope or route_link(host, a)
     return "lo" if via and net.HOST_ONLY_IFACES.match(via) else via
 
 
@@ -1311,8 +1325,8 @@ class VpnLeaks(Check):
         if outside:
             ev.append(Evidence.val("The VPN's own DNS servers, reached outside it", ", ".join(outside)))
         known = bool(leaking or outside or around)                  # what does leave outside the VPN, whatever else can't be told
-        local = not mine and any(e.label == LOCAL_ANSWERS for e in ev)
-        if leaking is None and local and not known:
+        local = [e.value for e in ev if e.label == LOCAL_ANSWERS]
+        if leaking is None and local and not mine and not known:
             return unknown("Couldn't tell where DNS lookups go: a program on this computer answers them, and whether it sends them into the "
                            "VPN or to your router is in its own settings. The online DNS leak test shows whose resolvers they reach.", *ev, notes=notes)
         if leaking is None and not mine and not known:
@@ -1337,6 +1351,9 @@ class VpnLeaks(Check):
                               f"({', '.join(chosen)}): lookups go there outside the tunnel, as its settings ask, and "
                               "whatever that server sends them on to sees them unless it uses a VPN or encryption of "
                               "its own.", *ev, notes=notes)
+            if local:                           # (its custom DNS server, a Pi-hole in a container say)
+                return unknown(f"{mine.name} is connected, but the DNS server it is set to ({local[0]}) is a program on this computer, and whom "
+                               "that one asks is in its own settings. The online DNS leak test shows whose resolvers they reach.", *ev, notes=notes)
             return passed(f"{mine.name} is connected, and its app keeps DNS lookups inside the tunnel.", *ev, notes=notes)
         problems = []
         if leaking or outside:
@@ -1613,7 +1630,7 @@ def dns_in_tunnel(host: Host) -> list[str]:
         # the nameservers in /etc/resolv.conf, each by the interface it is reached through; a local resolver's
         # (loopback) own lookups aren't followed
         servers = re.findall(r"^\s*nameserver\s+(\S+)", host.read_sys("/etc/resolv.conf") or "", re.M)
-        through = [route_link(host, a.split("%")[0]) for a in servers]
+        through = [_resolver_by(host, a) for a in servers]
         return sorted({t for t in through if t is not None}) if servers and all(t in vpns for t in through) else []
     links = resolved_links(host)
     if not links or VpnLeaks._leaking(host, vpns, full, []) != [] or tunnel_dns_outside(host, full, vpns):

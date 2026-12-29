@@ -12,7 +12,7 @@ from ... import network as net
 from ...fix import BluetoothSet, Command, GSettingsSet, NmSet, RootChange, WriteFile, bus_reload, shell
 from ...guide import Guide, Option, Step
 from .._util import human_size, installed, isfile, processes, read_text, removed_while_running, systemctl_state
-from ..network import docker_published, past_the_firewall
+from ..network import by_containers, docker_published
 from . import (RemoteAccess, guide, option, evidence, unit_exists, service_off, dropin, flathub_install, install, remove, remote_access,
                remote_ports_text, remote_session)
 
@@ -548,22 +548,27 @@ class ByVpn(NamedTuple):
 TAILSCALE = re.compile(r"tailscale\d+$")         # (its own rules let in what comes over it, before ufw's and firewalld's)
 
 
-def _by_vpn(host, remote: list[RemoteAccess], listeners: list, services: list, addresses: dict[str, str] | None) -> ByVpn:
+def _by_vpn(host, remote: list[RemoteAccess], listeners: list, services: list, addresses: dict[str, str] | None, docker: set | None) -> ByVpn:
     """A firewall that lets in SSH's port alone cuts a session through such a VPN: at once, or once it has been quiet. WireGuard's port is told by
-    its usual number alone, and which of two has it by nothing: known only where there are as many as WireGuard's interfaces."""
+    its usual number alone, and which of two has it by nothing: known only where there are as many as WireGuard's interfaces, but for what containers
+    publish (`docker`; None where that couldn't be listed): one of those isn't this computer's own."""
     tunnels = {t: wireguard for t, wireguard in net.tunnel_links(host, addresses).items() if not TAILSCALE.match(t)}
     ways = {r.link for r in remote if r.ports}
     through = [t for t in tunnels if ways & {"", t}]
-    ports = [s for s in services if net.silent(s) == "WireGuard"] if through else []
+    ports = [s for s in services if net.silent(s) == "WireGuard" and by_containers(docker or set(), listeners, s, addresses)[1]] if through else []
     needs = [RemoteAccess("wireguard", "WireGuard, which it may come through", tuple(f"{s.port}/{s.proto}" for s in ports),
                           families=frozenset().union(*(net.families(listeners, s, addresses) for s in ports)))] if ports else []
-    known = not through or all(tunnels[t] for t in through) and len(ports) >= sum(tunnels.values())
+    known = not through or docker is not None and all(tunnels[t] for t in through) and len(ports) >= sum(tunnels.values())
     # (IPsec has no interface where it goes by the kernel's policies: its port is where others connect for it)
     ipsec = ["IPsec"] if ways and any(s.proto == "udp" and s.port == 4500 for s in services) else []
+    # one whose other end is this computer: what it came in by takes connections at a port of its own (sslh at 443, a program's VPN)
+    itself = " and ".join(r.label for r in remote if r.itself)
+    inside = (f"{itself} is used from this computer itself, by way of another program: if that one takes connections at a port that isn't let in, the "
+              "connection is cut.") if itself else ""
     if known and not ipsec:
-        return ByVpn(needs)
-    return ByVpn(needs, f"One that comes through a VPN ({', '.join([*([] if known else through), *ipsec])}) can be cut off where others connect to this "
-                        "computer for that VPN: let its port in too, then.", any(r.session and r.link in tunnels for r in remote))
+        return ByVpn(needs, inside, bool(inside))
+    return ByVpn(needs, f"{inside + ' ' if inside else ''}One that comes through a VPN ({', '.join([*([] if known else through), *ipsec])}) can be cut off where others connect to this "
+                        "computer for that VPN: let its port in too, then.", bool(inside) or any(r.session and r.link in tunnels for r in remote))
 
 
 def _firewalld_remote(scan, remote) -> tuple[list[str], list[str]]:
@@ -706,6 +711,7 @@ def firewall_off(check, scan, outcome):
     firewalld_first = has_firewalld and (systemctl_state(host, "is-active", "firewalld.service") == "active"
                                          or systemctl_state(host, "is-enabled", "firewalld.service") == "enabled"
                                          or not has_ufw)
+    docker = docker_published(host) if exposed else set()
     if has_ufw and not firewalld_first:
         ipv6, whole, incoming, outgoing, wrong, places = _ufw_defaults(host)
         no_ipv6 = ipv6 is not True              # ... or may: then it is taken for one that does
@@ -747,7 +753,7 @@ def firewall_off(check, scan, outcome):
         # used from another machine now (SSH, a remote desktop): what that needs is let in by every option, or the
         # option is refused when it can't be told
         remote = remote_access(scan)
-        by_vpn = _by_vpn(host, remote, listeners, exposed, addresses)
+        by_vpn = _by_vpn(host, remote, listeners, exposed, addresses, docker)
         remote += by_vpn.needs
         keep = list(dict.fromkeys(p for r in remote for p in r.ports))
         unknown = [r.label for r in remote if r.unknown]
@@ -795,14 +801,14 @@ def firewall_off(check, scan, outcome):
             kept = [f"If {' or '.join(relays)} is connected over IPv6, which couldn't be told, that connection {'is' if whole is not None else 'may be'} cut off."]
         plain = (f"ufw allow {', '.join(keep[:most])}, then ufw --force enable" if keep else "ufw --force enable") + unit
         # what containers publish is let in by Docker's own rules, before ufw's are looked at (net.docker_bypass)
-        docker = docker_published(host) if exposed else set()
-        past = [s for s in exposed if past_the_firewall(docker or set(), listeners, s, addresses)]
+        split = [by_containers(docker or set(), listeners, s, addresses) for s in exposed]
+        past = [c[0] for c, _ in split if c]
         if past:
             kept.append(f"What containers publish stays reachable, whatever ufw blocks: {', '.join(s.label() for s in past)}.")
         elif docker is None and exposed:
             kept.append("What containers publish may stay reachable, whatever ufw blocks: which ports those are couldn't be listed.")
-        exposed = [s for s in exposed if s not in past]
-        reached = {(s.proto, s.port): net.families(listeners, s, addresses) for s in exposed}
+        exposed = [own[0] for _, own in split if own]
+        reached = {(own[0].proto, own[0].port): frozenset().union(*(s.families for s in own)) for _, own in split if own}
         only_v6 = [s for s in exposed if no_ipv6 and reached[s.proto, s.port] == {6}]       # no rule keeps these
         if only_v6:
             kept.append(f"These are reached over IPv6 alone, and stop being reachable: {', '.join(s.label() for s in only_v6)}.")
@@ -843,7 +849,7 @@ def firewall_off(check, scan, outcome):
                           if by_hand else "", options=opts, commands=by_hand))
     elif firewalld_first:
         remote = remote_access(scan)
-        by_vpn = _by_vpn(host, remote, listeners, exposed, addresses)
+        by_vpn = _by_vpn(host, remote, listeners, exposed, addresses, docker)
         blocked, cmds = _firewalld_remote(scan, [*remote, *by_vpn.needs])
         steps.append(Step("Turn on firewalld", options=[option(check, "Start and enable firewalld", [RootChange(
             "set_service", {"unit": "firewalld.service", "enable": True, "start": True},

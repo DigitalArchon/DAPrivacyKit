@@ -214,7 +214,7 @@ class RemoteAccess:
     environment), or a remote desktop program running here. `ports`: the incoming ports it needs ("22/tcp"), which a
     firewall turned on must let in; `unknown`: it needs some, and which couldn't be told. `families`: the versions of IP the
     connection can be over, one where that is known: a firewall can block all of one. `link`: the network interface it came in by,
-    where that is known: a VPN's needs what the VPN itself does (net.tunnel_links). `taken`: that it comes
+    where that is known, "lo" for one from this computer itself: a VPN's needs what the VPN itself does (net.tunnel_links). `taken`: that it comes
     through SSH is taken to be so, from what listens on this computer alone."""
     name: str
     label: str
@@ -225,6 +225,7 @@ class RemoteAccess:
     relay: bool = False                     # it can come through its maker's servers, which this machine connects to
     link: str = ""
     taken: bool = False
+    itself: bool = False                    # its other end is this computer: another program here is what others connect to
 
 
 def _in_range(port: int, proto: str, spec: str) -> bool:
@@ -251,8 +252,10 @@ def _came_by(scan: Scan, client: str, server: str) -> str:
     the way back to the client too: one through a VPN can be to the address on the home network."""
     from ..network import route_link
     client, server = (a.lower().removeprefix("::ffff:") for a in (client, server))
-    if not client or client == "::1" or client.startswith("127."):
-        return ""                                               # from this computer itself: the end of a tunnel, whichever that is
+    if client == "::1" or client.startswith("127."):
+        return "lo"                                             # from this computer itself: the end of a tunnel, whichever that is
+    if not client:
+        return ""
     addresses = net.address_interfaces(scan.host)
     back = client.partition("%")[2] or route_link(scan.host, client) or ""
     at = (addresses or {}).get(server.partition("%")[0], "")
@@ -298,8 +301,10 @@ def remote_access(scan: Scan) -> list[RemoteAccess]:
         # (from this computer itself: the end of a tunnel, over whichever that is)
         families = over(ports) if not other else frozenset({4, 6}) if other == "::1" or other.startswith(("127.", "::ffff:127.")) \
             else frozenset({6} if ":" in other and not other.startswith("::ffff:") else {4})
-        out.append(RemoteAccess("ssh", "SSH", tuple(ports), session=True, families=families, unknown=not conn and not client and not ssh_here,
-                                link=_came_by(scan, other, conn[2] if len(conn) == 4 else "")))
+        link = _came_by(scan, other, conn[2] if len(conn) == 4 else "")
+        itself = link == "lo"                                   # (or by its address on the network)
+        out.append(RemoteAccess("ssh", "SSH", tuple(ports), session=True, families=frozenset({4, 6}) if itself else families,
+                                unknown=not conn and not client and not ssh_here, link="" if itself else link, itself=itself))
     procs, own = processes(scan.host), processes(scan.host, own=True)
     by_ssh = any(p in procs for p in ("sshd", "sshd-session", "dropbear"))             # (OpenSSH 9.8's, one for each connection)
     if env.get("XRDP_SESSION") or "xrdp" in procs:
@@ -311,7 +316,7 @@ def remote_access(scan: Scan) -> list[RemoteAccess]:
         here = not known and any(at(s) for s in scan.context.listeners or [])       # on this computer alone
         if here and by_ssh and session:
             known, label = ["22/tcp"] if ssh_here else [], f"{label}, through SSH"
-        elif not known and not here:
+        elif not known and not here and scan.context.listeners is None:     # (it listens elsewhere until it is started again, where that was changed)
             known = configured
         out.append(RemoteAccess("xrdp", label, tuple(known), unknown=not known and (session or not here), session=session, families=over(known),
                                 taken="SSH" in label))

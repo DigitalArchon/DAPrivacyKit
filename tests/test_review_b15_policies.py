@@ -67,7 +67,8 @@ def test_one_that_may_be_over_ipv6_is_promised_nothing(options, env, listeners, 
     _, said, why = options(policies(ipv6="no"), [Listener("tcp", a, p, n) for a, p, n in listeners], env)
     assert not why and ("so the connection isn't cut" in said) is sure and ("If you are connected over IPv6" in said) is not sure
     _, said, why = options(policies(), [Listener("tcp", a, p, n) for a, p, n in listeners], env)
-    assert not why and "so the connection isn't cut" in said
+    itself = env.get("SSH_CLIENT", "").startswith(("::1 ", "127."))
+    assert not why and ("so the connection isn't cut" in said) is not itself and ("by way of another program" in said) is itself
 
 
 def test_a_remote_desktop_over_ipv6_alone(options):
@@ -385,18 +386,58 @@ def test_a_listed_port_of_a_container_whose_program_isnt_named(options, monkeypa
 HERE = "2: eth0    inet 10.0.0.1/24 scope global eth0\n3: eth1    inet 10.1.0.1/24 scope global eth1\n4: eth0    inet6 2001:db8::1/64 scope global\n"
 
 
-@pytest.mark.parametrize("ps, listens, docker", [
-    ("127.0.0.1:8080->80/tcp", [("tcp", "10.0.0.1")], False), ("0.0.0.0:8080->80/udp", [("tcp", "0.0.0.0")], False), ("0.0.0.0:8080->80/tcp", [("tcp", "0.0.0.0")], True),
-    ("0.0.0.0:8080->80/tcp, [::]:8080->80/tcp", [("tcp", "0.0.0.0"), ("tcp", "[::]")], True), ("0.0.0.0:8080->80/tcp, :::8080->80/tcp", [("tcp", "*")], True),
-    ("0.0.0.0:8080->80/tcp", [("tcp", "0.0.0.0"), ("tcp", "[::]")], False), ("10.0.0.1:8080->80/tcp", [("tcp", "10.0.0.1")], True), ("0.0.0.0:8000-8100->8000-8100/tcp", [("tcp", "10.1.0.1")], True),
-    ("10.0.0.1:8080->80/tcp", [("tcp", "10.0.0.1"), ("tcp", "10.1.0.1")], False), ("[2001:db8::1]:8080->80/tcp", [("tcp", "[2001:db8::1]")], True), ("80/tcp", [("tcp", "0.0.0.0")], False)])
-def test_a_containers_port_is_one_on_an_address(options, monkeypatch, ps, listens, docker):
-    """The user's own service on another address, or by the other protocol, was said to stay reachable: ufw closes it. In both places that ask."""
+@pytest.mark.parametrize("ps, listens, stays, stops", [
+    ("127.0.0.1:8080->80/tcp", [("tcp", "10.0.0.1")], None, " on 10.0.0.1"), ("0.0.0.0:8080->80/udp", [("tcp", "0.0.0.0")], None, ""), ("0.0.0.0:8080->80/tcp", [("tcp", "0.0.0.0")], "", None),
+    ("0.0.0.0:8080->80/tcp, [::]:8080->80/tcp", [("tcp", "0.0.0.0"), ("tcp", "[::]")], "", None), ("0.0.0.0:8080->80/tcp, :::8080->80/tcp", [("tcp", "*")], "", None),
+    ("0.0.0.0:8080->80/tcp", [("tcp", "0.0.0.0"), ("tcp", "[::]")], "", ""), ("0.0.0.0:8080->80/tcp", [("tcp", "*")], "", ""),
+    ("10.0.0.1:8080->80/tcp", [("tcp", "10.0.0.1")], " on 10.0.0.1", None), ("0.0.0.0:8000-8100->8000-8100/tcp", [("tcp", "10.1.0.1")], " on 10.1.0.1", None),
+    ("10.0.0.1:8080->80/tcp", [("tcp", "10.0.0.1"), ("tcp", "10.1.0.1")], " on 10.0.0.1", " on 10.1.0.1"),
+    ("10.0.0.1:8080->80/tcp", [("tcp", "10.1.0.1"), ("tcp", "10.0.0.1")], " on 10.0.0.1", " on 10.1.0.1"),
+    ("[2001:db8::1]:8080->80/tcp", [("tcp", "[2001:db8::1]")], " on 2001:db8::1", None), ("80/tcp", [("tcp", "0.0.0.0")], None, "")])
+def test_a_containers_port_is_one_on_an_address(cat, options, monkeypatch, tmp_path, ps, listens, stays, stops):
+    """The user's own service on another address, or by the other protocol, was said to stay reachable: ufw closes it. And with one of each at the
+    same port, the container's was said to be closed: each is said, at its own address, in both places that ask."""
     from daprivacyscanner.checks import network as checks
     monkeypatch.setattr(checks, "installed", lambda host, name: name == "docker")
     monkeypatch.setattr(checks.DockerBypass, "_podman", staticmethod(lambda host: False))
     monkeypatch.setattr(checks.DockerBypass, "_docker_running", staticmethod(lambda host: True))
     command = ("docker", "-H", "unix:///run/docker.sock", "ps", "--format", "{{.Ports}}")
     step, said, _ = options(policies(), [Listener(p, a, 8080) for p, a in listens], addresses=HERE, commands={command: ps + "\n"})
-    assert ("stays reachable, whatever ufw blocks: 8080/tcp" in said) is docker and ("stop being reachable: 8080/tcp" in said) is not docker
-    assert len(step.options) == 2 - docker
+    label = "8080/tcp (web server)"
+    assert ("stays reachable" in said) is (stays is not None) and (stays is None or f"stays reachable, whatever ufw blocks: {label}{stays}." in said)
+    assert ("stop being reachable" in said) is (stops is not None) and (stops is None or f"stop being reachable: {label}{stops}." in said)
+    assert len(step.options) == (1 if stops is None else 2)
+    # and with ufw on, and nothing let in: one that is open to others at any address isn't "blocked"
+    from conftest import detect, ev, make_host, make_scan
+    from daprivacyscanner import network as net
+    from daprivacyscanner.context import ContextValue
+    rules = net.parse_ufw_status("Status: active\nDefault: deny (incoming), allow (outgoing), disabled (routed)\n")
+    monkeypatch.setattr(checks, "firewall_rules", lambda scan: ("ufw", rules, ""))
+    scan = make_scan(make_host(tmp_path / "on", commands={("ip", "-o", "addr", "show"): HERE, command: ps + "\n"}))
+    scan.context.listeners = [Listener(p, a, 8080) for p, a in listens]
+    scan.context.values["exposed_services"] = ContextValue("exposed_services", True, [], "")
+    out = detect(cat, "net.exposed_services", scan)
+    assert (out.status == "fail") is (stays is not None) and ev(out)["Blocked by ufw"] == (f"{label}{stops}" if stays is None else "none")
+    assert stays is None or ev(out)["Published by Docker, past the firewall"] == label + stays
+
+
+def test_the_port_a_container_has_for_a_vpn_of_its_own_isnt_this_computers(options, monkeypatch):
+    """wg0 is on 51821 and WireGuard in a container on 51820: that one was let in, and "the connection isn't cut". Not known where they can't be listed."""
+    from daprivacyscanner.checks.guides import network as guide
+    from daprivacyscanner.checks.network import Published
+    ways = {("ip", "route", "get", "10.8.0.2"): "10.8.0.2 dev wg0 src 10.8.0.1 uid 1000\n"}
+    for ports, allow in (({Published("udp", 51820, "0.0.0.0")}, ["22/tcp"]), (None, ["22/tcp", "51820/udp"])):
+        monkeypatch.setattr(guide, "docker_published", lambda host, ports=ports: ports)
+        step, said, _ = options(policies(), [SSH4, WG, Listener("udp", "0.0.0.0", 51821)], {"SSH_CONNECTION": "10.8.0.2 5000 10.8.0.1 22"}, addresses=ADDRESSES, tunnel="wg0", commands=ways)
+        assert step.options[0].plan.actions[0].args["allow"] == allow and "through a VPN (wg0) can be cut off" in said and "so the connection isn't cut" not in said
+        assert not any(o.recommended for o in step.options)
+
+
+@pytest.mark.parametrize("client, server", [("127.0.0.1", "127.0.0.1"), ("::1", "::1"), ("::ffff:127.0.0.1", "::ffff:127.0.0.1"), ("10.0.0.1", "10.0.0.1")])
+@pytest.mark.parametrize("tunnel", ["", "wg0"])
+def test_a_session_by_way_of_a_program_here_is_promised_nothing(options, client, server, tunnel):
+    """sslh takes SSH at 443 and passes it on: 22 was let in, 443 closed, and "the connection isn't cut"."""
+    ways = {("ip", "route", "get", "10.0.0.1"): "local 10.0.0.1 dev lo src 10.0.0.1 uid 1000\n    cache <local>\n"}
+    step, said, why = options(policies(), [Listener("tcp", "*", 22), Listener("tcp", "0.0.0.0", 443)], {"SSH_CONNECTION": f"{client} 5000 {server} 22"}, addresses=ADDRESSES, tunnel=tunnel, commands=ways)
+    assert not why and "so the connection isn't cut" not in said and "SSH is used from this computer itself, by way of another program" in said
+    assert "These stop being reachable: 443/tcp" in said and not any(o.recommended for o in step.options) and ("through a VPN (wg0)" in said) is bool(tunnel)

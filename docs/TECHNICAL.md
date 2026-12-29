@@ -872,12 +872,17 @@ keeps, gives the commands for all of them, and refuses an option that would leav
   what counts is any VPN's interface, a TAP device with an address, PPP that isn't the way to the internet, and the kernel's own tunnels
   (`net.tunnel_links`). WireGuard's port is let in with SSH's, where there are as many as it has interfaces; for any other, and for IPsec (told by
   its UDP port 4500, as it can have no interface), the port isn't known: that is said, nothing is promised, and turning the firewall on isn't
-  recommended to who is known to have come that way. With firewalld, whose zone doesn't let WireGuard's port in, it is refused with the commands.
+  recommended to who is known to have come that way. A port a container has for a VPN of its own isn't this computer's, so nor is it known where
+  containers' ports can't be listed. One whose other end is this computer (`RemoteAccess.itself`) is made by a program here, which has
+  the connection from outside (sslh, a web terminal): at which port isn't known, and nothing is promised. With firewalld, whose zone doesn't let WireGuard's port in, it is refused with the commands.
   A remote desktop on this computer alone is taken to be used through SSH, which is an assumption and worded as one ("so one made that way
-  isn't cut"). xrdp's ports are those of the first `port=` in xrdp.ini, which can be several; GNOME's Remote Login (`--system`) is another
+  isn't cut"). xrdp's ports are those of the first `port=` in xrdp.ini, which can be several, where something listens there (it may have been
+  changed since xrdp started: then the port isn't known); GNOME's Remote Login (`--system`) is another
   account's, whose sockets have no name here, and moves on from 3389 where that is taken. Not counted among what stops: what Docker publishes
-  at the very address a port is reached at (`past_the_firewall`; one it publishes on 127.0.0.1 doesn't keep another program's on the network open),
-  which its own rules let in before ufw's, and what listens on Tailscale's own address.
+  at the very address a port is reached at, which its own rules let in before ufw's, and what listens on Tailscale's own address. One it publishes
+  on 127.0.0.1 doesn't keep another program's on the network open; and where a container and a program have the same port, each at its own address
+  or over its own version of IP, it is both (`by_containers`): the container's stays reachable and the program's stops, each said with its
+  address, and in net.exposed_services such a port is past the firewall.
   Rules for one address or one network card aren't looked at. `ENABLED` in ufw.conf that couldn't be read is neither yes nor
   no (`_ufw_set_on`): no change is begun, and a revert that can't read it, before or after, stays in the journal; one failed
   read of it was taken for no, and the revert left ufw off for the next start. With ufw.service masked, ufw isn't turned on
@@ -975,7 +980,8 @@ VPN's only when that network is a VPN company's own (the one in use here, or the
 `public_dns` in vpn-providers.yaml), or when this computer's DNS settings all go into the tunnel: a hosting network
 or a public DNS service that the VPN comes out in can be the one the router asks, too, and then it is unknown. A resolver on this computer
 (dnsmasq, unbound, AdGuard Home: at 127.0.0.1, at this computer's own address on the network, or in a container; `_resolver_by`) has settings of its own for
-whom it asks, which aren't read: that is unknown too, here and in net.vpn_leaks. A leak that is known is said all the same, with a line that the rest couldn't
+whom it asks, which aren't read: that is unknown too, here and in net.vpn_leaks, also where it is the custom DNS server a VPN's app is set to. A
+server's address may have its link behind it (`fe80::1%2`, by number, as systemd-resolved writes it), which counts before the route. A leak that is known is said all the same, with a line that the rest couldn't
 be told: an unknown never hides it. In an ordinary provider's
 network the routes have to go into the tunnel as well (a VPN of one's own, at home or at work, comes out in an ordinary provider's
 network); its page is reached over IPv6 round a tunnel for IPv4 alone, and then the network it saw is the internet provider's

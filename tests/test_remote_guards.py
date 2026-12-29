@@ -45,9 +45,12 @@ def test_xrdp_counts_for_the_firewall_but_is_this_sessions_only_with_xrdp_sessio
     assert remote_session(scan_of(host)) == set()       # a running xrdp isn't this session: its off option isn't blocked
     host = make_host(tmp_path / "s", env={"XRDP_SESSION": "1"},
                      files={"/etc/xrdp/xrdp.ini": "[Globals]\nport=3390\n[Xorg]\nport=-1\n"})
-    got = remote_access(scan_of(host))
-    assert [(r.name, r.ports, r.session) for r in got] == [("xrdp", ("3390/tcp",), True)]
+    got = remote_access(scan_of(host, ss("tcp LISTEN 0 2 *:3390 *:*")))
+    assert [(r.name, r.ports, r.session, r.unknown) for r in got] == [("xrdp", ("3390/tcp",), True, False)]
     assert "xrdp" in remote_session(scan_of(host))
+    # changed in its settings, and not started again since: it still listens where it did, and which of these that is isn't known
+    got = remote_access(scan_of(host, ss("tcp LISTEN 0 2 *:3389 *:*")))
+    assert [(r.name, r.ports, r.session, r.unknown) for r in got] == [("xrdp", (), True, True)]
 
 
 @pytest.mark.parametrize("comm,name,listen,ports", [

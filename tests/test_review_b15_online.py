@@ -152,6 +152,39 @@ def test_a_resolvers_way_is_told_however_its_address_is_written(tmp_path, server
     assert _resolver_by(resolving(tmp_path, "x", "", **{"ip route get 2001:db8::1": "2001:db8::1 dev wlp0s20f3\n"}), server) == via
 
 
+@pytest.mark.parametrize("server, via", [("fe80::1%2", "wlp0s20f3"), ("[fe80::1]:53%2", "wlp0s20f3"), ("[fe80::1%5]:53", "wg0"), ("[fe80::1]:53%wlp0s20f3", "wlp0s20f3"), ("fe80::1%99", None)])
+def test_a_routers_own_address_is_told_by_the_number_of_its_link(cat, tmp_path, server, via):
+    """systemd-resolved writes fe80::1%2 in /etc/resolv.conf. The number was left out, and the route for fe80::1 alone is the tunnel's where that has
+    such an address of its own: the router's answers were lookups "through the VPN", also for net.dns_unencrypted, with the name as well."""
+    from conftest import detect, make_scan
+    from daprivacyscanner.checks.network import _resolver_by, dns_in_tunnel, dns_outside_tunnel
+    host = resolving(tmp_path, server, "", **{"ip route get fe80::1": "fe80::1 from :: dev wg0 proto kernel src fe80::9 metric 256 pref medium\n"})
+    for name, number in (("wlp0s20f3", 2), ("wg0", 5)):
+        host.sys_path(f"/sys/class/net/{name}/ifindex").write_text(f"{number}\n")
+    host.sys_path("/etc/nsswitch.conf").write_text("hosts: files dns\n")
+    assert _resolver_by(host, server) == via
+    if "]:" in server:
+        return                                          # (not how /etc/resolv.conf writes one)
+    out, plain = detect(cat, "net.vpn_leaks", make_scan(host)), detect(cat, "net.dns_unencrypted", make_scan(host))
+    assert dns_in_tunnel(host) == [] and plain.status is Status.FAIL and "VPN" not in plain.summary
+    assert out.status is (Status.FAIL if via else Status.UNKNOWN) and (not via or bool(dns_outside_tunnel(host)))
+
+
+@pytest.mark.parametrize("server, route, status", [
+    ("172.17.0.2", "172.17.0.2 dev docker0 src 172.17.0.1\n", Status.UNKNOWN), ("192.168.122.10", "192.168.122.10 dev virbr0 src 192.168.122.1\n", Status.UNKNOWN),
+    ("127.0.0.1", "local 127.0.0.1 dev lo\n", Status.UNKNOWN), ("192.168.1.20", HERE, Status.UNKNOWN),
+    ("192.168.1.1", "192.168.1.1 dev wlp0s20f3\n", Status.WARN), ("10.2.0.1", "10.2.0.1 dev wg0-mullvad\n", Status.PASS)])
+def test_a_custom_dns_server_that_is_on_this_computer_isnt_inside_the_tunnel(cat, tmp_path, server, route, status):
+    """Mullvad's app, set to a Pi-hole in a container here: "its app keeps DNS lookups inside the tunnel", whatever that one sends them on to."""
+    import test_vpn_dns as V
+    from conftest import detect, ev, make_scan
+    link = V.RESOLVECTL_ROUTED.replace("Link 5 (wg0)", "Link 5 (wg0-mullvad)").replace("10.2.0.1", server)
+    out = detect(cat, "net.vpn_leaks", make_scan(V.mullvad(tmp_path, link, commands={f"ip route get {server}": route})))
+    assert out.status is status and ("inside the tunnel" in out.summary) is (status is Status.PASS)
+    if status is Status.UNKNOWN:
+        assert f"the DNS server it is set to ({server}) is a program on this computer" in out.summary and ev(out)["Lookups answered by a program on this computer"] == server
+
+
 def test_a_catch_all_on_a_link_without_a_server_catches_nothing(cat, tmp_path):
     """systemd-resolved asks a link nothing without a server: the Wi-Fi's router answered, and it was "routed to wg0 (~.)"."""
     from conftest import detect, ev, make_scan
