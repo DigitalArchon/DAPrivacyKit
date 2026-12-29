@@ -381,6 +381,12 @@ def add_sysfs_facts(host: Host, devices: list[Device]) -> None:
         elif None in missing:
             for d in same:
                 d.unsure = True
+    # and a volume with a snapshot: what is written to it goes on with the volume, and what it had there before to the snapshot's own area
+    for name, same in by_name.items():
+        copies = _copied_to(host, kernel.get(name, "")) if same[0].type == "lvm" and any(d.on_crypt for d in same) else set()
+        for d in same if copies - {True} else ():
+            d.partly_plain |= False in copies
+            d.unsure |= False not in copies
     for d in devices:                           # and what is on such a device, unless it is encrypted again there
         if d.parent is not None and not d.encrypting:
             d.partly_plain |= d.parent.partly_plain
@@ -481,6 +487,25 @@ def _not_listed_under(host: Host, kernel: str, listed: set[str]) -> set[bool | N
         return {None}
     names = {k: sys_text(host, f"/sys/block/{k}/dm/name") if k.startswith("dm-") else k for k in under}
     return {encrypts(host, k) for k, name in names.items() if name not in listed}
+
+
+def _copied_to(host: Host, kernel: str) -> set[bool | None]:
+    """Whether each area that takes a copy of what a volume held before it was written to encrypts it (None: can't be told): the
+    volume's snapshots', which are on the same layer (NAME-real) as it is, and on an area of their own (NAME-cow) that can be on
+    another drive. Nothing under the volume itself shows them."""
+    def links(k: str, folder: str) -> list[str]:
+        real = sys_block(host, k)
+        try:
+            return sorted(p.name for p in (real / folder).iterdir()) if real else []
+        except OSError:
+            return []
+    out: set[bool | None] = set()
+    for real in links(kernel, "slaves") if kernel else ():
+        if not sys_text(host, f"/sys/block/{real}/dm/name").endswith("-real"):
+            continue
+        for snapshot in links(real, "holders"):
+            out |= {encrypts(host, area) for area in links(snapshot, "slaves") if area != real}
+    return out
 
 
 def encrypts(host: Host, kernel: str, depth: int = 0) -> bool | None:

@@ -39,9 +39,14 @@ SYSTEM_TREES = ("/boot", "/efi", "/usr", "/etc", "/nix", "/gnu", "/sysroot", "/b
 # filesystems that can be spread over several drives and are named by one of them: which, only the kernel says, and only
 # while they are mounted (lsblk and udev can miss one)
 SPREAD = frozenset({"btrfs", "bcachefs", "f2fs", "zfs_member"})
+LINKED = (*sorted(SYSTEM_MOUNTS - {"/"}), *SYSTEM_TREES)       # each can be a link to where it is, as can any folder of /var and /usr
 PERHAPS = ", perhaps: "                         # of what of the system may be on a drive (Backing.system), and why it isn't known
 DEEPEST = 12                                    # layers followed (a loop on a file on a loop…) before giving up
+DRIVES_OWN = re.compile(r"(?:sd|vd|xvd)[a-z]+\d*|nvme\d+n\d+(?:p\d+)?|mmcblk\d+(?:p\d+)?")     # what the kernel calls a drive or a partition
 MOST_LINKS = 40                                 # as the kernel follows in one path
+IMAGE_CRYPTTAB = "/etc/crypttab.initramfs"       # mkinitcpio's: /etc/crypttab in the image the computer starts with
+A_DEVICE = "(?:UUID|LABEL|PARTUUID|PARTLABEL|ID)=|/dev/"
+UNNAMED = "what this computer starts from"      # a volume the kernel's command line doesn't name
 # where systemd looks for its units, the first folder before the others (systemd-analyze unit-paths)
 UNITS = ("/etc/systemd/system.control", "/run/systemd/system.control", "/run/systemd/transient", "/run/systemd/generator.early",
          "/etc/systemd/system", "/etc/systemd/system.attached", "/run/systemd/system", "/run/systemd/system.attached",
@@ -99,7 +104,7 @@ class Backing:
         self._pools: dict[str, list[str]] = {}
         self._asking = False                    # while a vague mount is looked for (mount)
         self._guessing = False                  # a folder's path taken as it is where it can't be looked at (path)
-        self._later: list[Mount] | None = None  # what isn't mounted now (_not_mounted)
+        self._later: list[Mount] | None = None  # what isn't mounted now (not_mounted)
         self._names: dict[str, set[str] | None] | None = None   # what is in each of UNITS that is of a mount (_unit_names)
         self._made: list[Mount] | None = None   # what the units name (_units)
         self._by_root: dict[str, list] | None = None            # where the files crypttab names are, by the helper (_asked)
@@ -125,6 +130,8 @@ class Backing:
             if path.startswith("/dev/"):
                 return self.node(path, depth + 1)
             return self.path(path, depth + 1, real=True) if path.startswith("/") else None
+        if kernel.startswith("zd"):
+            return self._of_pool(self._zvol(kernel), depth)
         if kernel.startswith(("nbd", "rbd", "ram")):
             return set()                        # over the network, or memory
         try:
@@ -298,9 +305,18 @@ class Backing:
         return self._pools[pool]
 
     def _zfs(self, m: Mount, depth: int) -> set[str] | None:
+        return self._of_pool(m.source, depth)
+
+    def _zvol(self, kernel: str) -> str:
+        """The dataset that is a ZFS volume's block device (zd0), by udev's name for it, /dev/zvol/tank/swap; "" when it has none."""
+        devno = self._text(f"/sys/class/block/{kernel}/dev")
+        names = re.findall(r"^S:zvol/(\S+)$", self._text(f"/run/udev/data/b{devno}"), re.M) if devno else []
+        return re.sub(r"\\x([0-9a-f]{2})", lambda x: chr(int(x.group(1), 16)), names[0]) if names else ""
+
+    def _of_pool(self, dataset: str, depth: int) -> set[str] | None:
         """Of the pool's devices; where zpool can't say, of every device that may be part of a pool: lsblk calls it
         one, or can't say what it holds."""
-        nodes = self._pool(m.source)
+        nodes = self._pool(dataset) if dataset else []
         if nodes:
             return self._all(self.node(n, depth + 1) for n in nodes)
         return {blockdev.disk_of(d).name for d in self.devices if d.fstype == "zfs_member"
@@ -401,7 +417,7 @@ class Backing:
                     "more, take its line out of /etc/fstab)")
         for m in self._units():                 # one of systemd's own, which fstab says nothing of (nor do its drop-ins)
             if m.point in self.seen or not system_point(m.point, homes) or any(
-                    x.point == m.point and self._as_node(x.source) == self._as_node(m.source) for x in fstab or ()):
+                    x.point == m.point and self.as_node(x.source) == self.as_node(m.source) for x in fstab or ()):
                 continue
             unit = self._unit_name(m.point)
             add(self._spec(m), f"{m.point}, not mounted now",
@@ -410,7 +426,33 @@ class Backing:
         for name, kind in blockdev.swap_areas(self.host):
             add(self.path(name, real=True) if kind == "file" else self.node(name), f"swap on {name}",
                 f"what the swap on {name} is on couldn't be read")
+        known_ = set(on)                        # (most of these links stay on the drive they are on: /bin, /var/run)
+        for folder, real in self._elsewhere():
+            now, later = self._lies(folder)     # (what isn't mounted now and can't be told, the running system does without)
+            add(None if now is None else now - known_, f"{folder}, a link to {real}", f"what {folder}, a link to {real}, is on couldn't be read")
+            for point, x in later.items():
+                for got in x.drives:
+                    add((got or set()) - known_, f"{folder}, a link into {point}" + (
+                        f"{PERHAPS}{x.by} doesn't say which drives it uses" if x.by else ", which isn't mounted now"), "")
         return on, doubts
+
+    def _elsewhere(self) -> list[tuple[str, str]]:
+        """(a folder of the running system that is a link, where that leads): /var moved to a larger drive, with a link left where
+        it was. Only the drive with the mount point itself was the system's, and the other was offered for erasing."""
+        inside = []
+        for top in ("/var", "/usr"):
+            try:
+                inside += [f"{top}/{x}" for x in sorted(os.listdir(self.host.sys_path(top)))]
+            except OSError:
+                pass
+        out = []
+        for folder in (*LINKED, *inside):
+            try:
+                os.readlink(self.host.sys_path(folder))
+            except OSError:
+                continue
+            out.append((folder, self.real(folder)))
+        return out
 
     def homes(self, home: str) -> tuple[str, ...]:
         """The home folder as it is named and, where that goes through a link, where it is."""
@@ -628,7 +670,7 @@ class Backing:
         more drives than the one it is named by (SPREAD), or whose type isn't known: once it is mounted the kernel says."""
         if not m.source:                        # a unit that couldn't be read (_effective)
             return None
-        key, source = m.source.partition("=")[0], self._as_node(m.source)
+        key, source = m.source.partition("=")[0], self.as_node(m.source)
         if self._of_a_path(m):                  # another folder, or a file with a filesystem in it: that may not be mounted either
             on, later = self._lies(m.source, been | {m.point})
             return self._all([on, *(None if x.by else d for x in later.values() for d in x.drives)])
@@ -644,7 +686,7 @@ class Backing:
             return set() if self._listed(os.path.dirname(source), "/dev/disk") and not self._any_closed() else None
         if kernel is None:
             name = source.removeprefix("/dev/")
-            if name.startswith(("sd", "nvme", "mmcblk", "vd", "xvd")):
+            if DRIVES_OWN.fullmatch(name):      # (/dev/sdstore/keys is a volume of the group sdstore)
                 return set() if self._listed("/sys/class/block") else None
             return self._closed(name.removeprefix("mapper/"), been | {m.point}) if m.fstype not in ("", "auto", "none") else None
         fs = next((b for b in self.spread if kernel in b.kernel and not b.unread), None)
@@ -673,7 +715,7 @@ class Backing:
         real, sure = self._follow(path)
         here = self.on(real)
         later: dict[str, Later] = {}
-        for m in self._not_mounted():
+        for m in self.not_mounted():
             if m.point not in been and any(m.point in self._above(p) for p in (path, real)) and (
                     here is None or here.fstype == "autofs" or len(m.point) > len(here.point)):
                 on, first = self._lies(m.source, been | {m.point}) if self._of_a_path(m) else (
@@ -703,7 +745,7 @@ class Backing:
         return set() if later and self._gone(real) else self.mount(here), later
 
     @staticmethod
-    def _as_node(source: str) -> str:
+    def as_node(source: str) -> str:
         """UUID=… and the like as udev's link in /dev/disk; anything else as it is."""
         key, _, value = source.partition("=")
         folder = {"UUID": "by-uuid", "LABEL": "by-label", "PARTUUID": "by-partuuid", "PARTLABEL": "by-partlabel",
@@ -738,7 +780,7 @@ class Backing:
         if device in ("/dev/urandom", "/dev/random", "/dev/hwrng", "/dev/null") or not device and not path.startswith("/"):
             return Place()                          # another key at each start (swap), or none
         if device:
-            node = self._as_node(device)
+            node = self.as_node(device)
             kernel, on = blockdev.kernel_name(self.host, node), self.node(node)
             # (udev names every drive there is: one it has no such name for isn't connected)
             absent = node.startswith("/dev/disk/") and self._listed(os.path.dirname(node), "/dev/disk") and not self._any_closed()
@@ -763,7 +805,7 @@ class Backing:
             pass                                    # in a folder of root's alone: it may well be there
         return False
 
-    def _not_mounted(self) -> list[Mount]:
+    def not_mounted(self) -> list[Mount]:
         """What /etc/fstab and systemd's mount units name that isn't mounted now (or is only waited for): all of it, also what
         is named for one place."""
         if self._later is not None:
@@ -776,7 +818,10 @@ class Backing:
     @staticmethod
     def _named(text: str) -> tuple[str, str]:
         """(the device, the file) crypttab names for a key or a header: /root/key, /dev/sdb1, /key:UUID=… (systemd's: a file on
-        a device it mounts for that) or /dev/disk/by-id/usb-X-0:0-part1:/key (Debian's passdev)."""
+        a device it mounts for that) or /dev/disk/by-id/usb-X-0:0-part1:/key (Debian's passdev). A device by its UUID=… alone is
+        the kernel's command line's (_cmdline)."""
+        if re.match("(?:UUID|LABEL|PARTUUID|PARTLABEL|ID)=", text):
+            return text, ""
         if text.startswith("/dev/"):
             device, _, path = text.partition(":/")
             return device, path and "/" + path
@@ -789,15 +834,81 @@ class Backing:
         lines = self._lines("/etc/crypttab")
         return None if lines is None else [f for f in (ln.split() for ln in lines) if len(f) >= 2]
 
+    def volumes(self) -> tuple[list[tuple[str, list[str]]], list[str]]:
+        """([(what says so, the fields of a line as crypttab has them)], the files among these that can't be read) of every volume that
+        is said to be opened with something: /etc/crypttab, the one mkinitcpio puts in the start-up image instead, and the kernel's
+        command line. A key or a header that is only named by its path in the last two is in that image, and left out."""
+        out, shut = [], []
+        lines = self.crypttab()
+        if lines is None:
+            shut.append("/etc/crypttab")
+        out += [("/etc/crypttab", f) for f in lines or ()]
+        image = self._lines(IMAGE_CRYPTTAB)
+        if image is None:
+            shut.append(IMAGE_CRYPTTAB)
+        for said, fields in [*((IMAGE_CRYPTTAB, f) for f in (ln.split() for ln in image or ()) if len(f) >= 2),
+                             *(("the kernel's command line", f) for f in self._cmdline())]:
+            name, device, key, options = [*fields, "", ""][:4]
+            headers = [o for o in options.split(",") if o.startswith("header=") and self._named(o.removeprefix("header="))[0]]
+            out.append((said, [name, device, key if self._named(key)[0] else "none", ",".join(headers)]))
+        return out, shut
+
+    def _cmdline(self) -> list[list[str]]:
+        """What the kernel's command line says of the volumes that are opened as the computer starts, as lines of crypttab: rd.luks.*
+        (systemd's, and dracut's, which can name the volume last), cryptdevice= and cryptkey= (mkinitcpio's encrypt hook), and cryptopts=
+        (Debian's). The key of what the system starts from is often on a stick that is named here alone."""
+        try:
+            text = self.host.read_sys("/proc/cmdline") or ""
+        except (Unreadable, OSError):
+            return []
+        said = [w.replace('"', "").partition("=")[::2] for w in re.findall(r'(?:[^\s"]|"[^"]*")+', text)]
+        found: dict[str, list[str]] = {}        # by the volume's number; "" for any of them
+
+        def of(number: str) -> list[str]:
+            return found.setdefault(number, [f"luks-{number}" if number else UNNAMED, f"UUID={number}" if number else "", "none", ""])
+        for key, value in said:
+            key = key.removeprefix("rd.")
+            number, _, rest = value.partition("=") if re.match(r"[0-9a-fA-F-]+=", value) else ("", "", value)
+            if key == "luks.name" and number:
+                of(number)[0] = rest
+            elif key == "luks.data" and number:
+                of(number)[1] = rest
+            elif key == "luks.options":
+                of(number)[3] += f",{rest}"
+            elif key == "luks.key":
+                parts = re.fullmatch(rf"(/[^:]*:(?:{A_DEVICE}).*?):((?:{A_DEVICE}).*)", rest)
+                volume = of(number) if parts is None else found.setdefault(parts.group(2), [UNNAMED, parts.group(2), "none", ""])
+                volume[2] = parts.group(1) if parts else rest
+        numbers = {v.removeprefix("luks-") for k, v in said if k.removeprefix("rd.") == "luks.uuid"} | {k for k in found if k and "=" not in k}
+        if "" in found and len(numbers) == 1:   # a key for any of them, and there is one
+            found[""][1] = f"UUID={next(iter(numbers))}"
+        out = list(found.values())
+        for key, value in said:
+            parts_ = [p.replace("\\:", ":") for p in re.split(r"(?<!\\):", value)]
+            if key == "cryptkey" and len(parts_) == 3 and parts_[0] != "rootfs":
+                device, kind, place = parts_        # (where it is on the device, and how long; or its filesystem, and the file)
+                root = next((v for k, v in said if k == "cryptdevice"), "")
+                whose = [p.replace("\\:", ":") for p in re.split(r"(?<!\\):", root)]
+                out.append([whose[1] if len(whose) > 1 else UNNAMED, whose[0], device if kind.isdigit() else f"/{place.lstrip('/')}:{device}", ""])
+            elif key == "cryptopts":
+                given = dict(o.partition("=")[::2] for o in value.split(","))
+                out.append([given.get("target") or UNNAMED, given.get("source", ""), given.get("key") or "none",
+                            f"header={given['header']}" if given.get("header") else ""])
+        return out
+
     def volume(self, device: str) -> set[str] | None:
-        """Of the device crypttab names for a volume, whatever is said to be on it."""
-        return self.node(self._as_node(device))
+        """Of the device crypttab names for a volume, whatever is said to be on it; of the file, where it names one."""
+        node = self.as_node(device)
+        if node.startswith("/") and not node.startswith("/dev/"):
+            on, later = self._lies(node)
+            return self._all([on, *(None if x.by else d for x in later.values() for d in x.drives)])
+        return self.node(node) if node else None
 
     def _closed(self, name: str, been: frozenset[str] = frozenset()) -> set[str] | None:
         """Of an encrypted volume that isn't open now, by /etc/crypttab. For a filesystem known to be on one device: what
         is in the volume isn't known, and it may be one of several (_spec)."""
-        for f in self.crypttab() or ():
-            if f[0] == name and not f[1].startswith("/dev/mapper/" + name):
+        for _, f in self.volumes()[0]:
+            if f[0] == name and f[1] and not f[1].startswith("/dev/mapper/" + name):
                 return self._spec(Mount("", "", "", f[1]), been)
         return None
 

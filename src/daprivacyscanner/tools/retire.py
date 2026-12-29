@@ -88,7 +88,7 @@ class Disk:
     also_on: dict[str, list[str]] = field(default_factory=dict)          # what is on it and on other drives too: those drives
     maybe_shared: dict[str, list[str]] = field(default_factory=dict)     # what may be: the commands that say so (_ASK_WHOSE)
     needed: list[str] = field(default_factory=list)       # what other encrypted volumes may need of it: a key, a header (_needed)
-    crypttab_shut: bool = False                           # /etc/crypttab, which would say, can only be read by root
+    crypttab_shut: list[str] = field(default_factory=list)  # /etc/crypttab, or the start-up image's, can only be read by root
     keys_shut: list[str] = field(default_factory=list)    # files crypttab names that only root can say the place of
     keys_apart: dict[str, str] = field(default_factory=dict)             # an open encrypted volume's device whose header lsblk
     # doesn't show there: that volume (its keys are kept apart, or what is on it couldn't be read)
@@ -236,13 +236,19 @@ def _system(host: Host, where: Backing) -> dict[str, set[str]]:
 # pool in use is in zpool's status, one that isn't in what it could import.)
 _ASK_WHOSE = {"btrfs": ["sudo btrfs filesystem show {}"], "bcachefs": ["sudo bcachefs show-super {}"],
               "zfs_member": ["sudo zpool status -LP", "sudo zpool import"], "linux_raid_member": ["sudo mdadm --examine {}"],
-              "bcache": ["sudo bcache-super-show {}"], "jbd": ["sudo dumpe2fs -h {}", "lsblk -o PATH,UUID,MOUNTPOINTS"]}
+              "bcache": ["sudo bcache-super-show {}"], "jbd": ["sudo dumpe2fs -h {}", "lsblk -o PATH,UUID,MOUNTPOINTS"],
+              "xfs_external_log": ["grep -rs logdev= /etc/fstab /etc/systemd/system /proc/self/mounts", "lsblk -o PATH,FSTYPE,UUID,MOUNTPOINTS"]}
 # what only helps a filesystem that is on another drive: its step's title, and how to tell
 _HELPS = {
     "jbd": ("See whose journal it holds", (
         "is made to hold the journal of an ext4 filesystem on another drive: what was written to that one last. If the first command shows "
         "\"Journal users\", that filesystem still needs it (the second lists each one by that number). Unmount it, give it a journal of its "
         "own (sudo e2fsck -f DEVICE, sudo tune2fs -O ^has_journal DEVICE, sudo tune2fs -j DEVICE), and mount it again before you go on.")),
+    "xfs_external_log": ("See whose journal it holds", (
+        "is made to hold the journal of an XFS filesystem on another drive: what was written to that one last, and it can't be mounted "
+        "without it. The first command shows where that filesystem is named (logdev= names this one). Mount it and copy what you want to "
+        "keep from it, or, once it is unmounted, give it another partition of the same size for its journal (sudo xfs_repair -L -l "
+        "NEW-PARTITION DEVICE, and that partition after logdev=) before you go on.")),
     "bcache": ("See what it is a cache for", (
         "is a part of bcache: a cache for other drives, or a drive that has one. If the command says \"cache device\", what was written to "
         "those drives last may be on this one only: with all of them connected, detach it from each (echo 1 | sudo tee "
@@ -344,45 +350,70 @@ def _luks_number(host: Host, kernel: str) -> str:
 def _needed(d: Disk, host: Host, devices: list[blockdev.Device], where: Backing) -> None:
     """What encrypted volumes on other drives may need of this one, as far as it is known (`needed`): a key file
     /etc/crypttab names, the header of an open volume that is nowhere to be seen; and whether crypttab can't be read."""
-    if len(d.tree) == 1 and not d.tree[0].fstype:
-        return                                  # nothing on it
-    lines = where.crypttab()
-    d.crypttab_shut = lines is None
-    for f in lines or ():
+    lines, d.crypttab_shut = where.volumes()
+    empty = len(d.tree) == 1 and not d.tree[0].fstype       # nothing on it that has a name: a key can be, as it is, and nothing shows that
+    told: set[tuple[str, ...]] = set()
+    for said, f in lines:
         on = where.volume(f[1])
         if on and on <= {d.name}:
             continue                            # all of it is on this drive
         whose = f"{f[0]}, an encrypted volume on {_listed(sorted(on - {d.name})) if on else 'another drive'}, is opened with a "
         key = where.place(f[2]) if len(f) > 2 else Place()
+        which = blockdev.kernel_name(host, where.as_node(f[1])) or f[1]
+        if (which, *f[2:3]) in told or not which and any(f[2:3] == list(k[1:]) for k in told):
+            continue                            # by crypttab and by the kernel's command line
+        told.add((which, *f[2:3]))
         if d.name in key.on:
-            d.needed.append(f"{whose}key on this drive (/etc/crypttab names it: {f[2]}). Copy that key to another drive and change the line, "
+            d.needed.append(f"{whose}key on this drive ({said} names it: {f[2]}). Copy that key to another drive and change that, "
                             "or make sure that its passphrase opens it.")
+        elif empty:
+            continue                            # no file is on it
         elif waiting := [p for p, later in key.waiting.items() if later.may_be_on(d.name)]:
             first = key.waiting[waiting[0]]
-            d.needed.append(f"{whose}key in {f[2]} (/etc/crypttab names it), and " + (
+            d.needed.append(f"{whose}key in {f[2]} ({said} names it), and " + (
                 f"{waiting[0]} is a folder {first.by} makes of others, without saying on which drives they are: this may be one. Copy that "
-                "key to another drive and change the line, or make sure that its passphrase opens the volume." if first.by else
+                "key to another drive and change that, or make sure that its passphrase opens the volume." if first.by else
                 f"{waiting[0]}, which isn't mounted now, {'is' if first.is_on(d.name) else 'may be'} on this drive. Mount it ({first.how}), and "
-                "if the key is there, copy it to another drive and change the line, or make sure that its passphrase opens the volume."))
+                "if the key is there, copy it to another drive and change that, or make sure that its passphrase opens the volume."))
         elif key.shut:
             d.keys_shut.append(f[2])
-            d.needed.append(f"{whose}key in {f[2]} (/etc/crypttab names it), and only the administrator can tell where that is: a link there "
-                            "can lead to this drive. If it does, copy the key to another drive and change the line, or make sure that its "
+            d.needed.append(f"{whose}key in {f[2]} ({said} names it), and only the administrator can tell where that is: a link there "
+                            "can lead to this drive. If it does, copy the key to another drive and change that, or make sure that its "
                             "passphrase opens the volume.")
         elif key.lost:
-            d.needed.append(f"{whose}key that couldn't be found ({f[2]}, in /etc/crypttab). If it is on this drive, copy it to another one, or "
+            d.needed.append(f"{whose}key that couldn't be found ({f[2]}, in {said}). If it is on this drive, copy it to another one, or "
                             "make sure that its passphrase opens the volume.")
         for option in _header_options(f):
             if where.place(option).lost:
-                d.needed.append(f"{whose}header kept apart from it, which holds its keys and couldn't be found ({option}, in /etc/crypttab). Look "
+                d.needed.append(f"{whose}header kept apart from it, which holds its keys and couldn't be found ({option}, in {said}). Look "
                                 "for it on this drive, and copy it to another one if it is there.")
+    if empty:
+        return
     kernel = {name: k for k, name in blockdev.dm_names(host).items()}
+    for m, part in _parts_apart(d, host, where):
+        d.needed.append(f"The filesystem on {m.source} ({m.point}) keeps a part of its files, or its journal, on {part}, on this drive (its mount "
+                        "options say so): without it, that filesystem can't be used. Copy what you want to keep from it first.")
     known = {_luks_number(host, kernel.get(x.name, x.name)) for x in devices if x.fstype == "crypto_LUKS"}
     for number, volume in _headers_apart(host, devices).items():
         on = where.device(kernel[volume])
         if number not in known and not (on and on <= {d.name}):
             d.needed.append(f"{volume}, an open encrypted volume{f' on {_listed(sorted(on))}' if on else ''}, has its keys (its LUKS header) "
                             "kept apart from it, and nothing says where. If they are in a file on this drive, copy that to another one.")
+
+
+def _parts_apart(d: Disk, host: Host, where: Backing) -> list[tuple[Mount, str]]:
+    """(a filesystem that is on another drive, mounted now or named to be; the device on this drive) for each that an option of
+    its own says keeps a part here (rtdev=, logdev=): nothing on this drive may show that, lsblk having no name for it."""
+    mine = {x.name: x for x in d.tree}
+    out: list[tuple[Mount, str]] = []
+    for m in [*where.mounts, *where.not_mounted()]:
+        of = where.volume(m.source) if m.source and any(f"{o}=" in m.options for o in blockdev.OWN_DEVICES) else set()
+        if of is not None and of <= {d.name}:
+            continue                            # nothing apart, or all of it here
+        for _, name in blockdev.further_devices(host, m):
+            if name in mine and mine[name].fstype not in _HELPS and (m, name) not in out:
+                out.append((m, name))
+    return out
 
 
 def _keys_of_another(d: Disk, host: Host, devices: list[blockdev.Device], where: Backing) -> str:
@@ -410,7 +441,7 @@ def _keys_of_another(d: Disk, host: Host, devices: list[blockdev.Device], where:
         if why:
             return why
     mine = {kernel.get(x.name, x.name): x for x in d.tree}
-    for f in where.crypttab() or ():
+    for said, f in where.volumes()[0]:
         for option in _header_options(f):
             place = where.place(option)
             part = mine.get(place.device or "")
@@ -421,13 +452,13 @@ def _keys_of_another(d: Disk, host: Host, devices: list[blockdev.Device], where:
             if place.shut and holds and not (volume_on and volume_on <= {d.name}):
                 d.keys_shut.append(option)
                 return (f"The encryption keys of {f[0]} (its LUKS header), an encrypted volume on "
-                        f"{_listed(sorted(volume_on - {d.name})) if volume_on else 'another drive'}, are in {option} (/etc/crypttab says so), and "
+                        f"{_listed(sorted(volume_on - {d.name})) if volume_on else 'another drive'}, are in {option} ({said} says so), and "
                         + ("where that is couldn't be told" if host.privileged else "only the administrator can tell where that is")
                         + ": a link there can lead to this drive. Without them, that volume can never be opened again, so the app gives no "
                         "commands to erase this drive yet. " + (
                             f"Say in that line where the header really is (sudo realpath {shlex.quote(option)})" if host.privileged else
                             "Choose “Look where they are”, which reads that and changes nothing") + ". (If the volume isn't used any more, take "
-                        "its line out of /etc/crypttab instead.)")
+                        f"it out of {said} instead.)")
             for point, later in place.waiting.items():
                 if later.may_be_on(d.name, unknown=holds) \
                         and not (volume_on and volume_on <= {d.name}):
@@ -435,14 +466,15 @@ def _keys_of_another(d: Disk, host: Host, devices: list[blockdev.Device], where:
                                    if later.by else f"{point}, which isn't mounted now, {'is' if later.is_on(d.name) else 'may be'} on this drive")
                     first = ("Copy the header to a folder on another drive, say so in that line" if later.by else f"Mount it ({later.how})")
                     return (f"The encryption keys of {f[0]} (its LUKS header), an encrypted volume on "
-                            f"{_listed(sorted(volume_on - {d.name})) if volume_on else 'another drive'}, are in {option} (/etc/crypttab says so), and "
+                            f"{_listed(sorted(volume_on - {d.name})) if volume_on else 'another drive'}, are in {option} ({said} says so), and "
                             f"{where_it_is}. Without them, that volume can never be opened again, so the app gives no commands to erase this "
-                            f"drive yet. {first}, and choose the drive again. (If the volume isn't used any more, take its line out of "
-                            "/etc/crypttab instead.)")
+                            f"drive yet. {first}, and choose the drive again. (If the volume isn't used any more, take it out of "
+                            f"{said} instead.)")
             if part or d.name in place.on:
                 why = keeps(part.name if part else d.name, f[0], where.volume(f[1]),
-                            f" (/etc/crypttab says so, in the line that starts with {f[0]}: change that once the header has moved, or "
-                            "take the line out if the volume isn't used any more, and choose the drive again.)")
+                            f" ({said} says so" + (f", in the line that starts with {f[0]}" if said.startswith("/") else f", of {f[0]}")
+                            + ": change that once the header has moved, or take it out if the volume isn't used any more, and choose the "
+                            "drive again.)")
                 if why:
                     return why
     return ""
@@ -697,16 +729,16 @@ def guide(host: Host, name: str, typed: str, kind: str | None = None, from_start
             "any more, on any of them, once this drive is taken out.")))
     if d.needed or d.crypttab_shut:
         g.steps.append(Step("Keep the keys other drives need", " ".join([*d.needed, *([
-            "/etc/crypttab, which says what encrypted volumes are opened with, can be read only by the administrator here. If a line of it "
+            f"{_listed(d.crypttab_shut)}, which says what encrypted volumes are opened with, can be read only by the administrator here. If a line of it "
             "names this drive or a partition of it (the second command lists their names) as the place of a key, in its third column, or "
             "after header=, copy that to another drive first, and change the line."] if d.crypttab_shut else []),
             "Without its key or its header an encrypted volume can never be opened again."]),
-            commands=["sudo cat /etc/crypttab", f"lsblk -o PATH,UUID,LABEL,PARTUUID,PARTLABEL {d.dev}"] if d.crypttab_shut else
+            commands=[f"sudo cat {' '.join(d.crypttab_shut)}", f"lsblk -o PATH,UUID,LABEL,PARTUUID,PARTLABEL {d.dev}"] if d.crypttab_shut else
             [f'sudo findmnt -no SOURCE,TARGET -T "$(sudo realpath {shlex.quote(p)})"     # what {p} is on'
              for p in dict.fromkeys(d.keys_shut)]))
     helps = {x.name: x.fstype for x in d.tree if x.name in d.maybe_shared and x.fstype in _HELPS}
-    for name, kind in helps.items():
-        g.steps.append(Step(_HELPS[kind][0], f"{name}, on this drive, {_HELPS[kind][1]}", commands=d.maybe_shared[name]))
+    for part, made_for in helps.items():        # (not `kind`: the drive's own chooses how it is erased, below)
+        g.steps.append(Step(_HELPS[made_for][0], f"{part}, on this drive, {_HELPS[made_for][1]}", commands=d.maybe_shared[part]))
     spread = {name: said for name, said in d.maybe_shared.items() if name not in helps}
     if spread:
         g.steps.append(Step("See whether other drives have a part of it", (
@@ -982,7 +1014,8 @@ def _flash_firmware_steps(d: Disk, kind: str, facts: dict | None) -> list[Step]:
             + (["Sanitize is the controller's: it erases every namespace on it, not only this one (nvme-cli takes the "
                 "namespace's name for the controller's commands)."] if cmds else [])
             + ([f"This drive is divided into several ({d.name}, {others}): on many drives both commands "
-                "erase all of them, so all must be out of use."] if d.siblings else []))]
+                f"erase all of them, so all must be out of use. Choose {others} here too first, and see what its steps say to keep."]
+               if d.siblings else []) + [f"{x.name}: {why}" for x in d.siblings for why in x.needed])]
     if kind == "emmc":
         return [Step("The drive's own erase (eMMC)", "blkdiscard's secure mode asks the chip to erase every block.",
                      commands=[f"{_idle(d.dev)}sudo blkdiscard --secure {_q(d.dev)}"], side_effects=[caveat])]

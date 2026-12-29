@@ -48,11 +48,13 @@ def test_a_crypttab_only_root_can_read_isnt_an_empty_one(tmp_path, shut):
         (h.root / "etc/crypttab").chmod(0o644)
 
 
-def test_a_drive_with_nothing_on_it_isnt_asked_about(tmp_path):
+def test_a_drive_with_nothing_on_it_is_asked_about_too(tmp_path):
+    """It can be a key as it is, with no filesystem on it (the second look at the fixes of d98ddb0's review)."""
     h = computer(tmp_path, {**DISKS, "sdb": []}, [SYSTEM, n("sdb", "disk")], ROOT, files={"/etc/crypttab": "a /dev/sda3 none luks\n"})
+    assert KEYS not in steps(h)
     (h.root / "etc/crypttab").chmod(0)
     try:
-        assert KEYS not in steps(h)
+        assert KEYS in steps(h)
     finally:
         (h.root / "etc/crypttab").chmod(0o644)
 

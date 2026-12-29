@@ -333,7 +333,9 @@ leaves it unknown. So is a filesystem that writes to a further device (`blockdev
 real-time device, by its mount options, and an ext4's journal, which no option names: the kernel's list of the journals in
 use (/proc/fs/jbd2) and the name of the filesystem's own journal thread do, and where other users' processes are hidden the
 list alone, as far as it goes. A journal thread there is (`journal_task` in /sys/fs/ext4) says there is a journal: where neither
-says on which device (`hidepid`, `subset=pid`), that is unknown, never "within the filesystem". A filesystem that isn't encrypted itself isn't "partly" encrypted for having one.
+says on which device (`hidepid`, `subset=pid`), that is unknown, never "within the filesystem". An LVM snapshot's own area, which
+the volume it was taken of copies its old blocks into, counts as that volume's too (`blockdev._copied_to`): on an unencrypted
+drive, it holds what the encrypted one had. A filesystem that isn't encrypted itself isn't "partly" encrypted for having one.
 Mount points come from the kernel's table where lsblk gave none (`blockdev.add_mount_points`). A drive that encrypts itself (Opal) can't be seen: the
 finding says so. `multi_user` counts systemd-homed's accounts (UIDs 60001–60513) and is unknown, with a note, where
 nsswitch.conf takes accounts from SSSD, LDAP, winbind or NIS (they aren't listed) and only one local account is found.
@@ -2527,7 +2529,9 @@ a `/home` that is one; what is mounted only when it is opened, or that `/etc/fst
 mounted now, counts too, and since a btrfs, a bcachefs, an f2fs or a ZFS pool can be on more drives than the one it is named
 by, which the kernel says only of a mounted one, such a `/boot` has to be mounted first, or its line taken out of `/etc/fstab`
 where it isn't used any more; a FUSE program's folder that keeps its files somewhere on this computer and doesn't say where, a
-pool of folders or an encrypted view, counts as on every mounted drive, `Backing.vague`); every drive is refused while that
+pool of folders or an encrypted view, counts as on every mounted drive, `Backing.vague`; a folder of the system that is a
+link to another drive, `/var` or `/opt` moved to a larger one or any folder of `/var` and `/usr`, counts as the mount point would,
+`Backing._elsewhere`; swap on a ZFS volume is on its pool's drives, by udev's name for it); every drive is refused while that
 can't be told, `/etc/fstab` or the mount table being unreadable included, and one with a partition or an open volume
 `lsblk` didn't list (looked for upwards as well, `left_out`), or whose type it doesn't say (`_kind_missing`), is refused by itself. None of this is the last word: every
 command that erases begins with `sudo wipefs -qna DEVICE &&`. That opens the drive as its only user and changes
@@ -2540,8 +2544,9 @@ encrypted volume is on is closed only after that volume's keys are destroyed. Wh
 mirror, a partition of one, a cached volume, a btrfs, a bcachefs, a ZFS pool or a volume over both: `also_on`, asked of `/sys` for each
 layer by itself, and of the mount table for the pools `/sys` doesn't list) is said
 first, to be copied; what may be, a btrfs, a ZFS pool or a RAID that isn't in use, comes with the
-command that says so (`maybe_shared`; a RAID's member only counts the drives, it doesn't name them), and so do an ext4
-journal and a bcache, with what to do for the filesystem on the other drive first (`_HELPS`);
+command that says so (`maybe_shared`; a RAID's member only counts the drives, it doesn't name them), and so do the journal of
+an ext4 or an XFS and a bcache, with what to do for the filesystem on the other drive first (`_HELPS`; a part of a filesystem that
+has no type of its own, an XFS's realtime device, is known by that filesystem's mount options, `_parts_apart`);
 and the keys of an encrypted volume among it
 are never destroyed, for they are the other drives' as well (`_keys_left`). A drive that holds the keys of a volume on another
 drive (a detached LUKS header, open or named in `/etc/crypttab`) gets no commands: nothing uses it once the volume is
@@ -2550,7 +2555,11 @@ LUKS volume whose own keys are elsewhere shows as nothing known: `blkid -p` in t
 in is closed (BitLocker and VeraCrypt keep their keys with what they encrypt, plain dm-crypt has none). What other volumes may need of
 the drive and only their owner can tell is a step of its own (`_needed`, "Keep the keys other drives need"): a key file crypttab names there, in
 systemd's form or Debian's `passdev`; the header of an open volume that is on no device; and `/etc/crypttab` itself where only root can read
-it (0600, as Fedora's installer makes it), with the command that shows it: unreadable is never taken for empty. A line of it whose
+it (0600, as Fedora's installer makes it), with the command that shows it: unreadable is never taken for empty. What the computer starts from
+can have its key on a stick that crypttab doesn't name: the kernel's command line (`rd.luks.*` of systemd and dracut, `cryptkey=` of
+mkinitcpio's encrypt hook, Debian's `cryptopts=`) and `/etc/crypttab.initramfs` are read too (`Backing.volumes`; a path of theirs without a
+device is in the start-up image, and left out). A drive with nothing on it is asked about as well: a stick can be the key itself, with
+no filesystem, and nothing shows that. A line of it whose
 header isn't there any more (the device holds another filesystem now) stops nothing. A file's path says which drive it is on only once all
 that is on the way there is mounted (`Backing.place`): what `/etc/fstab`, a mount unit or an automount (autofs's own maps too, by the line of the
 name that is opened, where that names a drive of this computer: `_mapped`) has for a folder above it counts too, all of it where two drives
@@ -2573,7 +2582,8 @@ another drive: what to do first is said (`pvmove`, `lvconvert`, `mdadm --fail` a
 of a group with none of its volumes active, also in an open encrypted volume, `pvs` says which group (only root can ask)
 and `vgreduce` takes it out, before anything is closed (`_unused_parts`). The commands given for an encrypted mirror, a shared volume group with a snapshot and a thin pool, an unused
 part of one and a btrfs mirror were run as they are on Fedora 45: the other drive's data was there afterwards. An NVMe drive divided into namespaces has
-all of them checked, and its own erase isn't offered while another one is in use. Commands only, run by the user, each naming the exact device, shown only after the user
+all of them checked, and its own erase isn't offered while another one is in use; what other drives need of any of them is said with that
+erase, which clears them all. Commands only, run by the user, each naming the exact device, shown only after the user
 types the drive's name. The device is named by its lasting name in `/dev/disk/by-id` (`retire.by_id_names`, the
 one with the bus, model and serial first, its partitions' `-partN` for `cryptsetup`), since the user pastes the
 commands later and `/dev/sdX` changes when a drive is plugged in or out, after a suspend (the Unfreeze step's) or a
