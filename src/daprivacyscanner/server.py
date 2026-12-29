@@ -3183,11 +3183,20 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
 
     # Retire a drive: commands only, shown once the user types the drive's name; the app erases nothing.
 
+    @app.post("/api/tools/retire/keys", dependencies=[Depends(auth)])
+    async def tools_retire_keys():
+        """The drives again, with administrator access: where the keys and headers are that /etc/crypttab names, in folders only
+        root may look into (the helper's key_places)."""
+        if problem := await with_root(make_host()):
+            return JSONResponse({"error": problem.replace(" Nothing was changed.", " Nothing was read."), "declined": True},
+                                status_code=403)
+        return await tools_retire()
+
     @app.get("/api/tools/retire", dependencies=[Depends(auth)])
     async def tools_retire():
         from .tools import retire
         try:
-            drives = await asyncio.to_thread(retire.disks, make_host())
+            drives = await asyncio.to_thread(retire.disks, host_now())
         except retire.Refused as e:
             return JSONResponse({"error": str(e)}, status_code=503)
         now = {d.name: retire.identity(d) for d in drives}
@@ -3226,7 +3235,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         body = await body_of(request)
         name = str(body.get("disk", ""))
         try:
-            g = await asyncio.to_thread(retire.guide, make_host(), name, str(body.get("typed", "")),
+            g = await asyncio.to_thread(retire.guide, host_now(), name, str(body.get("typed", "")),
                                         body.get("kind") if isinstance(body.get("kind"), str) else None,
                                         body.get("from_start") is True, app.state.erase_facts.get(name),
                                         body.get("drive") if isinstance(body.get("drive"), list) else None)

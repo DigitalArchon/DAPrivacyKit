@@ -115,6 +115,8 @@ Retire a drive (a tool: reads only; erasing is done by the user's own commands, 
     erase_facts  {disk}             what a whole drive says about erasing itself: ATA security (supported,
                                     enabled, locked, frozen, enhanced erase, its time estimates), the Sanitize
                                     feature set, NVMe sanitize and format capabilities. Identify data only
+    key_places                      where the files are that /etc/crypttab names as keys and headers, their links followed
+                                    through folders only root may look into (/root). Nothing of them is opened
 Installing itself (for the AppImage, which has no source tree to run packaging/install-helper.sh from):
     install_self                    copy this running helper root-owned to INSTALLED, with its polkit actions
     uninstall_self                  remove both again
@@ -3880,6 +3882,58 @@ def erase_facts(args: dict) -> dict:
     return out
 
 
+def key_places(args: dict) -> dict:
+    """{"places": {a file /etc/crypttab names as a key (its third field) or a header (header=): [the path with its links
+    followed, whether something is there]}}, for Retire a drive: a link in a folder of root's can lead to the drive that is to be
+    erased. Only those files, never one the request names; nothing of them is opened. What can't be told is left out."""
+    try:
+        lines = (_read("/etc/crypttab") or b"").decode(errors="replace").splitlines()
+    except (OSError, Refused) as e:
+        raise Refused(f"/etc/crypttab couldn't be read: {e}") from None
+    fields = [ln.split() for ln in lines if ln.strip() and not ln.lstrip().startswith("#")]
+    named = [x for f in fields for x in (*f[2:3], *(o.removeprefix("header=") for o in ",".join(f[3:4]).split(",") if o.startswith("header=")))]
+    table = _watch_mountinfo()
+    places = {}
+    for path in list(dict.fromkeys(named))[:KEY_PLACES]:
+        if path.startswith("/") and not path.startswith("/dev/") and (found := _followed(path, table)) is not None:
+            places[path] = list(found)
+    return {"places": places}
+
+
+KEY_PLACES = 200                               # files looked for at most
+
+
+def _followed(path: str, table: list[dict]) -> tuple[str, bool] | None:
+    """(`path` with its links followed, whether something is there); None where that can't be told. One folder at a time, and none
+    of a network share, an automount or a FUSE program: a look there may wait for ever, or mount something."""
+    done, todo, links = "/", [p for p in path.split("/") if p], 0
+    while todo:
+        part = todo.pop(0)
+        if part in (".", ".."):
+            done = os.path.dirname(done) if part == ".." else done
+            continue
+        on = max((m for m in reversed(table) if (done + "/").startswith(m["mount"].rstrip("/") + "/")), key=lambda m: len(m["mount"]),
+                 default=None)
+        if on is not None and (on["fstype"] in (*WATCH_FSTYPES_NET, "autofs") or on["fstype"].partition(".")[0] == "fuse"):
+            return None
+        here = os.path.join(done, part)
+        try:
+            to = os.readlink(_p(here))
+        except (FileNotFoundError, NotADirectoryError):
+            return os.path.join(here, *todo), False
+        except OSError as e:
+            if e.errno != errno.EINVAL:         # (not a link)
+                return None
+            done = here
+            continue
+        links += 1
+        if links > 40:                          # as the kernel does: nothing can be opened by it
+            return path, False
+        done = "/" if to.startswith("/") else done
+        todo = [p for p in to.split("/") if p] + todo
+    return done, True
+
+
 def _is_block(st: os.stat_result) -> bool:
     return stat.S_ISBLK(st.st_mode)
 
@@ -7268,7 +7322,7 @@ ACTIONS = {"hello": hello, "keepalive": keepalive, "list_changes": list_changes,
            "trim_end": trim_end, "names_begin": names_begin, "names_step": names_step, "names_result": names_result,
            "names_end": names_end, "names_folder": names_folder, "names_check": names_check,
            "names_fstrim": names_fstrim, "names_orphans": names_orphans, "names_journal_clear": names_journal_clear,
-           "erase_facts": erase_facts, "watch_begin": watch_begin, "watch_poll": watch_poll, "watch_end": watch_end,
+           "erase_facts": erase_facts, "key_places": key_places, "watch_begin": watch_begin, "watch_poll": watch_poll, "watch_end": watch_end,
            "revert": revert,
            "clear_crash_dumps": clear_crash_dumps, "vacuum_journal": vacuum_journal, "snapper_cleanup": snapper_cleanup,
            "clear_journal_files": clear_journal_files,

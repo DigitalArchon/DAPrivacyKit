@@ -3220,8 +3220,25 @@ async function openRetire() {
       h("p", {}, "Before a drive is sold, given away or thrown out. What really erases a drive depends on what kind it is, "
         + "and drives' own erase commands can't be checked: the steps say what each one does and doesn't do. You run the "
         + "commands yourself; the app erases nothing."),
+      keysNote(),
       h("h4", {}, "Drive"), rows,
       d ? retireDrive(d, data, answers, render, m) : null);
+  };
+  // files /etc/crypttab names in folders only the administrator may look into: which drive has them decides what can be erased
+  const keysNote = () => {
+    const shut = [...new Set(data.drives.flatMap(x => x.keys_shut))];
+    if (!shut.length || data.admin_active) return null;
+    const label = "Look where they are (administrator access)";
+    const look = h("button", { class: "small" }, label);
+    look.addEventListener("click", async () => {
+      look.disabled = true; look.textContent = "Waiting for authorization…";
+      try {
+        data = await api("POST", "/api/tools/retire/keys", {});
+        S.adminActive = !!data.admin_active; renderTop(); render();
+      } catch (e) { toast(e.message, "error", 10000); look.disabled = false; look.textContent = label; }
+    });
+    return h("div", { class: "notebox risk small" }, `Encrypted volumes here are opened with ${shut.join(", ")}, and only the administrator `
+      + "can tell which drive that is on. This reads that and changes nothing.", h("div", { class: "orow" }, look));
   };
   try { await load(); } catch (e) { fill(body, h("div", { class: "warnbox bad" }, e.message)); return; }
   render();

@@ -99,11 +99,14 @@ def test_a_file_nothing_says_the_place_of(tmp_path, line, says):
 
 
 @skip_if_root
-def test_a_file_in_a_folder_of_roots_is_there(tmp_path):
+def test_a_file_in_a_folder_of_roots_may_be_a_link_to_any_drive(tmp_path):
+    """It was said to be there, on the system's own drive (the review of d98ddb0; more in test_review_b15_units.py)."""
     h = machine(tmp_path, "vault /dev/sdc1 /etc/keys/vault.key luks\n", {"/etc/keys/vault.key": "k"})
+    assert KEYS not in steps(h)
     (h.root / "etc/keys").chmod(0)
     try:
-        assert KEYS not in steps(h)
+        text = steps(h)[KEYS].text
+        assert "key in /etc/keys/vault.key" in text and "only the administrator can tell where that is" in text and "couldn't be found" not in text
     finally:
         (h.root / "etc/keys").chmod(0o755)
 

@@ -160,10 +160,7 @@ def test_boot_that_isnt_mounted_now(tmp_path, files, link, table):
     if link:
         (h.root / "dev/disk" / link).parent.mkdir(parents=True)
         os.symlink("../../sdb1", h.root / "dev/disk" / link)
-    if table == IDLE or "/etc/fstab" in files:
-        assert offered(h) == set() and "/boot, not mounted now" in RT.blocked(RT.find(h, "sdb"))
-    else:
-        assert offered(h) == {"sdb"}                         # only a unit nothing uses
+    assert offered(h) == set() and "/boot, not mounted now" in RT.blocked(RT.find(h, "sdb"))
 
 
 def test_an_automount_that_cant_be_told_of(tmp_path):

@@ -792,7 +792,8 @@ listening have changed also when the list of them has, though some still listen.
   firewall off; a revert puts back what the journal recorded.
 - **Actions.** Detection (`luks_dump`, `clevis_list`, `read_file` for allowlisted files,
   `empty_password_accounts` (names, never hashes), `sshd_settings`, `firewall_summary`, `ufw_status`,
-  `observe_traffic`, `erase_facts`); changes (`write_dropin`, `edit_config`, `set_service`, `set_sysctl`,
+  `observe_traffic`, `erase_facts`, `key_places` (where the files are that `/etc/crypttab` names, never one the request
+  names)); changes (`write_dropin`, `edit_config`, `set_service`, `set_sysctl`,
   `ufw_enable`, `browser_policy`, `block_extensions`, `mount_tmpfs`, `enable_tmp_mount`, `revert`,
   `clear_crash_dumps`, `vacuum_journal`, `clear_journal_files`, `snapper_cleanup`); tools (`ramdisk_open`, `ramdisk_close`,
   `swap_off`, `swap_on`, `trim_*`, `names_*`, `watch_*`); and `install_self` / `uninstall_self`. What
@@ -2529,7 +2530,12 @@ name that is opened, where that names a drive of this computer: `_mapped`) has f
 take turns at one place, and so does what that lies on in turn (a folder or an image of another drive that isn't mounted, which is then the
 one to mount first: `Backing._lies`, which remembers the places it came through, so that what leads back to itself ends, and keeps each drive once), so a
 drive that would be mounted there gets no commands for a header (mount it, and choose it again) and the step for a key; a file that is
-nowhere to be found is said to be, on every drive with something on it. A folder a FUSE program shows isn't looked into, for it may not
+nowhere to be found is said to be, on every drive with something on it. A path that goes through a folder the user may not look into
+(`/root/header`) says nothing of the drive, for a link in there can lead to any (`Backing._follow`; it was taken for the system's own, and the
+drive with the one header offered for erasing: review of 2026-12-29): a key's step says so, with the command that tells, and for a header no
+drive with something on it gets commands until *Look where they are* has asked the administrator helper (`key_places`: the files crypttab
+names, their links followed as root, nothing on a share, an automount or a FUSE mount looked at). A path the kernel gives (a loop device's
+file, a swap file) has no links in it and is taken as it is. A folder a FUSE program shows isn't looked into, for it may not
 answer, and isn't taken for a share either: one that is a view of a folder (gocryptfs, bindfs) is on the drive that folder is on, and one that doesn't
 say where its files are (mergerfs, encfs) may be on any mounted drive, so each gets no commands until the header is kept elsewhere. What only may be the system's (`PERHAPS`) can be unmounted, and is
 then offered. The two paths of a drive that has them (multipath) are one drive: refused by either name, with `multipath -f`. A drive with a bcache on it, or a layer the guide doesn't know
@@ -2548,7 +2554,18 @@ restart; a drive without one is named by `/dev/sdX`, and the guide says to check
 starts with `lsblk -d -o PATH,MODEL,SERIAL,SIZE` on that name; `dd` gets `conv=nocreat` (a name that has gone
 otherwise becomes a regular file in devtmpfs); and the page sends the drive's identity as it listed it (model,
 serial, size, WWN: `retire.identity`) with the request for the commands and for its facts, refused for another
-drive under that name (`same_drive`):
+drive under that name (`same_drive`).
+
+**What systemd mounts** is read from its units as it reads them (`Backing._effective`, man systemd.unit): the file in the first of its
+folders that has one (`UNITS`, as `systemd-analyze unit-paths` lists them; an empty one, or a link to `/dev/null`, masks the others), or what
+fstab's line becomes, then every `*.conf` in `NAME.mount.d`, in `foo-.mount.d` for each beginning of the name that ends in a dash and in
+`mount.d`, from all the folders, by the file's name, the first folder's standing for its namesakes, and the last `What=` in `[Mount]` counts.
+Only the unit's file was read, and a drive that `keys.mount.d/local.conf` named was offered (review of 2026-12-29). What can't be read, or has a
+specifier of systemd's in it, may be any drive: never left out. A part of the system (`/boot`, `/home`) that only a unit names and that
+isn't mounted now makes its drive the system's, as a line of fstab does: nothing in use on a drive doesn't make it one that can be
+erased. One the user doesn't use any more is masked, and the text says so.
+
+What the guide gives for each kind:
 
 - **Hard disk:** ATA Secure Erase where supported, not frozen and not behind USB; and one zero pass with
   `dd`, checked with `cmp` (rule 8's second exception: overwriting works on a known hard disk, apart from

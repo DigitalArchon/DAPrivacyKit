@@ -89,6 +89,7 @@ class Disk:
     maybe_shared: dict[str, list[str]] = field(default_factory=dict)     # what may be: the commands that say so (_ASK_WHOSE)
     needed: list[str] = field(default_factory=list)       # what other encrypted volumes may need of it: a key, a header (_needed)
     crypttab_shut: bool = False                           # /etc/crypttab, which would say, can only be read by root
+    keys_shut: list[str] = field(default_factory=list)    # files crypttab names that only root can say the place of
     keys_apart: dict[str, str] = field(default_factory=dict)             # an open encrypted volume's device whose header lsblk
     # doesn't show there: that volume (its keys are kept apart, or what is on it couldn't be read)
     groups: dict[str, "Group"] = field(default_factory=dict, repr=False)    # its volume groups that are on others too
@@ -120,7 +121,7 @@ class Disk:
                 "zoned": self.zoned, "kind": self.kind, "kind_title": KIND_TITLE[self.kind], "system": self.system,
                 "mounted": self.mounted, "open_crypt": self.open_crypt, "volume_groups": self.volume_groups,
                 "luks": self.luks, "plain": self.plain, "smr": self.smr, "blocked": blocked(self), "wwn": self.wwn,
-                "by_id": self.by_id, "identity": identity(self)}
+                "by_id": self.by_id, "identity": identity(self), "keys_shut": self.keys_shut}
 
 
 def blocked(d: Disk) -> str:
@@ -363,6 +364,11 @@ def _needed(d: Disk, host: Host, devices: list[blockdev.Device], where: Backing)
                 "key to another drive and change the line, or make sure that its passphrase opens the volume." if first.by else
                 f"{waiting[0]}, which isn't mounted now, {'is' if first.is_on(d.name) else 'may be'} on this drive. Mount it ({first.how}), and "
                 "if the key is there, copy it to another drive and change the line, or make sure that its passphrase opens the volume."))
+        elif key.shut:
+            d.keys_shut.append(f[2])
+            d.needed.append(f"{whose}key in {f[2]} (/etc/crypttab names it), and only the administrator can tell where that is: a link there "
+                            "can lead to this drive. If it does, copy the key to another drive and change the line, or make sure that its "
+                            "passphrase opens the volume.")
         elif key.lost:
             d.needed.append(f"{whose}key that couldn't be found ({f[2]}, in /etc/crypttab). If it is on this drive, copy it to another one, or "
                             "make sure that its passphrase opens the volume.")
@@ -411,8 +417,19 @@ def _keys_of_another(d: Disk, host: Host, devices: list[blockdev.Device], where:
             if part and part.fstype not in (None, "", "crypto_LUKS"):
                 continue                        # there is something else there now: the line is an old one
             volume_on = where.volume(f[1])
+            holds = len(d.tree) > 1 or bool(d.tree and d.tree[0].fstype)
+            if place.shut and holds and not (volume_on and volume_on <= {d.name}):
+                d.keys_shut.append(option)
+                return (f"The encryption keys of {f[0]} (its LUKS header), an encrypted volume on "
+                        f"{_listed(sorted(volume_on - {d.name})) if volume_on else 'another drive'}, are in {option} (/etc/crypttab says so), and "
+                        + ("where that is couldn't be told" if host.privileged else "only the administrator can tell where that is")
+                        + ": a link there can lead to this drive. Without them, that volume can never be opened again, so the app gives no "
+                        "commands to erase this drive yet. " + (
+                            f"Say in that line where the header really is (sudo realpath {shlex.quote(option)})" if host.privileged else
+                            "Choose “Look where they are”, which reads that and changes nothing") + ". (If the volume isn't used any more, take "
+                        "its line out of /etc/crypttab instead.)")
             for point, later in place.waiting.items():
-                if later.may_be_on(d.name, unknown=len(d.tree) > 1 or bool(d.tree and d.tree[0].fstype)) \
+                if later.may_be_on(d.name, unknown=holds) \
                         and not (volume_on and volume_on <= {d.name}):
                     where_it_is = (f"{point} is a folder {later.by} makes of others, without saying on which drives they are: this may be one"
                                    if later.by else f"{point}, which isn't mounted now, {'is' if later.is_on(d.name) else 'may be'} on this drive")
@@ -684,7 +701,9 @@ def guide(host: Host, name: str, typed: str, kind: str | None = None, from_start
             "names this drive or a partition of it (the second command lists their names) as the place of a key, in its third column, or "
             "after header=, copy that to another drive first, and change the line."] if d.crypttab_shut else []),
             "Without its key or its header an encrypted volume can never be opened again."]),
-            commands=["sudo cat /etc/crypttab", f"lsblk -o PATH,UUID,LABEL,PARTUUID,PARTLABEL {d.dev}"] if d.crypttab_shut else []))
+            commands=["sudo cat /etc/crypttab", f"lsblk -o PATH,UUID,LABEL,PARTUUID,PARTLABEL {d.dev}"] if d.crypttab_shut else
+            [f'sudo findmnt -no SOURCE,TARGET -T "$(sudo realpath {shlex.quote(p)})"     # what {p} is on'
+             for p in dict.fromkeys(d.keys_shut)]))
     helps = {x.name: x.fstype for x in d.tree if x.name in d.maybe_shared and x.fstype in _HELPS}
     for name, kind in helps.items():
         g.steps.append(Step(_HELPS[kind][0], f"{name}, on this drive, {_HELPS[kind][1]}", commands=d.maybe_shared[name]))

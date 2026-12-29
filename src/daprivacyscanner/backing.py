@@ -8,6 +8,7 @@ guesses: what can't be told is None, and the caller gives no commands."""
 
 from __future__ import annotations
 
+import errno
 import os
 import re
 import shlex
@@ -41,8 +42,11 @@ SPREAD = frozenset({"btrfs", "bcachefs", "f2fs", "zfs_member"})
 PERHAPS = ", perhaps: "                         # of what of the system may be on a drive (Backing.system), and why it isn't known
 DEEPEST = 12                                    # layers followed (a loop on a file on a loop…) before giving up
 MOST_LINKS = 40                                 # as the kernel follows in one path
-UNITS = ("/run/systemd/transient", "/etc/systemd/system", "/run/systemd/system", "/run/systemd/generator.early", "/run/systemd/generator",
-         "/usr/local/lib/systemd/system", "/usr/lib/systemd/system", "/lib/systemd/system", "/run/systemd/generator.late")
+# where systemd looks for its units, the first folder before the others (systemd-analyze unit-paths)
+UNITS = ("/etc/systemd/system.control", "/run/systemd/system.control", "/run/systemd/transient", "/run/systemd/generator.early",
+         "/etc/systemd/system", "/etc/systemd/system.attached", "/run/systemd/system", "/run/systemd/system.attached",
+         "/run/systemd/generator", "/usr/local/lib/systemd/system", "/usr/lib/systemd/system", "/lib/systemd/system",
+         "/run/systemd/generator.late")
 
 
 def system_point(point: str, homes: tuple[str, ...] = ()) -> bool:
@@ -81,6 +85,7 @@ class Place:
     on: set[str] = field(default_factory=set)       # the drives it is on, by what is mounted now
     waiting: dict[str, Later] = field(default_factory=dict)     # what would have the file in it once it is mounted, or may have
     lost: bool = False                              # nothing says where it is: no such file now, no such device
+    shut: bool = False                              # its path goes through a folder this user may not look into: it can be on any drive
 
 
 class Backing:
@@ -93,7 +98,11 @@ class Backing:
         self.spread = blockdev.spread_members(host)
         self._pools: dict[str, list[str]] = {}
         self._asking = False                    # while a vague mount is looked for (mount)
+        self._guessing = False                  # a folder's path taken as it is where it can't be looked at (path)
         self._later: list[Mount] | None = None  # what isn't mounted now (_not_mounted)
+        self._names: dict[str, set[str] | None] | None = None   # what is in each of UNITS that is of a mount (_unit_names)
+        self._made: list[Mount] | None = None   # what the units name (_units)
+        self._by_root: dict[str, list] | None = None            # where the files crypttab names are, by the helper (_asked)
         self._found: dict[tuple[str, frozenset[str]], tuple[set[str] | None, dict[str, Later]]] = {}    # (_lies)
 
     # each answer: the drives' names; empty when there is no drive under it (memory, the network); None when it
@@ -115,7 +124,7 @@ class Backing:
             path = self._text(f"/sys/block/{kernel}/loop/backing_file").removesuffix(" (deleted)")
             if path.startswith("/dev/"):
                 return self.node(path, depth + 1)
-            return self.path(path, depth + 1) if path.startswith("/") else None
+            return self.path(path, depth + 1, real=True) if path.startswith("/") else None
         if kernel.startswith(("nbd", "rbd", "ram")):
             return set()                        # over the network, or memory
         try:
@@ -151,14 +160,20 @@ class Backing:
         p = os.path.normpath(path)
         return [p, *(str(x) for x in Path(p).parents)]
 
-    def path(self, path: str, depth: int = 0, without: Mount | None = None) -> set[str] | None:
-        """Of a file or folder: of the mount it is on."""
-        m = self.on(self.real(path), without)
+    def path(self, path: str, depth: int = 0, without: Mount | None = None, real: bool = False) -> set[str] | None:
+        """Of a file or folder: of the mount it is on. `real`: a path of the kernel's own, which has no links in it."""
+        where, sure = (path, True) if real else self._follow(path)
+        m = self.on(where, without) if sure or self._guessing else None
         return self.mount(m, depth + 1) if m is not None else None
 
     def real(self, path: str) -> str:
-        """A path with its links followed (/home, a link to /data/home), as far as they can be read; not looked for on
-        a network share, which may not answer."""
+        """A path with its links followed (/home, a link to /data/home), as far as they can be read."""
+        return self._follow(path)[0]
+
+    def _follow(self, path: str) -> tuple[str, bool]:
+        """(a path with its links followed, whether each part of it could be looked at): in a folder this user may not look into, a
+        link can lead anywhere. A header reached through /root was taken for one on the system's drive, and the drive it is on
+        offered for erasing (review of 2026-12-29). Not looked for on a network share, which may not answer."""
         done, todo, links = "/", [p for p in path.split("/") if p], 0
         while todo:
             part = todo.pop(0)
@@ -168,18 +183,35 @@ class Backing:
             here = os.path.join(done, part)
             m = self.on(done)
             if m is not None and network_fs(m.fstype):
-                return os.path.join(here, *todo)
+                return os.path.join(here, *todo), True
             try:
                 to = os.readlink(self.host.sys_path(here))
-            except OSError:
+            except OSError as e:
+                if e.errno not in (errno.EINVAL, errno.ENOENT, errno.ENOTDIR):      # (not a link; nothing there)
+                    found = self._asked().get(path)
+                    return (found[0], True) if found else (os.path.join(here, *todo), False)
                 done = here
                 continue
             links += 1
             if links > MOST_LINKS:
-                return path
+                return path, False
             done = "/" if to.startswith("/") else done
             todo = [p for p in to.split("/") if p] + todo
-        return done
+        return done, True
+
+    def _asked(self) -> dict[str, list]:
+        """{a file crypttab names: [where it is, whether it is there]} by the administrator helper, where that is running: it may
+        look into every folder. {} where it isn't, or doesn't answer."""
+        if self._by_root is None:
+            self._by_root = {}
+            helper = self.host.privileged
+            if helper is not None:
+                from .privileged import HelperError
+                try:
+                    self._by_root = helper.call("key_places", {}, timeout=10)["places"]
+                except HelperError:
+                    pass
+        return self._by_root
 
     def mount(self, m: Mount, depth: int = 0) -> set[str] | None:
         if depth > DEEPEST:
@@ -360,13 +392,23 @@ class Backing:
         fstab = self._fstab()
         if fstab is None:
             doubts.append("/etc/fstab, which names what isn't mounted now too, couldn't be read")
+        doubts += [f"{folder}, which can name what isn't mounted now, couldn't be read" for folder, names in self._unit_names().items()
+                   if names is None]
         for line in fstab or ():
             if line.point not in self.seen and system_point(line.point, homes):
                 add(self._spec(line), f"{line.point}, not mounted now",
                     f"{line.point}, which /etc/fstab names and isn't mounted now (mount it and try again; if it isn't used any "
                     "more, take its line out of /etc/fstab)")
+        for m in self._units():                 # one of systemd's own, which fstab says nothing of (nor do its drop-ins)
+            if m.point in self.seen or not system_point(m.point, homes) or any(
+                    x.point == m.point and self._as_node(x.source) == self._as_node(m.source) for x in fstab or ()):
+                continue
+            unit = self._unit_name(m.point)
+            add(self._spec(m), f"{m.point}, not mounted now",
+                f"{m.point}, which systemd's {unit} names and isn't mounted now (sudo systemctl start {shlex.quote(unit)} mounts it, "
+                f"then try again; if it isn't used any more, sudo systemctl mask {shlex.quote(unit)})")
         for name, kind in blockdev.swap_areas(self.host):
-            add(self.path(name) if kind == "file" else self.node(name), f"swap on {name}",
+            add(self.path(name, real=True) if kind == "file" else self.node(name), f"swap on {name}",
                 f"what the swap on {name} is on couldn't be read")
         return on, doubts
 
@@ -379,11 +421,15 @@ class Backing:
         folder of it (a loop device, an encrypted folder), and those mounted in a folder of one of these, on whatever
         drive or share they are: all have to be unmounted first."""
         out: dict[str, list[Mount]] = {}
-        for m in self.mounts:
-            if m.fstype == "zfs" and not self._pool(m.source) or self.vague(m):
-                continue                        # which drives it may be on is all that is known
-            for d in self.mount(m) or ():
-                out.setdefault(d, []).append(m)
+        self._guessing = True                   # (another user's encrypted folder: named as one to unmount, wherever it is)
+        try:
+            for m in self.mounts:
+                if m.fstype == "zfs" and not self._pool(m.source) or self.vague(m):
+                    continue                    # which drives it may be on is all that is known
+                for d in self.mount(m) or ():
+                    out.setdefault(d, []).append(m)
+        finally:
+            self._guessing = False
         inside: dict[str, list[Mount]] = {}
         for m in self.mounts:
             if m.parent != m.id:
@@ -436,12 +482,9 @@ class Backing:
         """Of what systemd's automount will mount: by its mount unit, or fstab. `been`: as _lies has it."""
         if m.point in been:
             return None
-        for folder in UNITS:
-            f = self._unit(f"{folder}/{self._unit_name(m.point)}")
-            if f is None:
-                return None
-            if f.get("What"):
-                return self._spec(self._of_unit(m.point, f), been)
+        units = self._effective(self._unit_name(m.point))
+        if units:
+            return self._all(self._spec(x, been) for x in units)
         line = next((x for x in self._fstab() or () if x.point == m.point), None)
         return self._spec(line, been) if line else None
 
@@ -481,17 +524,110 @@ class Backing:
                     out.append(set())           # a share
         return out
 
-    def _unit(self, path: str) -> dict[str, str] | None:
-        """The settings of a mount unit; none when there is no such file, None when it can't be read."""
-        lines = self._lines(path)
-        return None if lines is None else {k.strip(): v.strip() for k, _, v in (ln.partition("=") for ln in lines)}
+    # ------------------------------------------------------------------ systemd's mount units
 
-    def _of_unit(self, point: str, f: dict[str, str]) -> Mount:
-        return self._named_in_fstab(point, f.get("Type", ""), f["What"].strip('"').replace("%%", "%"), f.get("Options", ""))
+    def _unit_names(self) -> dict[str, set[str] | None]:
+        """{each of systemd's folders: the mount units in it, and the folders of what is added to one (NAME.mount.d)}; None for one
+        that is there and can't be read."""
+        if self._names is None:
+            self._names = {}
+            for folder in UNITS:
+                try:
+                    there = os.listdir(self.host.sys_path(folder))
+                except (FileNotFoundError, NotADirectoryError):
+                    continue
+                except OSError:
+                    self._names[folder] = None
+                    continue
+                self._names[folder] = {n for n in there if n.endswith((".mount", ".mount.d")) or n == "mount.d"}
+        return self._names
+
+    def _settings(self, path: str) -> list[tuple[str, str]] | None:
+        """What a unit's file, or one that adds to it, sets of the mount, in order; None when it can't be read. A line that ends in a
+        backslash goes on in the next."""
+        lines = self._lines(path)
+        if lines is None:
+            return None
+        out, section = [], ""
+        for line in re.sub(r"\\\n", " ", "\n".join(lines)).splitlines():
+            line = line.strip()
+            if line.startswith("["):
+                section = line
+            elif section == "[Mount]" and "=" in line:
+                k, _, v = line.partition("=")
+                out.append((k.strip(), v.strip()))
+        return out
+
+    def _effective(self, unit: str) -> list[Mount]:
+        """What systemd would mount by a unit: its file in the first folder that has one (none when that is empty or a link to
+        /dev/null: masked), or what it makes of fstab's line, then every *.conf in the folders beside it (NAME.mount.d; those of
+        each beginning of its name that ends in a dash, foo-.mount.d; mount.d), by the name of the file, the last What= standing. With
+        one more, of no source, where a file that may say something else couldn't be read. A drive that only NAME.mount.d names had
+        the one header of another's volume, and was offered for erasing (review of 2026-12-29)."""
+        point = self._place_of_unit(unit)
+        names = self._unit_names()
+        base = next((f"{folder}/{unit}" for folder, there in names.items() if there and unit in there), "")
+        beside, stem = [f"{unit}.d"], unit.removesuffix(".mount").rstrip("-")
+        while "-" in stem:
+            stem = stem.rpartition("-")[0]
+            beside.append(f"{stem}-.mount.d")
+        added: dict[str, str] = {}
+        unread = any(there is None for there in names.values())
+        for folder, there in names.items():
+            for d in (d for d in (*beside, "mount.d") if d in (there or ())):
+                try:
+                    confs = [n for n in os.listdir(self.host.sys_path(f"{folder}/{d}")) if n.endswith(".conf")]
+                except (FileNotFoundError, NotADirectoryError):
+                    continue
+                except OSError:
+                    unread = True
+                    continue
+                for n in confs:                 # of two of one name, the first folder's
+                    added.setdefault(n, f"{folder}/{d}/{n}")
+        line = next((x for x in self._fstab() or () if x.point == point and x.fstype != "swap"), None) if not base else None
+        if not base and not added:
+            return []
+        f = {"What": line.source, "Type": line.fstype, "Options": line.options} if line else {}
+        unsure = unread
+        for path in [*([base] if base else []), *(added[n] for n in sorted(added))]:
+            settings = self._settings(path)
+            if settings is None:
+                unsure = True
+                continue
+            if path == base and not settings and not self._text(base):
+                return []
+            for k, v in settings:
+                f[k] = v
+                if k == "What":
+                    unsure = unread             # whatever the ones before it say
+        out = []
+        if source := f.get("What", ""):
+            known = "%" not in source.replace("%%", "")     # (%i, %h…: by systemd's own rules)
+            out.append(self._named_in_fstab(point, f.get("Type", ""), source.strip('"').replace("%%", "%") if known else "", f.get("Options", "")))
+        return out + ([Mount(point, "", "", "")] if unsure else [])
+
+    def _units(self) -> list[Mount]:
+        """What systemd's mount units name, mounted now or not."""
+        if self._made is not None:
+            return self._made
+        units = {n.removesuffix(".d") for there in self._unit_names().values() for n in there or () if n not in ("mount.d",)}
+        if any("mount.d" in (there or ()) for there in self._unit_names().values()):     # added to every one: to fstab's lines too
+            units |= {self._unit_name(m.point) for m in self._fstab() or () if m.fstype != "swap"}
+        self._made = [m for unit in sorted(units) if not unit.endswith("-.mount") for m in self._effective(unit)]
+        return self._made
+
+    @staticmethod
+    def _place_of_unit(unit: str) -> str:
+        """The place a mount unit is for, by its name (srv-my\\x2dkeys.mount is /srv/my-keys): systemd takes no other."""
+        out = b"".join(bytes([int(x[2:], 16)]) if x.startswith("\\x") else b"/" if x == "-" else x.encode(errors="surrogateescape")
+                       for x in re.findall(r"\\x[0-9a-fA-F]{2}|.", unit.removesuffix(".mount"), re.S))
+        return "/" + out.decode(errors="surrogateescape").strip("/")
 
     def _spec(self, m: Mount, been: frozenset[str] = frozenset()) -> set[str] | None:
         """Of a filesystem named as fstab does (UUID=…, a device, a share), and not mounted now. None for one that may be on
         more drives than the one it is named by (SPREAD), or whose type isn't known: once it is mounted the kernel says."""
+        if not m.source:                        # a unit that couldn't be read (_effective)
+            return None
         key, source = m.source.partition("=")[0], self._as_node(m.source)
         if self._of_a_path(m):                  # another folder, or a file with a filesystem in it: that may not be mounted either
             on, later = self._lies(m.source, been | {m.point})
@@ -534,7 +670,7 @@ class Backing:
         return self._found[path, been]
 
     def _look(self, path: str, been: frozenset[str]) -> tuple[set[str] | None, dict[str, Later]]:
-        real = self.real(path)
+        real, sure = self._follow(path)
         here = self.on(real)
         later: dict[str, Later] = {}
         for m in self._not_mounted():
@@ -546,7 +682,7 @@ class Backing:
                     later.setdefault(point, Later(x.how, by=x.by)).add(*x.drives)
                 if not first:
                     later.setdefault(m.point, Later(self._how(m.point))).add(on)
-        if here is None:
+        if here is None or not sure:
             return None, later
         if here.fstype == "autofs":
             if here.point not in later:
@@ -608,12 +744,17 @@ class Backing:
             absent = node.startswith("/dev/disk/") and self._listed(os.path.dirname(node), "/dev/disk") and not self._any_closed()
             return Place(None if path else kernel, on or set(), lost=on is None and not absent)
         on, waiting = self._lies(path)
-        real = self.real(path)
+        real, sure = self._follow(path)
+        if not sure:
+            return Place(waiting=waiting, shut=True)
         here = self.on(real)
         away = here is not None and (here.fstype == "autofs" or network_fs(here.fstype))
         return Place(on=on or set(), waiting=waiting, lost=on is None or not away and not waiting and self._gone(real))
 
     def _gone(self, path: str) -> bool:
+        said = next((there for where, there in (self._by_root or {}).values() if where == path), None)
+        if said is not None:                        # in a folder only the helper may look into
+            return not said
         try:
             os.lstat(self.host.sys_path(path))
         except (FileNotFoundError, NotADirectoryError):
@@ -627,18 +768,7 @@ class Backing:
         is named for one place."""
         if self._later is not None:
             return self._later
-        lines = [m for m in self._fstab() or () if m.fstype != "swap"]
-        named: set[str] = set()
-        for folder in UNITS:
-            try:
-                units = sorted(n for n in os.listdir(self.host.sys_path(folder)) if n.endswith(".mount") and n not in named)
-            except OSError:
-                continue
-            for unit in units:
-                named.add(unit)                     # the first folder's stands for the others'
-                f = self._unit(f"{folder}/{unit}")
-                if f and f.get("What") and f.get("Where", "").startswith("/"):
-                    lines.append(self._of_unit(os.path.normpath(f["Where"]), f))
+        lines = [*(m for m in self._fstab() or () if m.fstype != "swap"), *self._units()]
         there = {p for p, m in self.seen.items() if m.fstype != "autofs"}
         self._later = list(dict.fromkeys(m for m in lines if m.point not in there))
         return self._later
