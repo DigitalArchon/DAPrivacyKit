@@ -130,8 +130,8 @@ def test_dns_encryption_in_use(cat, tmp_path):
         is Status.NOT_APPLICABLE
 
 
-def leak_net(resolver_asn):
-    report = [{"ip": "9.9.9.9", "country_name": "Netherlands", "asn": "AS9009 M247", "type": "ip"},
+def leak_net(resolver_asn, exit_asn="AS9009 M247"):
+    report = [{"ip": "9.9.9.9", "country_name": "Netherlands", "asn": exit_asn, "type": "ip"},
               {"ip": "8.8.4.53", "country_name": "Australia", "asn": resolver_asn, "type": "dns"},
               {"ip": "DNS may be leaking.", "type": "conclusion"}]
     # the service's ids were digits, now letters and digits (as seen 2026-10-03)
@@ -173,7 +173,7 @@ def test_a_public_resolver_is_a_pass_only_where_lookups_go_into_the_tunnel(cat, 
     o = run(cat, "net.dns_leak", make_host(tmp_path / "none"), leak_net(resolver), vpn_active=True)
     assert o.status is Status.UNKNOWN and "settings don't say" in o.summary
     # the provider's own resolvers are no question, wherever the settings send the rest: which is said, and that it is
-    o = run(cat, "net.dns_leak", tunnel_host(tmp_path / "own", RESOLVECTL_LEAK), leak_net("AS62371 PROTON Proton AG"), vpn_active=True)
+    o = run(cat, "net.dns_leak", tunnel_host(tmp_path / "own", RESOLVECTL_LEAK), leak_net("AS62371 PROTON Proton AG", "AS62371 PROTON Proton AG"), vpn_active=True)
     assert o.status is Status.PASS and any(n.title == "Some lookups leave outside the tunnel" for n in o.notes)
     assert "DNS goes through the VPN" not in o.summary and "let lookups out beside the tunnel" in o.summary
 

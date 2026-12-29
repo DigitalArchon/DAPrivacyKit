@@ -962,8 +962,9 @@ also through `online.Net`, and only when the user starts it. Check for updatesâ€
 a newer version of itself, also only when the user clicks it.
 
 An odd answer says nothing by itself. In the DNS leak test a resolver in the network the test saw this computer in is the
-VPN's only when that network is a VPN company's own, or when this computer's DNS settings all go into the tunnel: a hosting network
-or a public DNS service that the VPN comes out in can be the one the router asks, too, and then it is unknown. In an ordinary provider's
+VPN's only when that network is a VPN company's own (the one in use here, or the one the exit is in: Mullvad answers anybody's lookups), or when this computer's DNS settings all go into the tunnel: a hosting network
+or a public DNS service that the VPN comes out in can be the one the router asks, too, and then it is unknown. A resolver on this computer
+(dnsmasq, unbound, AdGuard Home at 127.0.0.1) has settings of its own for whom it asks, which aren't read: that is unknown too, here and in net.vpn_leaks. In an ordinary provider's
 network the routes have to go into the tunnel as well (a VPN of one's own, at home or at work, comes out in an ordinary provider's
 network); its page is reached over IPv6 round a tunnel for IPv4 alone, and then the network it saw is the internet provider's
 (`_reached_around`). A router that answers the UPnP search and says its description is at another address, or over https, isn't

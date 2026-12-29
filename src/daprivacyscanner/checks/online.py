@@ -334,9 +334,13 @@ class DnsLeak(OnlineCheck):
         # the test's own page may have been reached round the VPN (over IPv6, with a tunnel for IPv4 alone): the network it
         # saw is the internet provider's then, and a resolver in it is no VPN's
         around = _reached_around(scan.host, str(you.get("ip") or ""))
+        # (whose tunnel is up here: a program of theirs that only runs says nothing)
+        used = [m.provider for m in vpn.identify(scan.host, data) if any(k != "process" for k, _ in m.signs)]
+        if not around and (runs := data.network_owner(_network(you))):
+            used.append(runs)
         kinds: dict[str, list[dict]] = {}
         for e in resolvers:
-            kinds.setdefault(_resolver_kind(e, {} if around else you, data), []).append(e)
+            kinds.setdefault(_resolver_kind(e, {} if around else you, data, used), []).append(e)
         if vpn_on is None:                      # any of them can be where the lookups should go, or a leak
             nets = sorted({e.get("asn") or e.get("isp") or "an unknown network" for e in resolvers})
             return unknown(f"Resolvers in {', '.join(nets)[:150]} answered your lookups. Whether that is a leak can't be "
@@ -381,12 +385,14 @@ class DnsLeak(OnlineCheck):
                        f"are in the network it comes out in ({exit_name[:80]}){beside}.")
         # (the network websites see this computer in can be one as well: that a resolver is in it says no more of the way there)
         shared = not data.network_owner(exit_name) and (data.is_datacentre(exit_name) or data.is_public_dns(exit_name))
-        unsure = [k for k in ("exit", "public", "hosting") if k in kinds and (k != "exit" or shared)]
+        unsure = [k for k in ("exit", "public", "hosting", "vpns") if k in kinds and (k != "exit" or shared)]
         if unsure and outside != []:
             nets = sorted({e.get("asn") or e.get("isp") or "?" for k in unsure for e in kinds[k]})
             where = (f"this computer sends lookups outside the tunnel ({', '.join(outside)[:120]})" if outside else
                      "this computer's settings don't say whether its lookups go into the tunnel")
-            return unknown(f"Resolvers in {', '.join(nets)[:150]} answered, a public DNS service or a hosting network: "
+            what = " or ".join(x for k, x in (("public", "a public DNS service"), ("hosting", "a hosting network"), ("vpns", "another VPN company's"))
+                               if k in kinds or k != "vpns")
+            return unknown(f"Resolvers in {', '.join(nets)[:150]} answered, {what}: "
                            f"they could be asked through the VPN or by your router outside it, and {where}.", *ev,
                            notes=[Note("info", "How resolvers are judged",
                                        "A public DNS service (Google, Cloudflare, Quad9...) answers lookups that come "
@@ -411,7 +417,7 @@ class DnsLeak(OnlineCheck):
             notes.append(Note("risk", "Some lookups leave outside the tunnel",
                               f"This computer's settings send lookups to {', '.join(outside)[:150]}, outside the tunnel. "
                               "None reached an internet provider's resolver in this test, but on the way they cross "
-                              "your network unencrypted.", ("net.vpn_leaks",)))
+                              "your network, readable to it unless this computer encrypts them.", ("net.vpn_leaks",)))
         return passed(through, *ev, notes=notes)
 
 
@@ -433,17 +439,17 @@ def _reached_around(host, address: str) -> bool | None:
     return False if links <= tunnels else None if links & tunnels else True
 
 
-def _resolver_kind(e: dict, you: dict, data) -> str:
-    """exit (the network the test saw this computer in), vpn (a provider's), hosting, public (a public DNS service) or
-    other."""
+def _resolver_kind(e: dict, you: dict, data, used=()) -> str:
+    """exit (the network the test saw this computer in), vpn (a provider's in use here), vpns (another's: Mullvad answers everybody's
+    lookups), hosting, public (a public DNS service) or other."""
     asn = lambda d: (re.match(r"AS\d+", str(d.get("asn") or "")) or [None])[0]  # noqa: E731
     name = _network(e)
     if asn(e) and asn(e) == asn(you):
         return "exit"
     if not name:
         return "other"
-    if data.network_owner(name):
-        return "vpn"
+    if runs := data.network_owner(name):
+        return "vpn" if runs in used else "vpns"
     if data.is_public_dns(name):
         return "public"
     return "hosting" if data.is_datacentre(name) else "other"
@@ -1232,13 +1238,30 @@ class UpdatesRefreshed(OnlineCheck):
 
 # ------------------------------------------------------------------ reachable over IPv6
 
-def _v6_listeners(scan: Scan) -> list:
-    """Exposed services that also listen on IPv6, on every address or on a public one of this computer's (net.exposed keeps one
-    socket per port, which may be the IPv4 one)."""
-    listeners = scan.context.listeners or []
-    public = {str(ipaddress.ip_address(a)) for found in net.global_ipv6(scan.host).values() for a in found}
-    v6 = {(s.proto, s.port) for s in listeners if 6 in s.families and (s.wildcard or s.ip.lower() in public)}
-    return [s for s in net.exposed(listeners, net.ephemeral_range(scan.host), net.address_interfaces(scan.host)) if (s.proto, s.port) in v6]
+def _v6_listeners(scan: Scan, v6: dict[str, list[str]]) -> dict:
+    """The services that listen on IPv6 for other machines, and at which of this computer's public addresses (`v6`, by network interface)
+    each is reached: one of them, where it listens on every address."""
+    first = [a for found in v6.values() for a in found][:1]
+    at: dict[tuple[str, int], list[str]] = {}
+    found = []
+    for s in scan.context.listeners or []:
+        if 6 not in s.families or s.loopback:
+            continue
+        try:
+            mine = [str(ipaddress.ip_address(s.ip))]
+        except ValueError:                      # "*"
+            mine = ["::"]
+        if mine == ["::"]:
+            mine = v6.get(s.interface, []) if s.interface else first
+        elif not any(mine[0] in x for x in v6.values()):
+            continue
+        if mine or s.wildcard:
+            found.append(s)
+            at.setdefault((s.proto, s.port), []).extend(mine)
+    addresses = {**(net.address_interfaces(scan.host) or {}), **{a: iface for iface, x in v6.items() for a in x}}
+    # (an address as ss writes it, or in full)
+    addresses |= {s.ip.lower(): iface for s in found for iface, x in v6.items() if s.ip not in ("*", "::") and str(ipaddress.ip_address(s.ip)) in x}
+    return {s: list(dict.fromkeys(at[s.proto, s.port])) for s in net.exposed(found, net.ephemeral_range(scan.host), addresses)}
 
 
 @register
@@ -1254,24 +1277,22 @@ class Ipv6Reachable(OnlineCheck):
             return absent("This machine has no public IPv6 address.")
         if scan.context.listeners is None:
             return unknown("Couldn't list which services listen on the network, so which of them IPv6 reaches isn't known.")
-        candidates = _v6_listeners(scan)
+        # this computer's own addresses, as the ipv6_global context counts them: not a VPN tunnel's (the provider's,
+        # shared, reached only through it), the interface IPv6 traffic leaves by first
+        tunnels, routed = set(net.vpn_links(scan.host)), net.internet_route(scan.host, 6)
+        v6 = {iface: [str(ipaddress.ip_address(a)) for a in found] for iface, found in sorted(
+            net.global_ipv6(scan.host).items(), key=lambda x: (x[0] not in routed, x[0])) if iface not in tunnels}
+        candidates = _v6_listeners(scan, v6)
         if not candidates:
             return passed("No service listens on a public IPv6 address of this computer's.")
         tool, rules, why = firewall_rules(scan)
         ev = [Evidence.val("Host firewall", tool or "none")]
         if rules is not None:
-            candidates = [s for s in candidates if rules.allows(s.port, s.proto) is not False]
+            candidates = {s: at for s, at in candidates.items() if rules.allows(s.port, s.proto) is not False}
             if not candidates:
                 return passed(f"{tool} blocks every service listening on IPv6.", *ev)
-        # this computer's own addresses, as the ipv6_global context counts them: not a VPN tunnel's (the provider's,
-        # shared, reached only through it), the interface IPv6 traffic leaves by first
-        v6, tunnels = net.global_ipv6(scan.host), set(net.vpn_links(scan.host))
-        routed = net.internet_route(scan.host, 6)
-        addrs = [str(ipaddress.ip_address(a)) for iface in sorted((i for i in v6 if i not in tunnels),
-                                                                   key=lambda i: (i not in routed, i))
-                 for a in v6[iface]]
         probe = scan.online.get("port_probe")
-        if probe and addrs:
+        if probe and all(candidates.values()):
             # a service the probe gave no answer for (down, an HTTP error, an answer without "open": true or false)
             # wasn't tested, nor was one on UDP, which it doesn't probe: neither is "not reachable"
             open_: list[str] = []
@@ -1281,12 +1302,16 @@ class Ipv6Reachable(OnlineCheck):
             for s in candidates:
                 if s.proto != "tcp":
                     continue
-                r = scan.net.http_get(f"{probe}?{urllib.parse.urlencode({'host': addrs[0], 'port': s.port})}")
-                try:
-                    is_open = loads(r.text()).get("open") if r.ok else None
-                except (ValueError, AttributeError):
-                    is_open = None
-                (open_ if is_open is True else closed if is_open is False else unanswered).append(s.label())
+                said = []
+                for address in candidates[s]:   # each it is reached at: it can be open at one alone
+                    r = scan.net.http_get(f"{probe}?{urllib.parse.urlencode({'host': address, 'port': s.port})}")
+                    try:
+                        said.append(loads(r.text()).get("open") if r.ok else None)
+                    except (ValueError, AttributeError):
+                        said.append(None)
+                    if said[-1] is True:
+                        break
+                (open_ if True in said else closed if all(x is False for x in said) else unanswered).append(s.label())
             ev += [Evidence.val("Reachable from outside", ", ".join(open_) or "none"),
                    Evidence.val("Not reachable from outside", ", ".join(closed) or "none")]
             if unanswered:
@@ -1305,7 +1330,7 @@ class Ipv6Reachable(OnlineCheck):
                       "incoming IPv6.", *ev,
                       notes=[Note("info", "Confirm it from outside",
                                   "From a device on another network (a phone hotspot, a server), run "
-                                  f"`daprivacyscanner --probe {addrs[0] if addrs else 'ADDRESS'}`, or set a port probe "
+                                  f"`daprivacyscanner --probe {next((a for at in candidates.values() for a in at), 'ADDRESS')}`, or set a port probe "
                                   "server of your own in online.json." + (f" ({why})" if why else ""))])
 
 

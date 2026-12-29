@@ -1533,6 +1533,8 @@ checks:
         query off the other links (systemd-resolved(8)); without one, links with DefaultRoute are asked too'
       - 'Only when lookups go through systemd-resolved (its stub in /etc/resolv.conf, or resolve in nsswitch.conf''s
         hosts line); otherwise the nameservers in /etc/resolv.conf, by the interface `ip route get` sends each through'
+      - 'A resolver on this computer other than those (dnsmasq, unbound, AdGuard Home on a loopback address): whom it
+        asks is in its own settings, which aren''t read: unknown'
       - 'The DNS servers on the VPN''s own link, each by the interface `ip route get` sends it through: a WireGuard
         file''s DNS = 192.168.1.1, or a VPN app''s custom server on the local network, is asked outside the tunnel'
       - 'IPv6 around a tunnel that carries IPv4 alone (AllowedIPs = 0.0.0.0/0 on a dual-stack network): `ip -6 route get`
@@ -4062,7 +4064,7 @@ checks:
       - 'A public DNS service or a hosting network answers lookups a home router passes on, outside the tunnel, as
         readily as ones from inside it: a pass only where this computer''s own settings send every lookup into the
         tunnel (as net.vpn_leaks reads them, Mullvad VPN''s rejected lookups aside); otherwise couldn''t tell, naming
-        where they leave. Lookups the settings send outside the tunnel are said beside a pass'
+        where they leave. That the exit is in the same network changes nothing, unless it is the VPN provider''s own. Lookups the settings send outside the tunnel are said beside a pass'
       - 'Without a VPN: informational, shows who resolves your names. Whether one is on can''t be told: unknown, never "no
         VPN on"'
     fix: Use the VPN's DNS (its app's DNS leak protection), or route all DNS through the tunnel (resolved ~. on the VPN link).
@@ -4270,7 +4272,7 @@ checks:
       With a public IPv6 address there is no home-router NAT in the way: a listening service the
       host firewall lets through can be reached from anywhere, unless the router blocks it.
     detect:
-      - 'Listening services on all interfaces that the host firewall lets through'
+      - 'Listening services on all interfaces, or on a public IPv6 address of this computer, that the host firewall lets through'
       - 'With a port probe server of your own (online.json port_probe): ask it to connect to each one from outside,
         at this computer''s own global address (not a VPN tunnel''s, as the ipv6_global context counts them; the
         interface IPv6 traffic leaves by first). A TCP service it gives no answer for ({"open": true|false}), and one

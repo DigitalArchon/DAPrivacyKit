@@ -82,7 +82,7 @@ def test_a_vpns_or_hosting_network_is_still_its_exit(cat, tmp_path, exit_):
 
 
 @pytest.mark.parametrize("exit_, sure", [(M247, False), (CLOUDFLARE, False), (MULLVAD, True)])
-@pytest.mark.parametrize("others", [(), (CLOUDFLARE,), (MULLVAD,)])
+@pytest.mark.parametrize("others", [(), (CLOUDFLARE,)])
 def test_a_resolver_in_the_exits_own_network_may_have_been_asked_beside_the_tunnel(cat, tmp_path, exit_, sure, others):
     """Cloudflare, or a hosting network, that both the VPN comes out in and the router asks: it was the VPN's, "DNS goes through the VPN",
     with a note that some lookups don't (the review of 2a4b87b)."""
@@ -95,6 +95,43 @@ def test_a_resolver_in_the_exits_own_network_may_have_been_asked_beside_the_tunn
     out = T.run(cat, "net.dns_leak", make_host(tmp_path / "bare"), net, vpn_active=True)      # and where they don't say
     assert out.status is (Status.PASS if sure else Status.UNKNOWN) and "DNS goes through the VPN" not in out.summary
     assert "settings" in out.summary
+
+
+PROTON = "AS62371 Proton AG"
+
+
+@pytest.mark.parametrize("exit_", [PROTON, M247, "AS14061 DigitalOcean, LLC"])
+def test_another_vpn_companys_resolver_isnt_ones_own_vpns(cat, tmp_path, exit_):
+    """Mullvad answers anybody's lookups (the app offers that itself): it was "your VPN's own network" with any VPN."""
+    from daprivacyscanner.host import CommandResult
+    beside = {"resolvectl status": CommandResult((), 0, RESOLVECTL_LEAK, "")}
+    out = leak(cat, tmp_path / "1", report("203.0.114.7", exit_, MULLVAD), **beside)
+    assert out.status is Status.UNKNOWN and "another VPN company's" in out.summary and "your VPN's own" not in out.summary
+    out = leak(cat, tmp_path / "2", report("203.0.114.7", exit_, MULLVAD))                  # every lookup goes into the tunnel
+    assert out.status is Status.PASS and not out.notes
+    host = silent_routes(tmp_path / "3", **{GET4: V4_TUNNEL, GET6: V6_LAN, **beside})       # its own tunnel is up here
+    (host.sys_path("/sys/class/net/wg0-mullvad")).mkdir()
+    (host.sys_path("/sys/class/net/wg0-mullvad/uevent")).write_text("DEVTYPE=wireguard\n")
+    out = T.run(cat, "net.dns_leak", host, report("203.0.114.7", M247, MULLVAD), vpn_active=True)
+    assert out.status is Status.PASS and "your VPN's own network" in out.summary
+
+
+@pytest.mark.parametrize("exit_, resolver", [(M247, CLOUDFLARE), (M247, M247), (CLOUDFLARE, CLOUDFLARE), (TELSTRA, TELSTRA)])
+@pytest.mark.parametrize("how", ["resolv.conf", "resolved"])
+def test_a_resolver_on_this_computer_may_ask_the_router(cat, tmp_path, exit_, resolver, how):
+    """dnsmasq, unbound or AdGuard Home at 127.0.0.1: whom it asks isn't known, and it was "every lookup into the tunnel"."""
+    from conftest import detect, ev, make_scan
+    from daprivacyscanner.host import CommandResult
+    status = "Global\n         Protocols: -LLMNR -mDNS\n  resolv.conf mode: stub\n       DNS Servers: 127.0.0.1\n\nLink 5 (wg0)\n    Current Scopes: none\n         Protocols: -DefaultRoute\n"
+    host = silent_routes(tmp_path, **{GET4: V4_TUNNEL, GET6: V6_TUNNEL, "resolvectl status": CommandResult((), 0, status, "")})
+    conf = host.sys_path("/etc/resolv.conf")
+    conf.parent.mkdir(exist_ok=True)
+    conf.write_text("nameserver 127.0.0.1\n" if how == "resolv.conf" else "nameserver 127.0.0.53\n")
+    out = T.run(cat, "net.dns_leak", host, report("203.0.114.7", exit_, resolver), vpn_active=True)
+    assert out.status is Status.UNKNOWN and "DNS goes through" not in out.summary
+    out = detect(cat, "net.vpn_leaks", make_scan(host))
+    assert out.status is Status.UNKNOWN and "a program on this computer answers them" in out.summary
+    assert ev(out)["Lookups answered by a program on this computer"] == "127.0.0.1"
 
 
 # ------------------------------------------------------------------ a router that answers oddly
@@ -148,6 +185,31 @@ def test_a_service_on_the_public_address_alone_is_reached_there(cat, tmp_path, a
                      commands={"ip -o addr show": "2: eth0    inet6 2a02:1234::5/64 scope global\n2: eth0    inet6 fe80::5/64 scope link\n"})
     out = T.run(cat, "net.ipv6_reachable", host, FakeNet(), listeners=[Listener("tcp", address, 8080, "web")], ipv6_global=True)
     assert out.status is (Status.WARN if reached else Status.PASS)
+    silent = make_host(tmp_path / "2", files={"/proc/net/if_inet6": "2a021234000000000000000000000005 02 40 00 00   eth0\n"})     # `ip` says nothing
+    assert T.run(cat, "net.ipv6_reachable", silent, FakeNet(), listeners=[Listener("tcp", address, 8080, "web")], ipv6_global=True).status is out.status
+
+
+@pytest.mark.parametrize("listens, open_at, asked, status", [
+    (["[2a02:1234::6]"], "::6", ["::6"], Status.FAIL), (["[2a02:1234::5]", "[2a02:1234::6]"], "::6", ["::5", "::6"], Status.FAIL), (["[2a02:1234::6]"], "::5", ["::6"], Status.PASS),
+    (["[::]"], "::5", ["::5"], Status.FAIL), (["[2a02:1234::6]", "[2a02:1234::5]"], "", ["::6", "::5"], Status.PASS), (["192.168.1.20", "[2a02:1234::6]"], "::6", ["::6"], Status.FAIL),
+    (["[::]%eth0"], "::5", ["::5"], Status.FAIL), (["[2a02:9::9]"], "", [], Status.PASS), (["[2a02:1234::5]", "[2a02:1234::6]"], None, ["::5", "::6"], Status.WARN)])
+def test_a_service_is_probed_where_it_listens(cat, tmp_path, listens, open_at, asked, status):
+    """Only this computer's first address was asked: a service on another one, open there, was "not reachable"."""
+    from daprivacyscanner.network import Listener
+    table = "2a021234000000000000000000000005 02 40 00 00   eth0\n2a021234000000000000000000000006 02 40 00 00   eth0\n2a020009000000000000000000000009 03 40 00 00   wg0\n"
+    host = make_host(tmp_path, files={"/proc/net/if_inet6": table, "/sys/class/net/wg0/uevent": "DEVTYPE=wireguard\n", "/sys/class/net/eth0/uevent": "INTERFACE=eth0\n"},
+                     commands={"ip -o addr show": "2: eth0    inet 192.168.1.20/24 scope global\n"})
+    seen = []
+    def answer(url, body):                                                                          # noqa: E301
+        address = url.split("host=")[1].split("&")[0].replace("%3A", ":")
+        seen.append("::" + address.rsplit("::")[1])
+        return HttpResult(200, json.dumps({"open": seen[-1] == open_at} if open_at is not None else {}).encode())
+    probe = "https://probe.example.net/check"
+    out = T.run(cat, "net.ipv6_reachable", host, FakeNet(http={probe + "*": answer}), {**T.SETTINGS, "port_probe": probe},
+                listeners=[Listener("tcp", a, 8080, "web") for a in listens], ipv6_global=True)
+    assert (out.status, seen) == (status, asked)
+    if status is Status.FAIL:
+        assert "192.168" not in out.summary
 
 
 def test_a_second_router_that_answers_oddly_is_no_pass(cat, tmp_path):

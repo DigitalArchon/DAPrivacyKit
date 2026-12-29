@@ -1219,6 +1219,11 @@ def traffic_around(host: Host, vpns: list[str], family: int) -> list[str] | None
     return sorted(i for i in links if i not in vpns and (have is None or i in have))
 
 
+def _on_loopback(address: str) -> bool:
+    """A resolver on this computer: whom it asks in turn is in settings of its own, which aren't read."""
+    return address.startswith("127.") or address.split("%")[0] == "::1"
+
+
 def tunnel_dns_outside(host: Host, tunnels: list[str], vpns: list[str]) -> list[str]:
     """The DNS servers set on a VPN's own link (systemd-resolved) that are reached outside every tunnel, "server
     (through link)": a WireGuard file's DNS = 192.168.1.1, or a custom DNS server on the local network in a VPN app,
@@ -1231,6 +1236,9 @@ def tunnel_dns_outside(host: Host, tunnels: list[str], vpns: list[str]) -> list[
             if via is not None and via not in vpns and via != "lo":
                 out.append(f"{a} (through {via})")
     return out
+
+
+LOCAL_ANSWERS = "Lookups answered by a program on this computer"
 
 
 @register
@@ -1278,6 +1286,9 @@ class VpnLeaks(Check):
         outside = tunnel_dns_outside(host, full, vpns) if resolved_answers(host) is not False else []
         if outside:
             ev.append(Evidence.val("The VPN's own DNS servers, reached outside it", ", ".join(outside)))
+        if leaking is None and not mine and any(e.label == LOCAL_ANSWERS for e in ev):
+            return unknown("Couldn't tell where DNS lookups go: a program on this computer answers them, and whether it sends them into the "
+                           "VPN or to your router is in its own settings. The online DNS leak test shows whose resolvers they reach.", *ev, notes=notes)
         if leaking is None and not mine:
             return unknown("Couldn't tell where DNS lookups go: neither systemd-resolved's settings nor the servers in "
                            "/etc/resolv.conf could be read.", *ev, notes=notes)
@@ -1326,8 +1337,13 @@ class VpnLeaks(Check):
             if not servers:
                 return None
             ev.append(Evidence.val("Nameservers in /etc/resolv.conf", ", ".join(servers[:4])))
-            out, unknown_route = [], False
+            here = [a for a in servers if _on_loopback(a)]
+            out, unknown_route = [], bool(here)
+            if here:
+                ev.append(Evidence.val(LOCAL_ANSWERS, ", ".join(here[:4])))
             for a in servers:
+                if a in here:
+                    continue
                 link = route_link(host, a.split("%")[0])
                 if link is None:
                     unknown_route = True
@@ -1346,24 +1362,29 @@ class VpnLeaks(Check):
                    and (s["route_all"] if captured else s["default_route"])]
         # the global settings' servers have no link of their own: each is reached by whatever route leads to it, and one
         # on the local network (DNS=192.168.1.1 in resolved.conf, or a nameserver it took from resolv.conf) is outside
-        global_out, no_route = [], False
+        global_out, no_route, here = [], False, []
         if "Global" in resolved_destinations(links):
             from ..vpn import resolver_addresses
             for a in resolver_addresses(host).get("Global", []):
-                if a.startswith("127.") or a == "::1":
-                    continue                                # a resolver on this computer
+                if _on_loopback(a):
+                    here.append(a)
+                    continue
                 via = route_link(host, a.split("%")[0])
                 if via is None:
                     no_route = True
                 elif via not in vpns and via != "lo":
                     global_out.append(f"{a} (through {via})")
             ev.append(Evidence.val("Global DNS servers reached outside the VPN",
-                                   ", ".join(global_out) or ("couldn't be told" if no_route else "none")))
+                                   ", ".join(global_out) or ("couldn't be told" if no_route or here else "none")))
+        from ..vpn import tunnel_resolvers
+        here += [a for servers in tunnel_resolvers(host, full).values() for a in servers if _on_loopback(a)]
+        if here:
+            ev.append(Evidence.val(LOCAL_ANSWERS, ", ".join(here[:4])))
         if captured:
             ev.append(Evidence.val("Every lookup routed to", ", ".join("the global DNS settings" if n == "Global" else n
                                                                       for n in captured) + " (~.)"))
         ev.append(Evidence.val("Other links answering any DNS query", ", ".join(leaking) or "none"))
-        return None if no_route and not leaking + global_out else leaking + global_out
+        return None if (no_route or here) and not leaking + global_out else leaking + global_out
 
 
 # local resolvers that always encrypt what they send out (cloudflared only as a DNS proxy: `cloudflared proxy-dns`; its
