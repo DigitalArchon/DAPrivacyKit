@@ -159,8 +159,9 @@ def test_what_is_to_be_mounted_lies_on_a_drive_that_isnt(tmp_path, fstab):
 
 
 def test_a_folder_bound_onto_itself_or_in_a_ring_ends(tmp_path):
-    h = machine(tmp_path, HEADER, {"/etc/fstab": "/keys /keys none bind 0 0\n/keys/a /b none bind 0 0\n/b/c /keys none bind 0 0\n"})
-    assert offered(h) == {"sdb", "sdc"}
+    ring = {"/etc/fstab": "/keys /keys none bind 0 0\n/keys/a /b none bind 0 0\n/b/c /keys none bind 0 0\n"}
+    assert offered(machine(tmp_path, HEADER, {**ring, "/keys/a/x": "", "/b/c/x": ""})) == {"sdb", "sdc"}
+    assert offered(machine(tmp_path / "gone", HEADER, ring)) == {"sdc"}     # of folders that aren't there: what would be /keys, nothing says
 
 
 def test_the_home_folder_on_a_drive_that_isnt_mounted_is_of_the_system(tmp_path):
@@ -221,7 +222,7 @@ def test_a_map_for_home_is_looked_through_whole(tmp_path, text, on):
     assert {"sdb", "sdc"} - offered(machine(tmp_path, "", {"/etc/auto.home": text}, table=table)) == on
 
 
-RINGS = {"an image in the home it is": ("home /home/home.img none luks,noauto\n", {"/etc/fstab": "/dev/mapper/home /home ext4 noauto 0 0\n"}, ROOT),
+RINGS = {"an image in the home it is": ("home /home/home.img none luks,noauto\n", {"/etc/fstab": "/dev/mapper/home /home ext4 noauto 0 0\n", "/home/home.img": "x"}, ROOT),
          "two automounts": (HEADER, {"/etc/systemd/system/keys.mount": "[Mount]\nWhat=/b/x\nWhere=/keys\n", "/etc/systemd/system/b.mount": "[Mount]\nWhat=/keys/x\nWhere=/b\n"},
                             AUTOMOUNT + "91 22 0:62 / /b rw - autofs systemd-1 rw,direct\n")}
 

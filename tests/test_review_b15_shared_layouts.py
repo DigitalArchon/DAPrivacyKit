@@ -59,7 +59,7 @@ def test_the_header_of_another_drives_volume_is_kept(tmp_path):
     with pytest.raises(RT.Refused, match="kept apart.* couldn't be read"):      # udev says nothing of sdb1
         steps(h)
     udev(h, "sdb1", "8:17", ID_FS_TYPE="crypto_LUKS", ID_FS_UUID="01234567-89ab-cdef-0123-456789abcdef")
-    with pytest.raises(RT.Refused, match=r"sdb1.* holds the encryption keys of cr .* which is on sda:"):
+    with pytest.raises(RT.Refused, match=r"sdb1.* holds the encryption keys of cr .* an encrypted volume on sda:"):
         steps(h)
     udev(h, "sdb1", "8:17", ID_FS_TYPE="crypto_LUKS", ID_FS_UUID="ffffffff-89ab-cdef-0123-456789abcdef")
     assert "sudo wipefs -qna /dev/sdb1 && sudo cryptsetup erase /dev/sdb1" in every(steps(h))      # another volume's

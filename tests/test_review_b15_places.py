@@ -4,6 +4,7 @@ found or were taken for missing ones."""
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 
@@ -17,7 +18,7 @@ from daprivacyscanner.model import Status
 from daprivacyscanner.tools import retire as RT
 from test_review_b15_drives import both
 from test_review_b15_keys import KEYS, STICK, VAULT, named
-from test_review_b15_layouts import DATA, DISKS, ON_DATA, ROOT, SPARE, SYSTEM, computer, n, offered, steps
+from test_review_b15_layouts import LSBLK, DATA, DISKS, ON_DATA, ROOT, SPARE, SYSTEM, computer, n, offered, steps
 from test_review_b15_unmounted import CLOSED
 
 THREE = {**DISKS, "sdc": ["sdc1"]}
@@ -76,7 +77,7 @@ def started(tmp_path, cmdline="", image="", tab=None, bare=False):
     (f"cryptdevice=UUID={R}:cr cryptkey=UUID=AB-12:vfat:/key", "cr, an encrypted volume on sda"),
     (f"cryptdevice=UUID={R}:cr:allow-discards cryptkey=/dev/sdb1:vfat:key", "cr, an encrypted volume on sda"),
     (f"cryptdevice=UUID={R}:cr cryptkey=/dev/disk/by-label/KEYS:512:4096", "cr, an encrypted volume on sda"),
-    ("cryptkey=LABEL=KEYS:ext4:/key", "what this computer starts from, an encrypted volume on another drive"),
+    ("cryptkey=LABEL=KEYS:ext4:/key", "what this computer starts from, an encrypted volume that may be on another drive"),
     (f"rd.luks.name={R}=cr rd.luks.key={R}=/key:UUID=AB-12", "cr, an encrypted volume on sda"),
     (f"rd.luks.uuid={R} luks.key={R}=/dev/sdb1", f"luks-{R}, an encrypted volume on sda"),
     (f"rd.luks.uuid=luks-{R} rd.luks.key=/key:LABEL=KEYS", "what this computer starts from, an encrypted volume on sda"),
@@ -96,6 +97,23 @@ def test_the_key_of_the_system_is_named_on_the_kernels_command_line(tmp_path, cm
 def test_a_command_line_that_names_no_key_on_a_drive(tmp_path, cmdline):
     h = started(tmp_path, cmdline)
     assert offered(h) == {"sdb", "sdc"} and not keys(h) and not keys(h, "sdc")
+
+
+def test_each_key_on_the_kernels_command_line_counts(tmp_path):
+    """dracut tries every one of them: only the last was looked for."""
+    h = started(tmp_path, f"rd.luks.uuid={R} rd.luks.key=/k:UUID=AB-12 rd.luks.key=/k2:LABEL=OTHER")
+    assert "(the kernel's command line names it: /k:UUID=AB-12)" in keys(h)
+    h = started(tmp_path / "2", f"rd.luks.key={R}=/k:UUID=AB-12 rd.luks.key={R}=/k:UUID=FF-FF")
+    assert "(the kernel's command line names it: /k:UUID=AB-12)" in keys(h)
+
+
+@pytest.mark.parametrize("tab", [None, f"cr UUID={R} none luks\n"])
+def test_a_header_that_cant_be_found_is_said_beside_crypttabs_line(tmp_path, tab):
+    """The volume had been told of already, by its line in crypttab, which says nothing of the header."""
+    h = started(tmp_path, f"rd.luks.options={R}=header=/hdr:UUID=NO-NE", tab=tab)
+    tree = [ENCRYPTED, STICK, n("sdc", "disk", ch=[n("sdc1", fs="crypto_LUKS")])]       # (something closed: what has no name may be on that)
+    h.runner.outputs[LSBLK] = CommandResult(LSBLK, 0, json.dumps({"blockdevices": tree}))
+    assert keys(h).count("header kept apart from it, which holds its keys and couldn't be found (/hdr:UUID=NO-NE, ") == 1
 
 
 def test_a_key_named_twice_is_told_once(tmp_path):
@@ -156,6 +174,65 @@ def test_a_link_that_leads_nowhere_else_changes_nothing(tmp_path):
     assert {d.name: d.system for d in RT.disks(h)} == {"sda": ["/", "/boot/efi"], "sdb": []}
 
 
+RUN = "26 22 0:20 / /run rw - tmpfs tmpfs rw\n"
+LIVE = {
+    "Ubuntu": ("22 1 0:30 / / rw - overlay /cow rw,lowerdir=/minimal.squashfs,upperdir=/cow/upper,workdir=/cow/work\n" + RUN, "/cdrom"),
+    "Debian": ("22 1 0:30 / / rw - overlay overlay rw,lowerdir=/run/live/rootfs/filesystem.squashfs/,upperdir=/run/live/overlay/rw\n" + RUN, "/run/live/medium"),
+    "Fedora": ("22 1 0:30 / / rw - overlay LiveOS_rootfs rw,lowerdir=/run/rootfsbase,upperdir=/run/overlayfs\n" + RUN, "/run/initramfs/live")}
+
+
+def merged(h, **more):
+    """The links every system has at its top: /bin into /usr, /var/run into /run."""
+    for folder in ("usr/bin", "usr/lib", "usr/sbin", "run", "var"):
+        (h.root / folder).mkdir(parents=True, exist_ok=True)
+    for link, to in {"bin": "usr/bin", "lib": "usr/lib", "sbin": "usr/sbin", "var/run": "/run", "var/lock": "/run/lock", **more}.items():
+        os.symlink(to, h.root / link)
+    return h
+
+
+@pytest.mark.parametrize("root, medium", LIVE.values(), ids=LIVE)
+def test_from_a_live_system_a_drive_can_be_erased(tmp_path, root, medium):
+    """What / is made of there can't be told, and is on the stick it started from: /bin, a link on it, was a new doubt about every drive.
+    A live system is what the app itself says to use for the drive that a computer runs from."""
+    tree = [n("sda", "disk", ch=[n("sda1", fs="ntfs")]), n("sdb", "disk", tran="usb", rm=True, ch=[n("sdb1", fs="iso9660", mp=medium)])]
+    h = merged(computer(tmp_path, {"sda": ["sda1"], "sdb": ["sdb1"]}, tree, root + f"30 22 8:17 / {medium} ro - iso9660 /dev/sdb1 ro\n", usb=("sdb",)))
+    assert offered(h) == {"sda"} and RT.find(h, "sdb").system == [medium]
+
+
+def test_from_a_system_that_is_an_image_a_drive_can_be_erased(tmp_path):
+    """Fedora Silverblue and the like: / is an overlay of /sysroot's."""
+    tree = [n("sda", "disk", ch=[n("sda1", fs="vfat", mp="/boot/efi"), n("sda2", fs="ext4", mp=["/var", "/sysroot"])]), SPARE]
+    h = merged(computer(tmp_path, DISKS, tree, "22 1 0:30 / / ro - overlay composefs ro,lowerdir=/run/ostree/.private/cfsroot-lower::/sysroot/ostree/repo/objects\n"
+                        "23 22 8:2 /root /sysroot ro - ext4 /dev/sda2 rw\n25 22 8:2 /var /var rw - ext4 /dev/sda2 rw\n27 22 8:1 / /boot/efi rw - vfat /dev/sda1 rw\n" + RUN),
+               opt="var/opt", root="var/roothome", **{"usr/local": "../var/usrlocal"})
+    assert offered(h) == {"sdb"}
+
+
+@skip_if_root
+@pytest.mark.parametrize("shut", ["home/bob", "root"])
+def test_a_link_into_a_folder_this_user_may_not_look_into(tmp_path, shut):
+    """/var/www in another user's home: no drive could be erased, and trying again helped nothing. The system uses what is mounted."""
+    mounted = ROOT + "90 22 8:17 / /media/al/S rw - ext4 /dev/sdb1 rw\n"
+    for i, (table, drive) in enumerate([(ROOT, SPARE), (mounted, n("sdb", "disk", ch=[n("sdb1", fs="ext4", mp="/media/al/S")]))]):
+        h = merged(computer(tmp_path / str(i), DISKS, [SYSTEM, drive], table), **{"var/www": f"/{shut}/www"})
+        (h.root / shut / "www").mkdir(parents=True)
+        assert offered(h) == {"sdb"}
+        (h.root / shut).chmod(0)
+        try:
+            why = RT.blocked(RT.find(h, "sdb"))
+            assert offered(h) == ({"sdb"} if drive is SPARE else set())
+        finally:
+            (h.root / shut).chmod(0o755)
+        assert why == ("" if drive is SPARE else "This drive may hold a part of the running system (/var/www, a link to "
+                       f"/{shut}/www, perhaps: sudo realpath /var/www says where that is). If it doesn't, unmount it (sudo umount /media/al/S) and choose "
+                       "it again: the system uses nothing on a drive that isn't mounted.")
+
+
+def test_a_link_that_leads_round_in_a_circle_is_nowhere(tmp_path):
+    h = merged(computer(tmp_path, DISKS, [SYSTEM, SPARE], ROOT), **{"var/x": "x", "var/a": "b", "var/b": "a"})
+    assert offered(h) == {"sdb"}
+
+
 # ------------------------------------------------------------------ whose drive a layer is on
 
 @pytest.mark.parametrize("group", ["sdstore", "store", "vdata", "nvme", "sda", "mmcblk"])
@@ -175,8 +252,41 @@ def test_an_encrypted_volume_in_a_file(tmp_path):
     files = {"/etc/crypttab": "vault /data/vault.img /data/key luks,header=/data/hdr\n", "/data/key": "x", "/data/vault.img": "x", "/data/hdr": "x"}
     h = computer(tmp_path, DISKS, [SYSTEM, DATA], ON_DATA, files=files)
     assert offered(h) == {"sdb"} and not keys(h)
-    h = computer(tmp_path / "2", DISKS, [SYSTEM, DATA], ON_DATA, files={**files, "/etc/crypttab": "vault /home/vault.img /data/key luks\n"})
+    h = computer(tmp_path / "2", DISKS, [SYSTEM, DATA], ON_DATA, files={**files, "/etc/crypttab": "vault /home/vault.img /data/key luks\n",
+                                                                           "/home/vault.img": "x"})
     assert "vault, an encrypted volume on sda, is opened with a key on this drive" in keys(h)
+
+
+ON_NAS = "95 22 0:70 / /nas rw - {} rw\n"
+
+
+@pytest.mark.parametrize("table, fstab", [
+    (ON_NAS.format("nfs4 nas:/x"), ""), ("", "nas:/x /nas nfs noauto 0 0\n"), (ON_NAS.format("fuse.sshfs me@nas:/"), ""),
+    (ON_NAS.format("autofs systemd-1"), "nas:/x /nas nfs noauto,x-systemd.automount 0 0\n"), ("", "")],
+    ids=["mounted", "in fstab", "by sshfs", "an automount", "by hand, not now"])
+@pytest.mark.parametrize("header", ["/data/hdr", "/dev/sdb1"])
+def test_the_header_here_of_a_volume_on_a_share(tmp_path, table, fstab, header):
+    """On no drive of this computer was taken for all of it on this drive: the one header there is was offered for erasing."""
+    files = {"/etc/crypttab": f"vault /nas/vault.img none luks,header={header}\n", "/etc/fstab": fstab, "/data/hdr": "x"}
+    luks = n("sdb", "disk", ch=[n("sdb1", fs="crypto_LUKS")])
+    h = computer(tmp_path, DISKS, [SYSTEM, DATA if "data" in header else luks], (ON_DATA if "data" in header else ROOT) + table, files=files)
+    assert offered(h) == set() and "holds the encryption keys of vault" in RT.blocked(RT.find(h, "sdb"))
+
+
+def test_a_volume_in_a_file_that_isnt_there_now(tmp_path):
+    """Another drive is mounted at /data/usb by hand: its file was said to be on the one with that folder."""
+    files = {"/etc/crypttab": "vault /data/usb/vault.img none luks,header=/data/hdr\n", "/data/hdr": "x", "/data/key": "x", "/data/usb/other": "x"}
+    h = computer(tmp_path, DISKS, [SYSTEM, DATA], ON_DATA, files=files)
+    assert offered(h) == set() and "an encrypted volume that may be on another drive" in RT.blocked(RT.find(h, "sdb"))
+    h = computer(tmp_path / "key", DISKS, [SYSTEM, DATA], ON_DATA, files={**files, "/etc/crypttab": "vault /data/usb/vault.img /data/key luks\n"})
+    assert "vault, an encrypted volume that may be on another drive, is opened with a key on this drive" in keys(h)
+
+
+def test_a_header_in_a_file_that_isnt_there_now(tmp_path):
+    """And what is to be mounted from a file on that drive may be on any."""
+    h = computer(tmp_path, THREE, [SYSTEM, DATA, CLOSED], ON_DATA, files={
+        "/etc/crypttab": "vault /dev/sdc1 none luks,header=/keys/hdr\n", "/etc/fstab": "/data/usb/keys.img /keys ext4 loop,noauto 0 0\n"})
+    assert offered(h) == {"sdc"} and "/keys, which isn't mounted now, may be on this drive" in RT.blocked(RT.find(h, "sdb"))
 
 
 @pytest.mark.parametrize("udev, pool", [("S:zvol/tank/swap\n", True), ("S:zvol/tank/swap\n", False), ("", False)])
@@ -217,6 +327,8 @@ def test_a_filesystems_own_device_that_nothing_shows(tmp_path):
     assert "The filesystem on /dev/sdc1 (/films) keeps a part of its files, or its journal, on sdb1, on this drive" in keys(h) and not keys(h, "sdc")
     h = computer(tmp_path / "2", THREE, tree, ROOT + "90 22 8:33 / /films rw - xfs /dev/sdc1 rw,rtdev=/dev/sdb1\n", files={"/etc/fstab": line.format("")})
     assert keys(h).count("/films") == 1
+    twice = "".join(f"9{i} 22 8:33 / {p} rw - xfs /dev/sdc1 rw,rtdev=/dev/sdb1\n" for i, p in enumerate(("/films", "/srv/films")))
+    assert keys(computer(tmp_path / "4", THREE, tree, ROOT + twice)).count("The filesystem on") == 1       # mounted in two places
     h = computer(tmp_path / "3", {**DISKS, "sdb": ["sdb1", "sdb2"]}, [SYSTEM, n("sdb", "disk", ch=[n("sdb1"), n("sdb2", fs="xfs")])], ROOT,
                  files={"/etc/fstab": "/dev/sdb2 /films xfs noauto,rtdev=/dev/sdb1 0 0\n"})
     assert not keys(h)                                                      # all of it is on this one

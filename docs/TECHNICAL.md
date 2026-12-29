@@ -2539,7 +2539,9 @@ by, which the kernel says only of a mounted one, such a `/boot` has to be mounte
 where it isn't used any more; a FUSE program's folder that keeps its files somewhere on this computer and doesn't say where, a
 pool of folders or an encrypted view, counts as on every mounted drive, `Backing.vague`; a folder of the system that is a
 link to another drive, `/var` or `/opt` moved to a larger one or any folder of `/var` and `/usr`, counts as the mount point would,
-`Backing._elsewhere`; swap on a ZFS volume is on its pool's drives, by udev's name for it); every drive is refused while that
+`Backing._elsewhere`: one that stays on a mount that is looked at anyway adds no doubt of its own (from a live system, whose `/` can't be
+told, `/bin` refused every drive), and one into a folder this user may not look into, `/var/www` in somebody's home, only may be on each
+mounted drive, with the command that tells; swap on a ZFS volume is on its pool's drives, by udev's name for it); every drive is refused while that
 can't be told, `/etc/fstab` or the mount table being unreadable included, and one with a partition or an open volume
 `lsblk` didn't list (looked for upwards as well, `left_out`), or whose type it doesn't say (`_kind_missing`), is refused by itself. None of this is the last word: every
 command that erases begins with `sudo wipefs -qna DEVICE &&`. That opens the drive as its only user and changes
@@ -2574,7 +2576,10 @@ name that is opened, where that names a drive of this computer: `_mapped`) has f
 take turns at one place, and so does what that lies on in turn (a folder or an image of another drive that isn't mounted, which is then the
 one to mount first: `Backing._lies`, which remembers the places it came through, so that what leads back to itself ends, and keeps each drive once), so a
 drive that would be mounted there gets no commands for a header (mount it, and choose it again) and the step for a key; a file that is
-nowhere to be found is said to be, on every drive with something on it. A path that goes through a folder the user may not look into
+nowhere to be found is said to be, on every drive with something on it. The volume itself can be a file too (`Backing.volume`, `_file`): one
+on a share is on no drive of this computer, and one that isn't there now can't be told, for a drive mounted by hand may have it.
+Neither is ever "all of it on this drive", which alone says that a header goes with what it opens (`_apart`; the drive with the one header
+of a volume on a share was offered for erasing: the look at the fixes of 2026-12-29). A path that goes through a folder the user may not look into
 (`/root/header`) says nothing of the drive, for a link in there can lead to any (`Backing._follow`; it was taken for the system's own, and the
 drive with the one header offered for erasing: review of 2026-12-29): a key's step says so, with the command that tells, and for a header no
 drive with something on it gets commands until *Look where they are* has asked the administrator helper (`key_places`: the files crypttab

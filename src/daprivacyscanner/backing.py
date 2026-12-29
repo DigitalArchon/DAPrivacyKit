@@ -178,7 +178,10 @@ class Backing:
         return self._follow(path)[0]
 
     def _follow(self, path: str) -> tuple[str, bool]:
-        """(a path with its links followed, whether each part of it could be looked at): in a folder this user may not look into, a
+        return self._walk(path)[:2]
+
+    def _walk(self, path: str) -> tuple[str, bool, bool]:
+        """(a path with its links followed, whether each part of it could be looked at, whether they lead round in a circle): in a folder this user may not look into, a
         link can lead anywhere. A header reached through /root was taken for one on the system's drive, and the drive it is on
         offered for erasing (review of 2026-12-29). Not looked for on a network share, which may not answer."""
         done, todo, links = "/", [p for p in path.split("/") if p], 0
@@ -190,21 +193,21 @@ class Backing:
             here = os.path.join(done, part)
             m = self.on(done)
             if m is not None and network_fs(m.fstype):
-                return os.path.join(here, *todo), True
+                return os.path.join(here, *todo), True, False
             try:
                 to = os.readlink(self.host.sys_path(here))
             except OSError as e:
                 if e.errno not in (errno.EINVAL, errno.ENOENT, errno.ENOTDIR):      # (not a link; nothing there)
                     found = self._asked().get(path)
-                    return (found[0], True) if found else (os.path.join(here, *todo), False)
+                    return (found[0], True, False) if found else (os.path.join(here, *todo), False, False)
                 done = here
                 continue
             links += 1
             if links > MOST_LINKS:
-                return path, False
+                return path, False, True
             done = "/" if to.startswith("/") else done
             todo = [p for p in to.split("/") if p] + todo
-        return done, True
+        return done, True, False
 
     def _asked(self) -> dict[str, list]:
         """{a file crypttab names: [where it is, whether it is there]} by the administrator helper, where that is running: it may
@@ -388,7 +391,10 @@ class Backing:
         if "/" not in self.seen:
             doubts.append("what is mounted couldn't be read")
         known = False
+        judged = set()                          # the mounts that are looked at here: what of them couldn't be told is said, or known otherwise
         for point, m in self.seen.items():
+            if point in LIVE_MEDIA or system_point(point, homes):
+                judged.add(point)
             if point in (*LIVE_MEDIA, "/sysroot"):
                 known |= self.mount(m) is not None
             elif not system_point(point, homes):
@@ -427,8 +433,16 @@ class Backing:
             add(self.path(name, real=True) if kind == "file" else self.node(name), f"swap on {name}",
                 f"what the swap on {name} is on couldn't be read")
         known_ = set(on)                        # (most of these links stay on the drive they are on: /bin, /var/run)
-        for folder, real in self._elsewhere():
+        for folder in self._elsewhere():
+            real, sure, round_ = self._walk(folder)
             now, later = self._lies(folder)     # (what isn't mounted now and can't be told, the running system does without)
+            at = self.on(real)
+            if round_ or sure and at is not None and at.point in judged:
+                now = now or set()
+            elif not sure:                      # through a folder of another user's or of root's: to any place that is mounted
+                now = set()
+                for d in self._all(self.mount(m) or set() for m in self.mounts if m.fstype != "autofs") or ():
+                    add({d} - known_, f"{folder}, a link to {real}{PERHAPS}sudo realpath {shlex.quote(folder)} says where that is", "")
             add(None if now is None else now - known_, f"{folder}, a link to {real}", f"what {folder}, a link to {real}, is on couldn't be read")
             for point, x in later.items():
                 for got in x.drives:
@@ -436,8 +450,8 @@ class Backing:
                         f"{PERHAPS}{x.by} doesn't say which drives it uses" if x.by else ", which isn't mounted now"), "")
         return on, doubts
 
-    def _elsewhere(self) -> list[tuple[str, str]]:
-        """(a folder of the running system that is a link, where that leads): /var moved to a larger drive, with a link left where
+    def _elsewhere(self) -> list[str]:
+        """The folders of the running system that are links: /var moved to a larger drive, with a link left where
         it was. Only the drive with the mount point itself was the system's, and the other was offered for erasing."""
         inside = []
         for top in ("/var", "/usr"):
@@ -451,7 +465,7 @@ class Backing:
                 os.readlink(self.host.sys_path(folder))
             except OSError:
                 continue
-            out.append((folder, self.real(folder)))
+            out.append(folder)
         return out
 
     def homes(self, home: str) -> tuple[str, ...]:
@@ -672,7 +686,7 @@ class Backing:
             return None
         key, source = m.source.partition("=")[0], self.as_node(m.source)
         if self._of_a_path(m):                  # another folder, or a file with a filesystem in it: that may not be mounted either
-            on, later = self._lies(m.source, been | {m.point})
+            on, later = self._file(m.source, been | {m.point})
             return self._all([on, *(None if x.by else d for x in later.values() for d in x.drives)])
         if not source.startswith("/dev/"):      # a share, memory, a ZFS dataset
             return self.mount(Mount(m.point, "", m.fstype, source)) if m.fstype != "none" else self.path(source)
@@ -711,6 +725,18 @@ class Backing:
             self._found[path, been] = self._look(path, been) if len(been) < MOST_LINKS else (None, {})
         return self._found[path, been]
 
+    def _file(self, path: str, been: frozenset[str] = frozenset()) -> tuple[set[str] | None, dict[str, Later]]:
+        """The same for a file, or a folder, that something is to be on: None where it isn't there now either, and nothing that is named
+        would have it. A drive that is mounted by hand has it then, not the one with the place where that is done."""
+        on, later = self._lies(path, been)
+        real, sure = self._follow(path)
+        return (None if sure and not later and not self._away(self.on(real)) and self._gone(real) else on), later
+
+    @staticmethod
+    def _away(m: Mount | None) -> bool:
+        """Whether what is on it isn't looked at: a share may not answer."""
+        return m is not None and (m.fstype == "autofs" or network_fs(m.fstype))
+
     def _look(self, path: str, been: frozenset[str]) -> tuple[set[str] | None, dict[str, Later]]:
         real, sure = self._follow(path)
         here = self.on(real)
@@ -718,7 +744,7 @@ class Backing:
         for m in self.not_mounted():
             if m.point not in been and any(m.point in self._above(p) for p in (path, real)) and (
                     here is None or here.fstype == "autofs" or len(m.point) > len(here.point)):
-                on, first = self._lies(m.source, been | {m.point}) if self._of_a_path(m) else (
+                on, first = self._file(m.source, been | {m.point}) if self._of_a_path(m) else (
                     None if self.vague(m) else self._spec(m, been), {})
                 for point, x in first.items():
                     later.setdefault(point, Later(x.how, by=x.by)).add(*x.drives)
@@ -789,9 +815,7 @@ class Backing:
         real, sure = self._follow(path)
         if not sure:
             return Place(waiting=waiting, shut=True)
-        here = self.on(real)
-        away = here is not None and (here.fstype == "autofs" or network_fs(here.fstype))
-        return Place(on=on or set(), waiting=waiting, lost=on is None or not away and not waiting and self._gone(real))
+        return Place(on=on or set(), waiting=waiting, lost=on is None or not self._away(self.on(real)) and not waiting and self._gone(real))
 
     def _gone(self, path: str) -> bool:
         said = next((there for where, there in (self._by_root or {}).values() if where == path), None)
@@ -837,7 +861,8 @@ class Backing:
     def volumes(self) -> tuple[list[tuple[str, list[str]]], list[str]]:
         """([(what says so, the fields of a line as crypttab has them)], the files among these that can't be read) of every volume that
         is said to be opened with something: /etc/crypttab, the one mkinitcpio puts in the start-up image instead, and the kernel's
-        command line. A key or a header that is only named by its path in the last two is in that image, and left out."""
+        command line. A key or a header that is only named by its path in the last two is in that image, and left out (dracut without
+        systemd looks for such a key on every drive there is: which had it, nothing says)."""
         out, shut = [], []
         lines = self.crypttab()
         if lines is None:
@@ -863,6 +888,7 @@ class Backing:
             return []
         said = [w.replace('"', "").partition("=")[::2] for w in re.findall(r'(?:[^\s"]|"[^"]*")+', text)]
         found: dict[str, list[str]] = {}        # by the volume's number; "" for any of them
+        more: list[tuple[list[str], str]] = []  # what else a volume is opened with: dracut tries each key it is given
 
         def of(number: str) -> list[str]:
             return found.setdefault(number, [f"luks-{number}" if number else UNNAMED, f"UUID={number}" if number else "", "none", ""])
@@ -878,11 +904,12 @@ class Backing:
             elif key == "luks.key":
                 parts = re.fullmatch(rf"(/[^:]*:(?:{A_DEVICE}).*?):((?:{A_DEVICE}).*)", rest)
                 volume = of(number) if parts is None else found.setdefault(parts.group(2), [UNNAMED, parts.group(2), "none", ""])
+                more += [(volume, volume[2])] if volume[2] != "none" else []
                 volume[2] = parts.group(1) if parts else rest
         numbers = {v.removeprefix("luks-") for k, v in said if k.removeprefix("rd.") == "luks.uuid"} | {k for k in found if k and "=" not in k}
         if "" in found and len(numbers) == 1:   # a key for any of them, and there is one
             found[""][1] = f"UUID={next(iter(numbers))}"
-        out = list(found.values())
+        out = [*found.values(), *([volume[0], volume[1], key, ""] for volume, key in more)]
         for key, value in said:
             parts_ = [p.replace("\\:", ":") for p in re.split(r"(?<!\\):", value)]
             if key == "cryptkey" and len(parts_) == 3 and parts_[0] != "rootfs":
@@ -897,11 +924,12 @@ class Backing:
         return out
 
     def volume(self, device: str) -> set[str] | None:
-        """Of the device crypttab names for a volume, whatever is said to be on it; of the file, where it names one."""
+        """Of the device crypttab names for a volume, whatever is said to be on it; of the file, where it names one. A file that isn't
+        there now can't be told of, whatever would have it in it: its header would go with the drive it is said to be on."""
         node = self.as_node(device)
         if node.startswith("/") and not node.startswith("/dev/"):
-            on, later = self._lies(node)
-            return self._all([on, *(None if x.by else d for x in later.values() for d in x.drives)])
+            on, later = self._file(node)
+            return None if later else on
         return self.node(node) if node else None
 
     def _closed(self, name: str, been: frozenset[str] = frozenset()) -> set[str] | None:

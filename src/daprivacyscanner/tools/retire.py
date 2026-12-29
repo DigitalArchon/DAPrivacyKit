@@ -357,9 +357,15 @@ def _needed(d: Disk, host: Host, devices: list[blockdev.Device], where: Backing)
         on = where.volume(f[1])
         if on and on <= {d.name}:
             continue                            # all of it is on this drive
-        whose = f"{f[0]}, an encrypted volume on {_listed(sorted(on - {d.name})) if on else 'another drive'}, is opened with a "
+        whose = f"{f[0]}, an encrypted volume{_apart(on, d)}, is opened with a "
         key = where.place(f[2]) if len(f) > 2 else Place()
         which = blockdev.kernel_name(host, where.as_node(f[1])) or f[1]
+        if not empty:                           # (a header has a name, and a blank drive nothing that has one)
+            for option in _header_options(f):
+                if where.place(option).lost and (which, option) not in told:
+                    told.add((which, option))
+                    d.needed.append(f"{whose}header kept apart from it, which holds its keys and couldn't be found ({option}, in {said}). Look "
+                                    "for it on this drive, and copy it to another one if it is there.")
         if (which, *f[2:3]) in told or not which and any(f[2:3] == list(k[1:]) for k in told):
             continue                            # by crypttab and by the kernel's command line
         told.add((which, *f[2:3]))
@@ -383,10 +389,6 @@ def _needed(d: Disk, host: Host, devices: list[blockdev.Device], where: Backing)
         elif key.lost:
             d.needed.append(f"{whose}key that couldn't be found ({f[2]}, in {said}). If it is on this drive, copy it to another one, or "
                             "make sure that its passphrase opens the volume.")
-        for option in _header_options(f):
-            if where.place(option).lost:
-                d.needed.append(f"{whose}header kept apart from it, which holds its keys and couldn't be found ({option}, in {said}). Look "
-                                "for it on this drive, and copy it to another one if it is there.")
     if empty:
         return
     kernel = {name: k for k, name in blockdev.dm_names(host).items()}
@@ -407,12 +409,14 @@ def _parts_apart(d: Disk, host: Host, where: Backing) -> list[tuple[Mount, str]]
     mine = {x.name: x for x in d.tree}
     out: list[tuple[Mount, str]] = []
     for m in [*where.mounts, *where.not_mounted()]:
-        of = where.volume(m.source) if m.source and any(f"{o}=" in m.options for o in blockdev.OWN_DEVICES) else set()
-        if of is not None and of <= {d.name}:
-            continue                            # nothing apart, or all of it here
+        if not m.source or not any(f"{o}=" in m.options for o in blockdev.OWN_DEVICES):
+            continue                            # nothing apart
+        of = where.volume(m.source)
+        if of and of <= {d.name}:
+            continue                            # all of it here
         for _, name in blockdev.further_devices(host, m):
-            if name in mine and mine[name].fstype not in _HELPS and (m, name) not in out:
-                out.append((m, name))
+            if name in mine and mine[name].fstype not in _HELPS and not any((x.source, on) == (m.source, name) for x, on in out):
+                out.append((m, name))           # (once, wherever it is mounted)
     return out
 
 
@@ -424,10 +428,9 @@ def _keys_of_another(d: Disk, host: Host, devices: list[blockdev.Device], where:
     luks = [x for x in d.tree if x.fstype == "crypto_LUKS"]
 
     def keeps(x: str, volume: str, on: set[str] | None, line: str = "") -> str:
-        if on is not None and on <= {d.name}:
+        if on and on <= {d.name}:               # (no drive at all is another place: a share)
             return ""                           # all of it is on this drive
-        return (f"{x}, on this drive, holds the encryption keys of {volume} (a detached LUKS header), which is on "
-                f"{_listed(sorted(on - {d.name})) if on else 'another drive'}: without them, what is there can never be opened "
+        return (f"{x}, on this drive, holds the encryption keys of {volume} (a detached LUKS header), an encrypted volume{_apart(on, d)}: without them, what is there can never be opened "
                 "again, so the app gives no commands to erase this drive. Move the header to another drive first, open the volume with "
                 f"it there, and delete the one here.{line}")
     opened = _headers_apart(host, devices)
@@ -451,8 +454,8 @@ def _keys_of_another(d: Disk, host: Host, devices: list[blockdev.Device], where:
             holds = len(d.tree) > 1 or bool(d.tree and d.tree[0].fstype)
             if place.shut and holds and not (volume_on and volume_on <= {d.name}):
                 d.keys_shut.append(option)
-                return (f"The encryption keys of {f[0]} (its LUKS header), an encrypted volume on "
-                        f"{_listed(sorted(volume_on - {d.name})) if volume_on else 'another drive'}, are in {option} ({said} says so), and "
+                return (f"The encryption keys of {f[0]} (its LUKS header), an encrypted volume"
+                        f"{_apart(volume_on, d)}, are in {option} ({said} says so), and "
                         + ("where that is couldn't be told" if host.privileged else "only the administrator can tell where that is")
                         + ": a link there can lead to this drive. Without them, that volume can never be opened again, so the app gives no "
                         "commands to erase this drive yet. " + (
@@ -465,8 +468,8 @@ def _keys_of_another(d: Disk, host: Host, devices: list[blockdev.Device], where:
                     where_it_is = (f"{point} is a folder {later.by} makes of others, without saying on which drives they are: this may be one"
                                    if later.by else f"{point}, which isn't mounted now, {'is' if later.is_on(d.name) else 'may be'} on this drive")
                     first = ("Copy the header to a folder on another drive, say so in that line" if later.by else f"Mount it ({later.how})")
-                    return (f"The encryption keys of {f[0]} (its LUKS header), an encrypted volume on "
-                            f"{_listed(sorted(volume_on - {d.name})) if volume_on else 'another drive'}, are in {option} ({said} says so), and "
+                    return (f"The encryption keys of {f[0]} (its LUKS header), an encrypted volume"
+                            f"{_apart(volume_on, d)}, are in {option} ({said} says so), and "
                             f"{where_it_is}. Without them, that volume can never be opened again, so the app gives no commands to erase this "
                             f"drive yet. {first}, and choose the drive again. (If the volume isn't used any more, take it out of "
                             f"{said} instead.)")
@@ -478,6 +481,13 @@ def _keys_of_another(d: Disk, host: Host, devices: list[blockdev.Device], where:
                 if why:
                     return why
     return ""
+
+
+def _apart(on: set[str] | None, d: Disk) -> str:
+    """Where an encrypted volume is that needs something of this drive, after "an encrypted volume"."""
+    if on is None:
+        return " that may be on another drive"
+    return f" on {_listed(sorted(on - {d.name}))}" if on - {d.name} else " that isn't on a drive of this computer now"
 
 
 def _header_options(f: list[str]) -> list[str]:
