@@ -168,8 +168,11 @@ _ORGANIZATION = re.compile(r"organi[sz]ation$|corporation$|business$|company$", 
 _NO_PERSON = re.compile(r"universit(?:y|ies)$|institut(?:e|ion)$|librar(?:y|ies)$|college$|school$|museum$|association$|^ngo$|^brand$|store$|shop$"
                         r"|agency$|group$|club$|office$|" + _ORGANIZATION.pattern, re.I)
 # somebody of a company's, by what a tag in what is said of it is called (_words)
-_OF_IT = re.compile(r"\b(?:members?|employees?|founders?|makers?|creators?|contributors?|authors?|editors?|directors?|staff|owners?|chair(?:m[ae]n|wom[ae]n|person)?|presidents?|secretary"
-                    r"|persons?|people|ceo|heads?|partners?|treasurers?|coordinators?|leaders?|officers?|administrators?|proprietors?|principals?|managers?|translators?|illustrators?|photographers?|representatives?|alumn(?:i|us|a))$", re.I)
+_OF_IT = re.compile(r"\b(?:co|copy|sub|vice|web)?(?:members?|employees?|founders?|makers?|masters?|creators?|contributors?|authors?|editors?|writers?|designers?|narrators?|(?:proof)?readers?|directors?|staff"
+                    r"|owners?|(?:chair|spokes)(?:m[ae]n|wom[ae]n|persons?|people)?|presidents?|secretary|persons?|people|ceo|chiefs?|heads?|partners?|treasurers?|coordinators?|leaders?|officers?|administrators?"
+                    r"|proprietors?|principals?|managers?|translators?|illustrators?|photographers?|representatives?|alumn(?:i|us|a))(?: in chief| at large)?$", re.I)
+# where a company is, and how it is reached: what is said there with nobody's name is the company's own (https://schema.org/ContactPoint)
+_ITS_OWN = re.compile(r"^(?:contact ?points?|(?:postal ?)?address|location)$", re.I)
 _PHONE = re.compile(r"\b(?:tele)?phone(?: ?number)?$|\bfax(?: ?number)?$|\bmobile$", re.I)
 _TRIPLES = re.compile(r"turtle|yaml|\bn3\b|n-triples|n-quads|\btrig\b|\brdf\b", re.I)     # other ways to write such data, which aren't read
 _IN_TRIPLES = re.compile("author|creator|contributor|editor|translator|illustrator|publisher|copyright|person|mail|maker|name", re.I)
@@ -186,13 +189,17 @@ _FILES = (r"(?:a?png|jpe?g|jfif|jxl|gif|webp|avif|hei[cf]|bmp|ico|tiff?|psd|eps|
 _SCHEMES = r"(?:mailto|acct|xmpp|sips?|im|matrix|tel|fax|sms(?:to)?|mms(?:to)?|skype|callto|facetime(?:-audio)?|whatsapp|viber|tg|sgnl):"
 # one that reaches somebody, by mail, telephone or an account of theirs, and no page about them; not every "@" is in one: logo@2x.min.png is a
 # picture for a sharp screen, site@1.2 a version, "Books@Work" a name. (Looked for in _plain text. After other words a scheme has what it is for
-# right behind it, but for a telephone number.)
+# right behind it, but for a telephone number. One of a book's 13 digits, "mobile: 978-…", is none.)
 _REACHES = re.compile(r"""^\s*""" + _SCHEMES + r"""|(?<![\w./+-])""" + _SCHEMES + r"""(?=\S)
-    |(?<![\w./+-])(?:tel(?:ephone)?|phone|ph|fax|mobile)\b[:.]{0,2}\s?\+?[(\d][\d\s().-]{6,}
-    |(?:^|[\s:("'])\+\d{1,3}[\s().-]{0,2}(?:\d[\s().-]{0,2}){6,13}(?!\d)
+    |(?:(?<![\w./+-])|(?<=\btel/)|(?<=\btel\./)|(?<=\bfax/)|(?<=phone/))
+    (?:tel(?:e(?:ph|f)on[eo]?|efoon|efax)?|tlf|phone|ph|fax|mob(?:ile?)?|movil|cell|handy)(?:\s?(?:numbers?|nummer|nr|num|no))?\b[\s:.)]{0,4}
+    (?!97[89](?:[\s-]?\d){10}(?!\d))\+?[(\d][\d\s()./-]{6,}
+    |(?:^|[\s:("',;/])\+\d{1,3}[\s()./-]{0,3}(?:\d[\s()./-]{0,3}){6,13}(?!\d)
     |(?:[\w.+%-]{1,64}|"[^"\n]{1,64}")(?:@|%40|\s?[([{]\s?at\s?[)\]}]\s?)(?!v?\d+\.(?:\d|x\b)|\d(?:\.\d)?x\.(?:ai|mov|zip)\b)
     (?:localhost\b|\[[\da-f.:]{3,45}\]|(?:[\w-]{1,63}(?:\.|\s?[([{]\s?dot\s?[)\]}]\s?)){1,8}(?!""" + _FILES + r""")
     (?:xn--[\w-]{1,59}|[^\W\d_]{2,24})(?![^\W_]|-\w|\.[^\W\d_]))""", re.I | re.X)
+_DASHES = "\u2010\u2011\u2012\u2013\u2014\u2015\u2212"
+_MAY_REACH = re.compile(r"[@:/%\d(\[{]|\.me\b", re.I)               # one of which is in all of these, and in those below: quick to look for
 # an account's page, by the @ before its name (https://mastodon.example/@jane): not a place on a map (/@-33.86,151.2,17z), nor a file of a package's,
 # by where it is (https://unpkg.com/@name/logo.png) or by its end, behind a path after the name (/@name/logo.svg)
 _HANDLE = re.compile(r"""(?<!/npm)(?<!/package)(?<!unpkg\.com)(?<!skypack\.dev)(?<!esm\.sh)/(?:@|%40)(?![-+]?\d{1,3}(?:\.\d+)?(?:,|%2C)[-+]?\d
@@ -479,7 +486,7 @@ class _Reader:
         """Lists a name; whether it is one."""
         who = who.strip()[:300]
         real = bool(who) and who.casefold() not in NOBODY and not _THREAD.match(who) and not _LICENCE.fullmatch(who) \
-            and not who.startswith("calibre (")                     # the program a book was made with, as its contributor
+            and not who.startswith(("calibre (", "Matplotlib v"))   # the program a book was made with, as its contributor; or a diagram in it
         if real:
             self.add(what, who, part)
         return real
@@ -736,11 +743,14 @@ class _Reader:
                         else:
                             someone(*items[0], not address)
 
-        def makers(item: dict[str, Any], called: dict[str, str], linked: bool, of: _Linked) -> None:
-            """Those `item` itself names as who made something, or is about. `linked`: it is linked data."""
+        def makers(item: dict[str, Any], called: dict[str, str], linked: bool, of: _Linked, its: bool) -> bool:
+            """Those `item` itself names as who made something, or is about. `linked`: it is linked data. `its`: it says how a company is reached.
+            Whether it is a company, or such a part of what is said of one."""
             self.go_on()
             kinds = of.types(item)
-            company = any(_ORGANIZATION.search(x) for x in kinds)
+            its = its and not any(x.lower() == "person" for x in kinds) and not any(
+                _NAMED.search(x) or _OF_A_PERSON.search(x) or _DISPLAYED.search(x) for x in map(_words, called.values()))
+            company = its or any(_ORGANIZATION.search(x) for x in kinds)
             of_one = company or any(_NO_PERSON.search(x) for x in kinds)        # (with a legal name, which people have none of)
             if any(x.lower() == "person" for x in kinds):
                 someone(item, of, False)
@@ -768,25 +778,25 @@ class _Reader:
                 elif _MAIL.search(name):                # {"email": {"@value": …}} too
                     someone([y for x in _listed(item[key]) for y in (x.values() if isinstance(x, dict) else [x])
                              if isinstance(y, str) and _ADDRESS.search(y[:MOST_CALLED])], of)
+            return company
 
         def read(of: _Linked) -> None:
-            todo: list[tuple[Any, bool, bool]] = [(of.data, True, False)]
+            todo: list[tuple[Any, bool, bool, bool]] = [(of.data, True, False, False)]
             while todo:
-                item, made, linked = todo.pop()
+                item, made, linked, its = todo.pop()
                 if isinstance(item, str):
                     self.place(item, part, True)
                 elif isinstance(item, list):
-                    todo.extend((x, made, linked) for x in reversed(item))
+                    todo.extend((x, made, linked, its) for x in reversed(item))
                 elif isinstance(item, dict):
                     called = {key: of.word(key) for key in item if key != "@context"}
                     linked = linked or any(key[:1] == "@" for key in item)     # (elsewhere "references", say, is a word like others)
-                    if made:
-                        makers(item, called, linked, of)
+                    company = made and makers(item, called, linked, of, its)
                     for key, name in reversed(called.items()):
                         within = item[key]
                         if name == "@reverse":          # (what is in it isn't said of it, but of `item`)
                             within = [x for y in _listed(within) for x in (y.values() if isinstance(y, dict) else [y])]
-                        todo.append((within, made and not (linked and name in _SUBJECT), linked))
+                        todo.append((within, made and not (linked and name in _SUBJECT), linked, company and bool(_ITS_OWN.search(_words(name)))))
 
         for piece in pieces:
             try:
@@ -838,7 +848,7 @@ class _Reader:
         agent = 0                               # and who has the rights in a picture in it (Creative Commons' Agent)
         issued = 0                              # and an element that says who published it (dc:publisher)
         issuing: list[str] = []                 # the text in it, from one tag to the next
-        before = ""                             # and the end of what came before that, with no address in it
+        before = plain_before = ""              # and the end of what came before that, with no address in it (as it is, and _plain)
         kinds: list[tuple[int, bool]] = []      # what is in it that says of which kind it is (<Organization>): how deep, and whether it is no person
         reached: dict[str, bool] = {}           # the mail addresses and the like of who made or published it, by reference (resource=); a person's?
         companies: set[str] = set()             # and those said to be a company's, here or in another place
@@ -945,21 +955,23 @@ class _Reader:
         def issued_so_far() -> None:
             """What was said since the last tag in an element for who published it: where that is an address, it is somebody's, but where it is
             said to be of a company. One with a tag in the middle is one as well (jane@<wbr/>example.org)."""
-            nonlocal before
+            nonlocal before, plain_before
             if issuing:
+                self.go_on()                    # (a page can have a tag at every letter)
                 who = "".join(issuing)
                 issuing.clear()
                 if len(who) > 5000:
                     raise _Cut()
                 if kinds and kinds[-1][1]:
-                    before = ""
+                    before = plain_before = ""
                     return
-                for text in dict.fromkeys((who, before + who)):
-                    if it := _found(plain := _plain(text)):
+                plainly = _plain(who)
+                for text, plain in ((who, plainly), (before + who, plain_before + plainly)) if before else ((who, plainly),):
+                    if it := _found(plain):
                         self.person(whom, text if len(text) < 200 else plain[max(0, it.start() - 60):it.end() + 60], part)     # (it is shown cut short)
-                        before = ""
+                        before = plain_before = ""
                         return
-                before = (before + who)[-300:]
+                before, plain_before = (before + who)[-300:], (plain_before + plainly)[-300:]
 
         def in_page(name: str, said: dict[str, str]) -> None:
             """A <meta>, a <link> or data for programs in a book's page, or in its contents and properties (<meta property="…">
@@ -1030,7 +1042,7 @@ class _Reader:
                 named_in()
             elif not (names or maker or in_issuer) and {"property", "itemprop", "rel"} & said.keys() and _reaching(said, "resource", "href", "itemid", "content"):
                 named_in()                      # (whoever the place it is in is about: named in another one, by its number)
-            if names or any(map(_MAIL.search, whole)):
+            if names or any(map(_MAIL.search, whole)) and not (things and things[-1][1]):      # (a company's own is no person's, as in linked data)
                 def they(who: str) -> None:         # by mail: where it is an address
                     if names or _ADDRESS.search(who):
                         self.person(PAGE, who, part)
@@ -1156,7 +1168,7 @@ class _Reader:
                         self.person(CHANGE if "wordprocessingml" in space and name != "comment" else COMMENT, value, part)
 
         def end(tag: str) -> None:
-            nonlocal around, until, whose, deep, maker, subject, hanging, agent, within, issued, before
+            nonlocal around, until, whose, deep, maker, subject, hanging, agent, within, issued, before, plain_before
             issued_so_far()
             of_one = issued
             deep -= 1
@@ -1175,7 +1187,9 @@ class _Reader:
                 until = 0
                 done("".join(said))
             if of_one and not until:            # (what was read in it was read to its end)
-                p.CharacterDataHandler, before = issuer if issued else None, before if issued else ""
+                p.CharacterDataHandler = issuer if issued else None
+                if not issued:
+                    before = plain_before = ""
 
         entities = 0
 
@@ -1223,13 +1237,15 @@ class _Reader:
 
 
 def _plain(text: str) -> str:
-    """As the patterns for addresses want it: no accents or other marks on letters, nor what isn't seen (a soft hyphen, a space of no width)."""
-    return text if text.isascii() else "".join(x for x in unicodedata.normalize("NFKD", text) if unicodedata.category(x) not in ("Mn", "Mc", "Me", "Cf"))
+    """As the patterns for addresses want it: no accents or other marks on letters, nor what isn't seen (a soft hyphen, a space of no width), and one
+    kind of dash."""
+    return text if text.isascii() else "".join(
+        "-" if x in _DASHES else x for x in unicodedata.normalize("NFKD", text) if unicodedata.category(x) not in ("Mn", "Mc", "Me", "Cf"))
 
 
 def _found(plain: str) -> re.Match[str] | None:
     """The first of what is there to reach somebody by, or an account of theirs."""
-    return _REACHES.search(plain) or _ACCOUNT.search(plain) or _HANDLE.search(plain)
+    return (_REACHES.search(plain) or _ACCOUNT.search(plain) or _HANDLE.search(plain)) if _MAY_REACH.search(plain) else None
 
 
 def _reaches(address: str) -> bool:
@@ -1239,7 +1255,7 @@ def _reaches(address: str) -> bool:
 
 def _reaching(said: dict[str, str], *by: str) -> list[str]:
     """The addresses among a tag's that reach somebody. A picture's, or any text, has "@" in it for other reasons: "/@" in a text counts only where all of
-    it is addresses, and what they are for. What is too long to look at to its end is said not to be read, where there may be one."""
+    it is addresses, and what they are for ("Mastodon https://…/@jane"). What is too long to look at to its end is said not to be read, where there may be one."""
     out = []
     for k in by:
         if not (x := said.get(k, "")):
@@ -1249,7 +1265,7 @@ def _reaching(said: dict[str, str], *by: str) -> list[str]:
         x = x[:MOST_CALLED]
         plain = _plain(x)
         if _REACHES.search(plain) or k != "src" and (_ACCOUNT.search(plain) or _HANDLE.search(plain) and (
-                k != "content" or all(set("/@:") & set(word) or not re.search(r"\w", word) for word in x.split()))):
+                k != "content" or all(set("/@:") & set(word) or not re.search(r"\w", word) for word in re.sub(r"^\s*\w+(?=\s)", "", x).split()))):
             out.append(x.strip())
     return out
 

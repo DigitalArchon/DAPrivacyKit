@@ -3413,9 +3413,11 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
             return ramdisk.mounted(host, ramdisk.BROWSER, under=True)
         host, why, before = make_host(), "", closing()
         try:
-            if owner.has(ramdisk.BROWSER):              # (what an earlier quit said, which no panel was opened for)
-                browser.forget_left_open(host)
+            if owner.has(ramdisk.BROWSER):
                 why = "it couldn't be closed, so some of its files may still be in it"
+                # what an earlier quit said of it, which no panel was opened for; not what another window said of the one that is open now
+                if before or owner.owns(host, ramdisk.BROWSER, ramdisk.folder(host, ramdisk.BROWSER)):
+                    browser.forget_left_open(host)
             msg = browser.close_disk(host, helper)
             if before and not closing() and there() and owner.has(ramdisk.BROWSER):     # given back meanwhile, by the close it was looked at in
                 msg = browser.close_disk(host, helper)
@@ -3763,6 +3765,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
                 ("Presentation mode", lambda: presentation.end_session(make_host(), presentation_owner))]
             for what, step in steps:
                 bounded(what, step)
+            withdraw(prompts)                   # one a tool put up since, which would stay on the screen with no app behind it
             quit_state.update(told=told, left=left, settled=settled, browser_disk=closed)
             return quit_state
 

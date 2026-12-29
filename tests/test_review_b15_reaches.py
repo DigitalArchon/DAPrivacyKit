@@ -6,6 +6,7 @@ from __future__ import annotations
 import pytest
 
 from daprivacyscanner.tools import authors
+from test_review_b15_books import book as in_a_book
 from test_review_b15_mail import COMPANY, MAIL, found, ld, lds, page
 
 DC = 'xmlns:dc="http://purl.org/dc/elements/1.1/"'
@@ -118,6 +119,7 @@ def test_an_account_is_somebodys_however_it_is_written(tmp_path, whose, tag, to)
         "https://cdn.example/bootstrap@5.x.min.css", "https://cdn.example/npm/@longbooks/logo.svg", "https://www.google.com/maps/place/Long+Books/@-33.8688,151.2093,17z", "https://www.google.com/maps/@33,151,17z",
         "https://cdn.example/npm/%40longbooks/logo.svg?v=1")),
     '<div itemprop="publisher" itemscope=""><meta itemprop="description" content="Books, see https://cdn.example/@books or not"/></div>',
+    '<div itemprop="publisher" itemscope=""><meta itemprop="description" content="See also https://cdn.example/@books"/></div>',
     '<a rel="publisher" href="https://longbooks.example/"><img src="../images/logo@2x.png" alt="Long Books"/></a>', '<a rel="author" href="about.xhtml"><img src="../images/me@2x.webp" alt=""/></a>',
     '<div itemprop="publisher" itemscope=""><img itemprop="logo" src="logo@2x.png"/><b itemprop="name">Long Books</b></div>',
     '<div itemprop="author" itemscope="" itemtype="https://schema.org/Person"><img itemprop="image" src="face@3x.jpg"/><meta itemprop="description" content="Meet us @ the fair"/></div>',
@@ -152,7 +154,8 @@ def test_many_at_signs_take_no_time():
     import time
     began = time.monotonic()
     for text in ("a" * 5000 + "@", "a@" * 2500, "a@" + "b." * 2500, "a.b-" * 1250, '"' * 5000, '"a' * 2500, "/@a." * 1250, "/@" + "a" * 5000, "//" * 2500, ("/@a/" + "a.css." * 48) * 17,
-                 "/@a/b." * 830, " tel:" * 1000, " tel: " * 830, " ab-cd:" * 700, " www." * 1000, "//au.linkedin.com/in" * 250):
+                 "/@a/b." * 830, " tel:" * 1000, " tel: " * 830, " ab-cd:" * 700, " www." * 1000, "//au.linkedin.com/in" * 250,
+                 " tel" * 1250, " tel no.: " * 500, " +1 / 2 / 3" * 450, " tel 978-1-2-3-4-5" * 270, "tel/fax/" * 620, " mobile 97" * 500, " +" + "1 " * 2499):
         authors._REACHES.search(text)
         authors._ACCOUNT.search(text)
         authors._HANDLE.search(text)
@@ -162,7 +165,7 @@ def test_many_at_signs_take_no_time():
 # ------------------------------------------------------------------ what the next readers found
 
 @pytest.mark.parametrize("words", [
-    "Telegram https://t.me/janesmith", "https://t.me/janesmith | https://wa.me/61255501234", "https://t.me/janesmith (Telegram)", f"ORCID {ORCID}", f"{ACCOUNT} | https://social.example/@jane"])
+    "Mastodon https://mastodon.social/@jane", "Telegram https://t.me/janesmith", "https://t.me/janesmith | https://wa.me/61255501234", "https://t.me/janesmith (Telegram)", f"ORCID {ORCID}", f"{ACCOUNT} | https://social.example/@jane"])
 @pytest.mark.parametrize("whose", ["publisher", "author"])
 def test_what_an_account_is_for_beside_it_hides_nothing(tmp_path, whose, words):
     assert found(tmp_path, page("", f'<p itemprop="{whose}" itemscope=""><meta itemprop="sameAs" content="{words}"/></p>')) == ([words], "")
@@ -177,7 +180,8 @@ def test_an_address_with_a_tag_in_it_is_one(tmp_path, inside, who):
 
 @pytest.mark.parametrize("book, names", [
     (published(f'jane@<Organization {FOAF}>x</Organization>example.org'), []),            # not over what is a company's, nor from one publisher to the next
-    (page(f"<dc:publisher {DC}>jane@</dc:publisher><dc:publisher {DC}>example.org</dc:publisher>"), [])])
+    (page(f"<dc:publisher {DC}>jane@</dc:publisher><dc:publisher {DC}>example.org</dc:publisher>"), []),
+    (page(f"<dc:publisher {DC}>jane@<b/></dc:publisher><dc:publisher {DC}>x<b/>example.org</dc:publisher>"), [])])
 def test_and_what_isnt_beside_it_makes_none(tmp_path, book, names):
     assert found(tmp_path, book) == (names, "")
 
@@ -200,7 +204,11 @@ def test_and_one_that_nobody_is_said_to_have_isnt_anybodys(tmp_path):
     NUMBER, f"Long Books, Tel: {NUMBER}", "Long Books tel. (02) 5550 1234", f"Long Books, {NUMBER}", "Phone:tel:+61255501234", "Long Books|tel:+61255501234", "\u201ctel:+61255501234\u201d", "smsto:+61255501234", "mms:+61255501234", "fax:+61255501234",
     "ORCID: 0000-0002-1825-0097", "orcid:0000-0002-1825-009X", "urn:orcid:0000-0002-1825-0097", "https://web.whatsapp.com/send?phone=61255501234", "https://api.whatsapp.com/send/?text=x&phone=61255501234", "https://janesmith.t.me", "https://web.telegram.org/k/#@jane",
     "https://m.linkedin.com/in/jane", "https://t.me:443/jane", "https://signal.me/#p/+61255501234", "jane (at) example (dot) org", "jane [at] example.org", "jane%40example.org", "jane\uff20example.org", "jane@example.\u092d\u093e\u0930\u0924", "ju\u0308rgen@mu\u0308ller.example",
-    "jane@\u200bexample.org", "jane@exam\u00adple.org", "jane@example.org.2026", "jane@example.org_"])
+    "jane@\u200bexample.org", "jane@exam\u00adple.org", "jane@example.org.2026", "jane@example.org_",
+    # a telephone number in other countries' words and ways (the last readers)
+    "Tel.: 089/12345678", "T\u00e9l. : 01 23 45 67 89", "T\u00e9l.\u00a0: 01\u00a023\u00a045\u00a067\u00a089", "Telefon 089 12345678", "Tel\u00e9fono: 912 345 678", "Telefonnummer: 089 12345678", "Telefax 089/12345678",
+    "Tel./Fax: 089/12345678", "Mob: 0412 345 678", "Tel (mobile): 0412 345 678", "Handy 0171 2345678", "Phone number: 555-123-4567", "Telephone no.: 020 7946 0123", "Phone: 555\u2011123\u20114567", "Tel: 555\u2013123\u20134567",
+    "+1\u00a0555\u2011123\u20114567", "+49 (0)89/12345678", "+49 89 / 12345678", "Long Books,+61 2 5550 1234", "Long Books;+61255501234", "Long Books/+61255501234", "mobile: 978-555-0123"])
 def test_however_it_is_written(tmp_path, text):
     names, unread = found(tmp_path, published(text.replace("&", "&amp;")))
     assert names == [text] and not unread and authors._reaches(text)
@@ -209,7 +217,8 @@ def test_however_it_is_written(tmp_path, text):
 @pytest.mark.parametrize("text", [
     "Long Books, tel: no", "ISBN 978-0-306-40615-7", "ISNI 0000 0001 2150 9000", "0000-0002-1825-0097", "Books + 12 more", "https://wa.me/?text=Read", "https://t.me/share/url?url=https://longbooks.example/", "https://api.whatsapp.com/send?text=Read", "https://www.t.me", "brand@1.0.0-next.beta/logo",
     "https://www.google.com/maps/place/Long+Books/@-33.8688%2C151.2093%2C17z", "https://www.google.com/maps/%40-33.8688%2C151.2093%2C17z", "https://cdn.jsdelivr.net/npm/@longbooks/brand/logo.png", "https://unpkg.com/@longbooks/theme@1.0.0/package.json",
-    "https://www.npmjs.com/package/@longbooks/brand", "logo@2x.psd", "logo@2x.ai", "logo@1.5x.ai", "book@v2.epub", "https://cdn.example/books@1.2.tgz", "Chapter 12.5 at (page) 3"])
+    "https://www.npmjs.com/package/@longbooks/brand", "logo@2x.psd", "logo@2x.ai", "logo@1.5x.ai", "book@v2.epub", "https://cdn.example/books@1.2.tgz", "Chapter 12.5 at (page) 3",
+    "ISBN epub: 978-0-306-40615-7, mobile: 978-0-306-40616-4", "ISBN (mobile) 9780306406164", "Tel Aviv, 1948: a novel", "iPhone 15, 2026", "Mobile Books 2026", "Cell, 2026", "The Handy Book, 2nd", "Hotel 1234567", "https://longbooks.example/mobile.20260101120000.css", "Books \u2013 2020/2026"])
 def test_and_what_reaches_nobody(tmp_path, text):
     assert found(tmp_path, published(text)) == ([], "") and not authors._reaches(text)
 
@@ -230,8 +239,9 @@ def test_a_picture_in_the_page_itself_is_as_long_as_it_is(tmp_path):
 
 
 @pytest.mark.parametrize("tag, somebodys", [
-    *((x, True) for x in ("manager", "translator", "contactPerson", "representative", "alumni", "secretary", "ceo", "chairwoman", "coFounder", "chief-editor")),
-    *((x, False) for x in ("memberOf", "directory", "editorialOffice", "editorialAddress", "authority", "headquarters", "customerService"))])
+    *((x, True) for x in ("manager", "translator", "contactPerson", "representative", "alumni", "secretary", "ceo", "chairwoman", "coFounder", "chief-editor",
+                             "editorInChief", "cofounder", "copyeditor", "subeditor", "vicePresident", "webmaster", "spokesperson", "narrator", "designer", "proofreader", "writer")),
+    *((x, False) for x in ("memberOf", "directory", "editorialOffice", "editorialAddress", "authority", "headquarters", "customerService", "readership", "designOffice", "masterplan"))])
 def test_who_is_somebody_of_a_company_by_what_the_tag_is_called(tmp_path, tag, somebodys):
     assert found(tmp_path, published(f'<Organization {FOAF}><{tag} rdf:resource="{MAIL}"/></Organization>')) == ([MAIL] if somebodys else [], "")
 
@@ -241,3 +251,55 @@ def test_who_is_somebody_of_a_company_by_what_the_tag_is_called(tmp_path, tag, s
     (f'<b typeof="schema:Organization">Long Books <i property="schema:email" resource="{MAIL}"/></b>', []), (f'<b typeof="schema:Person schema:Organization">Jane Doe, {MAIL}</b>', [f"Jane Doe, {MAIL}"])])
 def test_and_by_what_it_says_of_itself(tmp_path, inside, names):
     assert found(tmp_path, published(inside)) == (names, "")
+
+
+# ------------------------------------------------------------------ what the last readers found
+
+OWN = "info@longbooks.example"
+THEIRS = "jane@example.org"
+
+
+def company(**more):
+    return ld({"@context": "https://schema.org", "@type": "Book", "publisher": {**COMPANY, **more}})
+
+
+@pytest.mark.parametrize("book, names", [
+    # how a company is reached is its own, wherever that is said of it
+    (company(email=OWN), []), (company(contactPoint={"@type": "ContactPoint", "contactType": "customer service", "email": OWN, "telephone": NUMBER}), []),
+    (company(contactPoint=[{"@type": "ContactPoint", "email": OWN}, {"email": OWN}]), []), (company(address={"@type": "PostalAddress", "email": OWN, "streetAddress": "5 Main St"}), []),
+    (company(location={"@type": "Place", "address": {"@type": "PostalAddress", "email": OWN}}), []),
+    # but not somebody's whom it names there, or who is somebody of it
+    (company(contactPoint={"@type": "ContactPoint", "name": "Jane Doe", "email": THEIRS}), [THEIRS]), (company(contactPoint={"@type": "Person", "email": THEIRS}), [THEIRS]),
+    (company(employee={"email": THEIRS}), [THEIRS]), (company(address={"employee": {"email": THEIRS}}), [THEIRS]),
+    (ld({"@context": "https://schema.org", "@type": "Book", "contactPoint": {"@type": "ContactPoint", "email": THEIRS}}), [THEIRS]),
+    (ld({"@context": "https://schema.org", "@type": "Person", "contactPoint": {"@type": "ContactPoint", "email": THEIRS}}), [THEIRS]),
+    # and in the page's own tags
+    *((page("", f'<div {whose}><meta {says}="{x}email" content="{OWN}"/></div>'), []) for says, x, whose in (
+        ("itemprop", "", 'itemprop="publisher" itemscope="" itemtype="https://schema.org/Organization"'), ("property", "schema:", 'property="schema:publisher" typeof="schema:Organization"'))),
+    (page("", f'<div itemprop="publisher" itemscope="" itemtype="https://schema.org/Organization"><p itemprop="employee" itemscope=""><meta itemprop="email" content="{THEIRS}"/></p></div>'), [THEIRS]),
+    (page("", f'<div itemprop="publisher" itemscope="" itemtype="https://schema.org/Organization"></div><p itemscope=""><meta itemprop="email" content="{THEIRS}"/></p>'), [THEIRS]),
+    (page("", f'<div itemprop="author" itemscope="" itemtype="https://schema.org/Person"><meta itemprop="email" content="{THEIRS}"/></div>'), [THEIRS])])
+def test_a_companys_own_address_is_nobodys(tmp_path, book, names):
+    assert found(tmp_path, book) == (names, "")
+
+
+def test_a_diagrams_program_isnt_somebody(tmp_path):
+    """Matplotlib writes itself into each, as who made it."""
+    def drawn(by):
+        return page("", f'<svg xmlns="http://www.w3.org/2000/svg"><metadata><rdf:RDF {DC} xmlns:cc="http://creativecommons.org/ns#" {RDF}><cc:Work><dc:creator><cc:Agent><dc:title>{by}</dc:title></cc:Agent></dc:creator>'
+                        "</cc:Work></rdf:RDF></metadata></svg>")
+    assert found(tmp_path, drawn("Matplotlib v3.8.0, https://matplotlib.org/")) == ([], "")
+    assert found(tmp_path, drawn("Jane Doe")) == (["Jane Doe"], "")
+
+
+@pytest.mark.parametrize("letters", ["a" * 300 + "a<b/>" * 13000, "@" + "a@<b/>" * 13000, "\ufdfa<b/>" * 9300])
+def test_a_tag_at_every_letter_doesnt_keep_stop_waiting(tmp_path, letters):
+    """Each was looked at with the 300 characters before it: half a minute, in which nobody looked at Stop or at the time it may take."""
+    looks = [0]
+
+    def check():
+        looks[0] += 1
+    p = tmp_path / "a.epub"
+    p.write_bytes(in_a_book(published(letters)))
+    authors.look(p, 60, check)
+    assert looks[0] > 9000

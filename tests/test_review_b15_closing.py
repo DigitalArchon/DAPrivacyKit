@@ -4,6 +4,7 @@ what asks for the password meanwhile is withdrawn, and what needs nothing more i
 from __future__ import annotations
 
 import contextlib
+import os
 import socket
 import threading
 import time
@@ -14,7 +15,7 @@ import pytest
 from daprivacyscanner import helper, privileged, server
 from daprivacyscanner.privileged import HelperDeclined
 from daprivacyscanner.tools import browser as B
-from daprivacyscanner.tools import owner
+from daprivacyscanner.tools import owner, presentation
 from daprivacyscanner.tools import ramdisk as R
 from fakes import mountinfo
 from test_browser_tool import open_ramdisk
@@ -285,3 +286,65 @@ def test_a_busy_helper_isnt_waited_for_in_a_hurry(monkeypatch, hurried):
     with h._lock, pytest.raises(privileged.HelperBusy):
         h.call("ramdisk_close", {})
     assert time.monotonic() - began < 1.5
+
+
+@pytest.fixture
+def noting(host):  # noqa: F811
+    """A runtime folder, where what quitting left open is noted for the next start."""
+    host.environ["XDG_RUNTIME_DIR"] = "/run/user/1000"
+    (host.root / "run/user/1000").mkdir(parents=True, exist_ok=True)
+    return host
+
+
+def test_what_another_window_left_open_stays_said(cat, noting, monkeypatch):
+    """This window's was closed in another one, which opened its own and left it open as it quit, saying so. This one then quit, and took that for what an
+    earlier quit had said of its own: nobody said any more that there was a disk with files in it."""
+    disk = mine(noting, monkeypatch)
+    this_one = dict(owner._HELD)
+    (disk / owner.TOKEN).unlink()                               # (the other closed it: its mark goes with it)
+    monkeypatch.setattr(owner, "_HELD", {})
+    assert owner.claim(noting, "TempBrowser", disk)
+    monkeypatch.setattr(B, "disk_users", lambda *_: ["A viewer"])
+    with app_for(cat, noting, start_closing_helper=lambda: Helper([])) as c:
+        assert "A viewer still uses it" in c.app.state.shutdown()["browser_disk"] and B.is_left_open_said(noting)
+    for fd, _ in owner._HELD.values():
+        os.close(fd)
+    monkeypatch.setattr(owner, "_HELD", this_one)
+    with app_for(cat, noting, start_closing_helper=lambda: Helper([])) as c:
+        c.app.state.shutdown()
+    monkeypatch.setattr(owner, "_HELD", {})
+    with app_for(cat, noting) as c:
+        assert "A viewer was still using it" in c.get("/api/tools/browser", headers=H).json()["left_open"]["why"]
+
+
+def test_and_what_it_said_of_this_windows_own(cat, noting, monkeypatch):
+    """The other was asked to close this window's, and quit in the middle of that."""
+    disk = mine(noting, monkeypatch)
+    (disk / owner.TOKEN).unlink()                               # (its overwriting begins with that)
+    B.note_left_open(noting, "it was still being closed")
+    with app_for(cat, noting, start_closing_helper=lambda: Helper([])) as c:
+        c.app.state.shutdown()
+    assert B.is_left_open_said(noting) and (disk / "draft").exists()
+
+
+def test_but_not_what_was_said_of_one_that_is_closed_now(cat, noting, monkeypatch):
+    mine(noting, monkeypatch)
+    B.note_left_open(noting, "a viewer was still using it")
+
+    class Closes(Helper):
+        def call(self, action, args, timeout=None):
+            gone(noting)
+            return super().call(action, args)
+    with app_for(cat, noting, start_closing_helper=lambda: Closes([])) as c:
+        assert "stays open" not in c.app.state.shutdown()["browser_disk"]
+    assert not B.is_left_open_said(noting)
+
+
+def test_a_tools_prompt_that_comes_up_at_the_end_is_withdrawn_too(cat, host, monkeypatch):  # noqa: F811
+    """It came up after quitting had withdrawn those there were, and stood on the screen with no app behind it."""
+    up, withdrawn = threading.Event(), threading.Event()
+    monkeypatch.setattr(server.AdminSession, "cancel_prompt", lambda _self: withdrawn.set() if up.is_set() else None)
+    monkeypatch.setattr(presentation, "end_session", lambda *_a, **_kw: up.set())
+    with app_for(cat, host) as c:
+        c.app.state.shutdown()
+        assert up.is_set() and withdrawn.is_set()
