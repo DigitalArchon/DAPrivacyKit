@@ -86,7 +86,7 @@ def may_hold(h, *drives) -> bool:
     """Whether each of these is refused for what may be in something closed on it, and says what to do; and no other but the system's."""
     said = {d.name: RT.blocked(d) for d in RT.disks(h)}
     return {k for k, v in said.items() if "may hold a part of the running system" in v} == {*drives} and all(
-        "that isn't open" in said[d] and "Open that, or mount /" in said[d] and "umount" not in said[d] for d in drives)
+        "that isn't open" in said[d] and "If there is one, open it, or mount /" in said[d] and "umount" not in said[d] for d in drives)
 
 
 @pytest.mark.parametrize("fs, tab", [("bcache", ""), ("stratis", ""), ("BitLocker", ""), ("drbd", ""), ("DM_integrity", ""), ("vdo", ""), ("linux_raid_member", ""), ("crypto_LUKS", ""),
@@ -104,7 +104,7 @@ def test_home_inside_of_what_isnt_open_is_never_taken_for_one_that_isnt_connecte
 @pytest.mark.parametrize("tab", ["", "swap /dev/sdc1 /dev/urandom swap\n", "gone /dev/sdz1 none luks\n", "old /dev/sdb1 none luks\n", "gone UUID=GONE\n"])
 def test_and_one_that_isnt_connected_refuses_nothing(tmp_path, tab):
     """Swap with another key at each start holds nothing, a volume that isn't here either is on no drive, and sdb1 is plain now."""
-    h = computer(tmp_path, THREE, [SYSTEM, SPARE, APART], ROOT, files={"/etc/fstab": HOME, "/etc/crypttab": tab})
+    h = computer(tmp_path, THREE, [SYSTEM, SPARE, APART if "swap" in tab else OTHER], ROOT, files={"/etc/fstab": HOME, "/etc/crypttab": tab})
     named(h, by_uuid={"ROOT": "sda2"})
     assert offered(h) == {"sdb", "sdc"}
 
@@ -168,7 +168,7 @@ THIN = {"raid": ["vg-pool_tdata_rimage_0", "vg-pool_tdata_rmeta_0", "vg-pool_tme
 def test_a_thin_pool_of_any_make_can_have_a_volume_that_isnt_active(tmp_path, kind):
     """In a full group, on a RAID of LVM's: its devices' names go on after "_tdata", and both drives were offered."""
     names = THIN[kind]
-    h = computer(tmp_path, THREE, [SYSTEM, SPARE, n("sdc", "disk", ch=[n("sdc1", fs="LVM2_member", ch=[n(x, "lvm") for x in names])])], ROOT,
+    h = computer(tmp_path, THREE, [SYSTEM, SPARE, n("sdc", "disk", ch=[n("sdc1", fs="LVM2_member", ch=[n(x, "lvm", "ext4") for x in names])])], ROOT,
                  files={"/etc/fstab": HOME}, dm=[(f"dm-{i}", x, ["sdc1"]) for i, x in enumerate(names)])
     named(h, by_uuid={"ROOT": "sda2"})
     (h.root / "sys/class/block/sdc1/size").write_text("7814037168\n")
@@ -219,6 +219,68 @@ def test_a_volume_in_a_file_on_a_share_isnt_looked_at(tmp_path, monkeypatch):
     for name in ("lstat", "readlink", "stat"):
         monkeypatch.setattr(os, name, watched(getattr(os, name)))
     assert offered(h) == {"sdb", "sdc"} and seen == []
+
+
+VIEWS = {"a folder": "", "gocryptfs": "95 22 0:70 / /srv/x rw - fuse.gocryptfs /mnt/big/cipher rw\n", "bindfs": "95 22 0:70 / /srv/x rw - fuse.bindfs /mnt/big rw\n",
+         "a pool": "95 22 0:70 / /srv/x rw - fuse.mergerfs big:d2 rw\n", "encfs": "95 22 0:70 / /srv/x rw - fuse.encfs encfs rw\n",
+         "an automount": "95 22 0:70 / /mnt/big rw - autofs systemd-1 rw,fd=50,direct\n", "not mounted": "", "through a folder of root's": ""}
+
+
+@skip_if_root
+@pytest.mark.parametrize("how", VIEWS)
+def test_a_closed_volume_in_a_file_is_where_what_shows_the_file_keeps_it(tmp_path, how):
+    """In a view of a folder of sdb, or on sdb1 once that is mounted: it was taken for one on a share, and sdb offered with /home in it."""
+    away = how in ("an automount", "not mounted")
+    file = "/mnt/big/vault.img" if away or how == "a folder" else "/root/ov/vault.img" if "root" in how else "/srv/x/vault.img"
+    tree = [SYSTEM, n("sdb", "disk", ch=[n("sdb1", fs="ext4", mp=None if away else "/mnt/big")]), OTHER, n("sdd", "disk", ch=[n("sdd1")])]
+    for i, (fstab, crypttab) in enumerate(((HOME, ""), ("UUID=INNER /keys ext4 noauto 0 0\n", "other /dev/sdd1 none luks,noauto,header=/keys/hdr\n"))):
+        h = computer(tmp_path / str(i), {**THREE, "sdd": ["sdd1"]}, tree, (ROOT if away else ON_BIG) + VIEWS[how], files={
+            "/etc/crypttab": f"swap /dev/sdd1 /dev/urandom swap\nvault {file} none luks,noauto\n{crypttab}", **({} if away else {file: "x"}),
+            "/etc/fstab": fstab + (f"UUID=BIG /mnt/big ext4 noauto{',x-systemd.automount' if 'auto' in how else ''} 0 0\n" if away else "")})
+        named(h, by_uuid={"ROOT": "sda2", "BIG": "sdb1"})
+        (h.root / "mnt/big/cipher").mkdir(parents=True, exist_ok=True)
+        (h.root / "root").mkdir(exist_ok=True)
+        (h.root / "root").chmod(0)
+        try:
+            if i:
+                assert "/keys, which isn't mounted now, may be on this drive" in RT.blocked(RT.find(h, "sdb")) and "sdc" in offered(h)
+            else:
+                assert may_hold(h, "sdb") and offered(h) == {"sdc", "sdd"}
+        finally:
+            (h.root / "root").chmod(0o755)
+
+
+def test_two_volumes_each_in_a_file_in_the_other_end_nowhere(tmp_path):
+    """One's file is on what may be inside of the other, whose file is on sdb; and one on what may be inside of itself."""
+    h = computer(tmp_path, THREE, [SYSTEM, BIG, OTHER], ON_BIG, files={
+        "/etc/fstab": HOME + "UUID=GONE /mnt/a ext4 noauto 0 0\n", "/mnt/big/b.img": "x", "/etc/crypttab": "a /mnt/a/a.img none luks\nb /mnt/big/b.img none luks\nc /mnt/a/c.img none luks\n"})
+    named(h, by_uuid={"ROOT": "sda2"})
+    assert may_hold(h, "sdb") and offered(h) == {"sdc"}
+
+
+@pytest.mark.parametrize("what, closed", [("a partition", True), ("a drive", True), ("an empty list of partitions", False), ("something open on it", False), ("no more there", False)])
+def test_what_has_no_type_may_be_a_closed_volume_that_nothing_names(tmp_path, what, closed):
+    """VeraCrypt's, dm-crypt's plain ones and one whose header is kept apart show as nothing, and crypttab needn't have them: sdc was offered, with
+    /home in it, unless crypttab couldn't be read."""
+    whole = what in ("a drive", "an empty list of partitions")
+    h = computer(tmp_path, {**THREE, "sdc": [] if whole else ["sdc1"]}, [SYSTEM, SPARE, n("sdc", "disk", ch=[] if whole else [n("sdc1")])], ROOT, files={
+        "/etc/fstab": HOME if closed or whole or "open" in what else "", "/etc/crypttab": "# none\n"}, dm=[("dm-0", "by-hand", ["sdc1"])] if "open" in what else [])
+    named(h, by_uuid={"ROOT": "sda2"})
+    if whole:
+        (h.root / "sys/class/block/sdc/dev").write_text("8:32\n")
+        (h.root / "run/udev/data").mkdir(parents=True, exist_ok=True)
+        (h.root / "run/udev/data/b8:32").write_text("E:ID_SERIAL=x\n" + ("" if closed else "E:ID_PART_TABLE_TYPE=gpt\n"))
+    assert may_hold(h, "sdc") and offered(h) == {"sdb"} if closed else Backing(h, blockdev.read_devices(h))._closed_drives() == set() and "sdb" in offered(h)
+    assert closed or "open" in what or "sdc" in offered(h)
+
+
+def test_what_to_mount_is_what_isnt_mounted(tmp_path):
+    """/opt is a link into /mnt/ssd, which isn't here: "mount /opt, or take its line out of /etc/fstab", which has none for it."""
+    h = computer(tmp_path, THREE, [SYSTEM, SPARE, n("sdc", "disk", ch=[n("sdc1", fs="crypto_LUKS")])], ROOT, files={"/etc/fstab": "UUID=SSD /mnt/ssd ext4 nofail 0 2\n"})
+    named(h, by_uuid={"ROOT": "sda2"})
+    os.symlink("/mnt/ssd/opt", h.root / "opt")
+    said = RT.blocked(RT.find(h, "sdc"))
+    assert "open it, or mount /mnt/ssd, and" in said and "take the line of /mnt/ssd out of /etc/fstab" in said and offered(h) == {"sdb"}
 
 
 def test_a_volume_named_by_a_link_to_its_device(tmp_path):
@@ -315,9 +377,66 @@ def test_a_folder_of_an_overlay_by_a_relative_name(tmp_path):
     h = computer(tmp_path / "u", THREE, [SYSTEM, BIG, OTHER], ON_BIG + line.format("/home", "/home", "u"))
     with pytest.raises(RT.Refused, match="what is under /home couldn't be read"):
         RT.disks(h)
+    for i, name in enumerate(("home", "srv")):              # (names that are there on the system's drive too)
+        h = computer(tmp_path / str(i), THREE, [SYSTEM, BIG, OTHER], ON_BIG + line.format("/home", "/home", name))
+        (h.root / "home").mkdir(exist_ok=True)
+        (h.root / "srv").mkdir()
+        with pytest.raises(RT.Refused, match="what is under /home couldn't be read"):
+            RT.disks(h)
     h = computer(tmp_path / "o", THREE, [SYSTEM, BIG, OTHER], ON_BIG + line.format("/usr", "usr", ".usr-ovl-upper"))      # ostree's hotfix
     (h.root / ".usr-ovl-upper").mkdir()
     assert offered(h) == {"sdb", "sdc"}
+
+
+@pytest.mark.parametrize("lower", ["usr", "/sysroot.tmp/usr"])
+def test_ostrees_writable_usr_where_its_root_is_a_view(tmp_path, lower):
+    """With composefs its folders are in /sysroot, and not in /: "what is under /usr couldn't be read", for every drive. (After a restart it is made by
+    ostree-prepare-root, by the name the root has then.)"""
+    table = ("22 1 0:35 / / ro - overlay composefs ro,lowerdir=/run/ostree/.private/cfsroot-lower::/sysroot/ostree/repo/objects,redirect_dir=on\n" + RUN +
+             "30 22 8:2 / /sysroot rw - ext4 /dev/sda2 rw\n31 22 8:2 /ostree/x/etc /etc rw - ext4 /dev/sda2 rw\n32 22 8:2 /ostree/x/var /var rw - ext4 /dev/sda2 rw\n"
+             "90 22 8:17 / /mnt/big rw - ext4 /dev/sdb1 rw\n"
+             f"91 22 0:60 / /usr rw - overlay overlay rw,lowerdir={lower},upperdir=.usr-ovl-upper,workdir=.usr-ovl-work\n")
+    h = computer(tmp_path, THREE, [n("sda", "disk", ch=[n("sda1", fs="ext4"), n("sda2", fs="ext4", mp=["/sysroot", "/etc", "/var"])]), BIG, OTHER], table)
+    for folder in ("run/ostree/.private/cfsroot-lower/x", "sysroot/ostree/repo/objects", "usr"):
+        (h.root / folder).mkdir(parents=True, exist_ok=True)
+    assert offered(h) == {"sdb", "sdc"} and "/usr" in RT.find(h, "sda").system
+
+
+@skip_if_root
+def test_a_layer_only_root_can_tell_the_place_of_beside_many_containers(tmp_path, monkeypatch):
+    """Where each of forty containers has its layers was asked for again with each link in /usr and /var: 17 seconds for the list of drives. And the
+    command that says where the one layer is named all of theirs."""
+    docker = "".join(f"{100 + i} 22 0:{70 + i} / /var/lib/docker/overlay2/{i}/merged rw - overlay overlay rw,lowerdir=/var/lib/docker/overlay2/l/A{i},"
+                     f"upperdir=/var/lib/docker/overlay2/{i}/diff,workdir=/var/lib/docker/overlay2/{i}/work\n" for i in range(5))
+    h = computer(tmp_path, THREE, [SYSTEM, BIG, OTHER], ON_BIG + "91 22 0:60 / /home rw - overlay overlay rw,lowerdir=/home,upperdir=/root/ov/u,workdir=/root/ov/w\n" + docker)
+    for folder in ("root", "usr/share", "var/lib/docker"):
+        (h.root / folder).mkdir(parents=True, exist_ok=True)
+    for i in range(6):
+        os.symlink("share", h.root / f"usr/l{i}")
+    asked, real = [], Backing._overlay
+    monkeypatch.setattr(Backing, "_overlay", lambda self, m, *a, **k: asked.append(m.point) or real(self, m, *a, **k))
+    for folder in ("root", "var/lib/docker"):
+        (h.root / folder).chmod(0)
+    try:
+        said = RT.blocked(RT.find(h, "sdb"))
+        assert "(/home, perhaps: sudo realpath /root/ov/u says where that is)" in said and asked.count("/var/lib/docker/overlay2/3/merged") <= 4
+    finally:
+        for folder in ("root", "var/lib/docker"):
+            (h.root / folder).chmod(0o755)
+
+
+@skip_if_root
+@pytest.mark.parametrize("line, said", [("vault /dev/sdd1 none luks,noauto,header=/etc/keys/hdr\n", "couldn't be found (/etc/keys/hdr"), ("vault /dev/sdd1 /etc/keys/k luks,noauto\n", "couldn't be found (/etc/keys/k")])
+def test_a_key_that_isnt_there_is_said_beside_such_a_layer_too(tmp_path, line, said):
+    """The file isn't in the overlay, so in none of its folders: that was left out, and an unmounted drive that may have it was offered without a word."""
+    h = computer(tmp_path, {**THREE, "sdd": ["sdd1"]}, [SYSTEM, BIG, OTHER, n("sdd", "disk", ch=[n("sdd1", fs="crypto_LUKS")])], ON_BIG +
+                 "91 22 0:60 / /etc rw - overlay overlay rw,lowerdir=/etc,upperdir=/root/ov,workdir=/root/w\n", files={"/etc/crypttab": line})
+    (h.root / "root").mkdir()
+    (h.root / "root").chmod(0)
+    try:
+        assert said in said_of_keys(h, "sdc")
+    finally:
+        (h.root / "root").chmod(0o755)
 
 
 # ------------------------------------------------------------------ live systems

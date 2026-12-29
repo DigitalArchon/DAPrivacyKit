@@ -132,9 +132,10 @@ def blocked(d: Disk) -> str:
                 "after that, the running system needs it: erase it from another computer, or from a live USB.")
     inside = [s.partition(PERHAPS)[0] for s in d.system if s.endswith(PERHAPS + INSIDE)]
     if inside and all(PERHAPS in s for s in d.system):      # (nor unmount)
+        away = list(dict.fromkeys(m.group(1) if (m := re.search(r", a link into (.+), which isn't mounted now$", s)) else s.partition(",")[0] for s in inside))
         return (f"This drive may hold a part of the running system ({', '.join(d.system)}): an encrypted volume, a RAID or a volume group, say. "
-                f"Open that, or mount {_listed([s.partition(',')[0] for s in inside])}, and choose the drive again. If the computer does without "
-                "it, take its line out of /etc/fstab (or its unit out of systemd's).")
+                f"If there is one, open it, or mount {_listed(away)}, and choose the drive again. If there is none, or the computer does without "
+                f"{'it' if len(away) == 1 else 'them'}, take the line of {_listed(away)} out of /etc/fstab (or the unit out of systemd's).")
     if d.system and all(PERHAPS in s for s in d.system):
         points = " ".join(f"sudo umount {shlex.quote(p)};" for p in d.mounted).rstrip(";")
         return (f"This drive may hold a part of the running system ({', '.join(d.system)}). If it doesn't, unmount it"

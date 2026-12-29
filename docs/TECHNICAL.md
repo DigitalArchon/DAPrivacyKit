@@ -2603,16 +2603,19 @@ or every drive is refused, as it is where `/proc/cmdline` can't be read (`_kept`
 and finds it by its label, `writable` or `casper-rw`, which can be a file's on a drive nothing names; dracut's `readonly` has it beneath a layer in memory, so the named device counts
 whatever the upper layer is on); a layer reached through a folder this user may not look into is on what the way there is on as far as it can
 be followed, and may be on any drive with something mounted, for a link in there can lead to it (`_shut`; not through ostree's own `/run/ostree/.private`, which its
-start-up program makes in memory); one named from the folder `mount` was run in, and not there from the overlay's, can't be told; an overlay's options have a space, a comma, a colon and a
+start-up program makes in memory), but for a file that isn't there at all; one named from the folder `mount` was run in can't be told, also where the
+system has one of that name, but for the three ostree's writable `/usr` is made of (`OSTREES_USR`, in `/sysroot` where `/` is a composefs); an overlay's options have a space, a comma, a colon and a
 backslash escaped, twice over, and NixOS's name the layers by where its start-up system had the root (`/mnt-root`, `_layers`); a
 filesystem the kernel says is mounted (`/sys/fs/ext4` and its like, by device) and that the mount table doesn't have, a container's say,
 may be the system's too (`_unseen`): `dd` writes over it all the same, and what to do is to close the container or restart, not to unmount;
 a further device that fstab's options name (an XFS's log) counts wherever the filesystem itself is, closed or not connected, and one that
 isn't connected either is on none (`_named_device`), unless the filesystem itself is here, whose other part is then here by another name;
 what `/etc/fstab` or crypttab names and udev has no link for isn't connected, or is inside of something that isn't open: then it may be on the drives
-that have such a thing, and on no other (`_closed_drives`, `Perhaps`: an encrypted volume, one crypttab alone names because its header is kept apart, a
-partition of no type where crypttab can't be read, a RAID's member, a bcache, a Stratis pool, a DRBD, a dm-integrity or BitLocker, or an LVM group with room for a
-volume that isn't active, `_has_room`; swap with another key at each start holds nothing, a volume in a file on a share is on none of these drives, and a
+that have such a thing, and on no other (`_closed_drives`, `Perhaps`: an encrypted volume, a drive or a
+partition of no type, as VeraCrypt's are, dm-crypt's plain ones and one whose header is kept apart, whether crypttab names it or not (not one with a list of partitions and none in it,
+or that is there for something else, `_may_be_closed`), a RAID's member, a bcache, a Stratis pool, a DRBD, a dm-integrity or BitLocker, or an LVM group with room for a
+volume that isn't active, `_has_room`; swap with another key at each start holds nothing, a volume in a file is where what shows that file keeps it, a view of a folder (gocryptfs) and what isn't mounted now too (`_closed_file`), and
+on none of these drives where that is a share, and a
 volume isn't inside of itself when its own key or header is looked for, `opening`); a UUID may stand in quotes (`as_node`), and a device may be named by a udev
 rule's own link, `/dev/usbkey` (`blockdev.kernel_name`); a mount point named through a link is where mount puts it (`_place`); a folder that fstab binds to `/tmp`, say, and that isn't there is what the system does without, `Backing._missing`; swap on a ZFS volume is on its pool's drives, by udev's name for it); every drive is refused while that
 can't be told, `/etc/fstab` or the mount table being unreadable included, and one with a partition or an open volume

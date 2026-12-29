@@ -58,7 +58,7 @@ KEPT_ON = re.compile(r"rd\.(?:live\.)?overlay(?:\.crypt)?=(?!none$|tmpfs\b)(.+)|
 IN_USE = ("/sys/fs/ext4", "/sys/fs/xfs", "/sys/fs/f2fs", "/sys/fs/nilfs2", "/proc/fs/ntfs3")
 # where a start-up system has the root it is to hand over: what it mounted is still called so in an overlay's options after that
 # (NixOS's: lowerdir=/mnt-root/nix/.ro-store; dracut's and systemd's, mkinitcpio's, initramfs-tools')
-BEFORE_ROOT = ("/mnt-root", "/sysroot", "/new_root", "/root")
+BEFORE_ROOT = ("/mnt-root", "/sysroot", "/sysroot.tmp", "/new_root", "/root")
 # filesystems that are on the device they are named by, and on it whole: not one that shows folders of others as one (Later.apart)
 OF_A_DEVICE = frozenset({"ext2", "ext3", "ext4", "xfs", "btrfs", "bcachefs", "zfs", "f2fs", "jfs", "nilfs2", "reiserfs", "vfat", "msdos", "exfat",
                          "ntfs", "ntfs3", "ntfs-3g", "fuseblk", "hfs", "hfsplus", "ufs", "udf", "iso9660", "squashfs", "erofs", "minix", "auto", "none", ""})
@@ -70,6 +70,7 @@ INSIDE = "it can be in something on this drive that isn't open"     # and of wha
 # partitions that have no filesystem by what they are: the MBR's extended ones, Microsoft's reserved one, GRUB's own (BIOS boot)
 NO_FILESYSTEM = frozenset({"0x5", "0xf", "0x85", "e3c9e316-0b5c-4db8-817d-f92df00215ae", "21686148-6449-6e6f-744e-656564454649"})
 OSTREES = "/run/ostree/.private/"               # made by ostree's start-up program alone, in memory (otcore.h: OTCORE_RUN_OSTREE_PRIVATE)
+OSTREES_USR = ("usr", ".usr-ovl-upper", ".usr-ovl-work")       # and what its writable /usr is made of, in the folder of what is running (ostree admin unlock --hotfix)
 NOTHING_KEPT = ("/dev/urandom", "/dev/random", "/dev/hwrng")   # keys that are other ones at each start: nothing is in such a volume
 LVM_OWN = 16384                                 # sectors of a member LVM keeps for itself, and a part of an extent left over (8 MiB)
 UNNAMED = "what this computer starts from"      # a volume the kernel's command line doesn't name
@@ -143,6 +144,7 @@ class Backing:
         self._found: dict[tuple[str, str, frozenset[str]], tuple[set[str] | None, dict[str, Later]]] = {}    # (_lies)
         self._walked: dict[str, tuple[str, bool, bool]] = {}
         self._closed_there: dict[str, set[str] | None] | None = None     # (_closed_drives)
+        self._mounted: set[str] | None = None   # (_anywhere)
         self._shut: list[str] = []              # the folders of overlays that were reached through one this user may not look into (_overlay)
         self._whose = ""                        # the volume of whose key or header it is asked where that is (opening)
 
@@ -390,19 +392,20 @@ class Backing:
                     continue                    # a system extension (systemd-sysext): seen by the command that merged it
                     # only; the drive it is a file or a folder on is mounted where all see it, and is in use by that
                 named = True
-                relative = not p.startswith("/")
-                if relative:                    # ostree's writable /usr: from the folder the overlay is in
-                    p = os.path.join(os.path.dirname(m.point), p)
+                nowhere = not p.startswith("/")
+                if nowhere:                     # from the folder mount was run in, which nothing says (cd /mnt/big: its home was taken for the
+                    nowhere = m.point != "/usr" or p not in OSTREES_USR     # system's /home): known of ostree's alone
+                    p = f"/{p}"
+                    if p != "/usr" and "/sysroot" in self.seen and not self._away(self.seen["/"]) and self._gone(p):
+                        p = "/sysroot"          # (with composefs, / is a view of what is in there, without these)
                 # (Fedora's /run/overlayfs is a link to the drive its changes are kept on.) Where a folder of root's alone is on the way (Fedora's,
                 # Arch's in memory, ostree's), it is that far on what the way there leads to: taken for what the link itself is on,
                 # Fedora's was in memory (review of 2026-12-29), and taken for unknown, every drive was refused for good on an Arch live system
                 # (what a link there can lead to is said beside it: system, _look)
                 where, sure = self._follow(p)
-                if not sure and not p.startswith(OSTREES):
+                if not sure and not nowhere and not p.startswith(OSTREES):
                     self._shut.append(p)
-                under = self.on(where, without=m)
-                if relative and p != m.point and not self._away(under) and self._gone(p):
-                    under = None                # from the folder mount was run in, which nothing says (its /u was taken for the system's)
+                under = self.on(where, without=m) if not nowhere else None
                 # (in memory and empty: only the place its lower folder was mounted at)
                 missing = under is None or under.point == m.point == "/" or \
                     under.fstype in IN_MEMORY and key != "upperdir" and self._empty(p)
@@ -429,6 +432,17 @@ class Backing:
                 p = now
             out.append(p)
         return out
+
+    def _anywhere(self) -> set[str]:
+        """Every drive with something mounted: what doesn't say where it is, is on one of them. (Worked out once: with forty containers it took
+        17 seconds.)"""
+        if self._mounted is None:
+            shut, some, self._shut, self._some = self._shut, self._some, [], False
+            try:
+                self._mounted = self._all(self.mount(m) or set() for m in self.mounts if m.fstype != "autofs" and not self.vague(m)) or set()
+            finally:
+                self._shut, self._some = shut, some
+        return self._mounted
 
     def _empty(self, folder: str) -> bool:
         try:
@@ -465,9 +479,6 @@ class Backing:
             what += PERHAPS + INSIDE if isinstance(got, Perhaps) else ""
             for d in got or ():
                 on.setdefault(d, set()).add(what)
-
-        def anywhere() -> set[str]:             # every drive with something mounted: what doesn't say where it is, is on one of them
-            return self._all(self.mount(m) or set() for m in self.mounts if m.fstype != "autofs" and not self.vague(m)) or set()
 
         homes = self.homes(home)
         if "/" not in self.seen:
@@ -534,7 +545,7 @@ class Backing:
         # what is written to /home is kept on was offered; the last look at the fixes of 2026-12-29)
         known_ = set(on)
         for point, folders in shut:
-            add(anywhere() - known_, f"{point}{PERHAPS}sudo realpath {' '.join(map(shlex.quote, dict.fromkeys(folders)))} says where that is", "")
+            add(self._anywhere() - known_, f"{point}{PERHAPS}sudo realpath {' '.join(map(shlex.quote, dict.fromkeys(folders)))} says where that is", "")
         known_ = set(on)                        # (most of these links stay on the drive they are on: /bin, /var/run)
         for folder in self._elsewhere():
             real, sure, round_ = self._walk(folder)
@@ -544,7 +555,7 @@ class Backing:
                 now = now or set()
             elif not sure:                      # through a folder of another user's or of root's: to any place that is mounted
                 now = set()
-                add(anywhere() - known_, f"{folder}, a link to {real}{PERHAPS}sudo realpath {shlex.quote(folder)} says where that is", "")
+                add(self._anywhere() - known_, f"{folder}, a link to {real}{PERHAPS}sudo realpath {shlex.quote(folder)} says where that is", "")
             add(None if now is None else now - known_, f"{folder}, a link to {real}", f"what {folder}, a link to {real}, is on couldn't be read")
             for point, x in later.items():
                 for got in x.drives:
@@ -970,9 +981,8 @@ class Backing:
             return set(), later
         self._shut = []
         at = self.mount(here)
-        if self._shut:                          # an overlay, a folder of which may be a link to any of these: the file may be there
-            later[here.point] = Later("", [self._all(self.mount(m) or set() for m in self.mounts if m.fstype != "autofs" and not self.vague(m))],
-                                      "an overlay", True)
+        if self._shut and not self._gone(real):     # an overlay, a folder of which may be a link to any of these: the file may be there
+            later[here.point] = Later("", [self._anywhere()], "an overlay", True)
             return set(), later
         if network_fs(here.fstype):             # not looked at: it may not answer. A view of a folder is where that is
             if here.fstype.startswith("fuse") and here.source.startswith("/") and here.point not in been and here.point not in self._above(here.source):
@@ -1011,22 +1021,51 @@ class Backing:
 
     def _closed_drives(self) -> set[str] | None:
         """The drives with something a filesystem can be inside of unseen: an encrypted volume that isn't open (one whose header is kept
-        apart has no type: crypttab names it, or can't be read), a part of a RAID, a cache or a pool that isn't started, or an LVM
-        group with room for a volume that isn't active. Not the volume whose own key or header is looked for (`opening`). None where
-        the drive of one can't be told."""
+        apart, VeraCrypt's and dm-crypt's plain ones have no type, whether crypttab names them or not), a part of a RAID, a cache or a pool that
+        isn't started, or an LVM group with room for a volume that isn't active. Not the volume whose own key or header is looked for
+        (`opening`). None where the drive of one can't be told."""
         if self._closed_there is None:
-            lines, unread = self.volumes()
             open_ = set(blockdev.dm_names(self.host).values())
+            lines = self.volumes()[0]
+            nothing = {self.volume_is(f) for _, f in lines if "".join(f[2:3]) in NOTHING_KEPT}
             there = {blockdev.kernel_name(self.host, d.path) or d.name for d in self.devices
                      if (d.fstype in CLOSED or (d.fstype or "").endswith("_member")) and not d.children or d.fstype == "LVM2_member" and self._has_room(d)
-                     or unread and d.fstype is None and not d.children and not d.mountpoints and d.type != "rom"
-                     and blockdev.udev_property(self.host, blockdev.kernel_name(self.host, d.path) or d.name, "ID_PART_ENTRY_TYPE") not in NO_FILESYSTEM}
+                     or d.fstype is None and not d.children and not d.mountpoints and self._may_be_closed(d)} - nothing
             self._closed_there = {kernel: self.device(kernel) for kernel in there}
-            for _, f in lines:
-                volume = self.volume_is(f)
-                if f[0] not in open_ and "".join(f[2:3]) not in NOTHING_KEPT and self._not_in_use(volume):
-                    self._closed_there[volume] = self.path(volume) if "/" in volume else self.device(volume)
+            # (where a volume's file is can be asked for by way of this one again: what is found of it so far is enough then, as each of these
+            # drives counts in the end; what was found meanwhile isn't kept)
+            whose, found, self._whose, self._found = self._whose, self._found, "", {}
+            try:
+                for _, f in lines:
+                    volume = self.volume_is(f)
+                    if f[0] in open_ or "".join(f[2:3]) in NOTHING_KEPT:
+                        continue
+                    if volume.startswith("/") and not volume.startswith("/dev/"):
+                        self._closed_there[volume] = self._closed_file(volume)
+                    elif self._not_in_use(volume):
+                        self._closed_there[volume] = self.device(volume)
+            finally:
+                self._whose, self._found = whose, found
         return self._all(on for volume, on in self._closed_there.items() if volume != self._whose)
+
+    def _may_be_closed(self, d: blockdev.Device) -> bool:
+        """Whether a device of no type can be a volume whose header is kept apart, or a plain one: not a drive with a list of partitions and none
+        in it, nor a partition that is there for something else."""
+        kernel = blockdev.kernel_name(self.host, d.path) or d.name
+        return d.type != "rom" and self._not_in_use(kernel) and (
+            blockdev.udev_property(self.host, kernel, "ID_PART_ENTRY_TYPE") not in NO_FILESYSTEM if d.type == "part" else
+            not blockdev.udev_property(self.host, kernel, "ID_PART_TABLE_TYPE"))
+
+    def _closed_file(self, path: str) -> set[str] | None:
+        """Of an encrypted volume in a file: on none where it isn't there any more (the line is an old one). In a view of a folder (gocryptfs,
+        bindfs), and on what isn't mounted now, it is where that is; it was taken for one on a share."""
+        on, later = self._lies(path)
+        real, sure = self._follow(path)
+        if not sure:                            # through a folder of root's alone
+            return Perhaps(self._anywhere())
+        if not later and not self._away(self.on(real)) and self._gone(real):
+            return set()
+        return self._all([on, *(d for x in later.values() for d in x.drives)])
 
     def volume_is(self, f: list[str]) -> str:
         """What a line of crypttab is about, however it names it: a device by the kernel's name, or a file (a link on a share isn't
@@ -1045,9 +1084,7 @@ class Backing:
             self._whose = ""
 
     def _not_in_use(self, volume: str) -> bool:
-        """Whether a volume (volume_is) is here, on a drive of this computer, and nothing is open on it, nor on it as it is (the line is an old one)."""
-        if volume.startswith("/") and not volume.startswith("/dev/"):
-            return not self._away(self.on(volume)) and not self._gone(volume)
+        """Whether a volume that is a device (volume_is) is here, and nothing is open on it, nor on it as it is (the line is an old one)."""
         kernel = blockdev.kernel_name(self.host, volume)
         if not kernel or self._kind(kernel) not in ("", "crypto_LUKS"):
             return False
