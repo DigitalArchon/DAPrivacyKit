@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+from dataclasses import replace
 from ipaddress import ip_address, ip_network
 from typing import Any, NamedTuple
 
@@ -571,15 +572,18 @@ def _firewalld_ports(scan, root) -> list[str] | None:
     return out
 
 
-def _firewalld_lets(scan, root, port: str, r: RemoteAccess | None, whole: bool = True) -> bool:
-    """Whether a zone is sure to let this port in for a connection, by its rules for some addresses too; for `r` None, whether it does for anyone. `whole`: by letting
-    in whatever the port, too."""
+def _firewalld_lets(scan, root, port: str, r: RemoteAccess | None, whole: bool = True, often: bool = True) -> bool:
+    """Whether a zone is sure to let this port in for a connection, by its rules for some addresses too; for `r` None, whether it does for anyone, or may. `whole`: by letting
+    in whatever the port, too. `often`: however many there are (a rule can let in so many a minute)."""
     if whole and (root.get("target") or "").upper() == "ACCEPT" or _covered(port, _firewalld_ports(scan, root) or []):
         return True
     for rule in root.findall("rule"):
         accept, named = rule.find("accept"), {x.tag for x in rule}
-        if accept is not None and (r is None or accept.find("limit") is None) and named <= {"source", "port", "service", "accept", "log", "nflog", "audit"} and (r is None or _firewalld_from(rule, r)) \
-                and (whole if not named & {"port", "service"} else _covered(port, _firewalld_ports(scan, rule) or [])):
+        if accept is None or r is not None and (often and accept.find("limit") is not None or not _firewalld_from(rule, r)) \
+                or not named <= {"source", "port", "service", "accept", "log", "nflog", "audit", *(("destination", "source-port") if r is None else ())}:
+            continue
+        ports = _firewalld_ports(scan, rule)
+        if whole if not named & {"port", "service"} else r is None if ports is None else _covered(port, ports):
             return True
     return False
 
@@ -693,7 +697,7 @@ def _firewalld_now(scan, default: str, lets: list[str] | None, remote: list[Remo
 
     def lets_in(name: str, r: RemoteAccess, port: str) -> bool:
         kept = lets if name == default else _firewalld_zone(scan, name)
-        return kept is not None and _covered(port, kept) or name in zones and _firewalld_lets(scan, zones[name], port, r)
+        return kept is not None and _covered(port, kept) or name in zones and _firewalld_lets(scan, zones[name], port, r, often=r in ways)
 
     def to_all(name: str, those: list[RemoteAccess]) -> bool:
         """Whether a zone keeps nobody out by itself, by address or altogether (drop, block), and those VPNs' ports to nobody."""
@@ -702,7 +706,7 @@ def _firewalld_now(scan, default: str, lets: list[str] | None, remote: list[Remo
         if root is None:                                    # (one of firewalld's own)
             with contextlib.suppress(ET.ParseError):
                 root = ET.fromstring(_firewalld_file(scan, "zones", name)[1] or "")
-        return root is not None and root.find("source") is None and (root.get("target") or "default").lower() in ("default", "accept") and not any(
+        return root is not None and _firewalld_ports(scan, root) is not None and root.find("source") is None and (root.get("target") or "default").lower() in ("default", "accept") and not any(
             _firewalld_lets(scan, root, p, None, False) for r in those if r.name == "wireguard" for p in r.ports)
 
     def met(root, on: list[RemoteAccess]) -> tuple[tuple[RemoteAccess, ...], tuple[str, ...], str]:
@@ -855,6 +859,11 @@ def _firewalld_remote(scan, remote) -> tuple[list[str], list[str], list[str]]:
     # (nobody is known to be connected there now, and somebody can be)
     know = [f"{p} ({' and '.join(r.label for r in remote if p in r.ports)}) is let in for some alone, by {by(some)}, and stays so: who isn't among those can't connect there any more. "
             f"To let it in for everyone: {shell([*offline, f'--add-port={p}'])}" for p, some in left.items()]
+    # (who comes through SSH from elsewhere can meet more than whoever is connected now)
+    if aside := _aside(remote):
+        meets = _firewalld_now(scan, zone or "", lets, [replace(r, taken=False, session=True) for r in aside], False).others
+        if whys := [o.why for o in meets if (o.kind, o.name) not in {(x.kind, x.name) for x in others}]:
+            know.append(f"Somebody who uses {' or '.join(r.label for r in aside)} from another address than yours can be kept out: {'; '.join(whys)}.")
     if not missing and not unknown and not others:
         return [], [], know
     used = remote_ports_text(remote) or " and ".join(unknown or relays)
@@ -887,6 +896,7 @@ def _firewalld_remote(scan, remote) -> tuple[list[str], list[str], list[str]]:
         + (" (put it in place of ADDRESS, with ipv6 for ipv4 if it is one of those" + ("; for WireGuard, the one its packets come from, outside the VPN" if any(r.name == "wireguard" for r in before)
            else "") + ")" if any(not r.client for r in before) else "")
         + (", and no other: once yours is another one, you aren't let in" if alone else "")
+        + (f"; {' and '.join(dict.fromkeys(p for _, p in all_in))}, a VPN's own, {'is' if len({p for _, p in all_in}) == 1 else 'are'} let in for everyone" if all_in else "")
         + (". A rule you don't need can be taken out instead (--remove-rich-rule)" if any(o.turns and o.whose for o in others) else "") + ". Start firewalld with the last one, or from the machine itself."
         if before else "Look first with the commands below whether what you are connected by is among what they show, then start firewalld with the last one (or from the machine itself)."
         if others and not missing and not unknown and not all_in else
@@ -992,7 +1002,7 @@ def ufw_by_hand(ports: list[str], unit: list[str] | None = None, used: list[dict
         r'    match(s, / to [^ ]+ port [0-9:,]+/) { l = substr(s, RSTART, RLENGTH); sub(/.* /, \"\", l); n = split(l, x, \",\")',
         r'      for (i = 1; i <= n; i++) { m = split(x[i], y, \":\"); if (p + 0 >= y[1] + 0 && p + 0 <= y[m] + 0) { print; next } }; next }',
         # (whoever is connected from elsewhere doesn't come by a card for what runs on this computer alone)
-        r'    u && s !~ / in on (lo|docker[0-9]*|br-[0-9a-f]+|(virbr|lxcbr|lxdbr|incusbr|podman|vnet)[0-9]+|(cni|veth)[^ ]*)( |\$)/'])
+        r'    u && s !~ / in on (lo|docker[0-9]*|br-' + "[0-9a-f]" * 12 + r'|(virbr|lxcbr|lxdbr|incusbr|podman|vnet)[0-9]+|(cni|veth)[^ ]*)( |\$)/'])
     in_use = " ".join(dict.fromkeys(u["port"] for u in used or [] if "port" in u and "vpn" not in u))
     let_in = list(dict.fromkeys(f"sudo ufw prepend allow from {u['from'] if is_address(u['from']) else 'ADDRESS'} to any port {u['port'].replace('/', ' proto ')}"
                                 for u in used or [] if "port" in u))
@@ -1208,8 +1218,8 @@ def firewall_off(check, scan, outcome):
             kept.append("Where a rule of yours lets some in whatever the port (allow from 192.168.1.0/24), these ports are let in for everyone beside it, unless that rule is what lets "
                         "in the connection there is now. Where it may be, nothing is changed.")
             if aside := _aside(remote):
-                kept.append(f"Where a rule of yours lets in the address you are connected from and not everyone, it stays so: somebody who uses {' or '.join(r.label for r in aside)} from an "
-                            "address it isn't for can't connect any more.")
+                kept.append(f"Your rules are held against the address you are connected from. Somebody who uses {' or '.join(r.label for r in aside)} from another one, which one of them "
+                            "turns away or none lets in, can't connect any more.")
         elif either and not cut_off and not keep:
             kept = [f"If {' or '.join(relays)} is connected over IPv6, which couldn't be told, that connection {'is' if whole is not None else 'may be'} cut off."]
         plain = (f"ufw allow {', '.join(keep[:most])}, then ufw --force enable" if keep else "ufw --force enable") + unit

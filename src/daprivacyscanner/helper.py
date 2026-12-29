@@ -2016,20 +2016,20 @@ def _ufw_from_here(rule: _UfwRule) -> bool:
     """Whether a rule lets in what runs on this computer alone (allow in on docker0, from 172.17.0.0/16): it says nothing of who is connected from elsewhere, for whom
     it was taken to be, perhaps, and ufw wasn't turned on. By the network's card, or by the networks of those (IPv4's: the others have few of their own)."""
     import ipaddress
-    if rule.card == "lo" or HOST_ONLY.match(rule.card):
-        return True
+    if rule.card:
+        return rule.card == "lo" or HOST_ONLY.match(rule.card) is not None
     try:
         source = ipaddress.ip_network(rule.source, strict=False)
-        if source.is_loopback or not source.prefixlen or source.version == 6:
+        if source.is_loopback or not source.prefixlen or not isinstance(source, ipaddress.IPv4Network):
             return source.is_loopback
         with open(_p("/proc/net/route"), encoding="ascii") as f:
             ways = [x.split() for x in f.read().splitlines()[1:]]
         # (its numbers are written as this machine has them in memory. What goes by a gateway is behind it, not on it)
-        nets = [(w[0], ipaddress.ip_network((int.from_bytes(int(w[1], 16).to_bytes(4, sys.byteorder), "big"), int(w[7], 16).bit_count()), strict=False)) for w in ways if len(w) > 7]
+        nets = [(w[0], ipaddress.IPv4Network((int.from_bytes(int(w[1], 16).to_bytes(4, sys.byteorder), "big"), int(w[7], 16).bit_count()), strict=False)) for w in ways if len(w) > 7]
     except (OSError, ValueError, OverflowError):
         return False
-    among = [HOST_ONLY.match(card) is not None for card, net in nets if net.prefixlen and net.overlaps(source)]
-    return bool(among) and all(among)
+    # (all of it: 192.168.0.0/16 is a whole company's too, though virbr0 has a part of it)
+    return any(HOST_ONLY.match(card) and net.prefixlen and source.subnet_of(net) for card, net in nets)
 
 
 def _ufw_turns_away(use: dict, added: list[str], kept: dict[int, list[_UfwRule]]) -> _UfwWay | None:

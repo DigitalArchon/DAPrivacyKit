@@ -49,10 +49,24 @@ def test_a_desktop_through_ssh_is_kept_out_with_a_word(firewalld, also, files, b
     assert cmds[-1] == ALONE and not also()
 
 
+@pytest.mark.parametrize("files, why", [
+    ({f"{MINE}drop.xml": '<zone target="DROP"><source address="198.51.100.0/24"/></zone>'}, "the zone drop is for some networks, addresses or network cards, and doesn't let that in"),
+    ({f"{MINE}public.xml": ZONE.format('<rule family="ipv4"><source address="198.51.100.0/24"/><reject/></rule>')}, "the zone public has rules that turn some connections away"),
+    ({f"{MINE}block.xml": '<zone target="%%REJECT%%"><interface name="wlan0"/></zone>'}, "the zone block is for some networks, addresses or network cards, and doesn't let that in"),
+    ({f"{MINE}lan.xml": '<zone><source address="10.9.0.0/16"/><service name="ssh"/></zone>'}, "")])
+def test_what_else_can_keep_those_out(firewalld, also, files, why):  # noqa: F811
+    assert firewalld(files, KNOWN, **BY_SSH) == ("", [])
+    assert also() == ([f"Somebody who uses VNC (x11vnc), through SSH from another address than yours can be kept out: {why}."] if why else [])
+    assert firewalld(files, KNOWN, env=SSH, listeners=[SSHD]) == ("", []) and not also()
+    # said once, where it is in the way of who is connected now as well
+    said, _ = firewalld({f"{MINE}drop.xml": '<zone target="DROP"><source address="10.0.0.0/8"/></zone>'}, KNOWN, **BY_SSH)
+    assert "the zone drop is for" in said and not also()
+
+
 def test_and_with_ufw(cat, tmp_path, monkeypatch):
     from fakes import FakeSystem
     from test_guides import build, options, rooted
-    said = "somebody who uses VNC (x11vnc), through SSH from an address it isn't for can't connect any more."
+    said = "Somebody who uses VNC (x11vnc), through SSH from another one, which one of them turns away or none lets in, can't connect any more."
     for n, (env, listeners) in enumerate([(SSH, [SSHD, VNC]), (SSH, [SSHD]), ({}, [SSHD, VNC])]):
         host = rooted(make_host(tmp_path / str(n), files={"/etc/ufw/ufw.conf": "ENABLED=no\n", "/etc/default/ufw": f"IPV6=yes\n{POLICIES}",
                                                           "/proc/50/comm": "sshd\n", "/proc/51/comm": ("x11vnc" if VNC in listeners else "bash") + "\n"}, env=env, commands=LINK),
@@ -81,12 +95,25 @@ def test_the_ssh_of_the_day_a_desktop_was_started(tmp_path, files, uses):
     assert network.ufw_used(remote) == uses and remote[0].session and remote[0].ports == ("22/tcp",)
 
 
+def test_and_the_port_it_was_at(tmp_path):
+    """sshd has been moved to another port since: the old one was let in, and the new one shut."""
+    moved = Listener("tcp", "0.0.0.0", 2222, "sshd")
+    for n, (files, port) in enumerate((({"/proc/net/tcp": table()}, "2222/tcp"), ({"/proc/net/tcp": table((ME, THEY))}, "22/tcp"))):
+        host = make_host(tmp_path / str(n), files={"/proc/50/comm": "sshd\n", **files}, env=SSH, commands=LINK)
+        assert [r.ports for r in remote_access(make_scan(host, listeners=[moved]))] == [(port,)]
+    host = make_host(tmp_path / "x", files={"/proc/net/tcp": table()}, env=SSH, commands=LINK)
+    assert remote_access(make_scan(host, listeners=[]))[0].unknown
+
+
 def test_tailscales_own_ssh_isnt_in_the_kernels_table(tmp_path):
     """It ends in tailscaled, which writes SSH_CONNECTION as sshd does."""
+    ours = {"/proc/self/stat": "90 (python3) S 80 90 90 0 -1", "/proc/80/stat": "80 (a) (b) S 70 80 80 0 -1", "/proc/70/stat": "70 (tailscaled) S 1 70 70 0 -1"}
     commands = {k: v.replace("10.0.0.2", "100.64.0.2").replace("10.0.0.1", "100.64.0.1").replace("eth0", "tailscale0") for k, v in LINK.items()}
     commands = {tuple(x.replace("10.0.0.2", "100.64.0.2") for x in k): v for k, v in commands.items()}
-    host = make_host(tmp_path, files={"/proc/50/comm": "tailscaled\n", "/proc/net/tcp": table()}, env={"SSH_CONNECTION": "100.64.0.2 5000 100.64.0.1 22"}, commands=commands)
-    assert network.ufw_used(remote_access(make_scan(host, listeners=[]))) == [use("22/tcp", "100.64.0.2", "100.64.0.1", "tailscale0")]
+    # (and a desktop started over Tailscale's network, by it or by sshd: that program isn't among those that started this one any more)
+    for n, (files, there) in enumerate(((ours, True), ({**ours, "/proc/80/stat": "80 (tmux: server) S 1 80 80 0 -1"}, False), ({**ours, "/proc/70/stat": "70 (sshd) S 70 70 70 0 -1"}, False), ({}, False))):
+        host = make_host(tmp_path / str(n), files={"/proc/50/comm": "tailscaled\n", "/proc/net/tcp": table(), **files}, env={"SSH_CONNECTION": "100.64.0.2 5000 100.64.0.1 22"}, commands=commands)
+        assert network.ufw_used(remote_access(make_scan(host, listeners=[SSHD]))) == [use("22/tcp", "100.64.0.2", "100.64.0.1", "tailscale0") if there else UNTOLD], n
 
 
 def test_a_connection_there_is_now():
@@ -127,8 +154,31 @@ def test_a_vpns_port_isnt_opened_in_a_zone_that_keeps_it_to_some(firewalld, file
     assert ("the one its packets come from, outside the VPN" in said) is ("ADDRESS" in cmds[-1])
 
 
+def test_what_is_let_in_for_everyone_is_said_beside_the_address(firewalld):  # noqa: F811
+    """"Let the address you connect from in there", and WireGuard's port for everyone in the same line."""
+    files = {f"{MINE}public.xml": NONE.format(FROM_LAN.replace("10.0.0.0/8", "10.9.0.0/16") + '<port port="51820" protocol="udp"/>'), f"{MINE}lan.xml": '<zone><interface name="eth0"/></zone>'}
+    said, cmds = firewalld({**CARDS, **files}, WIRED, env={"SSH_CONNECTION": "10.8.0.2 5000 10.8.0.1 22"}, listeners=[SSHD, Listener("udp", "0.0.0.0", 51820)], procs=["sshd"])
+    assert "--zone=lan --add-port=51820/udp" in cmds[-1] and "source address" in cmds[-1] and "; 51820/udp, a VPN's own, is let in for everyone" in said
+
+
+@pytest.mark.parametrize("rule, limited", [
+    ('<rule><service name="ssh"/><accept><limit value="10/m"/></accept></rule>', False), ('<rule><service name="ssh"/><accept/></rule>', False),
+    ('<rule family="ipv4"><source address="10.9.0.0/16"/><service name="ssh"/><accept><limit value="10/m"/></accept></rule>', True)])
+def test_so_many_a_minute_is_everyone(firewalld, also, rule, limited):  # noqa: F811
+    assert firewalld({f"{MINE}public.xml": NONE.format(rule), **HOME}, KNOWN, **BY_SSH) == ("", [])
+    assert bool(also()) is limited
+
+
+@pytest.mark.parametrize("rule", ['<source address="10.9.0.0/16"/><destination address="10.0.0.1"/><service name="ssh"/>', '<destination address="10.0.0.1"/><service name="ssh"/>', '<source address="10.9.0.0/16"/><service name="gone"/>',
+                                  '<source address="10.9.0.0/16"/><source-port port="5000" protocol="tcp"/>'])
+def test_a_rule_that_may_let_some_in_is_for_some(firewalld, rule):  # noqa: F811
+    """One with a <destination> was passed over, and SSH opened to everyone beside it."""
+    said, cmds = firewalld({f"{MINE}public.xml": NONE.format(f'<rule family="ipv4">{rule}<accept/></rule>')}, KNOWN)
+    assert cmds[-1] == ALONE and "is let in for some alone, by its zone public" in said
+
+
 @pytest.mark.parametrize("zone, text, step", [
-    ("home", '<zone><service name="ssh"/></zone>', "--zone=home --add-port=51820/udp"), ("drop", '<zone target="DROP"/>', "--zone=drop " + wireguard()), ("mine", None, "--zone=mine " + wireguard())])
+    ("home", '<zone><service name="ssh"/></zone>', "--zone=home --add-port=51820/udp"), ("home", '<zone><service name="gone"/></zone>', "--zone=home " + wireguard()), ("drop", '<zone target="DROP"/>', "--zone=drop " + wireguard()), ("mine", None, "--zone=mine " + wireguard())])
 def test_nor_in_one_of_firewallds_own_zones(firewalld, zone, text, step):  # noqa: F811
     """A network card's zone, as NetworkManager has it, with no file in /etc/firewalld."""
     commands = {**WIRED, **listed({UUID: ("802-3-ethernet", zone)}, {UUID: "eth0"})}
@@ -160,8 +210,10 @@ REMOTE = use("5900/tcp", "", "", "")
 
 
 @pytest.mark.parametrize("rule, here", [
-    ("allow in on lo", True), ("allow in on docker0", True), ("allow in on virbr0", True), ("allow from 172.17.0.0/16", True), ("allow from 172.16.0.0/12", True), ("allow from 172.18.0.5", True),
-    ("allow from 127.0.0.0/8", True), ("allow in on tailscale0", False), ("allow in on eth0", False), ("allow from 10.0.0.0/8", False), ("allow from 192.168.1.0/24", False), ("allow from 0.0.0.0/1", False)])
+    ("allow in on lo", True), ("allow in on docker0", True), ("allow in on virbr0", True), ("allow from 172.17.0.0/16", True), ("allow from 172.18.0.5", True),
+    ("allow from 127.0.0.0/8", True), ("allow in on tailscale0", False), ("allow in on eth0", False), ("allow from 10.0.0.0/8", False), ("allow from 192.168.1.0/24", False), ("allow from 0.0.0.0/1", False),
+    # a whole company's network, of which a container's here is a part; and what comes by another card
+    ("allow from 172.16.0.0/12", False), ("allow in on eth0 from 172.17.0.0/16", False), ("allow in on docker0 from 172.17.0.0/16", True)])
 def test_what_runs_here_isnt_who_is_connected(ufw, root, rule, here):  # noqa: F811
     """`allow in on docker0`, as Docker's guides have it, and VNC in use by nobody knows whom: ufw wasn't turned on, for that rule may be what lets them in."""
     write(root, "/proc/net/route", ROUTES)
@@ -184,7 +236,7 @@ def test_by_hand_as_well(tmp_path, monkeypatch):
     import test_review_b15_ufw
     monkeypatch.setattr(test_review_b15_ufw, "ufw_by_hand", lambda ports, unit=None: network.ufw_by_hand(ports, unit, [REMOTE]))
     for n, (rule, on) in enumerate((("allow in on docker0", True), ("allow in on lo", True), ("allow in on br-0123456789ab", True), ("allow in on veth1a2b", True), ("allow in on docker0 to any port 5900", False),
-                                    ("allow in on eth0", False), ("allow in on loan0", False), ("allow from 10.0.0.0/8", False))):
+                                    ("allow in on eth0", False), ("allow in on loan0", False), ("allow in on br-100", False), ("allow from 10.0.0.0/8", False))):
         (tmp_path / str(n)).mkdir()
         assert by_hand(tmp_path / str(n), [f"ufw {rule}"], [*FEW, "5900/tcp"])[1] is on, rule
 

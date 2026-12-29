@@ -307,6 +307,19 @@ def _came_by(scan: Scan, client: str, server: str) -> tuple[str, bool]:
     return (at if back != "lo" and at in net.tunnel_links(scan.host, addresses) else back), at == back    # (from here to the VPN's address: from here)
 
 
+def _started_by(host, name: str) -> bool:
+    """Whether a program called so is among those that started this one, and still run."""
+    pid = "self"
+    for _ in range(64):
+        called, _, rest = (read_text(host, host.sys_path(f"/proc/{pid}/stat")) or "").partition("(")[2].rpartition(")")
+        if called == name:
+            return True
+        pid = (rest.split() + ["", ""])[1]
+        if not pid.isdigit() or int(pid) < 2:
+            break
+    return False
+
+
 def _system_grd(host) -> bool:
     """Whether GNOME's Remote Login runs, the system's own server, which is another account's (`gnome-remote-desktop-daemon --system`): not
     only the desktop's own, nor the program that keeps its settings, which has the same name in /proc."""
@@ -346,11 +359,11 @@ def remote_access(scan: Scan) -> list[RemoteAccess]:
         # (sshd writes UNKNOWN for one that doesn't come over a network: a virtual machine's own way in)
         conn, client = ([] if not is_address(next(iter(x), "").partition("%")[0]) else x for x in ((env.get("SSH_CONNECTION") or "").split(), (env.get("SSH_CLIENT") or "").split()))
         port = conn[3] if len(conn) == 4 else client[2] if len(client) == 3 else ""
-        ports = [f"{port}/tcp"] if port.isdigit() else ssh or ["22/tcp"]
         # (Tailscale's own SSH server takes them itself: the kernel has none of them)
-        if len(conn) == 4 and conn[1].isdigit() and port.isdigit() and not re.match(r"tailscale\d+$", _came_by(scan, conn[0], conn[2])[0]) and connected(
+        if len(conn) == 4 and conn[1].isdigit() and port.isdigit() and not _started_by(scan.host, "tailscaled") and connected(
                 (conn[0], int(conn[1])), (conn[2], int(port)), [str(scan.host.sys_path(x)) for x in TABLES]) is False:
-            conn = client = []
+            conn, client, port = [], [], ""
+        ports = [f"{port}/tcp"] if port.isdigit() else ssh or ["22/tcp"]
         other = next(iter(conn or client), "").lower()          # (::ffff:10.0.0.2 is IPv4's)
         # (from this computer itself: the end of a tunnel, over whichever that is)
         families = over(ports) if not other else frozenset({4, 6}) if other == "::1" or other.startswith(("127.", "::ffff:127.")) \
