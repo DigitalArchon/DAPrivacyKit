@@ -40,7 +40,7 @@ class Ufw(FakeSystem):
     def keep(self):
         """The rules in ufw's own files too, as it writes them (backend_iptables.py, _write_rules), where one is for some of those who come in:
         a test with others writes the files itself."""
-        if not any(re.search(r" (?:from|on|to) ", r) for r in self.rules):
+        if not any(re.search(r" (?:from|on|to|out) ", r) for r in self.rules):
             return
         lines: dict[int, list[str]] = {4: [], 6: []}
         for rule in self.rules:

@@ -374,16 +374,16 @@ def remote_access(scan: Scan) -> list[RemoteAccess]:
             continue
         mine = sorted({f"{s.port}/{s.proto}" for s in reach if s.process == comm})
         names = {c for c, p in REMOTE_PROGRAMS.items() if p.name == prog.name}
-        usual = sorted({f"{s.port}/{s.proto}" for s in reach for spec in prog.ports if _in_range(s.port, s.proto, spec) and _may_be(s, *names)})
+        likely = sorted({f"{s.port}/{s.proto}" for s in reach for spec in prog.ports if _in_range(s.port, s.proto, spec) and _may_be(s, *names)})
         others = comm == "gnome-remote-de" and _system_grd(scan.host)       # (whose sockets have no name here)
         if comm == "gnome-remote-de" and not others and comm not in own:
             continue                                                        # only what keeps its settings
-        ports = sorted({*mine, *usual}) if others else mine or usual
+        ports = sorted({*mine, *likely}) if others else mine or likely
         # the user's own program shows its sockets: none means it takes no connections. Another account's (a
         # system service) doesn't, and one whose port can be changed may be listening elsewhere; on its usual port
         # on loopback only, it is reached through a tunnel: SSH's, where its server runs
         local = any(s.process == comm or _in_range(s.port, s.proto, spec) and _may_be(s, *names) for s in scan.context.listeners or [] for spec in prog.ports)
-        unknown = others and not set(usual) - set(mine) or not ports and ((prog.how == "any" and comm not in own and not local)
+        unknown = others and not set(likely) - set(mine) or not ports and ((prog.how == "any" and comm not in own and not local)
                                  or (scan.context.listeners is None and prog.how != "relay"))
         prev = seen.get(prog.name)
         label = prog.label if prev is None else prev.label

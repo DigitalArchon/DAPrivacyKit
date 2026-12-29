@@ -879,7 +879,9 @@ keeps, gives the commands for all of them, and refuses an option that would leav
   both say so; none of it is kept), and the helper holds each rule of ufw's own files against it (`_ufw_turns_away`; `ufw show added` lists
   the rules for IPv6 alone after the others, whatever their place). One that blocks it, or may where the other end isn't known, stops it before
   anything changes: the rule is named, with the command that lets the connection in before it (`ufw prepend`), the one that takes it out, and those for turning ufw on by hand.
-  The commands for doing it by hand stop at any such rule. A relay's is stopped by a rule for all that goes out.
+  Where that rule is for the very same address and port, only taking it out helps: ufw takes the two for one, and "skips" the other. The commands for doing
+  it by hand stop at any such rule. A relay's connection goes out, to where isn't known: any rule that keeps something from going out may be for it.
+  (28 rules on each IP version tried on ufw 0.36.2, each with a new connection from the other computer afterwards: the notes' `lab/ufw-narrow.py`.)
   A connection that comes inside another one needs what brings that in (`_by_vpn`, for ufw and firewalld alike). Which it came by is told by
   the way back to the other end as well as by the address it is to (`_came_by`: one through a VPN can be to the address on the home network);
   what counts is any VPN's interface, a TAP device with an address, PPP that isn't the way to the internet, and the kernel's own tunnels

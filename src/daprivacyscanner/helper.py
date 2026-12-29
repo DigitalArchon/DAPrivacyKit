@@ -1946,7 +1946,8 @@ def _ufw_kept(path: str) -> list[_UfwRule]:
         way, _, card = (f.pop() if len(f) in (7, 9) else "in").partition("_")
         app, its = [x.replace("%20", " ") if x != "-" else "" for x in (f[6:] or ("-", "-"))]
         if ":" not in f[0]:                 # (route:deny, for what only goes through)
-            out.append(_UfwRule(*f[:6], app, its, way, card))
+            action, proto, port, to, its_port, source = f[:6]
+            out.append(_UfwRule(action, proto, port, to, its_port, source, app, its, way, card))
     return out
 
 
@@ -1961,8 +1962,8 @@ def _ufw_meets(rule: _UfwRule, use: dict) -> bool | None:
         ways = [among(rule.source, use.get("from", "")), among(rule.to, use.get("to", ""))]
     except ValueError:                      # (not an address, as ufw writes one)
         ways = [None]
-    if "out" in use:                        # what a relay's program connects to isn't known: only a rule for all that goes out is for it
-        return rule.way == "out" and ways == [True, True] and {rule.port, rule.its_port} == {"any"} and (None if rule.card or rule.proto != "any" else True)
+    if "out" in use:                        # what a relay's program connects to isn't known, so any rule for what goes out may be for it (443, say)
+        return rule.way == "out" and (True if ways == [True, True] and {rule.port, rule.its_port, rule.proto} == {"any"} and not rule.card else None)
     if rule.card:
         ways.append(None if not use["on"] else use["on"].startswith(rule.card[:-1]) if rule.card.endswith("+") else use["on"] == rule.card)
     ways.append(None if rule.its_port != "any" else True)       # (the other end's port is another one each time)
@@ -2181,7 +2182,10 @@ def ufw_enable(args: dict) -> dict:
     for use in used if not active else ():      # (on already, nothing is cut)
         if away := _ufw_turns_away(use):
             (rule, sure), (port, _, proto) = away, use.get("port", "").partition("/")
-            let_in = "" if "out" in use else (
+            # (for the very same address and port, ufw takes the two for one rule: "Skipping inserting existing rule", 0.36.2)
+            same = (rule.source.partition("/")[0], rule.to in ("0.0.0.0/0", "::/0"), rule.port, rule.proto, rule.its_port, rule.card, rule.app) == (
+                use.get("from"), True, port, proto, "any", "", "")
+            let_in = "" if "out" in use or same else (
                 f"let it in before that rule: sudo ufw prepend allow from {use['from'] or 'ADDRESS'} to any port {port} proto {proto}"
                 + ("" if use["from"] else " (with the address you connect from), then sudo ufw enable") + "; or ")
             raise Refused(f"ufw has a rule of yours that {'blocks' if sure else 'may block'} what this computer is used through now, so nothing was "

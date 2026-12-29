@@ -496,7 +496,6 @@ def _firewalld_service_ports(scan, name: str, seen: set) -> list[str] | None:
 def firewalld_default_zone(scan) -> tuple[str | None, list[str] | None]:
     """(the default zone, what it lets in as port/proto ranges, ["*"] for every port) from firewalld's files, as it
     would start; (zone or None, None) when that can't be read (firewalld's settings are root's alone on Fedora)."""
-    import xml.etree.ElementTree as ET
     from ...host import Unreadable
     try:
         conf = scan.host.read_file(scan.host.sys_path(FIREWALLD_CONF))
@@ -700,10 +699,11 @@ def ufw_by_hand(ports: list[str], unit: list[str] | None = None, used: list[dict
         'for p in $ports; do may="$may|${p%/*}(/${p#*/})?"; done',
         'rule "deny|reject" "$may" && no "the rules above keep ports closed, yours perhaps among them."',
         *([f'[ -z "$on" ] && echo "$rules" | grep -E "^ufw (deny|reject) ({turns})" && no "the rules above turn some away, what you are connected through '
-           'perhaps among them. If one is, let that in first: sudo ufw prepend allow from ADDRESS to any port PORT proto tcp (the address you connect from). '
+           'perhaps among them. If one is, let that in first: sudo ufw prepend allow from ADDRESS to any port PORT proto tcp (the address you connect from), or '
+           'take the rule out: sudo ufw delete, and what is behind ufw above. '
            'When none is any more, let the ports in one by one, then: sudo ufw enable"']
           if (turns := "|".join([*(["in on |((log|log-all) )?(from |to ([^a]|a[^n]))"] if any("port" in u for u in used or []) else []),
-                                 *(["out( on [^ ]+)?( log| log-all)?( to any)?( proto [a-z]+)?( comment .*)?\\$"] if {"out": True} in (used or []) else [])])) else []),
+                                 *(["out "] if {"out": True} in (used or []) else [])])) else []),
         'both=; [ $on ] || case $(IPV6=; { . /etc/default/ufw; . /etc/ufw/ufw.conf; } >/dev/null 2>&1; echo "$IPV6") in yes|YES)',      # as ufw reads it: both ways
         '  grep -hE "^IPV6=\\"?[[:alnum:]_-]" /etc/default/ufw /etc/ufw/ufw.conf | tail -n 1 | grep -Eiq "^IPV6=\\"?yes\\"?[[:space:]]*\\$" && both=1;; esac',
         'new=; for p in $ports; do',

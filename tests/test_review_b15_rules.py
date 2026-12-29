@@ -89,6 +89,8 @@ HERE, UNTOLD, V6, OUT = use(), use(client="", server="", card=""), use(client="2
 @pytest.mark.parametrize("rule, here, untold, v6", [
     ("reject from 10.0.0.2", "blocks", "may block", ""), ("deny from 10.0.0.0/8", "blocks", "may block", ""), ("deny from 10.0.0.3", "", "may block", ""),
     ("deny from 192.168.0.0/16 comment 'to 1:2'", "", "may block", ""), ("deny in on eth0", "blocks", "may block", "blocks"), ("deny in on eth+ log", "blocks", "may block", "blocks"),
+    ("deny from 10.0.0.2 to any port 22 proto tcp", "blocks", "may block", ""),           # (ufw doesn't put an allow for just that before it)
+    ("deny from 2001:db8::2 to any port 22 proto tcp", "", "may block", "blocks"), ("deny from 10.0.0.2 to any port 22", "blocks", "may block", ""),
     ("deny in on wlan0", "", "may block", ""), ("deny in on eth0 to any port 22 proto tcp", "blocks", "may block", "blocks"), ("deny in on eth0 to any port 23 proto tcp", "", "", ""),
     ("deny from 10.0.0.0/8 to any port 22 proto udp", "", "", ""), ("reject log from 10.0.0.0/8 to any port 20:30 proto tcp", "blocks", "may block", ""),
     ("deny from 10.0.0.0/8 to 10.0.0.1 port 22", "blocks", "may block", ""), ("deny to 10.0.0.9", "", "may block", ""), ("deny from any port 5000", "may block", "may block", "may block"),
@@ -102,7 +104,8 @@ def test_a_rule_for_some_that_is_asked_first(ufw, root, rule, here, untold, v6):
         r = request("ufw_enable", allow=["22/tcp"], used=[used])
         if says:
             assert not r["ok"] and f"a rule of yours that {says} what this computer is used through now, so nothing was changed: {rule.split(' comment')[0]}. If you need" in r["error"]
-            assert "sudo ufw prepend allow from " + (used["from"] or "ADDRESS") + " to any port 22 proto tcp" in r["error"]
+            assert ("sudo ufw prepend allow from " + (used["from"] or "ADDRESS") + " to any port 22 proto tcp" in r["error"]) is (
+                not (used["from"] and rule == f"deny from {used['from']} to any port 22 proto tcp"))
             assert f"sudo ufw delete {rule.split(' comment')[0]}. " in r["error"] and r["error"].endswith("turn ufw on yourself: sudo ufw allow 22/tcp; sudo ufw enable")
         assert (s.ufw_active, s.rules) == ((False, [f"ufw {rule}"]) if says else (True, [f"ufw {rule}", "ufw allow 22/tcp"]))
     for quiet in ({"allow": ["22/tcp"], "used": []}, {"allow": ["22/tcp"]}):        # nobody comes in by anything: the rule is the user's to have
@@ -157,9 +160,10 @@ def test_rules_that_cant_be_read_are_no_answer(ufw, root, how):  # noqa: F811
     assert request("ufw_enable", allow=["22/tcp"], used=[HERE])["ok"] and s.ufw_active
 
 
-@pytest.mark.parametrize("rule, blocks", [("deny out to any", "blocks"), ("reject out on eth0", "may block"), ("deny out to any proto tcp", "may block"), ("deny out 25/tcp", ""),
-                                          ("deny out from any to 10.0.0.9", ""), ("deny in on eth0", ""), ("deny from 10.0.0.0/8", "")])
-def test_a_relay_is_stopped_by_a_rule_for_all_that_goes_out(ufw, rule, blocks):  # noqa: F811
+@pytest.mark.parametrize("rule, blocks", [("deny out to any", "blocks"), ("reject out on eth0", "may block"), ("deny out to any proto tcp", "may block"), ("reject out 443/tcp", "may block"),
+                                          ("deny out from any to 10.0.0.9", "may block"), ("deny in on eth0", ""), ("deny from 10.0.0.0/8", "")])
+def test_a_relay_is_stopped_by_a_rule_for_what_goes_out(ufw, rule, blocks):  # noqa: F811
+    """Where its program connects to isn't known: 443, as often as not (tried on the real one: "reject out 443/tcp" and the app turned it on)."""
     s = ufw(rules=[rule])
     r = request("ufw_enable", allow=[], used=[OUT])
     assert r["ok"] is s.ufw_active is not blocks and (not blocks or f"that {blocks} what" in r["error"] and "prepend" not in r["error"])
@@ -208,7 +212,7 @@ def test_the_guides_own_plan_is_refused_by_such_a_rule(ufw, options):  # noqa: F
 @pytest.mark.parametrize("rule, stops, out", [
     ("deny from 10.0.0.2", True, False), ("reject in on eth0 log from any port 5", True, False), ("deny log from fd00::/8", True, False), ("deny to 10.0.0.1 port 22 proto tcp", True, False),
     ("deny to abcd::1", True, False), ("allow from 10.0.0.2", False, False), ("deny 23/tcp comment 'from here'", False, False), ("deny out to any", False, True), ("reject out on eth0 log", False, True),
-    ("deny out 25/tcp", False, False), ("deny out to 10.0.0.9", False, False)])
+    ("deny out 443/tcp", False, True), ("deny out to 10.0.0.9", False, True), ("deny 23/tcp comment 'out of here'", False, False)])
 def test_by_hand_stops_at_such_a_rule_too(tmp_path, monkeypatch, rule, stops, out):
     from daprivacyscanner.checks.guides import network
     import test_review_b15_ufw
