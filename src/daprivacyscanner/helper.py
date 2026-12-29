@@ -66,8 +66,8 @@ Changes (each returns {"changed": bool, "change_id"}; the journal keeps what was
 
 The RAM disk (a tool: mounted on demand, nothing journalled, nothing written to /etc; a reboot ends it):
     ramdisk_open  {size_mb, noexec, name} mount the calling user's ~/RAMDisk or ~/TempBrowser (tmpfs, noswap where the kernel has it)
-    ramdisk_close {name, disk, emptied} unmount it (the app has overwritten its files first: those of `disk`, and no
-                                    other is unmounted, nor one with something in it again) and put the folder back
+    ramdisk_close {name, disk, left, shut} unmount it (the app has overwritten its files first: those of `disk`, and no
+                                    other is unmounted, nor one with anything in it but what was `left`) and put the folder back
 
 Swap for a session (for the browser in memory: nothing journalled, nothing in /etc; a reboot turns it on):
     swap_off                        turn off every swap that reaches a disk (not zram without writeback), if
@@ -3384,8 +3384,11 @@ def ramdisk_open(args: dict) -> dict:
 RAMDISK_MARKS = {".daprivacyscanner-owner": rb"[0-9a-f]{32}\n", ".trackerignore": b"", ".nomedia": b""}
 
 
-def _is_mark(name: str, folder: int) -> bool:
-    """Whether what has that name in the folder open there is the app's own mark, as the app writes it."""
+def _is_mark(name: str, folder: int, st: os.stat_result) -> bool:
+    """Whether what has that name in the folder open there (`st`) is the app's own mark, as the app writes it: the user's, who can
+    read it. One that only root can (a folder made with sudo) is none, for the app and the helper alike."""
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != os.fstat(folder).st_uid or not st.st_mode & stat.S_IRUSR:
+        return False
     fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=folder)
     try:
         return stat.S_ISREG(os.fstat(fd).st_mode) and re.fullmatch(RAMDISK_MARKS[name], os.read(fd, 64)) is not None
@@ -3396,16 +3399,16 @@ def _is_mark(name: str, folder: int) -> bool:
 MOST_IN_RAMDISK, DEEPEST_IN_RAMDISK, MOST_SHUT = 1_000_000, 200, 20_000
 
 
-def whats_in(disk: int, marks: bool, shut: "set[int] | None" = None) -> tuple[str, list[int], set[int]]:
+def whats_in(disk: int, marks: bool, shut: "set[int] | None" = None) -> tuple[str, list[int], dict[int, tuple[int, int]]]:
     """What there is in the RAM disk open as `disk`, but the app's own marks at its top where it writes them (`marks`): one number
-    for all of it (each thing's number, its size and when it last changed), the folders that couldn't be looked into, and the things'
-    numbers. The app sends the first two of what its overwrite left (a folder made with sudo), and the helper, which can look into
+    for all of it (each thing's number, its size and when it last changed), the folders that couldn't be looked into, and the things
+    by their numbers (when each was last written to, and its size: trees.changed). The app sends the first two of what its overwrite left (a folder made with sudo), and the helper, which can look into
     all of them, leaves those out too (`shut`): any other answer, and something was saved in it since. Raises OSError where it
     can't be read, or there is too much."""
     dev = os.fstat(disk).st_dev
     lines: list[str] = []
     closed: list[int] = []
-    numbers: set[int] = set()
+    numbers: dict[int, tuple[int, int]] = {}
     above: list[tuple[int, list[str]]] = []
 
     def look(fd: int) -> list[str]:
@@ -3413,13 +3416,13 @@ def whats_in(disk: int, marks: bool, shut: "set[int] | None" = None) -> tuple[st
         for name in os.listdir(fd):
             try:
                 st = os.stat(name, dir_fd=fd, follow_symlinks=False)
-                if fd == disk and marks and name in RAMDISK_MARKS and _is_mark(name, fd):
+                if fd == disk and marks and name in RAMDISK_MARKS and _is_mark(name, fd, st):
                     continue
             except FileNotFoundError:
                 continue
             if st.st_dev != dev:
                 continue                         # something mounted in it, which it can't be unmounted around
-            numbers.add(st.st_ino)
+            numbers[st.st_ino] = (0, 0) if stat.S_ISDIR(st.st_mode) else (st.st_mtime_ns, st.st_size)
             lines.append(f"{st.st_ino} {st.st_size} {st.st_ctime_ns}\n")
             if len(lines) > MOST_IN_RAMDISK:
                 raise OSError(errno.E2BIG, "there is too much in it")
@@ -3504,6 +3507,11 @@ def ramdisk_close(args: dict) -> dict:
             if _ramdisk_seen(path, uid):
                 raise Refused(f"~/{name} was closed, and another one opened there since", {"another": True})
             raise Refused(f"something other than the RAM disk is mounted over ~/{name}, or over a folder above it: unmount that first")
+        # (looking into it would wait for a share that doesn't answer, for ever)
+        points = [m["mount"] for m in _watch_mountinfo()] or [f[1] for f in _proc_mounts()]
+        inside = sorted({p for p in points if p.startswith(path + "/")})
+        if inside:
+            raise Refused(f"something else is mounted inside ~/{name} ({', '.join(m[len(path) + 1:] for m in inside[:3])}): unmount it first")
         if left is not None and _saved_since(path, name == "TempBrowser", left, shut):
             raise Refused(f"something was saved in ~/{name} after its files were overwritten", {"saved": True})
         err = UMOUNT(_p(path))

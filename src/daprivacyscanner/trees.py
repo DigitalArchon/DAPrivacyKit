@@ -250,9 +250,16 @@ def measure(folder: Path) -> tuple[int, int, bool]:
     return files, size, unseen
 
 
-def empty(folder: int, dev: int | None = None, only: set[int] | None = None) -> None:
+def changed(st: os.stat_result) -> tuple[int, int]:
+    """What tells whether something was saved in a file since: when it was last written to, and its size. Of a folder, nothing: it
+    changes as what is in it goes. (Not when its entry last changed: that is so when another name of it goes.)"""
+    return (0, 0) if stat.S_ISDIR(st.st_mode) else (st.st_mtime_ns, st.st_size)
+
+
+def empty(folder: int, dev: int | None = None, only: dict[int, tuple[int, int]] | None = None) -> None:
     """Everything in the folder open as `folder` deleted, deepest first; what is on another filesystem mounted inside it
-    stays, with the folders on the way to it. `only`: the numbers (inodes) of what is meant; anything else stays too."""
+    stays, with the folders on the way to it. `only`: what is meant, by number (inode), each as it was then (`changed`); anything
+    else stays too, and so does what was saved in since."""
     own = os.fstat(folder).st_dev if dev is None else dev
 
     def enter(fd: int, _names: list[str]) -> list[str]:
@@ -263,7 +270,7 @@ def empty(folder: int, dev: int | None = None, only: set[int] | None = None) -> 
             return []                                   # it stays, and is seen to
         for n in there:
             try:
-                if only is not None and os.stat(n, dir_fd=fd, follow_symlinks=False).st_ino not in only:
+                if only is not None and only.get((st := os.stat(n, dir_fd=fd, follow_symlinks=False)).st_ino) != changed(st):
                     continue
             except OSError:
                 continue

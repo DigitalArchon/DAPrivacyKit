@@ -42,11 +42,11 @@ def _locks(host: Host) -> Path:
     return d
 
 
-def _token(disk: Path | int) -> str | None:
+def _token(disk: Path | int, name: str = TOKEN) -> str | None:
     """The mark of the disk mounted at a path, or open as a descriptor (which stays the same disk whatever is mounted there)."""
     how = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC        # (a pipe of that name held up the app's end)
     try:
-        fd = os.open(TOKEN, how, dir_fd=disk) if isinstance(disk, int) else os.open(disk / TOKEN, how)
+        fd = os.open(name, how, dir_fd=disk) if isinstance(disk, int) else os.open(disk / name, how)
     except OSError:
         return None
     try:
@@ -98,14 +98,32 @@ def _make_room(disk: Path) -> None:
     quit, and none said so."""
     if _token(disk) is not None:                        # written meanwhile
         return
+    aside = f"{TOKEN}-{os.urandom(4).hex()}"
     try:
-        st = os.lstat(disk / TOKEN)
-        if stat.S_ISREG(st.st_mode) and st.st_size == 0:
-            os.unlink(disk / TOKEN)
-        else:
-            os.rename(disk / TOKEN, disk / f"{TOKEN}-{os.urandom(4).hex()}")
+        os.rename(disk / TOKEN, disk / aside)
+        st = os.lstat(disk / aside)
+        if _token(disk, aside) is not None:             # another copy's, written between the two: it owns the disk
+            os.link(disk / aside, disk / TOKEN)
+            os.unlink(disk / aside)
+        elif stat.S_ISREG(st.st_mode) and st.st_size == 0:
+            os.unlink(disk / aside)
     except OSError:                                     # gone meanwhile, or it can't be: seen to by who writes the mark
         pass
+
+
+def _write_mark(disk: Path, token: str) -> None:
+    """The mark written, whole at once: another copy that came by one half written took it for nobody's, and both were told that
+    the disk was theirs. OSError where there is one, or no room for it."""
+    folder = os.open(disk, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        out = os.open(".", os.O_WRONLY | os.O_TMPFILE | os.O_CLOEXEC, 0o600, dir_fd=folder)     # (without a name until it is)
+        try:
+            os.write(out, (token + "\n").encode())
+            os.link(f"/proc/self/fd/{out}", TOKEN, src_dir_fd=folder, dst_dir_fd=folder, follow_symlinks=True)
+        finally:
+            os.close(out)
+    finally:
+        os.close(folder)
 
 
 def claim(host: Host, name: str, path: Path) -> bool:
@@ -130,13 +148,11 @@ def claim(host: Host, name: str, path: Path) -> bool:
             return False
         _make_room(path)
         try:
-            out = os.open(path / TOKEN, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        except OSError:                                 # another copy wrote one meanwhile: theirs
+            _write_mark(path, token)
+        except OSError:                                 # another copy wrote one meanwhile: theirs; or the disk is full
             os.close(fd)
             (_locks(host) / f"{token}.lock").unlink(missing_ok=True)
             return False
-        with os.fdopen(out, "w") as f:
-            f.write(token + "\n")
         _HELD[name] = (fd, token)
         return True
 

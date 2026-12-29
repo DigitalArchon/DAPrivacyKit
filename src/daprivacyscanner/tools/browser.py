@@ -2157,6 +2157,13 @@ def close_disk(host: Host, helper: Callable[[], object]) -> str:
         note_left_open(host, "something else was mounted over it, or it couldn't be told apart from something else, so its "
                              "files are still in it")
         return f"~/{DISK} stays open: {rd.blocked} Then close ~/{DISK} in the app's Tools panel, or restart the computer."
+    if rd.open and owner.has(DISK):
+        try:
+            ramdisk.let_in(host, rd.path)               # or its mark couldn't be read, and it was taken for another's
+        except OSError as e:
+            note_left_open(host, "it couldn't be opened to overwrite its files, so they are still in it")
+            return (f"~/{DISK} stays open: it couldn't be opened to overwrite its files ({e.strerror or type(e).__name__}). Close it in "
+                    "the app's Tools panel later, or restart the computer.")
     if not rd.open or not owner.owns(host, DISK, rd.path):
         return ""
     elsewhere = f"~/{DISK} was closed elsewhere as the app quit"
@@ -2265,13 +2272,17 @@ def close_disk(host: Host, helper: Callable[[], object]) -> str:
                 but = f", and {e.strerror}"
             except (OSError, OutboxBusy):
                 pass
-            if w is not None and more is not None:
-                w.files, w.left, w.failed = w.files + more.files, more.left, [*dict.fromkeys(w.failed + more.failed)]
+            if more is not None:
+                if w is not None:
+                    more.files, more.failed = w.files + more.files, [*dict.fromkeys(w.failed + more.failed)]
+                w = more                                # (the first may have ended halfway)
                 continue
             if gone():
                 return elsewhere + "."
-            note_left_open(host, went() + "couldn't be unmounted" + (f": something was saved in it since{but}" if saved else ""))
-            return (f"~/{DISK} stays open: {went()}couldn't be unmounted ({refused}). Close it in the app's Tools panel later, or "
+            left_there = w.left.why if saved and w is not None else ""
+            since = left_there or "something was saved in it since"
+            note_left_open(host, went() + "couldn't be unmounted" + (f": {since}{but}" if saved else ""))
+            return (f"~/{DISK} stays open: {went()}couldn't be unmounted ({left_there or refused}). Close it in the app's Tools panel later, or "
                     "restart the computer.")
         forget_left_open(host)
         if w is None:                                   # unmounted all the same: its files are gone with it

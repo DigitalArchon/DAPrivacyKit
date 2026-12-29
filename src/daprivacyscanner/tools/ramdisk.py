@@ -227,22 +227,40 @@ def mounted(host: Host, name: str = NAME, under: bool = False) -> bool:
     return found.disk is not None and (under or not found.blocked)
 
 
+def _is_the_disk(host: Host, path: Path, fd: int) -> None:
+    """Raises NotTheDisk where what is open as `fd` isn't the mount that the table says is the RAM disk at `path`."""
+    found = look(host, path)
+    if found.blocked or found.disk is None:
+        raise NotTheDisk(found.blocked or f"~/{path.name} isn't open.")
+    if host.root == Path("/"):                            # a fixture's folder is on the disk of the tests
+        if str(trees.mount_id(fd)) != found.disk.id or device_of(fd) != found.disk.device:
+            raise NotTheDisk(f"What is at ~/{path.name} isn't what the list of what is mounted says is there. Try again.")
+
+
 def opened(host: Host, path: Path) -> int:
     """The RAM disk at `path`, opened (the caller closes it): what is opened is the mount the table says is the RAM disk, by
     the kernel's own number for it. Raises NotTheDisk where that can't be told, and OSError. It can't be unmounted
     meanwhile."""
     fd = os.open(path, trees.O_DIR)
     try:
-        found = look(host, path)
-        if found.blocked or found.disk is None:
-            raise NotTheDisk(found.blocked or f"~/{path.name} isn't open.")
-        if host.root == Path("/"):                        # a fixture's folder is on the disk of the tests
-            if str(trees.mount_id(fd)) != found.disk.id or device_of(fd) != found.disk.device:
-                raise NotTheDisk(f"What is at ~/{path.name} isn't what the list of what is mounted says is there. Try again.")
+        _is_the_disk(host, path, fd)
         return fd
     except BaseException:
         os.close(fd)
         raise
+
+
+def let_in(host: Host, path: Path) -> None:
+    """The top folder of the RAM disk at `path` given its owner's rights back (u+rwx), to close it: with one taken away
+    (chmod -R 600) nothing in it could be opened, it never closed, and quitting said nothing of it. Raises as opened()."""
+    fd = os.open(path, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)       # (needs no right on it)
+    try:
+        _is_the_disk(host, path, fd)
+        st = os.fstat(fd)
+        if st.st_uid == os.geteuid() and stat.S_IMODE(st.st_mode) & 0o700 != 0o700:
+            os.chmod(f"/proc/self/fd/{fd}", stat.S_IMODE(st.st_mode) | 0o700)
+    finally:
+        os.close(fd)
 
 
 class Another(NotTheDisk):
@@ -253,6 +271,7 @@ class Another(NotTheDisk):
 def held(host: Host, path: Path, only: str = "") -> Iterator[int]:
     """The same for looking for its users and then wiping what was looked at (wipe takes the descriptor). `only`: the
     one it has to be (which); Another where it is a different one."""
+    let_in(host, path)
     fd = opened(host, path)
     try:
         if only and which(fd) != only:
@@ -291,15 +310,15 @@ class Left:
     why: str = ""                                         # why it isn't to be closed as it is
 
 
-def left_in(disk: int, name: str, met: set[int] | None = None) -> Left:
-    """The same for the RAM disk open as `disk`. `met`: the numbers of all the overwrite came by; anything else was saved
-    in it meanwhile."""
+def left_in(disk: int, name: str, met: dict[int, tuple[int, int]] | None = None) -> Left:
+    """The same for the RAM disk open as `disk`. `met`: all the overwrite came by, by number, each as it left it (trees.changed);
+    anything else was saved in it meanwhile, in a file of its own or in one that was there."""
     from ..helper import whats_in
     try:
         digest, shut, numbers = whats_in(disk, name == BROWSER)
     except OSError as e:
         return Left(why=f"what is left in it couldn't be looked through ({e.strerror or type(e).__name__})")
-    if met is not None and not numbers <= met:
+    if met is not None and not numbers.items() <= met.items():
         return Left(why="something was saved in it while its files were being overwritten")
     return Left(digest, tuple(shut), bool(numbers))
 
@@ -587,7 +606,7 @@ def wipe(folder: Path | int, device: int | None = None, delete: bool = True, nam
     (OSError), and so are the contents of a file that has another name outside of it (Wipe.linked: a hard link; only the
     name in the folder goes)."""
     if isinstance(folder, int):
-        met: set[int] = set()
+        met: dict[int, tuple[int, int]] = {}
         w = _wipe(folder, os.fstat(folder).st_dev, delete, True, met)
         w.which = which(folder)
         w.left = left_in(folder, name, met)               # a folder of root's in it, made with sudo, can stay
@@ -599,15 +618,19 @@ def wipe(folder: Path | int, device: int | None = None, delete: bool = True, nam
         os.close(root)
 
 
-def _wipe(root: int, dev: int, delete: bool, whole: bool, met: set[int] | None = None) -> Wipe:
-    """`met` gets the number of all there is, and nothing else is deleted: a file saved after its folder was gone through was
-    deleted without being overwritten, and without a word."""
+def _wipe(root: int, dev: int, delete: bool, whole: bool, met: dict[int, tuple[int, int]] | None = None) -> Wipe:
+    """`met` gets the number of all there is, each as it was once overwritten (trees.changed), and nothing else is deleted: what was
+    saved after its folder was gone through, or in a file that had been overwritten already (as nano and a shell's > save: the
+    same file), was deleted without being overwritten, and without a word."""
     w = Wipe()
+    done: set[int] = set()                                # those overwritten, of a whole one: one with two names isn't twice
     # files with more than one name, by inode: how many names in all, and those met here
     links: dict[int, tuple[int, list[str]]] = {}
     inside: set[int] = set()                              # those with every name in here (the second time through)
 
     def overwrite(dfd: int, name: str, names: list[str], st: os.stat_result) -> None:
+        if st.st_ino in done:                             # (what was saved in it since is seen to by `met`)
+            return
         try:
             if not st.st_mode & stat.S_IWUSR:
                 trees.chmod_entry(name, dfd, stat.S_IMODE(st.st_mode) | stat.S_IWUSR, False, dev)
@@ -620,6 +643,10 @@ def _wipe(root: int, dev: int, delete: bool, whole: bool, met: set[int] | None =
             if now.st_dev == dev and stat.S_ISREG(now.st_mode) and now.st_ino == st.st_ino and trees.same_mount(fd, dfd):
                 w.bytes += _overwrite(fd, now.st_size)
                 w.files += 1
+                if met is not None:
+                    done.add(st.st_ino)
+                    after = os.fstat(fd)                  # (of another size: it was saved in while it was being overwritten)
+                    met[st.st_ino] = trees.changed(after) if after.st_size == now.st_size else (-1, -1)
         except OSError:
             w.failed.append("/".join([*names, name]))
         finally:
@@ -630,12 +657,15 @@ def _wipe(root: int, dev: int, delete: bool, whole: bool, met: set[int] | None =
         for name in os.listdir(dfd):                      # every one: a cap left the rest deleted, not overwritten
             try:
                 st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
-            except OSError:
+            except FileNotFoundError:
+                continue
+            except OSError:                               # in a folder of root's that can be listed and not gone through
+                w.failed.append("/".join([*names, name]))
                 continue
             if st.st_dev != dev:
                 continue                                  # another filesystem mounted inside: not ours
             if met is not None:
-                met.add(st.st_ino)
+                met.setdefault(st.st_ino, trees.changed(st))
             if stat.S_ISDIR(st.st_mode):
                 below.append(name)
                 if stat.S_IMODE(st.st_mode) & 0o700 != 0o700:

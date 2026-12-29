@@ -142,6 +142,47 @@ def test_something_else_by_the_marks_name_keeps_no_copy_from_owning_the_disk(hos
     assert B.close_disk(host, Helper).startswith("~/TempBrowser was closed: ") and not os.listdir(disk)
 
 
+def test_a_mark_is_there_whole_or_not_at_all(host, monkeypatch):  # noqa: F811
+    """Another copy that came by one half written took it away, and both were told that the disk was theirs."""
+    disk, seen, real = open_ramdisk(host), [], os.write
+    monkeypatch.setattr(os, "write", lambda fd, data: (seen.append(sorted(p.name for p in disk.iterdir())), real(fd, data))[1])
+    assert owner.claim(host, "TempBrowser", disk)
+    assert seen == [[]] and (disk / owner.TOKEN).read_text().strip() == owner._HELD["TempBrowser"][1]
+    # and one written while what was there was looked at stays that copy's
+    owner.release(host, "TempBrowser")
+    (disk / owner.TOKEN).unlink()
+    monkeypatch.undo()
+    (disk / owner.TOKEN).touch()
+    rename = os.rename
+
+    def meanwhile(a, b):
+        (disk / owner.TOKEN).write_text("0123456789abcdef" * 2 + "\n")
+        rename(a, b)
+    monkeypatch.setattr(os, "rename", meanwhile)
+    assert not owner.claim(host, "TempBrowser", disk) and [p.name for p in disk.iterdir()] == [owner.TOKEN]
+    assert (disk / owner.TOKEN).read_text() == "0123456789abcdef" * 2 + "\n" and not owner.has("TempBrowser")
+
+
+def test_a_full_disk_is_nobodys_and_nothing_of_the_try_stays(host, monkeypatch):  # noqa: F811
+    disk, locks = open_ramdisk(host), owner._locks(host)
+    monkeypatch.setattr(os, "write", lambda fd, data: (_ for _ in ()).throw(OSError(28, "No space left on device")))
+    before = len(os.listdir("/proc/self/fd"))
+    assert not owner.claim(host, "TempBrowser", disk) and not owner.has("TempBrowser")
+    assert not os.listdir(disk) and not os.listdir(locks) and len(os.listdir("/proc/self/fd")) == before
+
+
+def test_a_file_by_the_marks_name_that_is_none_isnt_deleted_as_the_mark(host):  # noqa: F811
+    disk = open_ramdisk(host)
+    fd = os.open(disk, os.O_RDONLY)
+    try:
+        for text, stays in (("my own notes", True), ("0123456789abcdef" * 2 + "\n", False)):
+            (disk / owner.TOKEN).write_text(text)
+            owner.unmark(fd)
+            assert (disk / owner.TOKEN).exists() is stays
+    finally:
+        os.close(fd)
+
+
 @pytest.mark.parametrize("ended", [False, True])
 def test_a_mark_is_another_copys_only_while_that_runs(host, other, ended):  # noqa: F811
     disk = open_ramdisk(host)
