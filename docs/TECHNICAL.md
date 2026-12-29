@@ -2602,22 +2602,26 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
   leaves many of them in its copy (every comment of an OpenDocument file; a Word one's changes of formatting, moved text and
   changes in footnotes, headers and footers; the folder Excel saved a workbook in, a personal view's owner; who may edit a
   part of a text; a user's own folder in a link, a field, a formula, a mail merge or a picture's description; a scenario's
-  "Created by"; the author a book's contents or pages name, in a page called `.xml` all of it and in the others a `<link
-  rel="author">` and the data it carries for search engines; and everything of a document in another one, its properties too): `authors.py` reads them with Python's own
+  "Created by"; the author a book's contents or pages name, in a page called `.xml` all of it and in the others whatever isn't a
+  `<meta>`: a `<link>`, what a tag says that isn't shown (RDFa's `content` and `resource`, microdata's `itemid`), and the data it
+  carries for search engines; and everything of a document in another one, its properties too): `authors.py` reads them with Python's own
   readers, by XML namespace, never by the prefix a file happens to use, in a document by itself, in an archive (six deep at
   most) and in another document. How a user's folder is written (`USERS_FOLDER`: Windows, its short names, Linux, a stick, a
   Mac's old and new, a server's share) is looked for with web addresses taken out, `/home/` being part of many, and not Public or
   Shared; a folder that names nobody (Excel's `D:\Reports\`) is said to be a folder, not a person. What programs write for nobody ("Unknown Author", "Author", openpyxl: `NOBODY`) isn't a name; a
   printer's name is listed and doesn't count against a copy, for LibreOffice writes one in every document. Not looked for, and said in
   the manual: a document's own text, its macros and variables, the code of a book's pages and the comments in it, and of an HTML file
-  outside a book a `<link rel="author">` and data for programs. A book's page is read as the XML it has to be, whatever its encoding, how far down its author stands and however
+  outside a book a `<link rel="author">` and data for programs. Nor are a link a reader sees (`<a rel="author">`), a signature line's
+  name, which it shows, and a web page put into a Word file. A book's page is read as the XML it has to be, whatever its encoding, how far down its author stands and however
   its name is written (`auth&#111;r`), with the HTML entities it doesn't declare passed over (`UseForeignDTD`), also in one that says it stands
   alone, and those it declares itself read where they are no longer than what stands for them (a space, a dash), so that they can't
   unpack to more than the page; one that isn't XML to its end wasn't read (mat2 0.13 writes such a page for one that declares
   entities: its cleaned copy is broken, and held back). Data for programs in it (`<script type="application/ld+json">` and other JSON,
-  1 MB in each) is read as such (`_Reader.data`): a key that says who made something (`author`, `givenName`, `reviewedBy`: `_DATA_MADE`),
-  whatever address, prefix or word of its own it is written with (`@context`, never fetched), what a reference to it (`@id`) stands
-  for, and anybody called a `Person` who isn't whom it is `about`. Where that can't be told, the part counts as not read and its copy is
+  1 MB in each) is read as such (`_Reader.data`): a key that says who made something
+  (`_MADE_IT`, of the words in a key, a tag's `property` or a `<meta>`'s name: `author`, `created_by`, `schema:colorist`; not `creatorTool` or
+  `sortBy`), a person's own name or mail address (`_OF_A_PERSON`, `_MAIL`; not a company's), a publisher that isn't said to be a
+  company, whatever address, prefix or word of its own it is written with (`@context`, never fetched), what a reference to it (`@id`) stands
+  for, and anybody called a `Person`; none of these in what the page is about or cites (`_SUBJECT`). Where that can't be told, the part counts as not read and its copy is
   held back: JSON that isn't, a key given twice, a list of words elsewhere on the web that isn't one of those known to call an author so
   (`_KNOWN_WORDS`), and other ways to write such data (Turtle and the like) that have the word in them. The links in it (`LINKS`, `data-…`, `on…`) go to other parts of the book or of a
   site (`/home/news`), which are passed over there and nowhere else (`_OF_A_SITE`), unless a folder in one is of those only a home
@@ -2626,7 +2630,8 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
   archive's headers up to 1 MB (Python's reader takes a name as long as the file says, gigabytes, in one piece). A file of 100 KB can
   unpack to one tag of 500 MB, a million of them in one another, as many names of tags or a list of as many files, each of which took
   gigabytes or stopped every other thread: a tag is read up to 16 MB, 2,000 deep, 50,000 names in a part, 16 MB of zip archives'
-  lists of files; a long value is looked through in pieces, and a declared default for an attribute, which each tag would repeat, ends it. What isn't read to
+  lists of files; a long value is looked through in pieces (a name for something of
+  more than 5,000 characters is none, `MOST_CALLED`), and a declared default for an attribute, which each tag would repeat, ends it. What isn't read to
   its end, whatever Python raised over it, is said of that file, the others are read, and its copy isn't a clean one. A file locked with a password says it wasn't read. Cleaned copies are written with mat2 (cleaning is mat2
   only, since exiftool can't clean every format). The user chooses files, folders or both (`collect`): a
   folder is walked sorted, without following links or entering another mount (`/proc/self/mounts`), hidden

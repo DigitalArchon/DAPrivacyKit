@@ -86,8 +86,9 @@ GROUP_TITLES = {g: t for g, t, _ in GROUPS} | {"other": "Other"}
 EXIFTOOL_SKIP_GROUPS = {"System", "ExifTool", "Composite"}
 WARN_GROUPS = ("location", "people", "device", "readings")
 # a format's own names for its parts, which every file of its kind carries (a video track's "VideoHandler", a codec's
-# name; mat2 fills them in as standard data): text, but nobody's title or comment
-FORMAT_TEXT = re.compile(r"(handler|codec)-?description$", re.I)
+# name; mat2 fills them in as standard data), and what a book calls its parts for a reader's menu ("Cover", "Table of
+# Contents", in the <guide> of EPUB 2: mat2 leaves them): text, but nobody's title or comment
+FORMAT_TEXT = re.compile(r"(handler|codec)-?description$|^(?:Package)?(?:GuideReference|ToursTour(?:Site)?)Title$", re.I)
 SAYS = {"location": "where it was made", "people": "who made it", "device": "the device",
         "text": "a title, comment or description", "readings": "readings recorded along with the video"}
 # what a video is made of, as exiftool names a track's kind (QuickTime.pm, HandlerType); any other holds data recorded
