@@ -694,7 +694,9 @@ only those of the card in use, where that is known, and for a VPN's tun0 the VPN
 to this computer (`HOST`; `ANY` is every zone, and not this computer) or direct rule may turn them away (`_firewalld_others`; for a relay, no policy for what
 this computer sends), else the step gives the `firewall-offline-cmd` commands that do so first and start it, in one line joined by `&&`, or show what to look at. A zone or a rule that is known to be for others alone
 (`_firewalld_place`, `_firewalld_turned`: a list of addresses to block, another card, another port) stops nothing. In any zone but the default one, and in a policy, what is let in is the connection's own address
-(a rule before all others, `priority="-32768"`; a port let in is asked after those that turn away), never the port: that opened SSH to a zone made to keep others out. A zone that can't be read is said, never passed over. A remote desktop program of another account's whose
+(a rule before all others, `priority="-32768"`; a port let in is asked after those that turn away), never the port: that opened SSH to a zone made to keep others out. A port that a zone,
+a policy or a rule sends on (`_firewalld_sent`: `<forward-port>`, for IPv4 alone without an address of IPv6 to go to, or in the rule's own version) is let in by no rule, as something else answers there: the commands
+take that out first, and say what that means, but in a rule it is the user's to find. (31 settings, over each version of IP, tried on firewalld 2.5.2: the notes' `lab/firewalld.py`.) A zone that can't be read is said, never passed over. A remote desktop program of another account's whose
 port can't be told refuses both firewalls. What `ss` says is another program's socket is never taken for one of these, whatever its port
 (`_may_be`): xrdp's named socket comes first, else what listens on the port in xrdp.ini, and where 3389 listens too, or instead, xrdp may not have been started
 again since that was changed, so the port isn't known (but for a second remote desktop, which has 3389 by right); SSH's is the
@@ -892,10 +894,13 @@ keeps, gives the commands for all of them, and refuses an option that would leav
   after a `;` the rest ran though the first had failed. A port the user lets some in by before the rule that closes it to all others (`allow from 192.168.1.0/24`, then `deny 22`) is
   left as it is: taking the rule out, as was advised, opened it to everyone (`_ufw_chosen`). Lines the user wrote in before.rules, which ufw asks before all of its own rules, are
   named where they may turn that connection away (`_ufw_before`): the chains it goes through are followed, the user's own too, and a line that can't be for it is passed over (another protocol, port, address, card or version
-  of IP: turning pings off is common); a condition the helper doesn't know may be for it. The script for doing it by hand goes by the lines alone, but for pings and another protocol.
+  of IP: turning pings off is common); a condition the helper doesn't know may be for it. One that sends the port on
+  (`-j REDIRECT`, `DNAT`: the table nat, as ufw's manual has it for forwarding) counts as one that turns it away: something else answers there once ufw is on, whatever lets the port in.
+  ufw's files are read as ufw does, through a link too (`_ufw_file`). The script for doing it by hand goes by the lines alone, but for pings, another protocol, and a line
+  that sends another port alone on (80 to 8080).
   Where the kernel has no IPv6 (`/proc/sys/net/ipv6`), ufw makes no rule for it, and none is asked for. The rules are read up to 16 MB (`UFW_MOST`): a long
   list of blocked addresses was "too large" at 256 KB. The commands for doing it by hand stop at any such rule. A relay's connection goes out, to where isn't known: any rule that keeps something from going out may be for it.
-  (28 rules on each IP version tried on ufw 0.36.2, each with a new connection from the other computer afterwards: the notes' `lab/ufw-narrow.py`; and 2,000
+  (36 rules on each IP version tried on ufw 0.36.2, each with a new connection from the other computer afterwards: the notes' `lab/ufw-narrow.py`; and 2,000
   random sets of rules held against ufw's own program, with one to three connections at once, known to the app or not, and each way out followed as it is written until ufw was on.)
   A connection that comes inside another one needs what brings that in (`_by_vpn`, for ufw and firewalld alike). Which it came by is told by
   the way back to the other end as well as by the address it is to (`_came_by`: one through a VPN can be to the address on the home network);

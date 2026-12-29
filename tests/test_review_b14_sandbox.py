@@ -181,7 +181,7 @@ def test_what_a_program_left_is_counted_and_listed_however_deep_it_goes(tmp_path
     assert len(box._listing(top)) == DEPTH + 4 and sum(1 for _ in seccomp._tree_names(str(top))) == DEPTH + 4
     fd = os.open(top, os.O_RDONLY)
     try:
-        assert ramdisk._count(fd) == 3
+        assert ramdisk._count(fd) == (3, False)
     finally:
         os.close(fd)
     seen = [here for here, dirs, _ in trees.walk(top) if not dirs.clear()]
@@ -204,7 +204,7 @@ def test_the_close_button_overwrites_it_all_too(cat, host, monkeypatch):  # noqa
     quiet(monkeypatch)
     _browsed(disk)
     close_disk(app_for(cat, host), "browser")
-    assert list(disk.iterdir()) == []
+    assert os.listdir(disk) == [owner.TOKEN]        # still open, without administrator access: this window's again, which quitting closes
 
 
 @pytest.mark.parametrize("admin", [True, False])

@@ -1925,9 +1925,16 @@ UFW_MOST = 16 << 20                                         # of its rules: a li
 
 
 def _ufw_file(path: str) -> str:
-    """One of ufw's own files, "" where there is none."""
+    """One of ufw's own files, "" where there is none: read as ufw does, through a link too (one kept in a configuration folder), which only root can put there."""
     try:
-        return (_read(path, limit=UFW_MOST) or b"").decode("utf-8", "replace")
+        with open(os.open(_p(path), os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC), "rb") as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                raise Refused(f"{path} is not a regular file")
+            if len(data := f.read(UFW_MOST + 1)) > UFW_MOST:
+                raise Refused(f"{path} is too large")
+            return data.decode("utf-8", "replace")
+    except FileNotFoundError:
+        return ""
     except (Refused, OSError) as e:
         raise Refused(f"ufw's rules couldn't be read ({e if isinstance(e, Refused) else _why(e)})") from None
 
@@ -2022,6 +2029,7 @@ def _ufw_turns_away(use: dict, added: list[str], kept: dict[int, list[_UfwRule]]
     return _UfwWay(use, [*found], bool(sure) and all(sure), shut) if found or shut else None
 
 
+UFW_SENDS = ("REDIRECT", "DNAT", "TPROXY")                   # what a line does that sends a connection on: whoever answered it doesn't any more
 _NO_PORTS = {"icmp", "icmpv6", "ipv6-icmp", "igmp", "esp", "ah", "gre", "sctp", "1", "2", "47", "50", "51", "58", "132"}
 
 
@@ -2083,8 +2091,8 @@ def _ufw_line(words: list[str], use: dict) -> tuple[bool | None, str]:
 
 
 def _ufw_before(use: dict, six: bool = True) -> list[str]:
-    """The lines the user wrote into the files whose rules ufw asks before all of its own (before.rules) that turn this connection away, or may, in chains of
-    the user's own too; up to one that is sure to decide. None of ufw's own does: they are for what is broken, or isn't for this computer."""
+    """The lines the user wrote into the files whose rules ufw asks before all of its own (before.rules) that turn this connection away or send it on to
+    another place, or may, in chains of the user's own too; up to one that is sure to decide. None of ufw's own does: they are for what is broken, or isn't for this computer."""
     found: list[str] = []
     for version, path in ((4, "/etc/ufw/before.rules"), (6, "/etc/ufw/before6.rules")):
         if version in _ufw_versions(use) and (six or version == 4):
@@ -2122,7 +2130,7 @@ def _ufw_asked_before(use: dict, text: str, its: str) -> list[str]:
                 continue
             if does == "RETURN":
                 return False
-            if does in ("DROP", "REJECT", "TARPIT"):
+            if does in ("DROP", "REJECT", "TARPIT", *UFW_SENDS):
                 found.append(line)
             elif does != "ACCEPT" and not ask(table, does):
                 continue
@@ -2170,7 +2178,9 @@ def _ufw_cut(cut: list[_UfwWay], before: list[str], kept: dict[int, list[_UfwRul
     if not rules and not before:
         return f"n{none}{nothing}. Let it in first: {first}{' && '.join(f'sudo {c}' for c in shut.values())}" + where * ("ADDRESS" in "".join(shut.values()))
     on = f"turn ufw on yourself: {first}" + " && ".join([*(f"sudo {c}" for c in dict.fromkeys([*(f"ufw allow {p}" for p in let), *shut.values()])), on])
-    asks = f"ufw asks {'a rule' if len(before) == 1 else 'rules'} you wrote yourself before all others, and {'it' if len(before) == 1 else 'they'} may turn away {what}"
+    asks = f"ufw asks {'a rule' if len(before) == 1 else 'rules'} you wrote yourself before all others, and {'it' if len(before) == 1 else 'they'} may " + (
+        "send on to another place" if all(sends := [bool(re.search(rf" ({'|'.join(UFW_SENDS)})\b", x)) for x in before]) else "turn away, or send on to another place," if any(sends)
+        else "turn away") + f" {what}"
     if not rules:
         return f"{asks}{nothing}: {_ufw_some(before)}. " + (f"N{none} either. " if none else "") + ("If it doesn't, " if len(before) == 1 else "If none of them does, ") + on
     one, sure = len(rules) + len(before) == 1, any(w.sure for w in cut)

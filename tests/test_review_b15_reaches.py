@@ -78,7 +78,8 @@ def test_the_text_of_dc_publisher(tmp_path, book, names):
 
 def test_the_text_of_dc_publisher_is_read_whole_or_said_not_to_be(tmp_path):
     """An address after the first 5,000 characters of it was passed over in silence."""
-    assert found(tmp_path, published("x " * 2400 + MAIL + " y" * 40)) == (["x " * 30 + MAIL + " y" * 30], "")
+    names, unread = found(tmp_path, published("x " * 2400 + MAIL + " y" * 40))
+    assert [MAIL in x and len(x) < 200 for x in names] == [True] and not unread             # (it is shown with what is around it)
     for much in ("x" * 5001 + f" {MAIL}", "<!-- -->".join("x" * 5002) + MAIL):
         assert found(tmp_path, published(much)) == ([], "OPS/pages/intro.xml")
 

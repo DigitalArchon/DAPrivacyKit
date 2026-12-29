@@ -239,8 +239,9 @@ def firewalld(cat, tmp_path, monkeypatch):
     ({}, nm("", answers=False), "the zone of one of NetworkManager's connections couldn't be read", START),
     ({"/etc/firewalld/direct.xml": DIRECT.format("DROP")}, {}, "its direct rules (/etc/firewalld/direct.xml) turn some connections away", START),
     ({"/etc/firewalld/direct.xml": DIRECT.format("ACCEPT") + "<!-- DROP -->"}, {}, "", ""),
-    ({f"{MINE}public.xml": ZONE.format('<forward-port port="20-25" protocol="tcp" to-addr="10.0.0.9"/>')}, {}, "the zone public has rules that turn some connections away",
-     OFFLINE + "--zone=public " + RICH.format("10.0.0.2") + " && " + START),
+    ({f"{MINE}public.xml": ZONE.format('<forward-port port="20-25" protocol="tcp" to-addr="10.0.0.9"/>')}, {}, "the zone public sends 22/tcp on to another place",
+     OFFLINE + "--zone=public --remove-forward-port=port=20-25:proto=tcp:toaddr=10.0.0.9 && " + START),
+    ({"/etc/firewalld/direct.xml": DIRECT.format("REDIRECT --to-ports 2222")}, {}, "turn some connections away, or send them on to another place", START),
     ({f"{MINE}public.xml": ZONE.format('<forward-port port="80" protocol="tcp" to-port="8080"/>')}, {}, "", ""),
     ({f"{MINE}public.xml": ZONE.format(AWAY)}, {}, "the zone public has rules", OFFLINE + "--zone=public " + RICH.format("10.0.0.2") + " && " + START),
     ({"/etc/firewalld/policies/in.xml": f'<policy target="CONTINUE"><ingress-zone name="ANY"/><egress-zone name="HOST"/>{AWAY}</policy>'}, {}, "its policy in turns some connections away",
@@ -370,6 +371,98 @@ def test_a_port_left_open_for_some_is_said(ufw, root):  # noqa: F811
     assert said["ok"] and said["result"]["warnings"] == ["22/tcp is let in only for those your own rules name: they keep it closed for everyone else, and were left as they are"]
     ufw(rules=["allow 22/tcp"])
     assert request("ufw_enable", allow=["22/tcp"], used=[HERE])["result"]["warnings"] == []
+
+
+FORWARD = '<forward-port port="22" protocol="tcp" to-port="2222"/>'
+TAKEN = "--remove-forward-port=port=22:proto=tcp:toport=2222"
+KEEP = "What is sent on to another place can't be let in. The last command takes that out first (--remove-forward-port)"
+BY_RULE = "A rule that sends it on to another place has to be taken out first (--remove-rich-rule"
+FOR_ALL = RICH.format("10.0.0.2")
+
+
+@pytest.mark.parametrize("files, why, steps, says", [
+    ({f"{MINE}public.xml": ZONE.format(FORWARD)}, "used remotely (SSH (22/tcp)); and the zone public sends 22/tcp on to another place: starting", ["--zone=public " + TAKEN], KEEP),
+    ({f"{MINE}public.xml": ZONE.format(FORWARD + AWAY)}, "the zone public has rules that turn some connections away and sends 22/tcp on to another place", ["--zone=public " + TAKEN, "--zone=public " + FOR_ALL], KEEP),
+    ({f"{MINE}public.xml": f'<zone><service name="dhcpv6-client"/>{FORWARD}</zone>'}, "which say what its default zone lets in, can only", ["--add-port=22/tcp", "--zone=public " + TAKEN], KEEP),
+    ({f"{MINE}public.xml": ZONE.format(f'<rule family="ipv4"><source address="10.0.0.0/8"/>{FORWARD}</rule>')}, "the zone public sends 22/tcp on to another place", [], BY_RULE),
+    ({f"{MINE}public.xml": ZONE.format(f'<rule family="ipv4"><source address="203.0.113.0/24"/>{FORWARD}</rule>')}, "", [], ""), ({f"{MINE}public.xml": ZONE.format(f'<rule family="ipv6">{FORWARD}</rule>')}, "", [], ""),
+    ({f"{MINE}public.xml": ZONE.format('<forward-port port="22" protocol="tcp" to-addr="fd00::9"/>')}, "", [], ""), ({f"{MINE}public.xml": ZONE.format('<forward-port port="22" protocol="udp" to-port="9"/>')}, "", [], ""),
+    ({f"{MINE}lan.xml": f'<zone><source address="10.0.0.0/8"/><service name="ssh"/>{FORWARD}</zone>'}, "the zone lan is for some networks, addresses or network cards, and sends 22/tcp on to another place: ",
+     ["--zone=lan " + TAKEN], KEEP),
+    ({f"{MINE}lan.xml": f'<zone><source address="10.0.0.0/8"/>{FORWARD}</zone>'}, "and sends 22/tcp on to another place, and doesn't let that in", ["--zone=lan " + TAKEN, "--zone=lan " + FOR_ALL], KEEP),
+    ({f"{MINE}lan.xml": f'<zone><source address="203.0.113.0/24"/>{FORWARD}</zone>'}, "", [], ""),
+    ({"/etc/firewalld/policies/p.xml": f'<policy target="CONTINUE"><ingress-zone name="ANY"/><egress-zone name="HOST"/>{FORWARD}</policy>'}, "its policy p sends 22/tcp on to another place", ["--policy=p " + TAKEN], KEEP),
+    ({"/etc/firewalld/policies/p.xml": f'<policy target="DROP"><ingress-zone name="public"/><egress-zone name="dmz"/>{FORWARD}</policy>'}, "its policy p sends 22/tcp on to another place", ["--policy=p " + TAKEN], KEEP),
+    ({"/etc/firewalld/policies/p.xml": f'<policy target="DROP"><ingress-zone name="ANY"/><egress-zone name="HOST"/>{FORWARD}</policy>'}, "its policy p turns some connections away and sends 22/tcp on to another place",
+     ["--policy=p " + TAKEN, "--policy=p " + FOR_ALL], KEEP),
+    ({"/etc/firewalld/policies/p.xml": f'<policy target="CONTINUE"><ingress-zone name="home"/><egress-zone name="HOST"/>{FORWARD}</policy>'}, "", [], "")])
+def test_a_port_that_firewalld_sends_on(firewalld, files, why, steps, says):
+    """No rule lets in what is sent on: "let it in first" was followed, and the connection cut (tried with firewalld 2.5.2)."""
+    said, cmds = firewalld(files)
+    assert bool(said) is bool(why) and (cmds[-1] if cmds else "") == (" && ".join([*(OFFLINE + s for s in steps), START]) if why else "")
+    if why:
+        assert why in said and says in said and (KEEP in said) is (says == KEEP) and (BY_RULE in said) is (says == BY_RULE)
+
+
+def test_where_the_address_isnt_known_a_port_that_is_sent_on_may_be_its(firewalld):
+    unknown = {"SSH_TTY": "/dev/pts/0"}
+    assert firewalld({f"{MINE}public.xml": ZONE.format('<forward-port port="22" protocol="tcp" to-addr="fd00::9"/>')}, env=unknown)[1][-1] == \
+        OFFLINE + "--zone=public --remove-forward-port=port=22:proto=tcp:toaddr=fd00::9 && " + START
+    six = {"SSH_CONNECTION": "2001:db8::2 5 2001:db8::1 22"}
+    assert firewalld({f"{MINE}public.xml": ZONE.format(FORWARD)}, env=six) == ("", [])          # (firewalld makes it for IPv4 alone)
+    assert "sends 22/tcp on" in firewalld({f"{MINE}public.xml": ZONE.format('<forward-port port="22" protocol="tcp" to-addr="fd00::9"/>')}, env=six)[0]
+
+
+# ------------------------------------------------------------------ before.rules, as iptables-restore reads it
+
+NAT = ["COMMIT", "*nat", ":PREROUTING ACCEPT [0:0]"]
+
+
+@pytest.mark.parametrize("line, used, stops", [
+    ("-A PREROUTING -p tcp --dport 22 -j REDIRECT --to-ports 2222", HERE, True), ("-A PREROUTING -i eth0 -p tcp --dport 22 -j DNAT --to-destination 10.0.0.9:22", HERE, True),
+    ("-A PREROUTING -p tcp --dport 80 -j REDIRECT --to-port 8080", HERE, False), ("-A PREROUTING -p tcp -m multiport --dports 80,22 -j REDIRECT --to-ports 2222", HERE, True),
+    ("-A PREROUTING -p tcp --dport 20:25 -j REDIRECT --to-ports 2222", HERE, True), ("-A PREROUTING -p udp --dport 22 -j REDIRECT --to-ports 2222", HERE, False),
+    ("-A PREROUTING -s 10.0.0.0/8 -j DNAT --to-destination 10.0.0.9", HERE, True), ("-A POSTROUTING -s 10.0.0.0/8 -o eth0 -j MASQUERADE", HERE, False), ("-A POSTROUTING -o eth0 -j MASQUERADE", OUT, False),
+    ("-A OUTPUT -p tcp --dport 443 -j REDIRECT --to-ports 9", OUT, True), ("-A OUTPUT -p tcp --dport 22 -j REDIRECT --to-ports 9", HERE, False), ("-A PREROUTING -p tcp --dport 22 -j REDIRECT --to-ports 9", OUT, False)])
+def test_a_port_that_ufws_own_files_send_on(tmp_path, monkeypatch, ufw, root, line, used, stops):  # noqa: F811
+    """`-j REDIRECT` or DNAT in before.rules, as its manual has it for forwarding: another place answers once ufw is on, whatever lets the port in."""
+    import test_review_b15_ufw
+    text = STOCK.replace("COMMIT\n", "") + "\n".join([*NAT, line]) + "\nCOMMIT\n"
+    write(root, "/etc/ufw/before.rules", text)
+    write(root, "/etc/ufw/before6.rules", STOCK6)
+    s = ufw(rules=["allow 22/tcp"])
+    r = request("ufw_enable", allow=["22/tcp"], used=[used])
+    assert r["ok"] is s.ufw_active is not stops
+    assert not stops or f"and it may send on to another place what this computer is used through now, so nothing was changed: {line} (in /etc/ufw/before.rules). If it doesn't, turn" in r["error"]
+    monkeypatch.setattr(test_review_b15_ufw, "ufw_by_hand", lambda ports, unit=None: network.ufw_by_hand(ports, unit, [used]))
+    (tmp_path / "before.rules").write_text(text)
+    (tmp_path / "before6.rules").write_text(STOCK6)
+    _, on, said = by_hand(tmp_path, [], FEW)
+    assert on is not stops and (line in said and "send some of it on to another place" in said) is stops
+
+
+def test_one_that_is_sent_on_and_one_that_is_turned_away(ufw, root):  # noqa: F811
+    write(root, "/etc/ufw/before.rules", STOCK.replace("COMMIT\n", "-A ufw-before-input -p tcp -j DROP\n") + "\n".join([*NAT, "-A PREROUTING -p tcp --dport 22 -j REDIRECT --to-ports 9"]) + "\nCOMMIT\n")
+    write(root, "/etc/ufw/before6.rules", STOCK6)
+    ufw(rules=["allow 22/tcp"])
+    assert "ufw asks rules you wrote yourself before all others, and they may turn away, or send on to another place, what this" in request("ufw_enable", allow=["22/tcp"], used=[HERE])["error"]
+
+
+def test_ufws_files_kept_elsewhere_are_read(ufw, root, tmp_path):  # noqa: F811
+    """/etc/ufw/before.rules a link into a folder of settings: "ufw's rules couldn't be read (... goes through a symlink)"."""
+    for name in ("before.rules", "before6.rules"):
+        (tmp_path / name).write_text(STOCK6 if "6" in name else STOCK + "-A ufw-before-input -p tcp -j DROP\n")
+        path = root / f"etc/ufw/{name}"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.symlink_to(tmp_path / name)
+    s = ufw(rules=["allow 22/tcp"])
+    assert "-A ufw-before-input -p tcp -j DROP (in" in request("ufw_enable", allow=["22/tcp"], used=[HERE])["error"] and not s.ufw_active
+    (tmp_path / "before.rules").unlink()
+    os.mkfifo(tmp_path / "before.rules")
+    assert "/etc/ufw/before.rules is not a regular file" in request("ufw_enable", allow=["22/tcp"], used=[HERE])["error"]
+    (tmp_path / "before.rules").unlink()
+    (tmp_path / "before.rules").symlink_to("before.rules")
+    assert "ufw's rules couldn't be read (" in request("ufw_enable", allow=["22/tcp"], used=[HERE])["error"]
 
 
 # ------------------------------------------------------------------ before.rules, as iptables-restore reads it
