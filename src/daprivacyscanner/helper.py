@@ -2127,11 +2127,16 @@ def _ufw_back(use: dict) -> dict:
     return {"out": True, "back": True} if "out" in use else {"port": use["port"], "from": use["to"], "to": use["from"], "by": use["on"], "back": True}
 
 
+def _ufw_later(use: dict) -> dict:
+    """What follows the first packet of a connection, by the same way: --ctstate NEW -j ACCEPT is for that one alone."""
+    return {**use, "later": True}
+
+
 def _ufw_asked(use: dict) -> Callable[[tuple[str, str, bool]], bool | None]:
     """Whether what a line asks is so for this connection, None when that can't be told."""
     import functools
     import ipaddress
-    out, back, (port, _, proto) = "out" in use, "back" in use, use.get("port", "").partition("/")
+    out, back, begun, (port, _, proto) = "out" in use, "back" in use, "back" in use or "later" in use, use.get("port", "").partition("/")
     ends = {end: use.get(end, "").partition("%")[0] for end in ("from", "to")}
 
     @functools.lru_cache(maxsize=1024)
@@ -2156,7 +2161,7 @@ def _ufw_asked(use: dict) -> Callable[[tuple[str, str, bool]], bool | None]:
             named = {"6": "tcp", "17": "udp"}.get(named.lower(), named.lower())
             return True if named in ("all", "0") else False if named in _NO_PORTS else None if out else named == proto
         if what == "state":
-            return named == "ESTABLISHED" if back else True if named == "NEW" else False if named == "INVALID" else None
+            return None if named not in ("NEW", "ESTABLISHED", "RELATED", "INVALID") else named == ("ESTABLISHED" if begun else "NEW")
         if what == "type":
             return named == ("UNICAST" if out is not back else "LOCAL")         # (what goes out is for another computer)
         if what == "match":
@@ -2165,7 +2170,7 @@ def _ufw_asked(use: dict) -> Callable[[tuple[str, str, bool]], bool | None]:
             if len(both := named.upper().split()) != 2:
                 return None
             mask, on = ({"SYN", "ACK", "FIN", "RST", "URG", "PSH"} if x == "ALL" else {*x.split(",")} - {"NONE"} for x in both)
-            return None if any(p & mask == on for p in (_FLAGS[1:] if back else _FLAGS)) else False     # (the first asks to connect: no answer)
+            return None if any(p & mask == on for p in (_FLAGS[1:] if begun else _FLAGS)) else False    # (the first asks to connect. What there is now can be new to it too)
         return {"comment": True, "rt": False, "part": False, "packet": None if named.lower() == "unicast" else False}.get(what)
 
     def asked(ask: tuple[str, str, bool]) -> bool | None:
@@ -2185,7 +2190,7 @@ def _ufw_before(through: list[dict], six: bool = True) -> list[str]:
         asked = [use for use in through if version in _ufw_versions(use) and (six or version == 4)]
         chains = _ufw_chains([(p, _ufw_file(p)) for p in (f"/etc/ufw/before{its}.rules", f"/etc/ufw/after{its}.rules")], f"ufw{its}") if asked else {}
         try:
-            found += [line for use in asked for way in (use, _ufw_back(use)) for line in _ufw_asked_before(way, chains)]
+            found += [line for use in asked for way in (use, _ufw_later(use), _ufw_back(use)) for line in _ufw_asked_before(way, chains)]
         except RecursionError:
             raise Refused(f"ufw's rules couldn't be read (too many chains in one another, in /etc/ufw/before{its}.rules)") from None
     for script in ("/etc/ufw/before.init", "/etc/ufw/after.init"):
@@ -2204,10 +2209,12 @@ def _ufw_asked_before(use: dict, chains: dict[tuple[str, str], list[_UfwLine]]) 
     out, back = ("out" in use) is not ("back" in use), "back" in use        # (it goes out: a relay's, or the answers to who is connected)
     decided: dict[tuple[str, str], bool] = {}
 
-    def meets(line: _UfwLine) -> bool | None:
+    def meets(line: _UfwLine, table: str) -> bool | None:
         so: bool | None = True
-        for ask in line.asks:
-            if (one := asked(ask)) is False:
+        for what, named, no in line.asks:
+            # (the table raw is asked before anything is known of a connection: every packet is INVALID there)
+            one = ("INVALID" in named.split(",")) is not no if what == "state" and table == "raw" else asked((what, named, no))
+            if one is False:
                 return False
             so = None if one is None else so
         return so
@@ -2227,7 +2234,7 @@ def _ufw_asked_before(use: dict, chains: dict[tuple[str, str], list[_UfwLine]]) 
         first = not out and table == "filter" and re.fullmatch(r"INPUT|ufw6?-before-input", chain) is not None
         sure = True                             # (one before may have left this chain, for what is after it)
         for line in chains[table, chain]:
-            if (is_so := meets(line)) is False or not line.does or is_so is None and back and not out and whom(line):
+            if (is_so := meets(line, table)) is False or not line.does or is_so is None and back and not out and line.text and whom(line):
                 continue
             if line.does == "ACCEPT":
                 if is_so:
@@ -2246,7 +2253,7 @@ def _ufw_asked_before(use: dict, chains: dict[tuple[str, str], list[_UfwLine]]) 
                     return sure
         return False
     for table in dict.fromkeys(t for t, _ in chains):       # (each asks for itself: one that lets it on leaves it to the next)
-        if table == "nat" and back:                         # (it is asked of what begins a connection alone)
+        if table == "nat" and (back or "later" in use):     # (it is asked of what begins a connection alone)
             continue
         for chain in ["OUTPUT" if out else "INPUT"] if table == "filter" else ["OUTPUT", "POSTROUTING"] if out else ["PREROUTING", "INPUT"]:
             # (what no line decides, or leaves the chain early, meets its policy)
@@ -2267,10 +2274,10 @@ def _ufw_cut(cut: list[_UfwWay], before: list[str], kept: dict[int, list[_UfwRul
     # one that keeps a port closed for all but some: without it, the port is let in for everyone
     guards = any(_ufw_is_general(r) and _ufw_chosen(w.use["port"], kept) for w in cut if "port" in w.use for r in w.rules)
     shut: dict[str, str] = {}               # {what lets one in: its port} (two can be at one port, from other addresses)
-    for port, address in [(w.use["port"], w.use["from"].partition("%")[0]) for w in cut if w.shut]:
+    for port, address, may in [(w.use["port"], w.use["from"].partition("%")[0], w.may) for w in cut if w.shut]:
         # (one that is there for IPv4 alone is made again as it is: an `ufw allow` would take its place, and the logging with it, or open what it keeps closed)
         own = next((m for m in listed if m.group(3) in (port, port.split("/")[0])), None)
-        shut[f"ufw allow {port}" if own is None and not _ufw_for_some(port, kept) else own.group(0) if own is not None and own.group(2) in ("allow", "limit") else
+        shut[f"ufw allow {port}" if own is None and not _ufw_for_some(port, kept) and not may else own.group(0) if own is not None and own.group(2) in ("allow", "limit") else
              f"ufw prepend allow from {address or 'ADDRESS'} to any port {port.replace('/', ' proto ')}"] = port
     let_in: list[str] = []
     out: list[str] = []                     # those already said to be taken out
@@ -2289,7 +2296,9 @@ def _ufw_cut(cut: list[_UfwWay], before: list[str], kept: dict[int, list[_UfwRul
     what, nothing = "what this computer is used through now", ", so nothing was changed"
     none = f"one of ufw's rules {'is sure to let' if any(w.may for w in cut) else 'lets'} in {what} ({', '.join(dict.fromkeys(shut.values()))})" if shut else ""
     where = " (with the address you connect from in place of ADDRESS)"
-    named = where * ("ADDRESS" in "".join(shut))
+    # (somebody whose address is another one each time has no other way)
+    open_to_all = [f"sudo ufw allow {p}" for p in dict.fromkeys(p for c, p in shut.items() if "ADDRESS" in c)] if not rules and not before else []
+    named = (where[:-1] + (f"; or, for everyone: {first}{' && '.join(open_to_all)}, and choose this again" if open_to_all else "") + ")") * ("ADDRESS" in "".join(shut))
     on = f"turn ufw on yourself: {first}" + " && ".join([*(f"sudo {c}" for c in dict.fromkeys([*(f"ufw allow {p}" for p in let), *shut]) if "ADDRESS" not in c), on])
     if not rules and not before:            # (whether an address that isn't known is let in is the user's to say)
         return f"n{none}{nothing}. Let it in first: {first}{' && '.join(f'sudo {c}' for c in shut)}{named}" + (f". Once it is, or if it was already, {on}" if named else "")
@@ -2347,7 +2356,8 @@ def _ufw_used(used: Any) -> list[dict]:
     if not isinstance(used, list) or len(used) > 100:
         raise Refused("bad list of what this computer is used through")
     for u in used:
-        good = isinstance(u, dict) and ({*u} == {"out"} and u["out"] is True or {*u} == {"port", "from", "to", "on"} and all(isinstance(v, str) for v in u.values())
+        good = isinstance(u, dict) and ({*u} == {"out"} and u["out"] is True or {*u} - {"vpn"} == {"port", "from", "to", "on"} and u.get("vpn", True) is True
+                                        and all(isinstance(v, str) for k, v in u.items() if k != "vpn")
                                         and _PORT.match(u["port"]) and (not u["on"] or re.fullmatch(r"[^\s/]{1,15}", u["on"])))
         try:
             for a in (u["from"], u["to"]) if good and "port" in u else ():
@@ -2533,8 +2543,10 @@ def ufw_enable(args: dict) -> dict:
         raise Refused(f"ufw has a rule of yours that keeps {', '.join(refused)} closed, or may, so nothing was changed. To let "
                       f"{them} in, remove the rule first: {first}"
                       + " && ".join(dict.fromkeys(f"sudo ufw delete {m.group(1)}" for m in refused.values())))
-    # nor for what a port is used through now where a rule for some lets that in, whatever the port (allow from 192.168.1.0/24): it would be open to all
-    let = {a for a in allow if (its := [u for u in used if u.get("port") == a]) and all(_ufw_turns_away(u, [], kept) is None for u in its)}
+    # nor for what a port is used through now where a rule for some lets that in, whatever the port (allow from 192.168.1.0/24), or may where who is connected isn't
+    # known (refused below): it would be open to all, in silence. (A VPN's own port is for whoever comes from anywhere)
+    ways = {a: [(u, _ufw_turns_away(u, [], kept)) for u in used if u.get("port") == a] for a in allow}
+    let = {a for a, its in ways.items() if its and all(way is None for _, way in its) or any(way is not None and way.may and "vpn" not in u for u, way in its)}
     some = [a for a, m in deciding.items() if (_ufw_for_some(a, kept) or a in let if m is None else m.group(2) in ("deny", "reject"))]
     others = [a for a, m in deciding.items() if m is None and a not in some]
     on = " && ".join(["sudo ufw enable", *([f"sudo systemctl enable --now {UFW_UNIT}"] if unit_needed else [])])

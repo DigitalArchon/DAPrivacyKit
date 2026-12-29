@@ -160,7 +160,8 @@ LAN = "allow from 10.0.0.0/8 to any port 22 proto tcp"
     (["allow from 10.9.0.0/16 to any port 22 proto tcp"], [HERE], "none of ufw's rules lets in what this computer is used through now (22/tcp), so nothing was changed. Let it in first: "
      "sudo ufw prepend allow from 10.0.0.2 to any port 22 proto tcp"),
     ([LAN], [UNTOLD], "none of ufw's rules is sure to let in what this computer is used through now (22/tcp), so nothing was changed. Let it in first: sudo ufw prepend allow from ADDRESS to any port 22 "
-     "proto tcp (with the address you connect from in place of ADDRESS). Once it is, or if it was already, turn ufw on yourself: sudo ufw allow 80/tcp && sudo ufw enable")])
+     "proto tcp (with the address you connect from in place of ADDRESS; or, for everyone: sudo ufw allow 22/tcp, and choose this again). Once it is, or if it was already, turn ufw on yourself: "
+     "sudo ufw allow 80/tcp && sudo ufw enable")])
 def test_what_was_kept_to_some_isnt_opened_to_all(ufw, root, rules, used, says):  # noqa: F811
     """SSH let in from the home network alone, ufw off for now: turned on again by the app, it was open to everyone."""
     write(root, "/etc/default/ufw", "IPV6=yes\n")

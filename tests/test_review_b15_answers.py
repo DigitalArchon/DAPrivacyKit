@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import pytest
 
-from daprivacyscanner.checks.guides import network
+from conftest import make_host, make_scan
+from daprivacyscanner.checks.guides import network, remote_access
+from daprivacyscanner.network import Listener
 from test_review_b14_helper import request, write
 from test_review_b15_helper import root, ufw  # noqa: F401 - fixtures
 from test_review_b15_lockout import (  # noqa: F401
@@ -22,7 +24,7 @@ from test_review_b15_lockout import (  # noqa: F401
     listed,
 )
 from test_review_b15_narrow import AFTER, FROM_LAN, NONE
-from test_review_b15_rules import HERE, MINE, OUT, UNTOLD, UUID, V6, ZONE, tcp, use
+from test_review_b15_rules import HERE, MINE, OUT, SSHD, UNTOLD, UUID, V6, ZONE, tcp, use
 from test_review_b15_ufw import FEW, by_hand
 
 GOES_OUT = "*filter\n:ufw-after-output - [0:0]\nCOMMIT\n"
@@ -158,7 +160,7 @@ def test_what_is_left_once_the_rule_is_out(ufw, root):  # noqa: F811
 
 @pytest.mark.parametrize("rules, used, added", [
     (["allow from 10.0.0.0/8"], [HERE], []), (["allow in on eth0"], [HERE, V6], []), (["limit from 10.0.0.2 proto tcp"], [HERE], []), (["allow from 10.0.0.0/8"], [HERE, V6], ["22/tcp"]),
-    (["allow from 10.0.0.0/8"], [], ["22/tcp"]), (["allow from 10.0.0.0/8"], [UNTOLD], ["22/tcp"]), (["allow from 10.0.0.0/8"], [HERE, RDP], []), (["allow from 10.0.0.0/8"], [RDP], ["22/tcp"]),
+    (["allow from 10.0.0.0/8"], [], ["22/tcp"]), (["allow from 10.0.0.0/8"], [HERE, RDP], []), (["allow from 10.0.0.0/8"], [RDP], ["22/tcp"]),
     (["allow from 10.0.0.0/8 to any port 3389"], [HERE, RDP], ["22/tcp"]), (["allow from 10.9.0.0/16"], [HERE], ["22/tcp"])])
 def test_what_is_let_in_already_isnt_opened_to_all(ufw, root, rules, used, added):  # noqa: F811
     """`ufw allow from 192.168.1.0/24`, connected from there: SSH was let in from everywhere as well."""
@@ -261,3 +263,168 @@ def test_what_nobody_uses_now_stays_as_the_user_has_it(firewalld):  # noqa: F811
         said, cmds = firewalld(held, KNOWN, env={"XRDP_SESSION": "1"}, listeners=tcp((3389, "xrdp")), procs=["xrdp"])        # (and in use, from somewhere)
         assert "(put it in place of ADDRESS" in said and cmds[-1] == OFFLINE + "--zone=public " + RICH.format("ADDRESS").replace('port="22"', 'port="3389"') + " && " + START
     assert firewalld({}, {}, env={}, listeners=tcp((3389, "xrdp")), procs=["xrdp"])[1][-1] == OFFLINE + "--add-port=3389/tcp && " + START
+
+
+# ------------------------------------------------------------------ what the last readers found
+
+SAYS = ("none of ufw's rules is sure to let in what this computer is used through now ({0}), so nothing was changed. Let it in first: sudo ufw prepend allow from ADDRESS to any port {1} proto tcp (with the address "
+        "you connect from in place of ADDRESS; or, for everyone: sudo ufw allow {0}, and choose this again). Once it is, or if it was already, turn ufw on yourself: ")
+
+
+@pytest.mark.parametrize("rule", ["allow from 10.0.0.0/8", "allow in on tailscale0"])
+@pytest.mark.parametrize("port", ["5900/tcp", "22/tcp"])
+def test_a_port_isnt_opened_to_all_where_a_rule_for_some_may_let_it_in(ufw, root, rule, port):  # noqa: F811
+    """`allow from 192.168.1.0/24` alone, and VNC in use, by whom isn't known: 5900/tcp was let in for everyone, without a word."""
+    s = ufw(rules=[rule])
+    r = request("ufw_enable", allow=[port, "80/tcp"], used=[use(port, "", "", "")])
+    assert not r["ok"] and not s.ufw_active and s.rules == [f"ufw {rule}"]
+    assert r["error"] == SAYS.format(port, port.split("/")[0]) + "sudo ufw allow 80/tcp && sudo ufw enable"
+    # each way out does it
+    s = ufw(rules=[rule, f"allow {port}"])
+    assert request("ufw_enable", allow=[port], used=[use(port, "", "", "")])["ok"] and s.ufw_active and s.rules == [f"ufw {rule}", f"ufw allow {port}"]
+
+
+def test_a_vpns_own_port_is_for_anyone(ufw, root, tmp_path, monkeypatch):  # noqa: F811
+    """What is let in from inside the VPN (`allow in on wg0`) isn't what brings that here."""
+    used = [use("22/tcp", "10.8.0.2", "10.8.0.1", "wg0"), {**use("51820/udp", "", "", ""), "vpn": True}]
+    s = ufw(rules=["allow in on wg0"])
+    assert request("ufw_enable", allow=["22/tcp", "51820/udp"], used=used)["ok"] and s.ufw_active and s.rules == ["ufw allow in on wg0", "ufw allow 51820/udp"]
+    for odd in (1, False, "yes"):
+        assert request("ufw_enable", allow=["22/tcp"], used=[{**HERE, "vpn": odd}])["error"] == "bad list of what this computer is used through"
+    import test_review_b15_ufw
+    monkeypatch.setattr(test_review_b15_ufw, "ufw_by_hand", lambda ports, unit=None: network.ufw_by_hand(ports, unit, used))
+    for n, (rule, stops) in enumerate((("allow in on wg0", False), ("allow from 10.8.0.0/24 to any port 51820", True))):
+        (tmp_path / str(n)).mkdir()
+        rules, on, said = by_hand(tmp_path / str(n), [f"ufw {rule}", "ufw allow 22/tcp"], [*FEW, "51820/udp"])
+        assert on is not stops and ("let 51820/udp in for some alone, or may" in said) is stops
+
+
+VNC = Listener("tcp", "127.0.0.1", 5900, "x11vnc")
+LINK = {("ip", "-4", "route", "get", "10.0.0.2"): "10.0.0.2 dev eth0 src 10.0.0.1\n", ("ip", "route", "get", "10.0.0.2"): "10.0.0.2 dev eth0 src 10.0.0.1\n",
+        ("ip", "-o", "addr", "show"): "2: eth0    inet 10.0.0.1/24 scope global eth0\n"}
+
+
+@pytest.mark.parametrize("env, uses", [
+    ({"SSH_CONNECTION": "10.0.0.2 5000 10.0.0.1 22"}, [HERE]), ({}, [UNTOLD]), ({"SSH_TTY": "/dev/pts/0"}, [UNTOLD, UNTOLD]),
+    ({"SSH_CONNECTION": "10.0.0.2 5000 10.0.0.1 2222"}, [{**HERE, "port": "2222/tcp"}, UNTOLD]),              # (another port than the one that is taken to be so)
+    ({"SSH_CONNECTION": "127.0.0.1 5000 127.0.0.1 22"}, [UNTOLD])])
+def test_what_is_only_taken_to_come_by_ssh(tmp_path, env, uses):
+    """VNC on this computer alone, and SSH from a known address: a second use of SSH's port, by nobody known, had that opened to all."""
+    host = make_host(tmp_path, files={"/proc/50/comm": "sshd\n", "/proc/51/comm": "x11vnc\n"}, env=env, commands=LINK)
+    remote = remote_access(make_scan(host, listeners=[SSHD, VNC]))
+    assert any(r.taken for r in remote) and network.ufw_used(remote) == uses
+
+
+@pytest.mark.parametrize("line, stops", [
+    ("-A ufw-before-input -m conntrack ! --ctstate NEW -j DROP", True), ("-A ufw-before-input -m conntrack ! --ctstate NEW,RELATED -j DROP", True),
+    ("-A ufw-before-input -m conntrack --ctstate ESTABLISHED -j DROP", True), ("-A ufw-before-input -p tcp ! --syn -j DROP", True), ("-A ufw-before-input -m conntrack --ctstate UNTRACKED -j DROP", True),
+    ("-A ufw-before-input -m conntrack --ctstate RELATED -j DROP", False),
+    ("-A ufw-before-input -m conntrack ! --ctstate NEW,ESTABLISHED,RELATED -j DROP", False), ("-A ufw-before-input -m conntrack --ctstate INVALID -j DROP", False)])
+def test_what_follows_the_first_packet(tmp_path, monkeypatch, ufw, root, line, stops):  # noqa: F811
+    helper, hand = both(tmp_path, monkeypatch, ufw, root, [HERE], STOCK.replace(FIRST, line + "\n" + FIRST))
+    assert bool(helper) is stops and (hand or not stops)
+
+
+@pytest.mark.parametrize("table, before, after, stops", [
+    ("raw", "", "-A PREROUTING -s 10.0.0.2 -j DROP", True), ("mangle", "", "-A INPUT -i eth0 -j DROP", True), ("raw", ":PREROUTING DROP [0:0]", "", True), ("mangle", ":PREROUTING DROP [0:0]", "", True),
+    ("raw", "", "-A PREROUTING -s 10.0.0.9 -j DROP", False), ("raw", ":PREROUTING ACCEPT [0:0]", "", False), ("mangle", ":PREROUTING DROP [0:0]", "-A PREROUTING -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT", False),
+    # (in raw nothing is known of a connection yet)
+    ("raw", ":PREROUTING DROP [0:0]", "-A PREROUTING -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT", True), ("raw", ":PREROUTING ACCEPT [0:0]", "-A PREROUTING -m conntrack --ctstate INVALID -j DROP", True),
+    ("mangle", ":PREROUTING ACCEPT [0:0]", "-A PREROUTING -m conntrack --ctstate INVALID -j DROP", False), ("raw", ":PREROUTING ACCEPT [0:0]", "-A PREROUTING -m conntrack ! --ctstate INVALID -j DROP", False)])
+def test_what_lets_the_first_packet_on_alone(tmp_path, monkeypatch, ufw, root, table, before, after, stops):  # noqa: F811
+    """`--ctstate NEW -j ACCEPT` was taken to be sure to let the connection on, and the lines behind it, or the policy, dropped all but its first packet."""
+    lines = "\n".join(x for x in (f"*{table}", before, f"-A {'PREROUTING' if 'PRER' in before + after else 'INPUT'} -m conntrack --ctstate NEW -j ACCEPT", after, "COMMIT") if x)
+    helper, hand = both(tmp_path, monkeypatch, ufw, root, [HERE], STOCK + lines + "\n")
+    assert bool(helper) is stops and (hand or not stops), (helper, hand)
+
+
+@pytest.mark.parametrize("table, stops", [("raw", True), ("mangle", False)])
+def test_what_answers_a_relay_is_known_to_no_line_in_raw(tmp_path, monkeypatch, ufw, root, table, stops):  # noqa: F811
+    line = "-A PREROUTING -p tcp -m conntrack --ctstate INVALID -j DROP"
+    helper, hand = both(tmp_path, monkeypatch, ufw, root, [OUT], STOCK + f"*{table}\n{line}\nCOMMIT\n")
+    assert (line in helper) is (line in hand) is stops
+
+
+def test_what_answers_a_relay_is_logged_first(tmp_path, monkeypatch, ufw, root):  # noqa: F811
+    """ufw's own jump to that chain was taken for a line about some alone."""
+    for used in (OUT, HERE):
+        (tmp_path / used.get("port", "out")[:2]).mkdir()
+        helper, _ = both(tmp_path / used.get("port", "out")[:2], monkeypatch, ufw, root, [used], STOCK.replace("COMMIT", "-A ufw-before-logging-input -j DROP\nCOMMIT"))
+        assert "-A ufw-before-logging-input -j DROP (in" in helper
+
+
+# firewalld: what lets some in whatever the port
+
+DOCKER = {f"{MINE}docker.xml": '<zone version="1.0" target="ACCEPT"><short>docker</short></zone>',
+          "/etc/firewalld/policies/docker-forwarding.xml": '<policy version="1.0" target="ACCEPT"><ingress-zone name="ANY"/><egress-zone name="docker"/></policy>'}
+
+
+def trusted(what):
+    return {f"{MINE}trusted.xml": f'<zone target="ACCEPT">{what}</zone>', "/usr/lib/firewalld/zones/trusted.xml": '<zone target="ACCEPT"/>'}
+
+
+def policy(whose, into, target="ACCEPT"):
+    return {"/etc/firewalld/policies/p.xml": f'<policy target="{target}">' + "".join(f'<ingress-zone name="{x}"/>' for x in whose) + f'<egress-zone name="{into}"/></policy>'}
+
+
+@pytest.mark.parametrize("files, by", [
+    ({}, ""), (DOCKER, ""), (trusted('<interface name="docker0"/>'), ""), (trusted('<interface name="virbr0"/><interface name="br-0123456789ab"/>'), ""),
+    (policy(["internal"], "external"), ""), (policy(["ANY"], "docker"), ""), (policy(["docker"], "HOST"), ""), (policy(["libvirt"], "HOST"), ""),
+    ({**trusted('<interface name="docker0"/>'), **policy(["trusted"], "HOST")}, ""),
+    # those are the user's say of who is let in
+    (trusted('<interface name="eth1"/>'), "its zone trusted"), (trusted('<interface name="docker0"/><interface name="eth1"/>'), "its zone trusted"), (trusted('<source address="10.9.0.0/16"/>'), "its zone trusted"),
+    (trusted('<interface name="docker0"/><source address="10.9.0.0/16"/>'), "its zone trusted"), (policy(["internal"], "HOST"), "its policy p"), (policy(["docker", "internal"], "HOST"), "its policy p"),
+    ({**trusted('<interface name="docker0"/><source address="10.9.0.0/16"/>'), **policy(["trusted"], "HOST")}, "its zone trusted and its policy p"),
+    ({f"{MINE}box.xml": '<zone><interface name="docker0"/><service name="ssh"/></zone>'}, "its zone box"), ({f"{MINE}box.xml": '<zone><interface name="docker0"/></zone>'}, "")])
+def test_what_lets_containers_in_says_nothing_of_a_port(firewalld, files, by):  # noqa: F811
+    """docker0 in the zone trusted, or a policy of Docker's: SSH's port was let in for the one address connected now, which nothing said, and the next address was locked out."""
+    said, cmds = firewalld({**SHUT, **files}, KNOWN)
+    assert "public, doesn't let 22/tcp in" + (f"; 22/tcp is let in for some alone, by {by}: starting" if by else ": starting") in said and cmds[-1] == (ALONE if by else ALL)
+    assert ("let the address you connect from in there, and no other: once yours is another one, you aren't let in" in said) is bool(by)
+    for name in ("zone=trusted", "policy=p", "zone=box"):
+        assert (OFFLINE + f"--{name} --list-all     # whom it lets in" in cmds) is (name.replace("=", " ") in by)
+
+
+def test_nor_does_a_connection_of_networkmanagers(firewalld):  # noqa: F811
+    package = {"/usr/lib/firewalld/zones/trusted.xml": '<zone target="ACCEPT"/>'}
+    commands = {**CARD, **listed({UUID: ("802-3-ethernet", ""), OTHER: ("bridge", "trusted")}, {UUID: "eth0", OTHER: "docker0"})}
+    said, cmds = firewalld({**SHUT, **package}, commands)
+    assert "its zone trusted" in said and cmds[-1] == ALONE                     # (a bridge of the user's own, by its name)
+    said, cmds = firewalld({**SHUT, **package}, {k: v.replace("connection.id:x", "connection.id:docker0") for k, v in commands.items()})
+    assert "its zone trusted" not in said and cmds[-1] == ALL
+
+
+WIRED = {("ip", "-4", "route", "get", "10.8.0.2"): "10.8.0.2 dev wg0 src 10.8.0.1\n", ("ip", "route", "get", "10.8.0.2"): "10.8.0.2 dev wg0 src 10.8.0.1\n",
+         ("ip", "-o", "addr", "show"): "2: eth0    inet 192.168.1.10/24 scope global eth0\n3: wg0    inet 10.8.0.1/24 scope global wg0\n",
+         ("ip", "-4", "route", "get", "1.1.1.1"): "1.1.1.1 via 192.168.1.1 dev eth0 src 192.168.1.10\n"}
+CARDS = {"/sys/class/net/wg0/uevent": "DEVTYPE=wireguard\nINTERFACE=wg0\n", "/sys/class/net/wg0/type": "65534\n", "/sys/class/net/eth0/uevent": "INTERFACE=eth0\n", "/sys/class/net/eth0/type": "1\n"}
+ONE_OF_THEM = '<rule family="ipv4"><source address="203.0.113.0/24"/><port port="51820" protocol="udp"/><accept/></rule>'
+
+
+@pytest.mark.parametrize("files, steps", [
+    ({}, ["--add-port=51820/udp"]), (trusted('<interface name="wg0"/>'), ["--add-port=51820/udp"]), (trusted('<source address="10.8.0.0/24"/>'), ["--add-port=51820/udp"]),
+    ({**trusted('<interface name="wg0"/>'), **policy(["trusted"], "HOST")}, ["--add-port=51820/udp"]),
+    # kept to some by its number: for one more alone
+    ({f"{MINE}public.xml": NONE.format('<service name="ssh"/>' + ONE_OF_THEM), **trusted('<interface name="wg0"/>')}, ['--zone=public ' + RICH.format("ADDRESS").replace("22", "51820").replace("tcp", "udp")]),
+    # in another zone it may come by, which doesn't let it in either
+    ({f"{MINE}lan.xml": '<zone><interface name="eth0"/><service name="ssh"/></zone>', **trusted('<interface name="wg0"/>')}, ["--add-port=51820/udp", "--zone=lan --add-port=51820/udp"])])
+def test_what_a_vpn_needs_is_let_in_from_anywhere(firewalld, files, steps):  # noqa: F811
+    """wg0 in the zone trusted: "the address you connect from" was to be let in at WireGuard's port, which is the one inside the VPN, and the VPN was cut."""
+    said, cmds = firewalld({**CARDS, **files}, WIRED, env={"SSH_CONNECTION": "10.8.0.2 5000 10.8.0.1 22"}, listeners=[SSHD, Listener("udp", "0.0.0.0", 51820)], procs=["sshd"])
+    assert cmds[-1] == " && ".join([*(OFFLINE + x for x in steps), START]) and "doesn't let 51820/udp in" in said
+    assert ("; for WireGuard, the one its packets come from, outside the VPN)" in said) is ("ADDRESS" in steps[0]) is ("ADDRESS" in said) is ("Let it in first with" not in said)
+
+
+def test_a_port_nobody_is_known_to_use_is_left_with_a_word(monkeypatch, firewalld):  # noqa: F811
+    """SSH let in, and xrdp there for others: with docker0 in the zone trusted, nothing was said of 3389, and firewalld shut it."""
+    both = {"listeners": [SSHD, *tcp((3389, "xrdp"))], "procs": ["xrdp"]}
+    for files in ({}, DOCKER, trusted('<interface name="docker0"/>'), policy(["internal"], "external")):
+        said, cmds = firewalld(files, KNOWN, **both)
+        assert "public, doesn't let 3389/tcp in: starting" in said and cmds[-1] == OFFLINE + "--add-port=3389/tcp && " + START
+    real, know = network._firewalld_remote, []
+    monkeypatch.setattr(network, "_firewalld_remote", lambda *a: know.append(real(*a)) or know[-1])
+    assert firewalld(trusted('<source address="10.9.0.0/16"/>'), KNOWN, **both) == ("", [])
+    assert know[-1][2] == ["3389/tcp (xrdp (remote desktop)) is let in for some alone, by its zone trusted, and stays so: who isn't among those can't connect there any more. "
+                           "To let it in for everyone: sudo firewall-offline-cmd --add-port=3389/tcp"]
+    said, cmds = firewalld({**SHUT, **trusted('<source address="10.9.0.0/16"/>')}, KNOWN, **both)
+    assert "doesn't let 22/tcp in; 22/tcp is let in for some" in said and "3389" not in cmds[-1] and "3389/tcp (xrdp" in know[-1][2][0]

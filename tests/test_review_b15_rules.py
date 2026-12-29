@@ -95,13 +95,16 @@ HERE, UNTOLD, V6, OUT = use(), use(client="", server="", card=""), use(client="2
     ("deny from 10.0.0.0/8 to any port 22 proto udp", "", "", ""), ("reject log from 10.0.0.0/8 to any port 20:30 proto tcp", "blocks", "may block", ""),
     ("deny from 10.0.0.0/8 to 10.0.0.1 port 22", "blocks", "may block", ""), ("deny to 10.0.0.9", "", "may block", ""), ("deny from any port 5000", "may block", "may block", "may block"),
     ("deny from 2001:db8::/32", "", "may block", "blocks"), ("deny to 2001:db8::1 port 22 proto tcp", "", "may block", "blocks"), ("deny out to any", "", "", ""),
-    ("deny out on eth0 to any port 22", "", "", ""), ("route deny in on eth0 out on eth1", "", "", ""), ("allow from 10.0.0.0/8", "", "", ""), ("limit in on eth0", "", "", "")])
+    ("deny out on eth0 to any port 22", "", "", ""), ("route deny in on eth0 out on eth1", "", "", ""), ("allow from 10.0.0.0/8", "", None, ""), ("limit in on eth0", "", None, "")])
 def test_a_rule_for_some_that_is_asked_first(ufw, root, rule, here, untold, v6):  # noqa: F811
     """`ufw allow 22/tcp` came after it: the session went on, and nobody could connect again from there ("so the connection isn't cut")."""
     write(root, "/etc/default/ufw", "IPV6=yes\n")
     for used, says in ((HERE, here), (UNTOLD, untold), (V6, v6)):
         s = ufw(rules=[rule])
         r = request("ufw_enable", allow=["22/tcp"], used=[used])
+        if says is None:                    # (whether that is let in by it isn't known, and 22/tcp would be open to everyone: the last readers)
+            assert "none of ufw's rules is sure to let in what this computer is used through now (22/tcp), so nothing was changed" in r["error"] and not s.ufw_active
+            continue
         if says:
             assert not r["ok"] and f"a rule of yours that {says} what this computer is used through now, so nothing was changed: {rule.split(' comment')[0]}. If you need" in r["error"]
             assert ("sudo ufw prepend allow from " + (used["from"] or "ADDRESS") + " to any port 22 proto tcp" in r["error"]) is (
