@@ -542,6 +542,19 @@ class _Reader:
                                 todo.append((x, named or "name" in called.lower()))
                 any(self.person(PAGE, x, part) for x in [x for x in (*names, *rest) if x.strip()] or numbers)
 
+        def published(who: Any) -> None:
+            """A company's name is the publisher's, not a person's: all but what is said to be something else than a person, there or
+            in another place under the same @id. A reference to what isn't in here names nobody."""
+            for one in _listed(who):
+                if refers := isinstance(one, dict) and [*map(word, one)] == ["@id"]:
+                    known = said.get(str(*one.values()), [])
+                else:
+                    known = [one]
+                kinds = [x for item in known if isinstance(item, dict) for x in types(item)]
+                if any(x.lower() == "person" for x in kinds) or not any(_NO_PERSON.search(x) for x in kinds):
+                    for item in known:
+                        someone(item, not refers)
+
         def makers(item: dict[str, Any], called: dict[str, str], linked: bool) -> None:
             """Those `item` itself names as who made something, or is about. `linked`: it is linked data."""
             self.go_on()
@@ -552,17 +565,16 @@ class _Reader:
                 someone(item, False)
             spelled = {key: _words(name) for key, name in called.items()}
             somebodys = any(_OF_A_PERSON.search(x) or _SOMEBODYS.search(x) for x in spelled.values())   # (once: there can be many keys)
-            for key, said in spelled.items():
-                if _MADE_IT.search(said) or linked and _PRODUCED.search(said):
+            for key, name in spelled.items():
+                if _MADE_IT.search(name) or linked and _PRODUCED.search(name):
                     someone(item[key])
-                elif _PUBLISHED.search(said):           # a company's name is the publisher's, not a person's
-                    someone([x for x in _listed(item[key]) if not isinstance(x, dict) or [*map(word, x)] != ["@id"] and (
-                        not any(map(_NO_PERSON.search, its := types(x))) or any(y.lower() == "person" for y in its))])
-                elif company or of_one and said.lower() in ("legal name", "legalname"):
+                elif _PUBLISHED.search(name):
+                    published(item[key])
+                elif company or of_one and name.lower() in ("legal name", "legalname"):
                     continue
-                elif _OF_A_PERSON.search(said) or somebodys and _DISPLAYED.search(said):
+                elif _OF_A_PERSON.search(name) or somebodys and _DISPLAYED.search(name):
                     someone(item[key])
-                elif _MAIL.search(said):                # {"email": {"@value": …}} too
+                elif _MAIL.search(name):                # {"email": {"@value": …}} too
                     someone([y for x in _listed(item[key]) for y in (x.values() if isinstance(x, dict) else [x])
                              if isinstance(y, str) and _ADDRESS.search(y[:MOST_CALLED])])
 

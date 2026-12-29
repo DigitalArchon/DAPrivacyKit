@@ -47,6 +47,12 @@ DATA = {n: ld({"@context": ORG, "@type": "Book", "name": "The Long Road", **more
     "the owner": {"copyrightHolder": {"@type": "Organization", "legalName": WHO}}, "who reviewed it": {"reviewedBy": WHO},
     "the whole address": {"http://schema.org/author": WHO}, "and with a prefix": {"schema:author": WHO}, "and a number sign": {"http://example.org/ns#creator": WHO},
 }.items()} | {
+    **{f"who published it, elsewhere in it, {n}": ld({"@context": [ORG, {"foaf": "http://xmlns.com/foaf/0.1/", "s": "http://schema.org/"}], "@graph": [
+        {"@type": "Book", "publisher": who}, *nodes]}) for n, (who, *nodes) in {
+            "the review's": ({"@id": "#p"}, {"@id": "#p", "name": WHO}), "an agent": ({"@id": "#p"}, {"@id": "#p", "@type": "foaf:Agent", "name": WHO}),
+            "a person": ({"@id": "#p"}, {"@id": "#p", "@type": "s:Person", "name": WHO}), "one of two": ([{"@id": "#o"}, {"@id": "#p"}], {
+                "@id": "#o", "@type": "Organization", "name": "Long Books"}, {"@id": "#p", "name": WHO}),
+            "a person with a brand": ({"@id": "#p"}, {"@id": "#p", "@type": ["Person", "Organization"], "name": WHO})}.items()},
     "somewhere else in it": ld({"@context": ORG, "@graph": [{"@type": "Book", "author": {"@id": "#a"}}, {"@id": "#a", "@type": "Organization", "name": WHO}]}),
     "of a word of its own": ld({"@context": [ORG, {"w": "schema:author"}], "w": WHO}),
     "of one that stands for another": ld({"@context": {"s": "http://schema.org/", "w": {"@id": "v"}, "v": "s:author"}, "w": WHO}),
@@ -95,6 +101,11 @@ NAMED = {
 NOBODYS = {
     "data that names nobody": ld({"@context": [ORG, {"n": "schema:name", "x": None}], "@type": ["Book", "Thing"], "n": "By hand", "author": {
         "@type": "Person", "name": "Unknown"}, "creator": [], "contributor": None, "publisher": {"@type": "Organization", "name": "Long Books"}, "x": [1, 2.5, True]}),
+    **{f"a company that published it, {n}": ld({"@context": ORG, "@graph": [{"@type": "Book", "publisher": who}, *nodes]}) for n, (who, *nodes) in {
+        "elsewhere": ({"@id": "#p"}, {"@id": "#p", "@type": "Organization", "name": "Long Books"}), "in two parts": (
+            {"@id": "#p"}, {"@id": "#p", "name": "Long Books"}, {"@id": "#p", "@type": ["Brand", "NewsMediaOrganization"]}),
+        "not in it": ({"@id": "https://example.org/#organization"},), "of both": (
+            [{"@id": "#p"}, {"@type": "Library", "name": "The Library"}], {"@id": "#p", "@type": "Corporation", "name": "Long Books"})}.items()},
     "and whom it is about": ld({"@context": ORG, "about": {"@type": "Person", "name": "Napoleon"}, "character": [{"@type": "Person", "name": "Emma"}]}),
     "no data": ld("") + "", "code": page('<script>var author = "x";</script><script type="text/javascript">/* {"author": "x"} */</script>'),
     "other data that names nobody": ld("@prefix s: &lt;http://schema.org/> .".replace("&lt;", "<"), "text/turtle"),
