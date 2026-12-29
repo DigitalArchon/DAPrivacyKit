@@ -2625,8 +2625,9 @@ isn't connected either is on none (`_named_device`), unless the filesystem itsel
 what `/etc/fstab` or crypttab names and udev has no link for isn't connected, or is inside of something that isn't open: then it may be on the drives
 that have such a thing, and on no other (`_closed_drives`, `Perhaps`: an encrypted volume, a drive or a
 partition of no type, as VeraCrypt's are, dm-crypt's plain ones and one whose header is kept apart, whether crypttab names it or not (not one with a list of partitions and none in it,
-or that is there for something else, `_may_be_closed`), a RAID's member, a bcache, a Stratis pool, a DRBD, a dm-integrity or BitLocker, or an LVM group with room for a
-volume that isn't active, `_has_room`; swap with another key at each start holds nothing, a volume in a file is where what shows that file keeps it, a view of a folder (gocryptfs) and what isn't mounted now too (`_closed_file`), and
+or that is there for something else, `_may_be_closed`), a RAID's member, a bcache, a Stratis pool, a DRBD, a dm-integrity or BitLocker, or any member of an LVM group: a
+volume that isn't active is listed by root alone, and one with a key in it fits in what a full group leaves, so the command that lists them is given, `retire._not_active`;
+swap with another key at each start holds nothing while it is open, and an old line of it in crypttab says nothing of what has that name now; a volume in a file is where what shows that file keeps it, a view of a folder (gocryptfs) and what isn't mounted now too (`_closed_file`), and
 on none of these drives where that is a share, and a
 volume isn't inside of itself when its own key or header is looked for, `opening`); a UUID may stand in quotes (`as_node`), and a device may be named by a udev
 rule's own link, `/dev/usbkey` (`blockdev.kernel_name`); a mount point named through a link is where mount puts it (`_place`); a folder that fstab binds to `/tmp`, say, and that isn't there is what the system does without, `Backing._missing`; swap on a ZFS volume is on its pool's drives, by udev's name for it); every drive is refused while that

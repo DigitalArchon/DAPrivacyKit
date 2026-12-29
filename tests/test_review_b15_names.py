@@ -103,10 +103,12 @@ def test_home_inside_of_what_isnt_open_is_never_taken_for_one_that_isnt_connecte
 
 @pytest.mark.parametrize("tab", ["", "swap /dev/sdc1 /dev/urandom swap\n", "gone /dev/sdz1 none luks\n", "old /dev/sdb1 none luks\n", "gone UUID=GONE\n"])
 def test_and_one_that_isnt_connected_refuses_nothing(tmp_path, tab):
-    """Swap with another key at each start holds nothing, a volume that isn't here either is on no drive, and sdb1 is plain now."""
-    h = computer(tmp_path, THREE, [SYSTEM, SPARE, APART if "swap" in tab else OTHER], ROOT, files={"/etc/fstab": HOME, "/etc/crypttab": tab})
+    """Swap with another key at each start holds nothing while it is open, a volume that isn't here either is on no drive, and sdb1 is plain now."""
+    swap = n("sdc", "disk", ch=[n("sdc1", ch=[n("swap", "crypt", "swap", "[SWAP]")])])
+    h = computer(tmp_path, THREE, [SYSTEM, SPARE, swap if tab.startswith("swap") else OTHER], ROOT, files={"/etc/fstab": HOME, "/etc/crypttab": tab},
+                 dm=[("dm-0", "swap", ["sdc1"])] if tab.startswith("swap") else [])
     named(h, by_uuid={"ROOT": "sda2"})
-    assert offered(h) == {"sdb", "sdc"}
+    assert Backing(h, blockdev.read_devices(h))._closed_drives() == set() and offered(h) == {"sdb", "sdc"}
 
 
 def test_a_volume_that_is_open_by_another_name_holds_nothing_unseen(tmp_path):
@@ -139,26 +141,40 @@ def test_a_header_isnt_inside_of_its_own_volume_but_can_be_inside_of_another(tmp
         assert ("header kept apart from it, which holds its keys and couldn't be found (/hdr:UUID=INNER" in said_of_keys(h)) is there
 
 
-@pytest.mark.parametrize("sectors, pool, can", [(7814037168 - 10_000, "", True), (7814037168 - 100_000, "", False), (7814037168 - 10_000, "_tdata", False), (None, "", False)])
-def test_a_volume_of_a_group_that_isnt_active(tmp_path, sectors, pool, can):
-    """Only root can list those: the group's other volume was open, and /home "not connected". Not where the open ones fill it."""
-    tree = [SYSTEM, n("sdb", "disk", ch=[n("sdb1", fs="LVM2_member", ch=[n("vg-a" + pool, "lvm", "ext4")])]), OTHER]
-    h = computer(tmp_path, THREE, tree, ROOT, files={"/etc/fstab": HOME}, dm=[("dm-0", "vg-a" + pool, ["sdb1"])])
+HOW_LVM = "sudo lvs -a -o +devices lists them, and sudo vgchange -ay starts them all"
+
+
+@pytest.mark.parametrize("sectors", [7814037168 - 10_000, 7814037168 - 100_000, 7814037168, None])
+def test_a_volume_of_a_group_that_isnt_active(tmp_path, sectors):
+    """Only root can list those: the group's other volume was open, and /home "not connected". One full but for 5 MiB can have a small one all
+    the same (LVM keeps 1 MiB for itself, and a key fits in the 4 left), so how large the open ones are says nothing."""
+    tree = [SYSTEM, n("sdb", "disk", ch=[n("sdb1", fs="LVM2_member", ch=[n("vg-a", "lvm", "ext4")])]), OTHER]
+    h = computer(tmp_path, THREE, tree, ROOT, files={"/etc/fstab": HOME}, dm=[("dm-0", "vg-a", ["sdb1"])])
     named(h, by_uuid={"ROOT": "sda2"})
     (h.root / "sys/class/block/sdb1/size").write_text("7814037168\n")
     (h.root / "sys/block/dm-0/size").write_text("" if sectors is None else f"{sectors}\n")
-    assert offered(h) == {"sdb", "sdc"} if can else may_hold(h, "sdb") and offered(h) == {"sdc"}
+    assert may_hold(h, "sdb") and offered(h) == {"sdc"} and HOW_LVM in RT.blocked(RT.find(h, "sdb"))
+    (h.root / "etc/fstab").write_text("")       # (nothing that is named is missing)
+    assert offered(h) == {"sdb", "sdc"}
 
 
-def test_a_volume_on_two_members_says_of_neither_how_full_it_is(tmp_path):
-    """As large as one of them, and half of it on each: both have room for one that isn't active."""
-    lv = n("vg-a", "lvm", "ext4")
-    tree = [SYSTEM, *(n(d, "disk", ch=[n(d + "1", fs="LVM2_member", ch=[lv])]) for d in ("sdb", "sdc"))]
-    h = computer(tmp_path, THREE, tree, ROOT, files={"/etc/fstab": HOME}, dm=[("dm-0", "vg-a", ["sdb1", "sdc1"])])
+@pytest.mark.parametrize("what", ["key", "header"])
+def test_a_key_in_a_small_volume_that_isnt_active(tmp_path, what):
+    """A group of 1029 MiB with one of 1024 open: another of 4 had the header of vault, and sdb was offered with nothing said."""
+    vg = n("sdb", "disk", ch=[n("sdb1", fs="LVM2_member", ch=[n("vg-a", "lvm", "ext4")])])
+    h = computer(tmp_path, THREE, [SYSTEM, vg, n("sdc", "disk", ch=[n("sdc1", fs="crypto_LUKS")]) if what == "key" else APART], ROOT, dm=[("dm-0", "vg-a", ["sdb1"])], files={
+        "/etc/fstab": "UUID=KEYS /keys ext4 noauto 0 0\n", "/etc/crypttab": f"vault /dev/sdc1 {'/keys/k luks,noauto' if what == 'key' else 'none luks,noauto,header=/keys/hdr'}\n"})
     named(h, by_uuid={"ROOT": "sda2"})
-    for where in ("sys/class/block/sdb1/size", "sys/class/block/sdc1/size", "sys/block/dm-0/size"):
-        (h.root / where).write_text("7814037168\n")
-    assert may_hold(h, "sdb", "sdc")
+    (h.root / "sys/class/block/sdb1/size").write_text("2107392\n")
+    (h.root / "sys/block/dm-0/size").write_text("2097152\n")
+    said = RT.blocked(RT.find(h, "sdb")) if what == "header" else said_of_keys(h)
+    assert "/keys, which isn't mounted now, may be on this drive" in said and HOW_LVM in said
+
+
+def test_how_to_list_lvms_volumes_is_said_of_a_drive_that_has_one_alone(tmp_path):
+    h = computer(tmp_path, THREE, [SYSTEM, SPARE, n("sdc", "disk", ch=[n("sdc1", fs="crypto_LUKS")])], ROOT, files={"/etc/fstab": HOME})
+    named(h, by_uuid={"ROOT": "sda2"})
+    assert may_hold(h, "sdc") and "lvs" not in RT.blocked(RT.find(h, "sdc"))
 
 
 THIN = {"raid": ["vg-pool_tdata_rimage_0", "vg-pool_tdata_rmeta_0", "vg-pool_tmeta_rimage_0"], "cached": ["vg-pool_tdata_corig", "vg-pool_tmeta"], "plain": ["vg-a", "vg-b"]}
@@ -174,7 +190,7 @@ def test_a_thin_pool_of_any_make_can_have_a_volume_that_isnt_active(tmp_path, ki
     (h.root / "sys/class/block/sdc1/size").write_text("7814037168\n")
     for i, _ in enumerate(names):
         (h.root / f"sys/block/dm-{i}/size").write_text(f"{8192 if i else 7814037168 - 8192 * len(names)}\n")
-    assert offered(h) == {"sdb", "sdc"} if kind == "plain" else may_hold(h, "sdc") and offered(h) == {"sdb"}
+    assert may_hold(h, "sdc") and offered(h) == {"sdb"}
 
 
 def test_a_group_with_room_on_the_systems_drive_refuses_no_other(tmp_path):
@@ -232,9 +248,11 @@ def test_a_closed_volume_in_a_file_is_where_what_shows_the_file_keeps_it(tmp_pat
     """In a view of a folder of sdb, or on sdb1 once that is mounted: it was taken for one on a share, and sdb offered with /home in it."""
     away = how in ("an automount", "not mounted")
     file = "/mnt/big/vault.img" if away or how == "a folder" else "/root/ov/vault.img" if "root" in how else "/srv/x/vault.img"
-    tree = [SYSTEM, n("sdb", "disk", ch=[n("sdb1", fs="ext4", mp=None if away else "/mnt/big")]), OTHER, n("sdd", "disk", ch=[n("sdd1")])]
+    swap = n("sdd1", ch=[n("swap", "crypt", "swap", "[SWAP]")])
+    tree = [SYSTEM, n("sdb", "disk", ch=[n("sdb1", fs="ext4", mp=None if away else "/mnt/big")]), OTHER]
     for i, (fstab, crypttab) in enumerate(((HOME, ""), ("UUID=INNER /keys ext4 noauto 0 0\n", "other /dev/sdd1 none luks,noauto,header=/keys/hdr\n"))):
-        h = computer(tmp_path / str(i), {**THREE, "sdd": ["sdd1"]}, tree, (ROOT if away else ON_BIG) + VIEWS[how], files={
+        h = computer(tmp_path / str(i), {**THREE, "sdd": ["sdd1"]}, [*tree, n("sdd", "disk", ch=[n("sdd1") if i else swap])], (ROOT if away else ON_BIG) + VIEWS[how],
+                     dm=[] if i else [("dm-0", "swap", ["sdd1"])], files={
             "/etc/crypttab": f"swap /dev/sdd1 /dev/urandom swap\nvault {file} none luks,noauto\n{crypttab}", **({} if away else {file: "x"}),
             "/etc/fstab": fstab + (f"UUID=BIG /mnt/big ext4 noauto{',x-systemd.automount' if 'auto' in how else ''} 0 0\n" if away else "")})
         named(h, by_uuid={"ROOT": "sda2", "BIG": "sdb1"})
@@ -277,17 +295,18 @@ def test_what_has_no_type_may_be_a_closed_volume_that_nothing_names(tmp_path, wh
 @pytest.mark.parametrize("fs", ["crypto_LUKS", "LVM2_member", "linux_raid_member", "BitLocker", "bcache", None])
 @pytest.mark.parametrize("missing", ["home", "keys"])
 def test_an_old_line_of_swap_hides_no_volume(tmp_path, fs, missing):
-    """/dev/sdc1 was swap once and is a closed volume now: "nothing is in it", so sdc was offered with /home, or another volume's header, in it."""
+    """/dev/sdc1 was swap once and is a closed volume now: "nothing is in it", so sdc was offered with /home, or another volume's header, in it.
+    One of no type as well (VeraCrypt's, or one whose header is kept apart): the line says what would be done with it, not what it is."""
     h = computer(tmp_path, {**THREE, "sdd": ["sdd1"]}, [SYSTEM, SPARE, n("sdc", "disk", ch=[n("sdc1", fs=fs)]), n("sdd", "disk", ch=[n("sdd1", fs="ext4" if missing == "home" else None)])], ROOT, files={
         "/etc/fstab": HOME if missing == "home" else "UUID=GONE /keys ext4 noauto,nofail 0 0\n",
         "/etc/crypttab": "cryptswap /dev/sdc1 /dev/urandom swap\n" + ("vault /dev/sdd1 none luks,noauto,header=/keys/hdr\n" if missing == "keys" else "")})
     named(h, by_uuid={"ROOT": "sda2"})
-    assert "sdc" in (Backing(h, blockdev.read_devices(h))._closed_drives() or ()) or fs is None
+    assert "sdc" in (Backing(h, blockdev.read_devices(h))._closed_drives() or ())
     if missing == "home":
-        assert may_hold(h, *(["sdc"] if fs else [])) and ("sdc" in offered(h)) is (fs is None)
+        assert may_hold(h, "sdc") and "sdc" not in offered(h)
     else:                                       # (said beside the commands, or it is refused)
         said = RT.find(h, "sdc")
-        assert bool(RT.blocked(said) or said.needed) is (fs is not None), (RT.blocked(said), said.needed)
+        assert RT.blocked(said) or said.needed
 
 
 def test_a_volume_whose_file_is_gone_is_nowhere(tmp_path):

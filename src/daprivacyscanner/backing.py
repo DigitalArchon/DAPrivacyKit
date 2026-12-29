@@ -72,7 +72,6 @@ NO_FILESYSTEM = frozenset({"0x5", "0xf", "0x85", "e3c9e316-0b5c-4db8-817d-f92df0
 OSTREES = "/run/ostree/.private/"               # made by ostree's start-up program alone, in memory (otcore.h: OTCORE_RUN_OSTREE_PRIVATE)
 OSTREES_USR = ("usr", ".usr-ovl-upper", ".usr-ovl-work")       # and what its writable /usr is made of, in the folder of what is running (ostree admin unlock --hotfix)
 NOTHING_KEPT = ("/dev/urandom", "/dev/random", "/dev/hwrng")   # keys that are other ones at each start: nothing is in such a volume
-LVM_OWN = 16384                                 # sectors of a member LVM keeps for itself, and a part of an extent left over (8 MiB)
 UNNAMED = "what this computer starts from"      # a volume the kernel's command line doesn't name
 # where systemd looks for its units, the first folder before the others (systemd-analyze unit-paths)
 UNITS = ("/etc/systemd/system.control", "/run/systemd/system.control", "/run/systemd/transient", "/run/systemd/generator.early",
@@ -621,10 +620,7 @@ class Backing:
         return out + [k for fs in self.spread if None not in named and not {*named} & {*fs.kernel} for k in sorted(fs.kernel)]
 
     def _loops(self) -> list[str]:
-        try:
-            return [x for x in os.listdir(self.host.sys_path("/sys/block")) if x.startswith("loop")]
-        except OSError:
-            return []
+        return [p.name for p in blockdev.sys_blocks(self.host) or () if p.name.startswith("loop")]
 
     def _missing(self, m: Mount) -> set[str] | None:
         """Of something the system names and that isn't mounted (_spec). What it is to be made of may not be there at all (a folder that was
@@ -1020,16 +1016,17 @@ class Backing:
     def _closed_drives(self) -> set[str] | None:
         """The drives with something a filesystem can be inside of unseen: an encrypted volume that isn't open (one whose header is kept
         apart, VeraCrypt's and dm-crypt's plain ones have no type, whether crypttab names them or not), a part of a RAID, a cache or a pool that
-        isn't started, or an LVM group with room for a volume that isn't active. Not the volume whose own key or header is looked for
-        (`opening`). None where the drive of one can't be told."""
+        isn't started, or any member of an LVM group, which can have a volume that isn't active: only root can list those, and what the active
+        ones leave of it says nothing (5 MiB is what a full one keeps for itself, or that and a volume with a key in it: the review of
+        90f51be). A line of crypttab that gives a device another key at each start (swap) says how it would be used, not that it is:
+        what is open on it does (the same review: an old line, and another drive has that name now). Not the volume whose own key or header is
+        looked for (`opening`). None where the drive of one can't be told."""
         if self._closed_there is None:
             open_ = set(blockdev.dm_names(self.host).values())
             lines = self.volumes()[0]
-            nothing = {self.volume_is(f) for _, f in lines if "".join(f[2:3]) in NOTHING_KEPT}
             there = {blockdev.kernel_name(self.host, d.path) or d.name for d in self.devices
-                     if (d.fstype in CLOSED or (d.fstype or "").endswith("_member")) and not d.children or d.fstype == "LVM2_member" and self._has_room(d)
-                     or d.fstype is None and not d.children and not d.mountpoints and self._may_be_closed(d)
-                     and (blockdev.kernel_name(self.host, d.path) or d.name) not in nothing}       # (one with a type is what it says, whatever an old line of swap calls it)
+                     if (d.fstype in CLOSED or (d.fstype or "").endswith("_member")) and not d.children or d.fstype == "LVM2_member"
+                     or d.fstype is None and not d.children and not d.mountpoints and self._may_be_closed(d)}
             self._closed_there = {kernel: self.device(kernel) for kernel in there}
             # (where a volume's file is can be asked for by way of this one again: what is found of it so far is enough then, as each of these
             # drives counts in the end; what was found meanwhile isn't kept)
@@ -1090,22 +1087,6 @@ class Backing:
         try:
             return not os.listdir(self.host.sys_path(f"/sys/class/block/{kernel}/holders"))
         except OSError:
-            return True
-
-    def _has_room(self, d: blockdev.Device) -> bool:
-        """Whether a member of an LVM group has room for a volume that isn't active, which only root can list: more than what the
-        active ones on it take. One spread over several, or a pool's (which can have any number of volumes), may."""
-        kernel = blockdev.kernel_name(self.host, d.path) or d.name
-        size, used = self._text(f"/sys/class/block/{kernel}/size"), 0
-        try:
-            on = os.listdir(self.host.sys_path(f"/sys/class/block/{kernel}/holders"))
-            for k in on:
-                name, sectors = self._text(f"/sys/block/{k}/dm/name"), self._text(f"/sys/block/{k}/size")
-                if len(os.listdir(self.host.sys_path(f"/sys/block/{k}/slaves"))) > 1 or re.search("_(?:tdata|tmeta|vdata)(?:_|$)", name):
-                    return True
-                used += int(sectors)
-            return int(size) - used > LVM_OWN
-        except (OSError, ValueError):
             return True
 
     def place(self, text: str) -> Place:

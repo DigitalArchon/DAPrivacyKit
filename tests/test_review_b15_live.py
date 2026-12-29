@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from conftest import skip_if_root
+from daprivacyscanner import blockdev
 from daprivacyscanner.model import Status
 from daprivacyscanner.tools import retire as RT
 from test_review_b15_drives import both
@@ -363,9 +364,66 @@ def test_nothing_of_the_kernels_that_cant_be_read_ends_the_scan_or_changes_its_a
     paths = [Path(top) / x for top, folders, files in os.walk(h.root / "sys") for x in (*folders, *files)]
     for path in [p for p in paths if not p.is_symlink()] + [h.root / "sys"]:
         mode = path.stat().st_mode
-        path.chmod(0)
-        try:
-            got = {both(cat, h)[c].status for c in ("enc.fde_missing", "enc.partial_fde")}
-        finally:
-            path.chmod(mode)
-        assert not got & {Status.ERROR, Status.PASS if area == "sdb1" else Status.FAIL}, path
+        for shut in (0, 0o111) if path.is_dir() else (0,):      # (or a folder that can't be listed, with all that is in it there by name)
+            path.chmod(shut)
+            try:
+                got = {both(cat, h)[c].status for c in ("enc.fde_missing", "enc.partial_fde")}
+            finally:
+                path.chmod(mode)
+            assert not got & {Status.ERROR, Status.PASS if area == "sdb1" else Status.FAIL}, (path, oct(shut))
+
+
+@skip_if_root
+@pytest.mark.parametrize("lsblk", [True, False])
+@pytest.mark.parametrize("area", ["sdb1", "dm-0"])
+@pytest.mark.parametrize("both_lists", [False, True])
+def test_the_kernels_list_of_drives_that_cant_be_read(cat, tmp_path, area, lsblk, both_lists):
+    """/sys/block's was taken for an empty one: no volume had a snapshot, and both checks passed; and Retire a drive had no drive at all. The other
+    list, /sys/class/block, has the same; without that one either, nothing is passed, and no drive is offered or said not to be there."""
+    h = snapshot(tmp_path, area, lsblk)
+    folders = [h.root / "sys/block", *([h.root / "sys/class/block"] if both_lists else [])]
+    before, drives = {k: r.status for k, r in both(cat, h).items()}, {d.name: RT.blocked(d) for d in RT.disks(h)}
+    for f in folders:
+        f.chmod(0o111)
+    try:
+        after = {k: r.status for k, r in both(cat, h).items()}
+        assert blockdev.dm_names(h) == ({} if both_lists else {"dm-0": "cr", "dm-1": "vg-root-real", "dm-2": "vg-root", "dm-3": "vg-snap-cow", "dm-4": "vg-snap"})
+        if both_lists:
+            assert not {*after.values()} & {Status.PASS, Status.ERROR}
+            with pytest.raises(RT.Refused, match="couldn't be (read|told).*so the app gives no commands to erase any: try again"):
+                RT.disks(h)
+        else:
+            assert after == before and {d.name: RT.blocked(d) for d in RT.disks(h)} == drives
+    finally:
+        for f in folders:
+            f.chmod(0o755)
+
+
+@skip_if_root
+def test_no_drive_is_shown_where_the_kernels_list_cant_be_read(tmp_path):
+    """"No drives", though what the system is on was told."""
+    h = computer(tmp_path, DISKS, [SYSTEM, SPARE], ROOT)
+    folders = [h.root / "sys/block", h.root / "sys/class/block"]
+    try:
+        for f in folders:
+            f.chmod(0o111)
+        with pytest.raises(RT.Refused, match="Which drives there are couldn't be read"):
+            RT.disks(h)
+    finally:
+        for f in folders:
+            f.chmod(0o755)
+    assert offered(h) == {"sdb"}
+
+
+@skip_if_root
+def test_a_part_of_the_other_list_that_cant_be_told_from_a_drive(tmp_path, monkeypatch):
+    """(a partition there has a file that says so: one that can't be asked for that isn't a drive, nor nothing)"""
+    h = snapshot(tmp_path, "sdb1")
+    (h.root / "sys/block").chmod(0o111)
+    try:
+        assert [p.name for p in blockdev.sys_blocks(h)] == ["dm-0", "dm-1", "dm-2", "dm-3", "dm-4", "sda", "sdb"]
+        real = blockdev.there
+        monkeypatch.setattr(blockdev, "there", lambda p: None if "sdb1" in str(p) else real(p))
+        assert blockdev.sys_blocks(h) is None
+    finally:
+        (h.root / "sys/block").chmod(0o755)

@@ -134,7 +134,7 @@ def blocked(d: Disk) -> str:
     if inside and all(PERHAPS in s for s in d.system):      # (nor unmount)
         away = list(dict.fromkeys(m.group(1) if (m := re.search(r", a link into (.+), which isn't mounted now$", s)) else s.partition(",")[0] for s in inside))
         return (f"This drive may hold a part of the running system ({', '.join(d.system)}): an encrypted volume, a RAID or a volume group, say. "
-                f"If there is one, open it, or mount {_listed(away)}, and choose the drive again. If there is none, or the computer does without "
+                f"If there is one, open it, or mount {_listed(away)}, and choose the drive again.{_not_active(d)} If there is none, or the computer does without "
                 f"{'it' if len(away) == 1 else 'them'}, take the line of {_listed(away)} out of /etc/fstab (or the unit out of systemd's).")
     if d.system and all(PERHAPS in s for s in d.system):
         points = " ".join(f"sudo umount {shlex.quote(p)};" for p in d.mounted).rstrip(";")
@@ -144,6 +144,12 @@ def blocked(d: Disk) -> str:
         return (f"This drive holds the running system ({', '.join(d.system)}): it can't be erased while the computer "
                 "runs from it. Erase it from another computer, or from a live USB.")
     return d.unread
+
+
+def _not_active(d: Disk) -> str:
+    """How to see whether something is in a volume of LVM's that isn't active, which only root can list, where that can be on the drive."""
+    return (" (LVM's volumes on it, also those that aren't active: sudo lvs -a -o +devices lists them, and sudo vgchange -ay starts them all.)"
+            if any(x.fstype == "LVM2_member" for x in d.tree) else "")
 
 
 def _sys(host: Host, path: str) -> str:
@@ -392,7 +398,8 @@ def _needed(d: Disk, host: Host, devices: list[blockdev.Device], where: Backing)
                     f"{waiting[0]} is a folder {first.by} makes of others, without saying on which drives they are: this may be one. Copy that "
                     "key to another drive and change that, or make sure that its passphrase opens the volume." if first.by else
                     f"{waiting[0]}, which isn't mounted now, {'is' if first.is_on(d.name) else 'may be'} on this drive. Mount it ({first.how}), and "
-                    "if the key is there, copy it to another drive and change that, or make sure that its passphrase opens the volume."))
+                    "if the key is there, copy it to another drive and change that, or make sure that its passphrase opens the volume."
+                    + ("" if first.is_on(d.name) else _not_active(d))))
             elif key.shut:
                 d.keys_shut.append(named)
                 d.needed.append(f"{whose}key in {named} ({said} names it), and only the administrator can tell where that is: a link there "
@@ -485,7 +492,7 @@ def _keys_of_another(d: Disk, host: Host, devices: list[blockdev.Device], where:
                     return (f"The encryption keys of {f[0]} (its LUKS header), an encrypted volume"
                             f"{_apart(volume_on, d)}, are in {option} ({said} says so), and "
                             f"{where_it_is}. Without them, that volume can never be opened again, so the app gives no commands to erase this "
-                            f"drive yet. {first}, and choose the drive again. (If the volume isn't used any more, take it out of "
+                            f"drive yet. {first}, and choose the drive again.{'' if later.by or later.is_on(d.name) else _not_active(d)} (If the volume isn't used any more, take it out of "
                             f"{said} instead.)")
             if part or d.name in place.on and not place.lost:       # (lost: _needed says so)
                 wait = next(((p, x.how) for p, x in where.waits(f[1]).items() if x.may_be_on(d.name) and not x.by), None)
@@ -561,11 +568,10 @@ def disks(host: Host) -> list[Disk]:
     ids = by_id_names(host)
     homes = where.homes(str(host.home))
     out: list[Disk] = []
-    try:
-        names = sorted(p.name for p in host.sys_path("/sys/block").iterdir())
-    except OSError:
-        names = []
-    for name in names:
+    blocks = blockdev.sys_blocks(host)
+    if blocks is None:
+        raise Refused("Which drives there are couldn't be read, so the app gives no commands to erase any: try again.")
+    for name in (p.name for p in blocks):
         # not drives: virtual (bcache's and DRBD's too, which lsblk calls disks) and optical devices, eMMC's boot and RPMB
         # areas (parts of the chip, listed apart), and an NVMe namespace's per-controller paths under native multipath
         if re.match(r"^(loop|ram|zram|dm-|md|sr|fd|nbd)", name) or re.match(r"^mmcblk\d+(boot\d+|rpmb)$", name) \

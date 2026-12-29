@@ -338,12 +338,22 @@ def udev_property(host: Host, kernel: str, key: str) -> str:
     return next((ln.removeprefix(f"E:{key}=").strip() for ln in lines if ln.startswith(f"E:{key}=")), "")
 
 
-def sys_blocks(host: Host) -> list[Path]:
-    """/sys/block's entries: every whole device, dm-0 and loop0 included."""
+def sys_blocks(host: Host) -> list[Path] | None:
+    """/sys/block's entries: every whole device, dm-0 and loop0 included. None where they can't be listed: that was taken for
+    there being none, and what a volume has beside it that only /sys shows (a snapshot, on another drive) was never asked for (the
+    review of 90f51be)."""
     try:
         return sorted(host.sys_path("/sys/block").iterdir())
-    except OSError:
+    except FileNotFoundError:
         return []
+    except OSError:
+        pass
+    try:                                        # the other list has the same, and the partitions
+        found = sorted(host.sys_path("/sys/class/block").iterdir())
+    except OSError:
+        return None
+    parts = {p: there(p / "partition") for p in found}
+    return None if None in parts.values() else [p for p, part in parts.items() if not part]
 
 
 def sys_block(host: Host, kernel: str) -> Path | None:
@@ -358,8 +368,9 @@ def sys_block(host: Host, kernel: str) -> Path | None:
 
 
 def dm_names(host: Host) -> dict[str, str]:
-    """dm-0 -> the name lsblk and /dev/mapper know it by ("" when it couldn't be read)."""
-    return {p.name: sys_text(host, f"/sys/block/{p.name}/dm/name") for p in sys_blocks(host) if p.name.startswith("dm-")}
+    """dm-0 -> the name lsblk and /dev/mapper know it by ("" when it couldn't be read); none of them where /sys can't be listed
+    (sys_blocks)."""
+    return {p.name: sys_text(host, f"/sys/block/{p.name}/dm/name") for p in sys_blocks(host) or () if p.name.startswith("dm-")}
 
 
 def loop_file(host: Host, name: str) -> str | None:
@@ -384,7 +395,10 @@ def add_sysfs_facts(host: Host, devices: list[Device]) -> None:
     by_name: dict[str, list[Device]] = {}
     for d in devices:
         by_name.setdefault(d.name, []).append(d)
-    for b in (p.name for p in sys_blocks(host)):
+    blocks = sys_blocks(host)
+    for d in devices if blocks is None else ():
+        d.unsure |= d.type == "crypt"           # (as below: what made it isn't known)
+    for b in (p.name for p in blocks) if blocks is not None else [x for x in by_name if x.startswith("loop")]:
         if b.startswith("dm-"):
             name, uuid = sys_text(host, f"/sys/block/{b}/dm/name"), _dm_uuid(host, b)
             for d in by_name.get(name, []):
@@ -404,7 +418,8 @@ def add_sysfs_facts(host: Host, devices: list[Device]) -> None:
     # of those devices may be missing from the list, which only the kernel's own (its `slaves`) shows
     mapped = dm_names(host)
     kernel = {name: k for k, name in mapped.items() if name}
-    unnamed = "" in mapped.values()             # one of /sys's whose name can't be read: any that isn't found by its name can be it
+    # one of /sys's whose name can't be read, or whose list can't: any that isn't found by its name can be it
+    unnamed = blocks is None or "" in mapped.values()
     for name, same in by_name.items():
         if same[0].encrypting or same[0].type in ("disk", "part") or not any(d.on_crypt for d in same):
             continue
