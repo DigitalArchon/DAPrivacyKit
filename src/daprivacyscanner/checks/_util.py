@@ -374,7 +374,7 @@ def read_json(host: Host, path: Path):
         return None
     try:
         return json.loads(text)
-    except ValueError as e:
+    except (ValueError, RecursionError) as e:
         raise FormatChanged(path, f"it isn't valid JSON ({e})") from None
 
 
@@ -388,7 +388,7 @@ def read_jsonc(host: Host, path: Path):
         return None                                     # comments alone: as an empty file, nothing is set
     try:
         return json.loads(plain)
-    except ValueError as e:
+    except (ValueError, RecursionError) as e:
         raise FormatChanged(path, f"it isn't valid JSON, even allowing comments ({e})") from None
 
 

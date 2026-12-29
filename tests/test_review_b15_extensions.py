@@ -1,5 +1,5 @@
 """What the review of 777a024 found in the check of browser extensions: one whose manifest couldn't be read counted as
-one with no access."""
+one with no access. And that of d98ddb0: fields that aren't as the browser writes them turned a finding off, or ended the check."""
 
 from __future__ import annotations
 
@@ -29,6 +29,8 @@ def installed(home, manifest=BROAD, ext_id=ID, unpacked=False, version="1.0_0", 
     data = json.loads(f.read_text()) if f.exists() else {"extensions": {"settings": {}}}
     data["extensions"]["settings"][ext_id] = {"location": 4 if unpacked else 1, "path": str(folder) if unpacked else
                                               f"{ext_id}/{version}", **settings}
+    if "path" in settings and settings["path"] is None:
+        del data["extensions"]["settings"][ext_id]["path"]
     f.write_text(json.dumps(data))
     return folder
 
@@ -76,7 +78,8 @@ def test_the_folder_of_all_of_them_shut_leaves_them_unknown(cat, tmp_path):
         {"host_permissions": {"*://*/*": True}}, {"host_permissions": [["*://*/*"]]}, {"permissions": "<all_urls>"},
         {"permissions": [7]}, {"content_scripts": {"matches": ["*://*/*"]}}, {"content_scripts": ["*://*/*"]},
         {"content_scripts": [{"matches": "*://*/*"}]}, {"content_scripts": [{"js": ["a.js"]}]},
-        {"content_scripts": [{"matches": [["*://*/*"]]}]}))])
+        {"content_scripts": [{"matches": [["*://*/*"]]}]},
+        {"host_permissions": [{"site": "<all_urls>"}]}, {"host_permissions": ["https://example.org/*", None]}))])
 def test_a_manifest_that_isnt_one_isnt_one_without_access(cat, tmp_path, text):
     host = make_host(tmp_path)
     installed(host.home, text)
@@ -95,7 +98,8 @@ def test_a_manifest_with_comments_is_read(cat, tmp_path):
     ({"active_permissions": {"api": [], "manifest_permissions": []}}, Status.PASS),
     ({"active_permissions": {"api": [], "scriptable_host": ["*://*/*"]}}, Status.FAIL),
     ({"withholding_permissions": True}, Status.PASS), ({"disable_reasons": [1]}, Status.PASS),
-    ({"active_permissions": {}}, Status.UNKNOWN)])
+    *(({"active_permissions": record}, Status.UNKNOWN) for record in (
+        {}, None, {"explicit_host": None}, {"api": "broken"}, {"api": None}, {"api": [], "manifest_permissions": {}}, {"api": [], "scriptable_host": None}))])
 def test_the_browsers_own_record_stands_for_a_manifest_that_cant_be_read(cat, tmp_path, settings, status):
     host = make_host(tmp_path)
     m = installed(host.home, **settings) / "manifest.json"
@@ -154,7 +158,8 @@ def test_the_folder_in_use_is_read_not_an_older_one_of_the_same_id(cat, tmp_path
     ("/nowhere/bypass", {}, Status.UNKNOWN), (f"{ID}/2.0_0", {}, Status.UNKNOWN),
     ("/nowhere/bypass", {"active_permissions": {"api": [], "explicit_host": ["*://*/*"]}}, Status.FAIL),
     ("/nowhere/bypass", {"active_permissions": {"api": ["tabs"]}}, Status.PASS),
-    ("", {}, Status.PASS), (None, {}, Status.PASS), (7, {}, Status.PASS)])
+    ("", {}, Status.PASS), (None, {}, Status.PASS), (7, {}, Status.UNKNOWN), ([], {}, Status.UNKNOWN),
+    (7, {"active_permissions": {"api": [], "explicit_host": ["*://*/*"]}}, Status.FAIL), (7, {"active_permissions": {"api": ["tabs"]}}, Status.PASS)])
 def test_a_folder_in_use_that_is_gone_isnt_an_older_one(cat, tmp_path, path, settings, status):
     host = make_host(tmp_path)
     installed(host.home, QUIET, path=path, **settings)
@@ -235,7 +240,7 @@ def test_the_browsers_own_record_decides_between_versions(cat, tmp_path, setting
 
 
 @pytest.mark.parametrize("record, status", [
-    (None, Status.PASS), ({}, Status.PASS), ({"api": ["tabs"], "manifest_permissions": []}, Status.PASS),
+    ({}, Status.PASS), (None, Status.UNKNOWN), ({"api": "broken"}, Status.UNKNOWN), ({"api": ["tabs"], "manifest_permissions": []}, Status.PASS),
     ({"api": [], "explicit_host": "<all_urls>"}, Status.UNKNOWN), ({"api": [], "scriptable_host": {"<all_urls>": 1}}, Status.UNKNOWN),
     ({"api": [], "explicit_host": [["<all_urls>"]]}, Status.UNKNOWN), (["<all_urls>"], Status.UNKNOWN), ("<all_urls>", Status.UNKNOWN),
     ({"hosts": ["<all_urls>"]}, Status.UNKNOWN), ({"api": [], "explicit_host": 7, "scriptable_host": ["<all_urls>"]}, Status.FAIL)])
@@ -277,8 +282,78 @@ def test_a_name_that_is_kept_oddly(cat, tmp_path, locale, messages):
     assert out.status is Status.FAIL and len(ev(out)) == 1
 
 
+# in place of what the browser writes there: another kind of value, or the right one written as another
+ODD_VALUES = [None, "", "0", "false", "true", 1.0, [], ["1"], [True], {}, {"0": 1}, "\0", "\ud800"]
+FITS = {"disable_reasons": [[]], "path": ["", "0", "false", "true", "\0", "\ud800"]}
+
+
+@pytest.mark.parametrize("field", ["location", "state", "disable_reasons", "withholding_permissions"])
+@pytest.mark.parametrize("odd", ODD_VALUES, ids=repr)
+@pytest.mark.parametrize("has", [BROAD, QUIET], ids=["broad", "quiet"])
+def test_a_field_that_isnt_as_chrome_writes_it_turns_nothing_off(cat, tmp_path, field, odd, has):
+    """"withholding_permissions": "false" hid one that reads every site, and "location": {} the findings of every browser."""
+    host = make_host(tmp_path)
+    installed(host.home, ext_id=OTHER, manifest={**BROAD, "name": "Known"})
+    installed(host.home, has, **{field: odd})
+    firefox(host.home, extensions=[{"id": "a@example.org", "defaultLocale": {"name": "Theirs"}, **WIDE}])
+    out = look(cat, host)
+    fits = odd in FITS.get(field, [])
+    assert out.status is Status.FAIL and out.partial is not fits
+    assert ev(out) == {"Known": "Google Chrome, Default", "Theirs": ev(out)["Theirs"]} | ({} if has is QUIET else {
+        "Bypass": "Google Chrome, Default" + ("" if fits else ": couldn't be told")}) | (
+        {} if fits else {"Google Chrome, Default": "its list of extensions couldn't be read"})
+
+
+def test_one_that_is_off_for_sure_isnt_doubted(cat, tmp_path):
+    host = make_host(tmp_path)
+    installed(host.home, location={}, state=0)
+    firefox(host.home, extensions=[{**WIDE, "id": "a", "location": {}, "active": False}, {**WIDE, "id": "b", "signedState": "x", "type": "theme"}])
+    assert look(cat, host).status is Status.PASS
+
+
+def test_one_whose_folder_isnt_said_is_listed(cat, tmp_path):
+    """Loaded unpacked, there is no other trace of it."""
+    host = make_host(tmp_path)
+    installed(host.home, unpacked=True, path=["/x"])
+    out = look(cat, host)
+    assert out.status is Status.UNKNOWN and ev(out) == {ID: "Google Chrome, Default: couldn't be told"}
+
+
 ALL = ["<all_urls>"]
 
+
+@pytest.mark.parametrize("field", ["type", "active", "location", "signedState", "id", "path"])
+@pytest.mark.parametrize("odd", [*ODD_VALUES, 7, "gone"], ids=repr)
+@pytest.mark.parametrize("has", [ALL, []], ids=["wide", "narrow"])
+def test_a_field_that_isnt_as_firefox_writes_it_turns_nothing_off(cat, tmp_path, field, odd, has):
+    host = make_host(tmp_path)
+    installed(host.home)
+    addon = {**WIDE, "id": "a@example.org", "defaultLocale": {"name": "Theirs"}, "userPermissions": {"origins": has}, field: odd}
+    if odd == "gone":
+        del addon[field]
+    firefox(host.home, extensions=[{**WIDE, "id": "b@example.org", "defaultLocale": {"name": "Known"}}, addon])
+    out = look(cat, host)
+    text = isinstance(odd, str)
+    fits = {"type": text and odd != "gone", "active": False, "location": text, "signedState": odd in (None, 7) and not isinstance(odd, bool) or odd == "gone",
+            "id": text, "path": text or odd is None}[field]
+    off = field == "type" and fits                                          # it says that it is something else
+    assert out.status is Status.FAIL and out.partial is not fits and {"Bypass", "Known"} <= set(ev(out))
+    assert ("Theirs" in ev(out)) is (has is ALL and not off)
+    if "Theirs" in ev(out):
+        assert ev(out)["Theirs"].endswith("couldn't be told") is not fits
+
+
+@pytest.mark.parametrize("kept", ["preferences", "a manifest's words", "add-ons", "grants"])
+def test_a_file_that_nests_without_end_is_only_one_that_cant_be_read(cat, tmp_path, kept):
+    host = make_host(tmp_path)
+    folder = installed(host.home, {**BROAD, "name": "__MSG_n__", "default_locale": "en"} if kept == "a manifest's words" else BROAD)
+    prof = firefox(host.home, extensions=[{**WIDE, "id": "b@example.org", "defaultLocale": {"name": "Known"}}])
+    (folder / "_locales/en").mkdir(parents=True)
+    f = {"preferences": folder.parents[2] / "Preferences", "a manifest's words": folder / "_locales/en/messages.json",
+         "add-ons": prof / "extensions.json", "grants": prof / "extension-preferences.json"}[kept]
+    f.write_text("[" * 200_000)
+    out = look(cat, host)
+    assert out.status is Status.FAIL and out.partial is (kept in ("preferences", "add-ons"))
 
 @pytest.mark.parametrize("addon, granted, status", [
     ({"userPermissions": {"origins": ALL}}, None, Status.FAIL),

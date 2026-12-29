@@ -8,7 +8,7 @@ import os
 import re
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, Mapping
+from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping
 
 from ..host import FormatChanged, Unreadable
 from ..model import Evidence, Note, Outcome, Status
@@ -302,7 +302,7 @@ def read_json_quiet(p: Path):
     import json
     try:
         return json.loads(p.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
 
 
@@ -361,17 +361,38 @@ class Extension:
     system: str = ""             # Firefox: installed outside the profile, for every account (where)
 
 
+def _is_int(x) -> bool:
+    return type(x) is int
+
+
+# the fields that decide whether an extension counts (turned off, the browser's own, held to some sites, where it is), as each
+# browser writes them
+CHROMIUM_FORM: dict[str, Callable[[Any], bool]] = {
+    "location": _is_int, "state": _is_int, "path": lambda x: isinstance(x, str), "withholding_permissions": lambda x: isinstance(x, bool),
+    "disable_reasons": lambda x: _is_int(x) or isinstance(x, list) and all(map(_is_int, x))}      # a bit mask, or a list in newer versions
+FIREFOX_FORM: dict[str, Callable[[Any], bool]] = {
+    "type": lambda x: isinstance(x, str), "active": lambda x: isinstance(x, bool), "location": lambda x: isinstance(x, str),
+    "signedState": lambda x: x is None or _is_int(x), "id": lambda x: isinstance(x, str), "path": lambda x: x is None or isinstance(x, str)}
+
+
+def _shaped(entry: dict, form: dict[str, Callable[[Any], bool]], always: tuple[str, ...] = ()) -> tuple[dict, set[str]]:
+    """An entry of a browser's list without the fields that aren't as it writes them, and which those are (of `always`, one that
+    isn't there too): what they would say isn't known then, nor that there is nothing to say."""
+    bad = {k for k, fits in form.items() if (k in entry or k in always) and not fits(entry.get(k))}
+    return {k: v for k, v in entry.items() if k not in bad}, bad
+
+
 def _sites(data, *keys) -> tuple[list[str], bool]:
     """The names in a list kept under those keys, and whether that is all of it: something else there (one address in place
-    of a list of them) is no "nothing", and what else is known still counts."""
+    of a list of them, null) is no "nothing", which is a key that isn't there; and what else is known still counts."""
     for k in keys:
-        if data is None:
-            return [], True
         if not isinstance(data, dict):
             return [], False
-        data = data.get(k)
+        if k not in data:
+            return [], True
+        data = data[k]
     if not isinstance(data, list):
-        return [], data is None
+        return [], False
     names = [x for x in data if isinstance(x, str)]
     return names, len(names) == len(data)
 
@@ -384,6 +405,7 @@ def _firefox_wide(a: dict, granted) -> bool | None:
     """Whether a Firefox add-on may read every site: by its required origins, and optional ones it was granted (MV3 host
     permissions are optional, granted at install and revocable, kept in extension-preferences.json: `granted`). None where
     that isn't written as Firefox writes it, and what is known of it doesn't say so already."""
+    a = {k: v for k, v in a.items() if v is not None}       # null, for an add-on that asks for nothing
     required, whole = _sites(a, "userPermissions", "origins")
     optional, told = _sites(a, "optionalPermissions", "origins")
     if _every(optional) or not told:
@@ -393,9 +415,11 @@ def _firefox_wide(a: dict, granted) -> bool | None:
     return True if _every(required) else False if whole else None
 
 
-def _chromium_settings(scan: Scan, prof: Path) -> tuple[dict, FormatChanged | None]:
-    """extensions.settings from Preferences and Secure Preferences, merged, and what of them couldn't be read."""
+def _chromium_settings(scan: Scan, prof: Path) -> tuple[dict, dict[str, set[str]], FormatChanged | None]:
+    """extensions.settings from Preferences and Secure Preferences, merged; which fields of whose aren't as Chromium writes them
+    (CHROMIUM_FORM; they are left out); and what of the two couldn't be read at all."""
     out: dict = {}
+    doubts: dict[str, set[str]] = {}
     odd = None
     for name in ("Preferences", "Secure Preferences"):
         try:
@@ -412,8 +436,11 @@ def _chromium_settings(scan: Scan, prof: Path) -> tuple[dict, FormatChanged | No
             odd = odd or FormatChanged(prof / name, "its extensions aren't kept as this version knows them")
         for k, v in kept.items():
             if isinstance(v, dict):
+                v, bad = _shaped(v, CHROMIUM_FORM)
                 out.setdefault(k, {}).update(v)
-    return out, odd
+                if bad:
+                    doubts.setdefault(k, set()).update(bad)
+    return out, doubts, odd
 
 
 def _gone(p: Path) -> bool:
@@ -431,13 +458,13 @@ def _version(folder: Path) -> list[int]:
     return [int(n) for n in re.findall(r"\d+", folder.name)]
 
 
-def _chromium_ext_folders(prof: Path, settings: dict) -> list[tuple[str, list[Path] | None]]:
+def _chromium_ext_folders(prof: Path, settings: dict, doubts: dict[str, set[str]]) -> list[tuple[str, list[Path] | None]]:
     """(id, the folders its manifest may be in, the newest last) of each extension of a profile: the ones installed into it, and
     those loaded unpacked (developer mode, or --load-extension), which stay where they are. The settings name the folder in use:
     under the profile's Extensions, or anywhere by its whole path. A folder of the same id in Extensions can be left
     from before (the store's copy of an extension now loaded unpacked, an older version: the review of e5c0dfc), so those are
     looked at only where the settings name none, and then every one: which of them is in use isn't known. None for a folder that
-    can't be looked into, or that is gone while others of its id are there; one that is gone, with nothing else of it, is still
+    can't be looked into, that isn't said as Chromium does (`doubts`), or that is gone while others of its id are there; one that is gone, with nothing else of it, is still
     listed in the settings and doesn't run."""
     inside: dict[str, list[Path] | None] = {}
     for ext in children(prof / "Extensions"):
@@ -449,7 +476,7 @@ def _chromium_ext_folders(prof: Path, settings: dict) -> list[tuple[str, list[Pa
     for ext_id in dict.fromkeys([*inside, *settings]):
         st = settings.get(ext_id, {})
         path, versions = st.get("path"), inside.get(ext_id, [])
-        if isinstance(path, str) and path:
+        if path:
             if ext_id not in inside and st.get("location") in CHROMIUM_BUILTIN:
                 continue
             folder = prof / "Extensions" / path                 # a whole path stays as it is
@@ -457,8 +484,8 @@ def _chromium_ext_folders(prof: Path, settings: dict) -> list[tuple[str, list[Pa
                 out.append((ext_id, [folder]))
             elif versions or versions is None:
                 out.append((ext_id, None))
-        elif versions or versions is None:
-            out.append((ext_id, versions))
+        elif versions or versions is None or "path" in doubts.get(ext_id, ()):
+            out.append((ext_id, versions or None))
     return out
 
 
@@ -478,7 +505,9 @@ def _chromium_manifest(folder: Path) -> dict | None:
             and type(m.get("manifest_version")) is int):
         return None
     lists = [m.get("permissions", []), m.get("host_permissions", []), m.get("content_scripts", [])]
-    if not all(isinstance(x, list) for x in lists) or not all(isinstance(x, (str, dict)) for x in lists[0] + lists[1]):
+    # (a permission can be {"usbDevices": […]}; a host is only ever a name)
+    if not all(isinstance(x, list) for x in lists) or not all(isinstance(x, (str, dict)) for x in lists[0]) \
+            or not all(isinstance(x, str) for x in lists[1]):
         return None
     scripts = [c.get("matches") if isinstance(c, dict) else None for c in lists[2]]
     return m if all(isinstance(x, list) and all(isinstance(y, str) for y in x) for x in scripts) else None
@@ -491,9 +520,10 @@ def _manifest_sites(m: dict) -> list[str]:
 
 
 def _recorded_sites(record) -> tuple[list[str], bool]:
-    """The sites in a record of the browser's own of what an extension may do, and whether that is all of it (_sites)."""
+    """The sites in a record of the browser's own of what an extension may do, and whether that is all of it (_sites): the
+    lists beside them are lists too."""
     (hosts, a), (scripts, b) = _sites(record, "explicit_host"), _sites(record, "scriptable_host")
-    return hosts + scripts, a and b
+    return hosts + scripts, a and b and all(isinstance(record.get(k, []), list) for k in ("api", "manifest_permissions"))
 
 
 def _chromium_wide(st: dict, manifests: list[dict | None]) -> bool | None:
@@ -502,21 +532,21 @@ def _chromium_wide(st: dict, manifests: list[dict | None]) -> bool | None:
     can't be read, or several that don't agree, and no such record; or a record that isn't as the browser writes it (it
     writes "api" and "manifest_permissions" in each, and the sites where there are any)."""
     if st.get("withholding_permissions"):                 # site access set to "on click" or chosen sites
-        granted, whole = _recorded_sites(st.get("runtime_granted_permissions"))
+        granted, whole = _recorded_sites(st.get("runtime_granted_permissions", {}))
         return True if _every(granted) else False if whole else None
-    record = st.get("active_permissions") or None
+    record = st.get("active_permissions", {})
     active, whole = _recorded_sites(record)
-    whole = whole and (record is None or any(k in record for k in ("api", "manifest_permissions", "explicit_host", "scriptable_host")))
+    whole = whole and (not record or any(k in record for k in ("api", "manifest_permissions", "explicit_host", "scriptable_host")))
     if _every(active):                                    # and what it asked for later and was given (optional_host_permissions)
         return True
     asked = {None if m is None else _every(_manifest_sites(m)) for m in manifests} or {None}
     if asked == {True}:
         return True
-    return False if whole and (record is not None or asked == {False}) else None
+    return False if whole and (record or asked == {False}) else None
 
 
 def _chromium_disabled(st: dict) -> bool:
-    reasons = st.get("disable_reasons")           # a bit mask, or a list in newer versions
+    reasons = st.get("disable_reasons")
     return st.get("state") == 0 or bool(reasons) and reasons != [0]
 
 
@@ -532,7 +562,7 @@ def _removed_from_profile(p: MozProfile, a: dict) -> bool:
         f = Path(path)
         try:
             ours = f.parent.resolve() == folder.resolve()
-        except OSError:
+        except (OSError, ValueError, RuntimeError):        # a path that can't be one, or links in a circle
             return False
         return ours and not os.path.lexists(f)
     aid = str(a.get("id", ""))
@@ -554,7 +584,8 @@ def broad_extensions(scan: Scan, firefox, chromium, every: bool = False, pending
     whatever their site access). Those already removed, which the browser still lists until it next starts (an add-on
     deleted from a Firefox profile, one a policy blocks), aren't counted: they go in `pending`. Those that may or may not
     (_chromium_wide, _firefox_wide) go in `unread`, and the profiles whose list of extensions isn't in the form it should be in `odd`,
-    so that one of them doesn't hide what is found in the others; without `odd`, FormatChanged."""
+    so that one of them doesn't hide what is found in the others; without `odd`, FormatChanged. One entry in it that isn't is both:
+    whether that extension is on, or the browser's own, isn't known (_shaped)."""
     def not_read(label: str, e: FormatChanged) -> None:
         if odd is None:
             raise e
@@ -577,11 +608,18 @@ def broad_extensions(scan: Scan, firefox, chromium, every: bool = False, pending
             granted = "?"
         # Firefox reads the policies in /etc (native installs, and the Snap); LibreWolf has its own
         reads_policy = bool(ff_policies(scan, p))
+        said = False
         for a in addons:
-            if a.get("type") != "extension" or not a.get("active") or a.get("location") in BUILTIN_LOCATIONS \
+            a, bad = _shaped(a, FIREFOX_FORM, always=("type", "active"))
+            if a.get("type", "extension") != "extension" or not a.get("active", True) or a.get("location") in BUILTIN_LOCATIONS \
                     or a.get("signedState") in MOZILLA_SIGNED:
                 continue
             wide = every or _firefox_wide(a, granted)
+            if bad:
+                wide = None if wide else wide
+                if not said:
+                    not_read(p.label, FormatChanged(p.path / "extensions.json", f"an add-on's {', '.join(sorted(bad))} isn't kept as this version knows it"))
+                said = True
             if wide or wide is None:
                 aid = str(a.get("id", ""))
                 xpi = p.path / "extensions" / f"{aid}.xpi"
@@ -603,16 +641,24 @@ def broad_extensions(scan: Scan, firefox, chromium, every: bool = False, pending
         blocklist = policy.get("ExtensionInstallBlocklist")
         blocklist = {x for x in blocklist if isinstance(x, str)} if isinstance(blocklist, list) else set()
         for prof in profiles:
-            settings, part_read = _chromium_settings(scan, prof)
+            settings, doubts, part_read = _chromium_settings(scan, prof)
             if part_read is not None:
                 not_read(f"{d.label}, {prof.name}", part_read)
-            for ext_id, folders in _chromium_ext_folders(prof, settings):
+            said = part_read is not None
+            for ext_id, folders in _chromium_ext_folders(prof, settings, doubts):
                 st = settings.get(ext_id, {})
                 if st.get("location") in CHROMIUM_BUILTIN or _chromium_disabled(st):
                     continue
                 manifests = [_chromium_manifest(f) for f in folders or []]
-                wide = every or _chromium_wide(st, manifests)
-                if part_read is not None and ext_id not in settings:      # turned off, or limited, for all that is known
+                bad = doubts.get(ext_id, set())
+                # where it is isn't known: those there may be another's, and only the browser's own record of it counts
+                wide = every or _chromium_wide(st, [*manifests, None] if "path" in bad else manifests)
+                bad = bad - {"path"}
+                if bad and not said:
+                    not_read(f"{d.label}, {prof.name}", FormatChanged(
+                        prof / "Secure Preferences", f"an extension's {', '.join(sorted(bad))} isn't kept as this version knows it"))
+                    said = True
+                if bad or part_read is not None and ext_id not in settings:      # turned off, or limited, for all that is known
                     wide = None if wide else wide
                 if wide or wide is None:
                     # called what the newest that can be read calls itself; else by its folder, where the user keeps it
