@@ -99,7 +99,7 @@ SVG = "urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"        # an Ope
 # schema:editor, givenName, created_by), written as words (_words). Not a program (authoring-tool, creatorTool), nor the name of what the
 # page is about (itemprop="name"), nor how something is sorted. A publisher is one where it isn't said to be a company. What is left out is
 # left out as a whole word (contributorTypesetter is somebody), and only where nobody's name was ever found under it
-_MADE_IT = re.compile(r"""author(?!ing|i[tzs]|ed\b)|(?:creator|contributor)(?!\ ?(?:tool|software|app|program|type)s?(?:\ (?:name|version|id))?$)|owner|manager|company|editors?$
+_MADE_IT = re.compile(r"""author(?!ing|i[tzs]|ed\b)|(?:creator|contributor)(?!\ ?(?:tool|software|app(?:lication)?|program|type)s?(?:\ (?:name|version|id|url|uri|link))?$)|owner|manager|company|editors?$
     |translator|illustrator|narrator|maintainer|byline|artist|colou?rist|\binker|letterer|pencill?er|composer|lyricist|photographer|\bwriter|\bmaker$
     |copyright(?:\ ?(?:holder|notice|owner))?$|rights\ ?holder|credit\ ?(?:text|line)|accountable\ ?person|attribut(?:ed\ ?to|ion\ ?name)|reply\ to$|^user$
     |^(?:aut|cre|edt|trl|nrt|cph)$|(?:chang|creat|modifi|edit|writt?|review|publish)\w{0,3}by\b
@@ -107,15 +107,16 @@ _MADE_IT = re.compile(r"""author(?!ing|i[tzs]|ed\b)|(?:creator|contributor)(?!\ 
         |offset|shift|rotat|power|generat|follow|limit|describ|label)\w*\ by\b).*\bby\b""", re.I | re.X)
 _PUBLISHED = re.compile(r"publisher$", re.I)
 _PRODUCED = re.compile(r"\bproducer$|\bdirector$", re.I)         # elsewhere than in data in the words of schema.org, a program
-_OF_A_PERSON = re.compile(r"""(?:(?:user|full|first|last|sur|nick|given|family|middle|additional|real|legal|pen|maiden)\ ?
+_OF_A_PERSON = re.compile(r"""(?:(?:user|full|first|last|sur|nick|given|family|middle|additional|real|legal|\bpen|maiden)\ ?
     |(?:user|person|people|member|account|profile|customer|client|contact)\ ?display\ ?)names?(?:\ ?\d{1,3}|\ (?!id)[a-z]{2})?$""", re.I | re.X)
 # an address, by whatever has "mail" in its name (emails, mailto, contactEmail1), where what is said there is one
-_MAIL, _ADDRESS = re.compile(r"mail|\bmbox\b", re.I), re.compile(r"@|\bat\b.{1,60}?(?:\.|\bdot\b)", re.I)
+_MAIL, _ADDRESS = re.compile(r"mail|\bmbox\b", re.I), re.compile(
+    r"@|[\w.+-][ ([{]{1,3}at[ )\]}]{1,3}[\w-]{1,60}(?:\.|[ ([{]{1,3}dot[ )\]}]{1,3})[a-z]{2,24}\b", re.I)
 _DISPLAYED = re.compile("^display ?name$", re.I)                    # somebody's, or anything's: theirs, beside what only somebody has
-_SOMEBODYS = re.compile(r"mail(?: ?address(?:es)?)?$|photo|avatar|picture$|log ?in$|^user(?: ?id)?$|^profile|birth|phone$|^gender$", re.I)
+_SOMEBODYS = re.compile(r"mail(?: ?address(?:es)?)?$|photo|avatar|log ?in$|^user(?: ?id)?$|^profile|birth|phone$|^gender$", re.I)
 # whose rights: everybody's, or nobody says whose
-_LICENCE = re.compile(r"cc[ -]?(?:0|by|pd)(?:[ -](?:nc|nd|sa)){0,3}(?:[ -]?\d\.\d)?(?: (?:international|unported|licen[cs]e)){0,2}|public domain"
-                      r"|creative commons(?:[ -](?:attribution|non-?commercial|no-?deriv\w{1,8}|share-?alike|zero|\d\.\d|international|unported|licen[cs]e)){0,9}"
+_LICENCE = re.compile(r"cc[ -]?(?:0|by|pd)(?:[ -](?:nc|nd|sa)){0,3}(?:[ -]?\d\.\d)?(?: (?:international|unported|deed|licen[cs]e|[a-z]{2})){0,2}|public domain"
+                      r"|creative commons(?:[ -](?:attribution|non-?commercial|no-?deriv\w{1,8}|share-?alike|zero|\d\.\d|international|unported|deed|licen[cs]e)){0,9}(?: \(cc[ -]by[\w .-]{0,20}\))?"
                       r"|all rights reserved\.?|https?://creativecommons\.org/\S{1,200}", re.I)
 # what a page's <link> calls the page it leads to, and no name: Sphinx puts <link rel="copyright" title="Copyright"> in every page
 _ABOUT = re.compile(r"(?:about(?: (?:the|this|these|our|us|me|authors?)\b.*)?|(?:the )?(?:authors?|contributors?|credits|copyright))$", re.I)
@@ -150,8 +151,10 @@ _OF_A_SITE = re.compile(r"""(?<![\w/\\:.])(?:(?:\.\./){1,40}|/)(?:home|Users|med
 # such data tells about, not who made it: a book's author isn't who made the page that cites it
 _DATA = re.compile("json", re.I)
 _SUBJECT = frozenset({"about", "mentions", "character", "subject", "citation", "cites", "references", "isBasedOn"})
-_ORGANIZATION = re.compile(r"organi[sz]ation$|corporation$|business$|company$|^brand$|universit|college$|school$|librar|museum$|association$|^ngo$"
-                           r"|store$|shop$|agency$|group$|club$|institut", re.I)
+_ORGANIZATION = re.compile(r"organi[sz]ation$|corporation$|business$|company$", re.I)
+# and what a publisher that is no person can be as well; anything else (an Agent, a user) may be one
+_NO_PERSON = re.compile(r"universit(?:y|ies)$|institut(?:e|ion)$|librar(?:y|ies)$|college$|school$|museum$|association$|^ngo$|^brand$|store$|shop$"
+                        r"|agency$|group$|club$|office$|" + _ORGANIZATION.pattern, re.I)
 _TRIPLES = re.compile(r"turtle|yaml|\bn3\b|n-triples|n-quads|\btrig\b|\brdf\b", re.I)     # other ways to write such data, which aren't read
 _IN_TRIPLES = re.compile("author|creator|contributor|editor|translator|illustrator|publisher|copyright|person|mail|maker|name", re.I)
 SUBJECTS = frozenset(map(str.lower, _SUBJECT))
@@ -539,22 +542,23 @@ class _Reader:
                                 todo.append((x, named or "name" in called.lower()))
                 any(self.person(PAGE, x, part) for x in [x for x in (*names, *rest) if x.strip()] or numbers)
 
-        def makers(item: dict[str, Any], called: dict[str, str]) -> None:
-            """Those `item` itself names as who made something, or is about."""
+        def makers(item: dict[str, Any], called: dict[str, str], linked: bool) -> None:
+            """Those `item` itself names as who made something, or is about. `linked`: it is linked data."""
             self.go_on()
             kinds = types(item)
             company = any(_ORGANIZATION.search(x) for x in kinds)
+            of_one = company or any(_NO_PERSON.search(x) for x in kinds)        # (with a legal name, which people have none of)
             if any(x.lower() == "person" for x in kinds):
                 someone(item, False)
             spelled = {key: _words(name) for key, name in called.items()}
             somebodys = any(_OF_A_PERSON.search(x) or _SOMEBODYS.search(x) for x in spelled.values())   # (once: there can be many keys)
             for key, said in spelled.items():
-                if _MADE_IT.search(said) or _PRODUCED.search(said) and "@context" in data_keys:
+                if _MADE_IT.search(said) or linked and _PRODUCED.search(said):
                     someone(item[key])
                 elif _PUBLISHED.search(said):           # a company's name is the publisher's, not a person's
                     someone([x for x in _listed(item[key]) if not isinstance(x, dict) or [*map(word, x)] != ["@id"] and (
-                        not (its := types(x)) or any(y.lower() == "person" for y in its))])
-                elif company:
+                        not any(map(_NO_PERSON.search, its := types(x))) or any(y.lower() == "person" for y in its))])
+                elif company or of_one and said.lower() in ("legal name", "legalname"):
                     continue
                 elif _OF_A_PERSON.search(said) or somebodys and _DISPLAYED.search(said):
                     someone(item[key])
@@ -562,20 +566,19 @@ class _Reader:
                     someone([y for x in _listed(item[key]) for y in (x.values() if isinstance(x, dict) else [x])
                              if isinstance(y, str) and _ADDRESS.search(y[:MOST_CALLED])])
 
-        data_keys = {key for x in _listed(data) if isinstance(x, dict) for key in x}
-        about = _SUBJECT if "@context" in data_keys else frozenset()    # (elsewhere these are words like others: "references", say)
-        todo: list[tuple[Any, bool]] = [(data, True)]
+        todo: list[tuple[Any, bool, bool]] = [(data, True, False)]
         while todo:
-            item, made = todo.pop()
+            item, made, linked = todo.pop()
             if isinstance(item, str):
                 self.place(item, part, True)
             elif isinstance(item, list):
-                todo.extend((x, made) for x in reversed(item))
+                todo.extend((x, made, linked) for x in reversed(item))
             elif isinstance(item, dict):
                 called = {key: word(key) for key in item if key != "@context"}
+                linked = linked or any(key[:1] == "@" for key in item)     # (elsewhere "references", say, is a word like others)
                 if made:
-                    makers(item, called)
-                todo.extend((item[key], made and name not in about) for key, name in reversed(called.items()))
+                    makers(item, called, linked)
+                todo.extend((item[key], made and not (linked and name in _SUBJECT), linked) for key, name in reversed(called.items()))
 
     def xml(self, f: IO[bytes], part: str, office: bool, page: bool = False, only: str = "") -> None:
         """Lists whom one part names. `page`: it is a book's. `only`: what is in a tag of that name."""
@@ -724,7 +727,7 @@ class _Reader:
         def elsewhere(to: str) -> str:
             """An address that is somebody's own page or mail; not a page of the book or the site, nor a wiki's of who wrote in it."""
             to = to[:MOST_CALLED]
-            return to if "@" in to or re.match(r"\s*(?:https?:)?//(?!\S*?(?:/Special:History/|[?&]action=history\b))", to, re.I) else ""
+            return to if "@" in to or re.match(r"\s*(?:https?:)?//(?!\S*?(?:/Special:History/|/index\.php\?\S*?\baction=history\b))", to, re.I) else ""
 
         def carried(data: str, read_here: bool) -> None:
             try:

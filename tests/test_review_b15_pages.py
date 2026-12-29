@@ -51,10 +51,15 @@ IN_DATA = {
     "a value": {"email": {"@value": f"{WHO}@example.org"}}, "not for robots": {"email": f"{WHO} at example dot org"}, "a picture of them": {"displayName": WHO, "photo": "x"},
     "no linked data": {"references": [{"lastEditedBy": WHO}], "subject": {"x": 1}}, "about, elsewhere": {"subject": {"author": WHO}}}
 MADE |= {
+    "their page, whatever it is asked for": page(f'<link rel="author" href="{AT}?action=history"/>'),
     **{f"plain data: {n}": ld(x, "application/json") for n, x in IN_DATA.items()},
     **{f"a name in parts: {w}": page("", f'<span property="{w}" content="{WHO}">x</span>') for w in (
         "author.name", "article:author:name", "DC.creator.personalName", "creator/name", "http://purl.org/dc/terms/creator.personalName", "x:userDisplayName")},
     **{f"a mail address: {w}": page(f'<meta property="{w}">{WHO}@example.org</meta><meta property="{w}">none</meta>') for w in ("schema:email", "foaf:mbox")},
+    **{f"a publisher who may be one: {w}": ld({"@context": {"dct": "http://purl.org/dc/terms/"}, "dct:publisher": {"@type": w, "name": WHO}}) for w in (
+        "foaf:Agent", "vcard:Individual", "Thing", "Person ", "")}, "a publisher of a program's": ld({"publisher": {"type": "user", "name": WHO}}, "application/json"),
+    **{f"somebody of a kind: {w}": ld({"type": w, "firstName": WHO, "email": f"{WHO}@example.org"}, "application/json") for w in (
+        "librarian", "UniversityStudent", "LibraryUser", "institutional", "institution_user", "group", "store", "brand")},
     "a publisher who is a person": ld({"@context": ORG, "publisher": {"@type": ["Person", "Organization"], "name": WHO}})}
 ELSE = {
     "whom it is about, in parts": {"about": {**PERSON, "givenName": WHO, "familyName": WHO, "email": "a@example.org"}},
@@ -66,6 +71,10 @@ ELSE = {
     **{f"a publisher: {w}": {"publisher": {"@type": w, "name": "Long Books", "legalName": "Long Books Ltd"}} for w in ("CollegeOrUniversity", "Brand", "Library", "BookStore")},
     **{f"rights of everybody's: {w}": {"copyrightNotice": w} for w in ("CC BY 4.0", "cc-by-nc-sa 3.0 Unported", "Creative Commons Attribution-ShareAlike 4.0 International License",
                                                                        "Public domain", "All rights reserved.", "https://creativecommons.org/licenses/by/4.0/")},
+    **{f"rights of everybody's, more: {w}": {"copyrightNotice": w} for w in ("CC BY-SA 3.0 US", "CC BY 4.0 DEED", "Creative Commons Attribution 4.0 International (CC BY 4.0)")},
+    "whom it cites, further in": {"props": {"ld": {"@type": "Book", "about": PERSON, "character": PERSON, "citation": [{"@type": "Book", "author": PERSON}]}}},
+    "words on a page": {"emailHelp": "We look at it at once. Thanks.", "displayName": "Quiz 1", "picture": "q.png", "openName": "x"},
+    "another program": {"creatorApplication": "Adobe InDesign 19", "creatorToolUrl": "https://example.org/x"},
     "a program, by name": {"creator tool name": "Adobe InDesign 19", "creatorAppName": "x", "contributor type": "y"},
     "no address": {"emailLabel": "E-mail", "mailto": "", "emails": [{"label": "E-mail"}, 3]},
     "who certified it": {"certifiedBy": "Benetech", "a11y:certifiedBy": "Benetech"}, "nobody, with a number": {"author": {"@id": "#author", "name": "Unknown"}},
@@ -76,6 +85,8 @@ NOBODY = {**{f"data: {n}": ld({"@context": ORG, "@type": "Book", **data}) for n,
           "a resource of its own": page("", '<div property="schema:author" resource="#author"/><p itemprop="author" itemid="about.xhtml"/>'),
           "a page of who wrote in it": page('<link rel="mw:contributor" href="//en.wikipedia.org/wiki/Special:History/X"/>'
                                             '<link rel="dc:contributor" href="https://wiki.example/index.php?title=X&amp;action=history"/>'),
+          "whom it is about, in no list of words": ld({"@type": "Book", "about": PERSON, "character": [PERSON]}),
+          "the same in a program's data": ld({"props": {"pageProps": {"ld": {"@context": ORG, "@type": "Book", "about": PERSON}}}}, "application/json"),
           "a legal notice": page('<link rel="copyright" href="legal.xhtml" title="Legal Notice"/>'),
           "a cited page": page("", f'<ins cite="https://example.org/{WHO}">x</ins><q cite="mailto:x">x</q>')}
 
