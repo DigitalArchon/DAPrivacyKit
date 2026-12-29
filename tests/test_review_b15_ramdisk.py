@@ -300,24 +300,25 @@ def write(fd, data):
     if times[0] == 2:
         save()
     return n
-def cant_be_read(path, flags, *a, **k):     # one of root's that everybody can write to
-    if path == "vault.img" and flags & os.O_RDWR:
+def cant_be_read(path, flags, *a, **k):     # one of root's that everybody can write to; and as for who isn't root, by its mode
+    if path == "vault.img" and flags & os.O_RDWR and (how == "nothing" or not stat.S_IMODE(os.stat(disk / path).st_mode) & 0o400):
         raise PermissionError(13, "Permission denied")
     return real_open(path, flags, *a, **k)
 def not_ours(*_):
     raise PermissionError(1, "Operation not permitted")
 os.write = write
-if how in ("closed to its owner", "one of root's"):
-    os.chmod(disk / "vault.img", 0 if how == "closed to its owner" else 0o222)
+if how in ("closed to its owner", "not to be read", "one of root's"):
+    os.chmod(disk / "vault.img", {"closed to its owner": 0, "not to be read": 0o200}.get(how, 0o222))
+    os.open = cant_be_read
 if how == "one of root's":
-    os.open, trees.chmod_entry, how = cant_be_read, not_ours, "nothing"
+    trees.chmod_entry, how = not_ours, "nothing"
 w = R.wipe(os.open(disk, os.O_RDONLY))
 os.write, os.open = real, real_open
 print(json.dumps({"there": os.listdir(disk), "went": w.went(), "why": w.left.why, "files": w.files, "failed": w.failed, "now": os.pread(other, 8 * MB, 0).strip(b"\\0").decode()}))
 """
 
 
-@pytest.mark.parametrize("how", ["in place", "at its end", "in its hole", "in memory", "closed to its owner", "further on", "zeros", "nothing", "one of root's"])
+@pytest.mark.parametrize("how", ["in place", "at its end", "in its hole", "in memory", "closed to its owner", "not to be read", "further on", "zeros", "nothing", "one of root's"])
 def test_what_was_saved_in_a_file_while_it_was_being_overwritten_isnt_deleted(tmp_path, how):
     """A disk image's program saves in place, and its size stays the same: behind where the overwriting had got to, it was deleted as the
     rest was, "overwritten and deleted". (What is saved further on is overwritten, as what was saved before.)"""

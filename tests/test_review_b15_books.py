@@ -210,6 +210,8 @@ REFERS: dict[str, Any] = {
        for to in ("people/1", "./people/1", "../people/1", "a.b/jane.html#me", "a/../people/1")},
     "one after a company": lambda who: page("", f'<p rel="dc:publisher"><b typeof="foaf:Organization"><meta property="foaf:name" content="Long Books"/></b>'
                                             f'<b {"typeof" if "@type" in who else "title"}="foaf:Organization"><meta property="foaf:name" content="{who["name"]}"/></b></p>'),
+    "one with a picture": lambda who: page("", f'<p rel="dc:publisher"><b typeof="foaf:{who.get("@type", "Agent")}"><i property="foaf:logo" typeof="foaf:Image"></i>'
+                                           f'<meta property="foaf:name" content="{who["name"]}"/></b></p>'),
     "one after somebody without a name": lambda who: page("", f'<p rel="dc:publisher"><b typeof="foaf:Person"></b><b typeof="foaf:{who.get("@type", "Agent")}">'
                                                           f'<i about="#p"><meta property="foaf:name" content="{who["name"]}"/></i></b></p>'),
     "in microdata": lambda who: page("", f'<p itemprop="publisher" itemscope="" {"itemtype" if "@type" in who else "title"}="https://schema.org/Organization">'
@@ -273,6 +275,13 @@ def test_what_refers_to_what_in_a_long_page_is_held_in_bounds(tmp_path, monkeypa
         most = tracemalloc.get_traced_memory()[1]
         tracemalloc.stop()
         assert (got.people, got.unread) == ([], unread) and most < 20 << 20         # (64 MB; about 1 MB of it is the places)
+
+
+@pytest.mark.parametrize("who, unread", [("author", "OPS/pages/intro.xml"), ("publisher", "")])
+def test_a_pages_link_to_who_made_it_is_followed_and_not_to_its_site(tmp_path, who, unread):
+    """<link rel="publisher"> in a page's head is what a site puts in every page, for itself."""
+    got = look(tmp_path, "a.epub", book(page(f'<link rel="{who}" href="https://example.org/#p"/>', f'<p id="p"><i property="schema:name" content="{WHO}"/></p>')))
+    assert ([x for _, x, _ in got.people if WHO in x], got.unread) == ([], unread)
 
 
 def test_a_link_to_its_publisher(tmp_path):
