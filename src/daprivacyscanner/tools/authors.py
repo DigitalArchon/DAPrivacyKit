@@ -97,18 +97,26 @@ FORMULAS = frozenset({"f", "definedName", "formula", "formula1", "formula2", "ca
 SVG = "urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"        # an OpenDocument picture's title and description
 # who made a page, or its book, by what a <meta> of it, a tag or a key of its data is called (author, DC.creator, citation_author,
 # schema:editor, givenName, created_by), written as words (_words). Not a program (authoring-tool, creatorTool), nor the name of what the
-# page is about (itemprop="name"), nor how something is sorted. A publisher is one where it isn't said to be a company
-_MADE_IT = re.compile(r"""author(?!ing|i[tzs]|ed\b)|(?:creator|contributor)(?!\ ?(?:tool|software|app|program|type))|owner|manager|company|editors?$
+# page is about (itemprop="name"), nor how something is sorted. A publisher is one where it isn't said to be a company. What is left out is
+# left out as a whole word (contributorTypesetter is somebody), and only where nobody's name was ever found under it
+_MADE_IT = re.compile(r"""author(?!ing|i[tzs]|ed\b)|(?:creator|contributor)(?!\ ?(?:tool|software|app|program|type)s?(?:\ (?:name|version|id))?$)|owner|manager|company|editors?$
     |translator|illustrator|narrator|maintainer|byline|artist|colou?rist|\binker|letterer|pencill?er|composer|lyricist|photographer|\bwriter|\bmaker$
     |copyright(?:\ ?(?:holder|notice|owner))?$|rights\ ?holder|credit\ ?(?:text|line)|accountable\ ?person|attribut(?:ed\ ?to|ion\ ?name)|reply\ to$|^user$
     |^(?:aut|cre|edt|trl|nrt|cph)$|(?:chang|creat|modifi|edit|writt?|review|publish)\w{0,3}by\b
-    |^(?!.*\b(?:sort|group|order|filter|stack|index|split|search|partition|aggregat|multipl|divid|scal|step|increment|offset|shift|rotat|power|generat
-        |certifi|follow|limit|describ|label)\w*\ by\b).*\bby\b""", re.I | re.X)
+    |^(?!(?:a11y\ )?certified\ by$|.*\b(?:sort|group|order|filter|stack|index(?!ed)|split|search|partition|aggregat|multipl|divid|scal|step|increment
+        |offset|shift|rotat|power|generat|follow|limit|describ|label)\w*\ by\b).*\bby\b""", re.I | re.X)
 _PUBLISHED = re.compile(r"publisher$", re.I)
 _PRODUCED = re.compile(r"\bproducer$|\bdirector$", re.I)         # elsewhere than in data in the words of schema.org, a program
-_OF_A_PERSON = re.compile(r"(?:user|full|first|last|sur|nick|given|family|middle|additional|real|legal) ?name$", re.I)
-_MAIL = re.compile("mail(?: ?address(?:es)?)?$", re.I)
-_DISPLAYED = re.compile("^display ?name$", re.I)                    # somebody's, or anything's
+_OF_A_PERSON = re.compile(r"""(?:(?:user|full|first|last|sur|nick|given|family|middle|additional|real|legal|pen|maiden)\ ?
+    |(?:user|person|people|member|account|profile|customer|client|contact)\ ?display\ ?)names?(?:\ ?\d{1,3}|\ (?!id)[a-z]{2})?$""", re.I | re.X)
+# an address, by whatever has "mail" in its name (emails, mailto, contactEmail1), where what is said there is one
+_MAIL, _ADDRESS = re.compile(r"mail|\bmbox\b", re.I), re.compile(r"@|\bat\b.{1,60}?(?:\.|\bdot\b)", re.I)
+_DISPLAYED = re.compile("^display ?name$", re.I)                    # somebody's, or anything's: theirs, beside what only somebody has
+_SOMEBODYS = re.compile(r"mail(?: ?address(?:es)?)?$|photo|avatar|picture$|log ?in$|^user(?: ?id)?$|^profile|birth|phone$|^gender$", re.I)
+# whose rights: everybody's, or nobody says whose
+_LICENCE = re.compile(r"cc[ -]?(?:0|by|pd)(?:[ -](?:nc|nd|sa)){0,3}(?:[ -]?\d\.\d)?(?: (?:international|unported|licen[cs]e)){0,2}|public domain"
+                      r"|creative commons(?:[ -](?:attribution|non-?commercial|no-?deriv\w{1,8}|share-?alike|zero|\d\.\d|international|unported|licen[cs]e)){0,9}"
+                      r"|all rights reserved\.?|https?://creativecommons\.org/\S{1,200}", re.I)
 # what a page's <link> calls the page it leads to, and no name: Sphinx puts <link rel="copyright" title="Copyright"> in every page
 _ABOUT = re.compile(r"(?:about(?: (?:the|this|these|our|us|me|authors?)\b.*)?|(?:the )?(?:authors?|contributors?|credits|copyright))$", re.I)
 _RIGHTS = re.compile(r"©|\(c\)|\b\d{4}\b|\bby\b", re.I)
@@ -127,6 +135,11 @@ def _last(called: str) -> str:
     return re.split("[/#:.]", called.rstrip("/#"))[-1]
 
 
+def _whole(called: str) -> str:
+    """All it is called but the address of its list of words, for a name that says whose in front: article:author:name, author.name."""
+    return re.split("[/#]", called.rstrip("/#"))[-1] if "://" in called else called
+
+
 # a page links to its book's other parts, and to parts of a site: /home/news, ../home/chapter2.xhtml. In its links (LINKS, data-…, on…)
 # those are no folder of somebody's, unless there is one in it that a home folder has: /home/jane/Pictures/
 LINKS = frozenset({"href", "src", "srcset", "cite", "action", "formaction", "poster", "data", "background", "longdesc", "profile", "codebase",
@@ -137,7 +150,8 @@ _OF_A_SITE = re.compile(r"""(?<![\w/\\:.])(?:(?:\.\./){1,40}|/)(?:home|Users|med
 # such data tells about, not who made it: a book's author isn't who made the page that cites it
 _DATA = re.compile("json", re.I)
 _SUBJECT = frozenset({"about", "mentions", "character", "subject", "citation", "cites", "references", "isBasedOn"})
-_ORGANIZATION = re.compile(r"organi[sz]ation$|corporation$|business$|company$", re.I)
+_ORGANIZATION = re.compile(r"organi[sz]ation$|corporation$|business$|company$|^brand$|universit|college$|school$|librar|museum$|association$|^ngo$"
+                           r"|store$|shop$|agency$|group$|club$|institut", re.I)
 _TRIPLES = re.compile(r"turtle|yaml|\bn3\b|n-triples|n-quads|\btrig\b|\brdf\b", re.I)     # other ways to write such data, which aren't read
 _IN_TRIPLES = re.compile("author|creator|contributor|editor|translator|illustrator|publisher|copyright|person|mail|maker|name", re.I)
 SUBJECTS = frozenset(map(str.lower, _SUBJECT))
@@ -284,7 +298,7 @@ class _Reader:
     def person(self, what: str, who: str, part: str) -> bool:
         """Lists a name; whether it is one."""
         who = who.strip()[:300]
-        real = bool(who) and who.casefold() not in NOBODY and not _THREAD.match(who) \
+        real = bool(who) and who.casefold() not in NOBODY and not _THREAD.match(who) and not _LICENCE.fullmatch(who) \
             and not who.startswith("calibre (")                     # the program a book was made with, as its contributor
         if real:
             self.add(what, who, part)
@@ -512,6 +526,7 @@ class _Reader:
                 todo = [(one, isinstance(one, str))]
                 while todo:
                     item, named = todo.pop()
+                    self.go_on()
                     if isinstance(item, str):
                         (names if named else rest).append(item)
                     elif isinstance(item, list):
@@ -526,26 +541,29 @@ class _Reader:
 
         def makers(item: dict[str, Any], called: dict[str, str]) -> None:
             """Those `item` itself names as who made something, or is about."""
+            self.go_on()
             kinds = types(item)
             company = any(_ORGANIZATION.search(x) for x in kinds)
             if any(x.lower() == "person" for x in kinds):
                 someone(item, False)
-            for key, name in called.items():
-                said = _words(name)
+            spelled = {key: _words(name) for key, name in called.items()}
+            somebodys = any(_OF_A_PERSON.search(x) or _SOMEBODYS.search(x) for x in spelled.values())   # (once: there can be many keys)
+            for key, said in spelled.items():
                 if _MADE_IT.search(said) or _PRODUCED.search(said) and "@context" in data_keys:
                     someone(item[key])
                 elif _PUBLISHED.search(said):           # a company's name is the publisher's, not a person's
-                    someone([x for x in _listed(item[key]) if not (isinstance(x, dict) and (
-                        any(_ORGANIZATION.search(y) for y in types(x)) or [*map(word, x)] == ["@id"]))])
+                    someone([x for x in _listed(item[key]) if not isinstance(x, dict) or [*map(word, x)] != ["@id"] and (
+                        not (its := types(x)) or any(y.lower() == "person" for y in its))])
                 elif company:
                     continue
-                elif _OF_A_PERSON.search(said) or _DISPLAYED.search(said) and any(
-                        _OF_A_PERSON.search(x) or _MAIL.search(x) for x in map(_words, called.values())):
+                elif _OF_A_PERSON.search(said) or somebodys and _DISPLAYED.search(said):
                     someone(item[key])
-                elif _MAIL.search(said):
-                    someone([x for x in _listed(item[key]) if isinstance(x, str) and "@" in x])
+                elif _MAIL.search(said):                # {"email": {"@value": …}} too
+                    someone([y for x in _listed(item[key]) for y in (x.values() if isinstance(x, dict) else [x])
+                             if isinstance(y, str) and _ADDRESS.search(y[:MOST_CALLED])])
 
         data_keys = {key for x in _listed(data) if isinstance(x, dict) for key in x}
+        about = _SUBJECT if "@context" in data_keys else frozenset()    # (elsewhere these are words like others: "references", say)
         todo: list[tuple[Any, bool]] = [(data, True)]
         while todo:
             item, made = todo.pop()
@@ -557,7 +575,7 @@ class _Reader:
                 called = {key: word(key) for key in item if key != "@context"}
                 if made:
                     makers(item, called)
-                todo.extend((item[key], made and name not in _SUBJECT) for key, name in reversed(called.items()))
+                todo.extend((item[key], made and name not in about) for key, name in reversed(called.items()))
 
     def xml(self, f: IO[bytes], part: str, office: bool, page: bool = False, only: str = "") -> None:
         """Lists whom one part names. `page`: it is a book's. `only`: what is in a tag of that name."""
@@ -669,22 +687,27 @@ class _Reader:
             if not says and "cite" not in said:
                 return
             called = [_words(v) for k, v in says.items() if k in ("name", "http-equiv")]
+            whole = [*called]                       # and with all that is in front
             for k in says.keys() - {"name", "http-equiv"}:
                 if len(says[k]) > MOST_CALLED:
                     raise _Cut()
                 called += [("a " if k in ("typeof", "itemtype") else "") + _words(_last(x)) for x in says[k].split()]
+                whole += [_words(_whole(x)) for x in says[k].split() if k in ("itemprop", "property")]
             if not subject and any(x.replace(" ", "").lower() in SUBJECTS for x in called):
                 subject = deep
             if subject:
                 return
             person = "a Person" in called
-            made = person or any(_MADE_IT.search(x) for x in called if not x.startswith("a "))
+            made = person or any(_MADE_IT.search(x) for x in (*called, *whole) if not x.startswith("a "))
             shown = said.get("content", said.get("value", "") if name == "data" else "")
-            if made or any(_PUBLISHED.search(x) or _OF_A_PERSON.search(x) or _DISPLAYED.search(x) or _MAIL.search(x) and "@" in shown
-                           or maker and x.lower() == "name" for x in called):
-                self.person(PAGE, shown, part)
+            names = made or any(_PUBLISHED.search(x) or _OF_A_PERSON.search(x) or _DISPLAYED.search(x) or maker and x.lower() == "name" for x in called)
+            if names or any(map(_MAIL.search, whole)):
+                def they(who: str) -> None:         # by mail: where it is an address
+                    if names or _ADDRESS.search(who):
+                        self.person(PAGE, who, part)
+                they(shown)
                 if name == "meta" and not until:
-                    read(lambda who: self.person(PAGE, who, part))
+                    read(they)
             if name == "link" and (made or {"made", "me", *(("url", "same as", "email") if maker else ())} & {x.lower() for x in called}):
                 title, to = said.get("title", "")[:MOST_CALLED].strip(), elsewhere(said.get("href", ""))
                 if any(_MADE_IT.search(x) and x.lower() != "copyright" for x in called) or not made:
@@ -699,9 +722,9 @@ class _Reader:
                 maker = deep
 
         def elsewhere(to: str) -> str:
-            """An address that is somebody's own page or mail; not a page of the book or the site."""
+            """An address that is somebody's own page or mail; not a page of the book or the site, nor a wiki's of who wrote in it."""
             to = to[:MOST_CALLED]
-            return to if "@" in to or re.match(r"\s*(?:https?:)?//", to, re.I) else ""
+            return to if "@" in to or re.match(r"\s*(?:https?:)?//(?!\S*?(?:/Special:History/|[?&]action=history\b))", to, re.I) else ""
 
         def carried(data: str, read_here: bool) -> None:
             try:

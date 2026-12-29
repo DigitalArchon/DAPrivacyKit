@@ -2663,10 +2663,12 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
   unpack to more than the page; one that isn't XML to its end wasn't read (mat2 0.13 writes such a page for one that declares
   entities: its cleaned copy is broken, and held back). Data for programs in it (`<script type="application/ld+json">` and other JSON,
   1 MB in each) is read as such (`_Reader.data`): a key that says who made something
-  (`_MADE_IT`, of the words in a key, a tag's `property` or a `<meta>`'s name: `author`, `created_by`, `schema:colorist`; not `creatorTool` or
-  `sortBy`), a person's own name or mail address (`_OF_A_PERSON`, `_MAIL`; not a company's), a publisher that isn't said to be a
-  company, whatever address, prefix or word of its own it is written with (`@context`, never fetched), what a reference to it (`@id`) stands
-  for, and anybody called a `Person`; none of these in what the page is about or cites (`_SUBJECT`). Where that can't be told, the part counts as not read and its copy is
+  (`_MADE_IT`, of the words in a key, a tag's `property` or a `<meta>`'s name: `author`, `created_by`, `schema:colorist`,
+  `article:author:name`; not `creatorTool` or `sortBy`), a person's own name or mail address (`_OF_A_PERSON`, `_MAIL`, which has to be one; not a
+  company's), a publisher that isn't said to be something else than a person, whatever address, prefix or word of its own it is written with (`@context`, never fetched), what a reference to it (`@id`) stands
+  for, and anybody called a `Person`; none of these in what the page is about or cites (`_SUBJECT`; in other JSON than linked data those are
+  words like any other, and what is in them counts), and none that is a licence (`_LICENCE`: "CC BY 4.0"). What is left out as no name is left
+  out as a whole word: `contributorTypesetter` was missed as a kind of `contributorType`, and the copy called clean. Where that can't be told, the part counts as not read and its copy is
   held back: JSON that isn't, a key given twice, a list of words elsewhere on the web that isn't one of those known to call an author so
   (`_KNOWN_WORDS`), and other ways to write such data (Turtle and the like) that have the word in them. The links in it (`LINKS`, `data-…`, `on…`) go to other parts of the book or of a
   site (`/home/news`), which are passed over there and nowhere else (`_OF_A_SITE`), unless a folder in one is of those only a home

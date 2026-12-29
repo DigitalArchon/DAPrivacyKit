@@ -42,6 +42,20 @@ MADE = {
     "somebody the data says is one": ld({"@context": ORG, "x": {"additionalType": "https://schema.org/Person", "name": WHO}}),
     "a number, and nothing else": ld({"@context": ORG, "author": {"@id": f"#{WHO}"}})}
 PERSON = {"@type": "Person", "name": WHO}
+# names the patterns before found, and the ones after them had lost (the third look): a number, a language or an s behind it, somebody in
+# front of it, a word that begins as a program's does, what is in a dict or beside what only somebody has
+IN_DATA = {
+    **{w: {w: WHO} for w in ("userNames", "fullNames", "firstName1", "full_name_en", "userDisplayName", "user_display_name", "contributorTypesetter",
+                             "contributorProgrammer", "DC.contributor.typesetter", "DC.creator.personalName", "indexedBy", "lastModifiedByDisplayName")},
+    **{w: {w: f"{WHO}@example.org"} for w in ("mailto", "emailTo", "contactEmail2", "foaf:mbox")}, "emails": {"emails": [f"{WHO}@example.org"]},
+    "a value": {"email": {"@value": f"{WHO}@example.org"}}, "not for robots": {"email": f"{WHO} at example dot org"}, "a picture of them": {"displayName": WHO, "photo": "x"},
+    "no linked data": {"references": [{"lastEditedBy": WHO}], "subject": {"x": 1}}, "about, elsewhere": {"subject": {"author": WHO}}}
+MADE |= {
+    **{f"plain data: {n}": ld(x, "application/json") for n, x in IN_DATA.items()},
+    **{f"a name in parts: {w}": page("", f'<span property="{w}" content="{WHO}">x</span>') for w in (
+        "author.name", "article:author:name", "DC.creator.personalName", "creator/name", "http://purl.org/dc/terms/creator.personalName", "x:userDisplayName")},
+    **{f"a mail address: {w}": page(f'<meta property="{w}">{WHO}@example.org</meta><meta property="{w}">none</meta>') for w in ("schema:email", "foaf:mbox")},
+    "a publisher who is a person": ld({"@context": ORG, "publisher": {"@type": ["Person", "Organization"], "name": WHO}})}
 ELSE = {
     "whom it is about, in parts": {"about": {**PERSON, "givenName": WHO, "familyName": WHO, "email": "a@example.org"}},
     "what it is about, by somebody": {"about": {"@type": "Book", "author": PERSON}}, "what it cites": {"citation": [{"@type": "Book", "author": PERSON}, "Darwin, C."]},
@@ -49,12 +63,20 @@ ELSE = {
     "a question": {"fields": [{"displayName": "Question 1", "emailLabel": "E-mail"}]}, "a company": {"publisher": {
         "@type": "Organization", "name": "Long Books", "legalName": "Long Books Ltd", "email": "info@example.org"}},
     "a company said elsewhere": {"publisher": {"@id": "#o"}, "x": {"@id": "#o", "@type": "NewsMediaOrganization", "name": "Long Books"}},
-    "who certified it": {"certifiedBy": "Benetech"}, "nobody, with a number": {"author": {"@id": "#author", "name": "Unknown"}},
+    **{f"a publisher: {w}": {"publisher": {"@type": w, "name": "Long Books", "legalName": "Long Books Ltd"}} for w in ("CollegeOrUniversity", "Brand", "Library", "BookStore")},
+    **{f"rights of everybody's: {w}": {"copyrightNotice": w} for w in ("CC BY 4.0", "cc-by-nc-sa 3.0 Unported", "Creative Commons Attribution-ShareAlike 4.0 International License",
+                                                                       "Public domain", "All rights reserved.", "https://creativecommons.org/licenses/by/4.0/")},
+    "a program, by name": {"creator tool name": "Adobe InDesign 19", "creatorAppName": "x", "contributor type": "y"},
+    "no address": {"emailLabel": "E-mail", "mailto": "", "emails": [{"label": "E-mail"}, 3]},
+    "who certified it": {"certifiedBy": "Benetech", "a11y:certifiedBy": "Benetech"}, "nobody, with a number": {"author": {"@id": "#author", "name": "Unknown"}},
     "when it was": {"authored": "2024-01-02", "contributorType": "x", "e-mail": "none"}}
 NOBODY = {**{f"data: {n}": ld({"@context": ORG, "@type": "Book", **data}) for n, data in ELSE.items()},
           "what it is about": page("", f'<div itemprop="about"><meta itemprop="author" content="{WHO}"/><p itemprop="editor" itemid="{AT}"/></div>'),
           "its subject": page('<meta name="DC.subject" content="Gardening"/><link rel="stylesheet next me2" href="a.css" title="x"/>'),
           "a resource of its own": page("", '<div property="schema:author" resource="#author"/><p itemprop="author" itemid="about.xhtml"/>'),
+          "a page of who wrote in it": page('<link rel="mw:contributor" href="//en.wikipedia.org/wiki/Special:History/X"/>'
+                                            '<link rel="dc:contributor" href="https://wiki.example/index.php?title=X&amp;action=history"/>'),
+          "a legal notice": page('<link rel="copyright" href="legal.xhtml" title="Legal Notice"/>'),
           "a cited page": page("", f'<ins cite="https://example.org/{WHO}">x</ins><q cite="mailto:x">x</q>')}
 
 
@@ -79,6 +101,7 @@ WORDS = "x" * 27_000
 LONG = {
     "words of words": ld({"@context": {**{f"a{n}": f"a{n + 1}:{WORDS}" for n in range(18)}, "a18": "http://e/"}, **{f"a0:{n}": 0 for n in range(45_000)}}, "application/json"),
     "many keys": ld({"x": {f"k{n}": 0 for n in range(80_000)}}, "application/json"),
+    "many names": ld({f"{n}:displayName": "x" for n in range(30_000)}, "application/json"), "an address?": ld({"email": "at " * 300_000}, "application/json"),
     **{f"a long {a}": page(f'<{tag} {a}="{"useruser" * 1_800_000}" content="x"/>') for a, tag in (
         ("property", "p"), ("name", "meta"), ("rel", "link"), ("type", "script"), ("itemtype", "p"))},
     "a long rel of many": page(f'<link rel="{"ab " * 5_000_000}" href="x"/>'), "a long name": page(f'<meta name="author" content="{" " * 9_000_000}{"x" * 6_000_000}"/>')}
