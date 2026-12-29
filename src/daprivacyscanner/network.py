@@ -114,6 +114,11 @@ def resolved_section(line: str) -> str | None:
     return (m.group(1) or m.group(2) or "Global") if m else None
 
 
+def shown_section(section: str) -> str:
+    """A section as it is said: a delegate's name is its file's, a company's perhaps."""
+    return "the global DNS settings" if section == "Global" else "a DNS delegate" if by_route(section) else section
+
+
 def by_route(section: str) -> bool:
     """Whether systemd-resolved asks the servers of a section by the route to each: they have no link of their own."""
     return section == "Global" or section.startswith("Delegate ")

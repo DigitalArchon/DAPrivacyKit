@@ -99,7 +99,8 @@ def test_a_delegates_servers_arent_the_last_links(cat, tmp_path):
     assert apart.links == ("Delegate corp",) and apart.ways == (f"192.168.1.7 (through {CARD})", f"192.168.1.8 (through {CARD})")
     assert [o.status for o in said(cat, host)] == [Status.WARN, Status.WARN]
     step, = [s for s in steps(cat, host) if "delegate" in s.title]
-    assert step.title.endswith("names under corp.example") and step.commands == ["grep -rs . --include=corp.dns-delegate /etc/systemd /run/systemd /usr/lib/systemd"]
+    assert step.title.endswith("names under corp.example") and "corp.dns-delegate," in step.text and step.commands == [
+        "grep -Rs . /etc/systemd/dns-delegate.d /run/systemd/dns-delegate.d /usr/local/lib/systemd/dns-delegate.d /usr/lib/systemd/dns-delegate.d"]
     assert not any("resolvectl domain Del" in c for s in steps(cat, host) for c in s.commands)
     # in the tunnel, it is the VPN's as well
     host = resolving(tmp_path / "2", STUB, RESOLVECTL_ROUTED + DELEGATE, **{k: v.replace(CARD, "wg0") for k, v in routes.items()})
@@ -271,3 +272,48 @@ def test_an_ending_of_everybodys_is_no_name_to_hide(cat, tmp_path):
     out, = said(cat, resolving(tmp_path, STUB, domains("com", "corp.example")), "net.vpn_leaks")
     assert {e.label: e.named for e in out.evidence if "com" in e.label or "corp" in e.label} == {"corp.example": True, "Names under com": False}
 
+
+
+# ------------------------------------------------------------------ what the next readers found
+
+HALF = "Failed to get link data for 9: Unknown object '/org/freedesktop/resolve1/link/_39'.\n"
+
+
+@pytest.mark.parametrize("err, out, asks", [
+    (HALF, RESOLVECTL_LEAK, None), ("Failed to get global data: Remote peer disconnected\n", "", None), ("", RESOLVECTL_LEAK, None), ("Failed to get delegate data for corp: No such object\n", RESOLVECTL_LEAK, None),
+    ("Failed to get global data: Failed to activate service 'org.freedesktop.resolve1': timed out (service_start_timeout=25000ms)\n", "", None),
+    ("Failed to get global data: Unit dbus-org.freedesktop.resolve1.service not found.\n", "", False), ("Failed to get global data: Unit dbus-org.freedesktop.resolve1.service is masked.\n", "", False),
+    ("Failed to get global data: The name org.freedesktop.resolve1 was not provided by any .service files\n", "", False),
+    ("Failed to get global data: Could not activate remote peer 'org.freedesktop.resolve1': activation request failed: unknown unit\n", "", False)])
+def test_a_resolvectl_that_failed_isnt_a_resolver_that_isnt_there(cat, tmp_path, err, out, asks):
+    """A link that went while it listed them: every setting printed, 1 returned, and a pass by resolv.conf alone though the Wi-Fi's server was asked too."""
+    host = resolving(tmp_path, "10.2.0.1", "", **{"resolvectl status": CommandResult((), 1, out, err)})
+    host.sys_path("/etc/nsswitch.conf").write_text(ARCH)
+    assert N.resolved_answers(host) is asks
+    done = Runner(cat, host).scan(only=[*CHECKS]).results
+    assert [done[c].status for c in CHECKS] == ([Status.PASS] * 2 if asks is False else [Status.UNKNOWN] * 2)
+
+
+def test_it_is_asked_again_where_a_link_went_meanwhile(tmp_path):
+    host = resolving(tmp_path, STUB, "")
+    answers, run = [CommandResult((), 1, RESOLVECTL_LEAK, HALF), CommandResult((), 0, RESOLVECTL_LEAK, "")], host.runner.run
+    host.runner.run = lambda argv, *a, **kw: answers.pop(0) if list(argv) == ["resolvectl", "status"] else run(argv, *a, **kw)
+    assert CARD in N.resolved_links(host) and not answers
+
+
+@pytest.mark.parametrize("domain, whose", [("acmeworks.local", True), ("corp.acmeworks.internal", True), ("acmeworks.lan", True), ("acmeworks.com", True), ("acmeworks.net.au", True),
+                                           ("lan", False), ("fritz.box", False), ("home.arpa", False), ("168.192.in-addr.arpa", False), ("com", False), ("co.uk", False)])
+def test_a_workplaces_domain_no_site_has_is_left_out_as_well(cat, tmp_path, domain, whose):
+    host = resolving(tmp_path, STUB, domains("~" + domain))
+    done = Runner(cat, host).scan(only=[*CHECKS]).to_dict()
+    assert domain in report.export(done, cat, "text", host, redact=False) and (domain in report.export(done, cat, "text", host, redact=True)) is not whose
+
+
+@pytest.mark.parametrize("takes", ["~.", "~corp.example"])
+def test_a_delegates_name_is_its_files_and_isnt_shown(cat, tmp_path, takes):
+    text = RESOLVECTL_LEAK + DELEGATE.replace("Delegate corp", "Delegate acmeworks").replace("~corp.example", takes)
+    host = resolving(tmp_path, STUB, text, **{"ip route get 192.168.1.7": f"192.168.1.7 dev {CARD}\n", "ip route get 192.168.1.8": f"192.168.1.8 dev {CARD}\n"})
+    assert "acmeworks" not in report.export(Runner(cat, host).scan(only=[*CHECKS]).to_dict(), cat, "text", host, redact=False)
+    if takes == "~.":
+        shown = [ev(o) for o in said(cat, host)]
+        assert shown[0]["Every lookup routed to"] == "a DNS delegate (~.)" and shown[1]["systemd-resolved DNSOverTLS"].startswith("a DNS delegate: ")

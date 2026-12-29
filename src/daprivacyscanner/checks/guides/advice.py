@@ -820,9 +820,10 @@ def _names_apart_steps(host) -> list[Step]:
     for n in sections:
         if n != "Global" and by_route(n):
             steps.append(Step(f"A DNS delegate: {names_under([a for a in apart if n in a.links])}",
-                              f"A file for systemd-resolved sends the names under it to the DNS servers it names, {others}. The command shows it and "
-                              "where it is; take it out if you don't need it, then restart systemd-resolved (or the computer).",
-                              commands=[f"grep -rs . --include={shlex.quote(n.removeprefix('Delegate ') + '.dns-delegate')} /etc/systemd /run/systemd /usr/lib/systemd"]))
+                              f"A file for systemd-resolved, {n.removeprefix('Delegate ')}.dns-delegate, sends the names under it to the DNS servers it names, {others}. The command "
+                              "shows every such file and where it is; take that one out if you don't need it (and the folder of the same name with .d behind it, if there is one), then restart "
+                              "systemd-resolved (or the computer).",         # (its folders are CONF_PATHS, and a file in the .d can have the domain)
+                              commands=["grep -Rs . " + " ".join(f"{d}/systemd/dns-delegate.d" for d in ("/etc", "/run", "/usr/local/lib", "/usr/lib"))]))
     return steps
 
 

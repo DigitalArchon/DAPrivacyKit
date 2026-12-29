@@ -1114,17 +1114,23 @@ class KdeConnect(Check):
 
 # ------------------------------------------------------------------ VPN and DNS
 
+# what resolvectl says where systemd-resolved doesn't run and nothing can start it: not installed (Unit dbus-org.freedesktop.resolve1.service not found; The
+# name org.freedesktop.resolve1 was not provided by any .service files), masked, or it doesn't start. Any other failure says nothing of the kind
+NOT_RESOLVED = re.compile(r"\bnot found\b|not provided by any|not activatable|\bunknown unit\b|\bmasked\b|startup job failed", re.I)
+
+
 def resolved_links(host: Host) -> dict[str, dict]:
     """Per-link DNS state from `resolvectl status`: {"Global" | link: {"servers", "default_route", "dot", "domains"
     ("." for "~.", the others whether for searching or routing: both take the names under them), "fallback"}}; {} where
-    systemd-resolved doesn't run. Raises NoAnswer when resolvectl timed out or couldn't reach it: an empty answer then
-    read as "nothing announced, nothing leaking"."""
-    from ._util import SYSTEMD_UNREACHABLE
+    systemd-resolved doesn't run. Raises NoAnswer when resolvectl timed out, couldn't reach it, or failed for any other reason (it does where one link has gone
+    while it lists them, and is asked again then): an empty answer then read as "nothing announced, nothing leaking"."""
     r = host.run("resolvectl", "status")
-    if r.returncode in (TIMED_OUT, CANT_RUN) or (not r.ok and SYSTEMD_UNREACHABLE.search(r.stderr or "")):
-        raise NoAnswer(f"resolvectl status didn't answer ({(r.stderr or '').strip()[:100] or 'no answer'})")
-    if not r.ok:
+    if not r.ok and re.search(r"Failed to get (?:link|delegate) data", r.stderr or ""):
+        r = host.run("resolvectl", "status")
+    if not r.ok and (r.missing or r.returncode not in (TIMED_OUT, CANT_RUN) and NOT_RESOLVED.search(r.stderr or "")):
         return {}
+    if not r.ok:
+        raise NoAnswer(f"resolvectl status didn't answer ({(r.stderr or '').strip()[:100] or 'no answer'})")
     out: dict[str, dict] = {}
     name: str | None = None
     label = ""
@@ -1207,6 +1213,12 @@ def local_names_only(domain: str) -> bool:
     return any(domain == d or domain.endswith("." + d) for d in LOCAL_NAMES) or bool(_PRIVATE_REVERSE.search(domain))
 
 
+def somebodys(domain: str) -> bool:
+    """Whether a domain can say whose it is, a company's or a household's: "acme.com", and "acme.local" or "corp.acme.internal", as workplaces name what no internet
+    site has; not "lan", "com" or a network's addresses backwards."""
+    return domain not in LOCAL_NAMES and not _PRIVATE_REVERSE.search(domain) and not anybodys_sites(domain)
+
+
 def anybodys_sites(domain: str) -> bool:
     """Whether internet sites of all kinds have names under a domain: "com", "au", "co.uk"."""
     *second, top = domain.split(".")
@@ -1265,7 +1277,7 @@ def _ways(apart: list[NamesApart]) -> str:
 def apart_evidence(apart: list[NamesApart]) -> list[Evidence]:
     """A line for each, by its domain; a company's is a name, left out of a report that hides names, where it is known from here alone: so
     each of those is in it, and first (the eleventh was left out here, and stood in the text)."""
-    ours = [a for a in apart if not a.local and not anybodys_sites(a.domain)]
+    ours = [a for a in apart if somebodys(a.domain)]
     return [Evidence.val(a.domain if named else f"Names under {a.domain}", ("names under it are " if named else "") +
                          (f"asked of {', '.join(a.ways)[:200]}" if a.ways else "answered on this computer, or by a server whose route isn't known"),
                          named=named)
@@ -1642,7 +1654,7 @@ class VpnLeaks(Check):
             ev.append(Evidence.val(NO_ROUTE, ", ".join(lost[:4])))
         if captured:
             ev.append(Evidence.val("Every other lookup routed to" if apart else "Every lookup routed to",
-                                   ", ".join("the global DNS settings" if n == "Global" else n for n in captured) + " (~.)"))
+                                   ", ".join(map(net.shown_section, captured)) + " (~.)"))
         ev.append(Evidence.val("Other links answering any DNS query", ", ".join(leaking) or "none"))
         return None if (lost or here) and not leaking + global_out else leaking + global_out
 
@@ -1971,7 +1983,7 @@ class DnsUnencrypted(Check):
             dest = resolved_destinations(links)
             dot = {n: links[n]["dot"] for n in dest}
             ev.append(Evidence.val("systemd-resolved DNSOverTLS", "; ".join(
-                f"{'global settings' if n == 'Global' else n}: {d or 'unknown'}" for n, d in dot.items()) or "unknown"))
+                f"{net.shown_section(n).removeprefix('the ').replace('DNS settings', 'settings')}: {d or 'unknown'}" for n, d in dot.items()) or "unknown"))
             if not dest:
                 return unknown("Couldn't tell which DNS servers systemd-resolved asks: no link with servers takes the "
                                "lookups.", *ev, notes=notes)

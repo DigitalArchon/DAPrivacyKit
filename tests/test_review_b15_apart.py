@@ -288,7 +288,7 @@ def test_a_custom_server_whose_route_isnt_known_isnt_inside_the_tunnel(cat, tmp_
 
 @pytest.mark.parametrize("status", ["Global\n  resolv.conf mode: stub\n", MINE.replace("       DNS Servers: 10.2.0.1\n", ""), None])
 def test_which_server_the_app_set_has_to_be_seen(cat, tmp_path, status):
-    said = status if status is not None else CommandResult((), 1, "", "resolvectl: unknown command")
+    said = status if status is not None else CommandResult((), 1, "", "Failed to get global data: Unit dbus-org.freedesktop.resolve1.service not found.\n")
     out = detect(cat, "net.vpn_leaks", make_scan(mullvad(tmp_path, said)))
     assert out.status is Status.UNKNOWN and "which DNS server its app set couldn't be read" in out.summary
 
