@@ -195,6 +195,7 @@ def test_systemd_out_of_reach_is_told_in_newer_systemds_words_too(cat, tmp_path)
         systemctl_state(host, "is-active", "bluetooth")
     with pytest.raises(NoAnswer):
         systemctl_state(host, "is-active", "x", user=True)
+    host.sys_path("/run/systemd/resolve").mkdir(parents=True)       # (without it systemd-resolved doesn't run)
     with pytest.raises(NoAnswer):
         resolved_links(host)
     assert _through_runner(cat, "net.bluetooth", make_scan(host)).status is Status.UNKNOWN

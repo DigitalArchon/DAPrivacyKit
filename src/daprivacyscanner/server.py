@@ -429,22 +429,25 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
     pending_tool = {"value": open_tool}
     # changes under way (a fix, a revert, a set-up): quitting waits for them, never cutting one short half-way
     in_flight = threading.Condition()
-    changes = {"n": 0}
+    changes = {"n": 0, "closing": 0}        # those under way, and how many of them close ~/TempBrowser
 
     @contextlib.contextmanager
-    def changing():
+    def changing(closing: bool = False):
         """A change under way: quitting waits for it (CHANGES_WAIT). Refused (Quitting) once quitting has begun: a fix
         whose password prompt was answered after Quit started began all the same, and os._exit could cut it off
-        half-way. Checked under the same lock quitting waits with, so a change is either waited for or never begun."""
+        half-way. Checked under the same lock quitting waits with, so a change is either waited for or never begun.
+        `closing`: it closes ~/TempBrowser, which quitting says it left open where it didn't wait to the end."""
         with in_flight:
             if jobs.quitting:
                 raise Quitting()
             changes["n"] += 1
+            changes["closing"] += closing
         try:
             yield
         finally:
             with in_flight:
                 changes["n"] -= 1
+                changes["closing"] -= closing
                 in_flight.notify_all()
 
     def token_ok(request: Request) -> bool:
@@ -1846,7 +1849,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
                                  "that has finished, or stop it, then close."}, status_code=409)
         # quitting waits until it is closed, or open and somebody's again: one that came while the password was asked for found it nobody's,
         # and left it open without a word
-        with changing():
+        with changing(closing=name == ramdisk.BROWSER):
             return await close_ramdisk(host, name, st.path, seen)
 
     async def close_ramdisk(host: Host, name: str, path: Path, seen: str):
@@ -1889,7 +1892,9 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
                 if w.left.why:                          # it may be wanted: never overwritten without being asked again
                     return JSONResponse({"error": f"~/{name} stays open: {w.left.why}. Take out what you need of it, then close "
                                          "it again.", "wiped": wiped}, status_code=409)
-                if jobs.quitting:                       # it closes ~/TempBrowser itself, with a question of its own
+                # quitting closes ~/TempBrowser itself, with a question of its own, and withdraws any other; ~/RAMDisk is closed here or not at
+                # all: it was refused with administrator access open, and stayed open, emptied
+                if jobs.quitting and (name == ramdisk.BROWSER or not admin.active()):
                     raise Quitting()
                 problem = await with_root(host)
                 if problem:
@@ -3390,6 +3395,11 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
             return h
         try:
             msg = browser.close_disk(make_host(), helper)
+            with in_flight:
+                closing = changes["closing"] > 0
+            if closing and not msg:                     # a close asked for before, which wasn't waited for to its end: nobody said so
+                msg = "~/TempBrowser was still being closed as the app quit, so some of its files may still be in it."
+                browser.note_left_open(make_host(), "it was still being closed as the app quit, so some of its files may still be in it")
         except Exception as e:  # noqa: BLE001 - quitting goes on; the page shows it open next time
             msg = f"~/TempBrowser couldn't be closed: {type(e).__name__}"   # no message: it can name a path
         finally:
@@ -3698,21 +3708,25 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
             end_dialogs()
             # a password prompt nobody answers (a fix's, a tool's) withdrawn, and the helper's long requests (a TRIM
             # pass or fstrim, a listing, the traffic watch) told to stop as their Stop does: quitting waited for each
-            cancels: list[Callable[[], object]] = [
-                admin.cancel_prompt, admin.cancel_consent,
-                lambda: admin.cancel(TRIM_REQUESTS | NAMES_REQUESTS | {"observe_traffic"})]
-            for cancel in cancels:
-                try:
-                    cancel()
-                except Exception:  # noqa: BLE001 - quitting goes on
-                    pass
+            prompts: list[Callable[[], object]] = [admin.cancel_prompt, admin.cancel_consent]
+
+            def withdraw(cancels: list[Callable[[], object]]) -> None:
+                for cancel in cancels:
+                    try:
+                        cancel()
+                    except Exception:  # noqa: BLE001 - quitting goes on
+                        pass
+            withdraw([*prompts, lambda: admin.cancel(TRIM_REQUESTS | NAMES_REQUESTS | {"observe_traffic"})])
             left = jobs.wait(QUIT_WAIT if wait is None else wait, hurry.is_set) if told else []
             bounded("The online tests' results", save_online, QUIT_SAVE_WAIT, cut=False)
             until = time.monotonic() + (CHANGES_WAIT if changes_wait is None else changes_wait)
-            with in_flight:
-                while changes["n"] and not hurry.is_set() and time.monotonic() < until:
+            while True:
+                with in_flight:
+                    settled = changes["n"] == 0
+                    if settled or hurry.is_set() or time.monotonic() >= until:
+                        break
                     in_flight.wait(min(0.2, max(0.0, until - time.monotonic())))
-                settled = changes["n"] == 0
+                withdraw(prompts)               # one that a change under way asked with since: it was waited for as long as a change is
             # the working copies of a clean-up quitting cut short: full copies of the user's files, metadata and all
             bounded("Remove metadata's working copies", metadata.remove_working_copies, 10.0)
             # asks for the password if it must (the owner's decision of 2026-10-17), the files overwritten meanwhile;

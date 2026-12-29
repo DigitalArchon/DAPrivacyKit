@@ -304,6 +304,32 @@ def test_a_resolvectl_that_failed_isnt_a_resolver_that_isnt_there(cat, tmp_path,
     assert [done[c].status for c in CHECKS] == ([Status.PASS] * 2 if asks is False else [Status.UNKNOWN] * 2)
 
 
+NOBUS = ("sd_bus_open_system: No such file or directory\n", "Failed to connect to system scope bus via local transport: No such file or directory\n",
+         "Failed to connect to bus: No such file or directory\n")
+
+
+@pytest.mark.parametrize("err", NOBUS)
+@pytest.mark.parametrize("there", [False, True], ids=["nothing of it", "its folder is there"])
+def test_without_a_system_bus_nothing_answers_there_either(cat, tmp_path, err, there):
+    """A container, or a system without systemd: no answer for as long as there is no bus, where resolv.conf alone says what is asked."""
+    host = resolving(tmp_path, "10.2.0.1", "", **{"resolvectl status": CommandResult((), 1, "", err)})
+    host.sys_path("/etc/nsswitch.conf").write_text(ARCH)
+    if there:
+        host.sys_path("/run/systemd/resolve").mkdir(parents=True)
+    assert N.resolved_answers(host) is (None if there else False)
+    done = Runner(cat, host).scan(only=[*CHECKS]).results
+    assert [done[c].status for c in CHECKS] == [Status.UNKNOWN if there else Status.PASS] * 2
+
+
+@pytest.mark.parametrize("err", ["Failed to get delegate data for acmeworks: No such object path '/org/freedesktop/resolve1/dns_delegate/acmeworks'\n",
+                                 "Failed to get link data for 9: Unknown object '/org/freedesktop/resolve1/link/_39'.\n"])
+def test_what_it_said_as_it_failed_isnt_repeated_with_the_names_in_it(cat, tmp_path, err):
+    host = resolving(tmp_path, STUB, "", **{"resolvectl status": CommandResult((), 1, RESOLVECTL_LEAK, err)})
+    done = Runner(cat, host).scan(only=[*CHECKS]).to_dict()
+    said = {kind: report.export(done, cat, kind, host, redact=False) for kind in ("text", "html", "json")}
+    assert not [kind for kind, text in said.items() if "acmeworks" in text or "/org/freedesktop" in text] and "went while it listed them" in said["json"]
+
+
 def test_it_is_asked_again_where_a_link_went_meanwhile(tmp_path):
     host = resolving(tmp_path, STUB, "")
     answers, run = [CommandResult((), 1, RESOLVECTL_LEAK, HALF), CommandResult((), 0, RESOLVECTL_LEAK, "")], host.runner.run

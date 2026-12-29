@@ -317,6 +317,7 @@ class PkexecHelper(Privileged):
         self._wlock = threading.Lock()         # one line written at a time (a cancel goes beside a request in hand)
         self._next = 0
         self._inflight: tuple[int, str] | None = None
+        self._told = 0                              # the last request that was told to stop
         self._eof = False
         self.stderr_tail = b""
         threading.Thread(target=self._read, daemon=True, name="helper-read").start()
@@ -496,8 +497,11 @@ class PkexecHelper(Privileged):
         inflight = self._inflight
         if inflight is None or inflight[1] not in actions:
             return False
+        if self._told == inflight[0]:           # once: it is there for the helper to read, and quitting asks five times a second (a helper busy
+            return True                         # with a change reads nothing, and after 278 of them the next would have waited for it)
         try:
             self._write({"id": None, "action": "cancel", "args": {"id": inflight[0]}})
+            self._told = inflight[0]
         except (OSError, ValueError):
             return False
         return True

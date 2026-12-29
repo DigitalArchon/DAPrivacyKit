@@ -1117,6 +1117,19 @@ class KdeConnect(Check):
 # what resolvectl says where systemd-resolved doesn't run and nothing can start it: not installed (Unit dbus-org.freedesktop.resolve1.service not found; The
 # name org.freedesktop.resolve1 was not provided by any .service files), masked, or it doesn't start. Any other failure says nothing of the kind
 NOT_RESOLVED = re.compile(r"\bnot found\b|not provided by any|not activatable|\bunknown unit\b|\bmasked\b|startup job failed", re.I)
+# and where there is no system bus to ask on (a container, a system without systemd), by itself or with the reason after it
+NO_BUS = re.compile(r"\bsd_bus_(?:open|default)_system|Failed to (?:connect to|get|open) (?:the )?(?:system )?(?:scope )?(?:D-?)?bus\b", re.I)
+
+
+def _never_there(host: Host, path: str) -> bool:
+    """Whether nothing is at `path`; False where that can't be told."""
+    try:
+        os.lstat(host.sys_path(path))
+    except FileNotFoundError:
+        return True
+    except OSError:
+        pass
+    return False
 
 
 def resolved_links(host: Host) -> dict[str, dict]:
@@ -1125,10 +1138,15 @@ def resolved_links(host: Host) -> dict[str, dict]:
     systemd-resolved doesn't run. Raises NoAnswer when resolvectl timed out, couldn't reach it, or failed for any other reason (it does where one link has gone
     while it lists them, and is asked again then): an empty answer then read as "nothing announced, nothing leaking"."""
     r = host.run("resolvectl", "status")
-    if not r.ok and re.search(r"Failed to get (?:link|delegate) data", r.stderr or ""):
+    went = not r.ok and re.search(r"Failed to get (?:link|delegate) data", r.stderr or "")
+    if went:
         r = host.run("resolvectl", "status")
-    if not r.ok and (r.missing or r.returncode not in (TIMED_OUT, CANT_RUN) and NOT_RESOLVED.search(r.stderr or "")):
+        went = not r.ok and re.search(r"Failed to get (?:link|delegate) data", r.stderr or "")
+    if not r.ok and (r.missing or r.returncode not in (TIMED_OUT, CANT_RUN) and (
+            NOT_RESOLVED.search(r.stderr or "") or NO_BUS.search(r.stderr or "") and _never_there(host, "/run/systemd/resolve"))):
         return {}
+    if went:                    # (its words have the name of the delegate, which can be an employer's: reports redact only what they know to be one)
+        raise NoAnswer("resolvectl status didn't answer (a connection, or a DNS delegate, went while it listed them)")
     if not r.ok:
         raise NoAnswer(f"resolvectl status didn't answer ({(r.stderr or '').strip()[:100] or 'no answer'})")
     out: dict[str, dict] = {}
