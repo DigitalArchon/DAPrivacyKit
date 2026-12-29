@@ -201,3 +201,33 @@ def test_one_let_in_by_address_isnt_beside_a_port_open_to_all(ufw, root):  # noq
     said = request("ufw_enable", allow=["22/tcp"], used=[HERE, UNTOLD])["error"]
     assert "Let it in first: sudo ufw prepend allow from 10.0.0.2 to any port 22 proto tcp && sudo ufw prepend allow from ADDRESS to any port 22 proto tcp (" in said
     assert "or, for everyone: sudo ufw allow 22/tcp, and choose this again" in said
+
+
+# ------------------------------------------------------------------ conditions no test noticed the lack of
+
+def test_a_default_zone_that_lets_a_network_in_whatever_the_port(firewalld):  # noqa: F811
+    said, cmds = firewalld({f"{MINE}public.xml": NONE.format('<rule family="ipv4"><source address="10.9.0.0/16"/><accept/></rule>')}, KNOWN)
+    assert "22/tcp is let in for some alone, by its zone public" in said and cmds[-1] == ALONE
+
+
+@pytest.mark.parametrize("closed, says", [
+    ("zones/public.xml", "can only be read as administrator"), ("zones", "can only be read as administrator"), ("", "couldn't be read (its file, or that of a service it names, is broken or isn't there)")])
+def test_why_a_zone_couldnt_be_read(cat, tmp_path, monkeypatch, closed, says):
+    from fakes import FakeSystem
+    from test_guides import build, options, rooted
+    from test_review_b15_lockout import FILES
+    host = rooted(make_host(tmp_path / "h", files={**FILES, f"{MINE}public.xml": ZONE.format("") if closed else "<zone>"}, env=SSH, commands=KNOWN),
+                  FakeSystem({"firewalld.service": ["disabled", "inactive"]}), monkeypatch)
+    path = host.sys_path(f"/etc/firewalld/{closed}")
+    path.chmod(0 if closed else 0o755)
+    try:
+        said = " ".join(options(build(cat, host, "net.firewall_off", listeners=[SSHD]))["Start and enable firewalld"].blockers)
+    finally:
+        path.chmod(0o755)
+    assert says in said, said
+
+
+def test_which_files_a_line_was_found_in():
+    for used, six in ((HERE, False), (UNTOLD, True)):
+        script = network.ufw_by_hand(["22/tcp"], None, [used])[1]
+        assert ("/etc/ufw/before6.rules, /etc/ufw/after6.rules" in script) is six and "/etc/ufw/before.rules, /etc/ufw/after.rules" in script
