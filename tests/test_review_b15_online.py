@@ -1,134 +1,112 @@
-"""What the review of 7acb1d8 found in the online tests: a request over IPv6 that failed taken for proof that IPv6 reaches
-nowhere, and addresses set aside for documentation or measuring taken for ones a website sees."""
+"""What the second look at the fixes of d98ddb0's review found in the online tests: an internet provider's own resolvers taken
+for the VPN's when the test's page was reached round the tunnel too, a router that answered said not to be there, and an odd
+answer about an address's owner that ended a test."""
 
 from __future__ import annotations
 
-import ipaddress
+import json
 
 import pytest
 
 import test_online as T
-from daprivacyscanner.checks import online
-from daprivacyscanner.host import CommandResult
+from conftest import make_host
 from daprivacyscanner.model import Status
 from daprivacyscanner.online import FakeNet, HttpResult
-from test_review_b15_network import GET4, GET6, V6_TUNNEL, silent_routes
+from test_checks_network import RESOLVECTL_LEAK
+from test_review_b14_system import MINE, router
+from test_review_b15_network import GET4, GET6, NO_ANSWER, V6_TUNNEL, silent_routes
 from test_vpn_dns import V4_TUNNEL, V6_LAN
 
-NO_WAY = CommandResult((), 2, "", "RTNETLINK answers: Network is unreachable\n")
-NOT_ASKED = "not known (the address service couldn't be asked)"
-LATE = "not known (the address service didn't answer in time)"
-
-RESET = "[Errno 104] Connection reset by peer"
-REFUSED = "[Errno 111] Connection refused"
-CERTIFICATE = "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: self-signed certificate (_ssl.c:1000)"
-NAME = "[Errno -3] Temporary failure in name resolution"
+TELSTRA, M247, CLOUDFLARE, MULLVAD = "AS1221 Telstra", "AS9009 M247", "AS13335 CLOUDFLARENET", "AS39351 31173 Services AB"
 
 
-FOUR = HttpResult(200, b"9.9.9.9")
+def report(address, you, *resolvers):
+    said = [{"ip": address, "country_name": "X", "asn": you, "type": "ip"},
+            *({"ip": "198.51.101.1", "country_name": "X", "asn": r, "type": "dns"} for r in resolvers)]
+    return FakeNet(http={"https://bash.ws/id": HttpResult(200, b"z7hij91nf410831q"),
+                         "https://bash.ws/dnsleak/test/z7hij91nf410831q?json": HttpResult(200, json.dumps(said).encode())})
 
 
-def leak(cat, tmp_path, way, error, v4=FOUR):
-    host = silent_routes(tmp_path, **{GET4: V4_TUNNEL, GET6: way})
-    return T.run(cat, "net.vpn_ipv6_leak", host, FakeNet(http={
-        "https://api.ipify.org": v4, "https://api6.ipify.org": HttpResult(None, b"", error)}))
+def leak(cat, tmp_path, net, **way):
+    return T.run(cat, "net.dns_leak", silent_routes(tmp_path, **{GET4: V4_TUNNEL, GET6: V6_LAN, **way}), net, vpn_active=True)
 
 
-@pytest.mark.parametrize("error", [RESET, REFUSED, CERTIFICATE, NAME, "Remote end closed connection without response", ""],
-                         ids=["reset", "refused", "certificate", "name", "closed", "no reason"])
-@pytest.mark.parametrize("way, said", [(V6_TUNNEL, "routed into the VPN"), (V6_LAN, "routed outside the VPN"),
-                                       (V6_TUNNEL.replace("wg0", "wlp0s20f3"), "routed outside the VPN")])
-def test_a_request_that_failed_doesnt_show_that_ipv6_goes_nowhere(cat, tmp_path, way, said, error):
-    out = leak(cat, tmp_path, way, error)
-    assert out.status is Status.UNKNOWN and said in out.summary and "couldn't be asked" in out.summary
-    assert (error or "no reason given")[:60] in out.summary and "doesn't reach the internet" not in out.summary
-    assert T.val(out, "Public IPv6 address websites see") == NOT_ASKED
+def test_the_providers_own_resolvers_arent_the_vpns_because_the_page_went_round_it_too(cat, tmp_path):
+    """The service was asked over IPv6, which the tunnel doesn't carry: it saw the provider's own address, and the provider's
+    resolvers were in "the exit's own network"."""
+    out = leak(cat, tmp_path, report("2001:8003:1::7", TELSTRA, TELSTRA))
+    assert out.status is Status.FAIL and "Telstra" in out.summary
+    assert any("reached outside the VPN too" in n.title for n in out.notes)
+    # over IPv4, inside the tunnel, the same resolvers are found as before, and nothing is said of the page
+    out = leak(cat, tmp_path / "4", report("9.9.9.9", M247, TELSTRA))
+    assert out.status is Status.FAIL and not any("reached outside" in n.title for n in out.notes)
 
 
-@pytest.mark.parametrize("error", ["[Errno 101] Network is unreachable", "[Errno 1] Operation not permitted",
-                                   "[Errno 126] Required key not available", "[Errno 89] Destination address required"])
-@pytest.mark.parametrize("way", [V6_TUNNEL, V6_LAN])
-def test_one_that_couldnt_leave_does(cat, tmp_path, way, error):
-    """The last two: a WireGuard tunnel that takes IPv6 traffic and has nowhere to send it."""
-    out = leak(cat, tmp_path, way, error)
-    assert out.status is Status.PASS and "IPv6 doesn't reach the internet" in out.summary
-    assert T.val(out, "Public IPv6 address websites see") == "none (no IPv6)"
+@pytest.mark.parametrize("resolver, status", [(MULLVAD, Status.PASS), (M247, Status.PASS), (CLOUDFLARE, Status.PASS), (TELSTRA, Status.FAIL)])
+def test_round_the_vpn_each_resolver_is_judged_by_its_own_network(cat, tmp_path, resolver, status):
+    assert leak(cat, tmp_path, report("2001:8003:1::7", TELSTRA, resolver)).status is status
 
 
-@pytest.mark.parametrize("error", ["[Errno 13] Permission denied", "[Errno 113] No route to host"])
-@pytest.mark.parametrize("way, status", [(V6_TUNNEL, Status.PASS), (NO_WAY, Status.PASS), (V6_LAN, Status.UNKNOWN),
-                                         (CommandResult((), 1, "", "something else"), Status.UNKNOWN)])
-def test_what_a_router_further_on_can_say_too(cat, tmp_path, monkeypatch, way, status, error):
-    """A router's "administratively prohibited" and "address unreachable" (tried between two network namespaces): the request had left by
-    then, around the VPN, and was said to have gone nowhere."""
-    out = leak(cat, tmp_path, way, error)
-    assert out.status is status and ("doesn't reach the internet" in out.summary) is (status is Status.PASS)
-    assert T.val(out, "Public IPv6 address websites see") == ("none (no IPv6)" if status is Status.PASS else NOT_ASKED)
-    monkeypatch.setattr(online, "_blocking_app", lambda host: "Some VPN")               # whose own firewall says the same
-    assert leak(cat, tmp_path / "app", way, error).status is Status.PASS
+def test_a_vpn_of_ones_own_comes_out_in_an_ordinary_network(cat, tmp_path):
+    """Home's router, or work's: everything goes into the tunnel, and out in the same provider's network as its resolvers."""
+    out = leak(cat, tmp_path, report("203.0.114.7", TELSTRA, TELSTRA))
+    assert out.status is Status.PASS and "the network it comes out in (AS1221 Telstra)" in out.summary
+    assert leak(cat, tmp_path / "6", report("2001:8003:1::7", TELSTRA, TELSTRA), **{GET6: V6_TUNNEL}).status is Status.PASS
 
 
-@pytest.mark.parametrize("error, unsure", [("[Errno 13] Permission denied", True), ("[Errno 113] No route to host", True),
-                                           ("[Errno 101] Network is unreachable", False)])
-def test_nor_is_it_said_that_all_leaves_through_the_vpn_then(cat, tmp_path, error, unsure):
-    host = silent_routes(tmp_path, **{GET4: V4_TUNNEL, GET6: V6_LAN})
-    late = HttpResult(None, b"", error)
-    out = T.run(cat, "net.vpn_exit", host, T.exit_net("9.9.9.9", **{"https://api6.ipify.org": late}))
-    assert T.val(out, "Public IPv6 address websites see") == ("no address service answered" if unsure else "none")
-    assert ("no IPv6 address service answered, though it is routed outside the VPN" in out.summary) is unsure
-    assert (out.status is Status.PASS) is not unsure
+@pytest.mark.parametrize("name", ["no route", "no address", "lookups outside", "lookups not told"])
+def test_the_same_ordinary_network_is_no_proof_of_a_vpn(cat, tmp_path, name):
+    from daprivacyscanner.host import CommandResult
+    net = report("" if name == "no address" else "203.0.114.7", TELSTRA, TELSTRA)
+    way = {"no route": {GET4: NO_ANSWER, GET6: V6_TUNNEL}, "no address": {},
+           "lookups outside": {"resolvectl status": CommandResult((), 0, RESOLVECTL_LEAK, "")},
+           "lookups not told": {"resolvectl status": NO_ANSWER}}[name]
+    out = leak(cat, tmp_path, net, **way)
+    assert out.status is Status.UNKNOWN and "couldn't be told" in out.summary and TELSTRA in out.summary, out.summary
 
 
-@pytest.mark.parametrize("error", [NAME, "[Errno -5] No address associated with hostname", REFUSED])
-def test_nor_does_ipv6_leave_a_computer_with_no_way_out_for_it(cat, tmp_path, error):
-    """An internet connection without IPv6 has no route for it, and the service's name, which has only an IPv6 address, may
-    not even resolve there."""
-    out = leak(cat, tmp_path, NO_WAY, error)
-    assert out.status is Status.PASS and T.val(out, "IPv6 internet traffic goes via") == "none"
-    late = leak(cat, tmp_path / "late", NO_WAY, "timed out")
-    assert late.status is Status.UNKNOWN and T.val(late, "Public IPv6 address websites see") == LATE
+@pytest.mark.parametrize("exit_", [M247, MULLVAD, CLOUDFLARE])
+def test_a_vpns_or_hosting_network_is_still_its_exit(cat, tmp_path, exit_):
+    assert leak(cat, tmp_path, report("203.0.114.7", exit_, exit_)).status is Status.PASS
+    assert T.run(cat, "net.dns_leak", make_host(tmp_path / "bare"), report("203.0.114.7", exit_, exit_),
+                 vpn_active=True).status is Status.PASS
 
 
-@pytest.mark.parametrize("v4, said", [(HttpResult(None, b"", RESET), NOT_ASKED), (HttpResult(503, b"", "busy"), "not known (the address service answered with an error)"),
-                                      (HttpResult(None, b"", "timed out"), LATE), (HttpResult(200, b"hello"), "the answer wasn't a public address"),
-                                      (HttpResult(None, b"", "[Errno 13] Permission denied"), NOT_ASKED),
-                                      (HttpResult(None, b"", "[Errno 101] Network is unreachable"), "none")])
-def test_an_ipv4_address_that_wasnt_seen_isnt_none(cat, tmp_path, v4, said):
-    assert T.val(leak(cat, tmp_path, V6_TUNNEL, RESET, v4), "Public IPv4 address websites see") == said
+# ------------------------------------------------------------------ a router that answers oddly
+
+@pytest.mark.parametrize("said", [{"location": "http://192.168.1.254:5000/d.xml"}, {"location": "https://192.168.1.1/d.xml"}, {"location": ""}, {},
+                                  {"location": "http://["}, {"location": "http://203.0.113.5/d.xml"}],
+                         ids=["another address", "https", "empty", "none", "not an address", "the internet's"])
+def test_a_router_that_answers_oddly_is_there_all_the_same(cat, tmp_path, said):
+    net = FakeNet(ssdp=[{"_from": "192.168.1.1", **said}])
+    out = T.run(cat, "net.upnp_forwards", make_host(tmp_path, commands=MINE), net)
+    assert out.status is Status.UNKNOWN and "No router" not in out.summary and T.val(out, "UPnP router") == "192.168.1.1"
+    assert net.contacted == ["ssdp"]                                    # and isn't asked anywhere else
 
 
-@pytest.mark.parametrize("error, status", [(REFUSED, Status.PASS), (RESET, Status.UNKNOWN), (CERTIFICATE, Status.UNKNOWN),
-                                           (NAME, Status.UNKNOWN)])
-def test_a_vpn_app_that_blocks_explains_a_refusal_alone(cat, tmp_path, monkeypatch, error, status):
-    monkeypatch.setattr(online, "_blocking_app", lambda host: "Some VPN")
-    out = leak(cat, tmp_path, V6_LAN, error)
-    assert out.status is status and ("Some VPN blocks" in out.summary) is (status is Status.PASS)
+def test_a_second_router_that_answers_oddly_is_no_pass(cat, tmp_path):
+    net = router("192.168.1.30")
+    assert T.run(cat, "net.upnp_forwards", make_host(tmp_path, commands=MINE), net).status is Status.PASS
+    net = router("192.168.1.30")
+    net.ssdp.append({"_from": "192.168.1.2", "location": "https://192.168.1.2/d.xml"})
+    out = T.run(cat, "net.upnp_forwards", make_host(tmp_path / "2", commands=MINE), net)
+    assert out.status is Status.UNKNOWN and "192.168.1.2" in T.val(out, "UPnP router")
+    # one router that gives both: the good one is enough
+    net = router("192.168.1.30")
+    net.ssdp.insert(0, {"_from": "192.168.1.1", "location": "https://192.168.1.1/d.xml"})
+    assert T.run(cat, "net.upnp_forwards", make_host(tmp_path / "3", commands=MINE), net).status is Status.PASS
 
 
-# ------------------------------------------------------------------ addresses
-
-RESERVED = ["198.18.0.10", "198.19.255.254", "192.0.2.1", "198.51.100.7", "203.0.113.9", "192.0.0.8", "192.0.0.170", "192.88.99.1", "240.0.0.1",
-            "255.255.255.255", "100.64.0.1", "2001:2::1", "2001:db8::1", "3fff::1", "3fff:fff:ffff::1", "2001:10::1", "2001:1ff::1",
-            "2001:1::4", "5f00::1", "100::1", "64:ff9b::1", "3ffe::1", "3ffe:831f::1234", "3fff:1000::1", "3000::1", "3fe0::1", "2d00::1", "2fff::1"]
-PUBLIC = ["1.1.1.1", "9.9.9.9", "198.17.255.255", "198.20.0.1", "192.0.1.1", "192.0.3.1", "192.0.0.9", "192.88.98.1", "203.0.112.1",
-          "100.128.0.1", "223.255.255.254", "2620:fe::fe", "2606:4700:4700::1111", "2001:200::1", "2001:4860:4860::8888", "2001:db7::1",
-          "2001:0:4136:e378:8000:63bf:3fff:fdd2", "2001:20::1", "2001:4:112::1", "2002:101:101::1", "2003::1", "2410::1", "2803::1", "2a00:1450::1",
-          "2a10::1", "2c0f:fb50::1"]
+def test_what_isnt_a_router_isnt_said_to_be_one(cat, tmp_path):
+    """A television that answers every search with what it is."""
+    net = FakeNet(ssdp=[{"_from": "192.168.1.9", "st": "urn:dial-multiscreen-org:service:dial:1", "location": "https://192.168.1.9/tv"}])
+    assert T.run(cat, "net.upnp_forwards", make_host(tmp_path, commands=MINE), net).summary.startswith("No router")
 
 
-@pytest.mark.parametrize("address", RESERVED)
-def test_an_address_set_aside_isnt_where_anybody_comes_from(cat, tmp_path, address):
-    family = ipaddress.ip_address(address).version
-    assert online._address(address, family) is None
-    if family == 6:
-        for way in (V6_TUNNEL, V6_LAN):                                 # a pass, and a leak, were said of them
-            host = silent_routes(tmp_path / way.split()[4], **{GET4: V4_TUNNEL, GET6: way})
-            net = FakeNet(http={"https://api6.ipify.org": HttpResult(200, address.encode())})
-            out = T.run(cat, "net.vpn_ipv6_leak", host, net)
-            assert out.status is Status.UNKNOWN and "other than a public IPv6 address" in out.summary
-
-
-@pytest.mark.parametrize("address", PUBLIC)
-def test_one_beside_those_is(address):
-    """The same whatever Python's own tables say, which follow IANA's list as it was when each version was made."""
-    assert online._address(f" {address}\n", ipaddress.ip_address(address).version) == str(ipaddress.ip_address(address))
+@pytest.mark.parametrize("body", [b'{"data": "x"}', b'{"data": ["x"]}', b"[]", b'{"data": {"asns": {"a": 1}}}', b'{"data": {"asns": "x"}}',
+                                  b'{"data": {"asns": ["x"]}}', b'{"data": null}', b"\xff"])
+def test_an_odd_answer_about_an_addresss_owner_is_no_answer(cat, tmp_path, body):
+    host = silent_routes(tmp_path, **{GET4: V4_TUNNEL, GET6: V6_TUNNEL})
+    net = FakeNet(http={"https://api.ipify.org": HttpResult(200, b"9.9.9.9"), "*": HttpResult(200, body)})
+    out = T.run(cat, "net.vpn_exit", host, net)
+    assert out.status is Status.UNKNOWN and T.val(out, "IPv4 exit network") == "couldn't be looked up"

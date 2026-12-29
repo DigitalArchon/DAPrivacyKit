@@ -19,7 +19,7 @@ from .. import network as net
 from .. import vpn
 from ..model import Evidence, Note, Outcome, Status
 from ..online import host_of, is_lan
-from ..host import CANT_RUN, TIMED_OUT
+from ..host import CANT_RUN, TIMED_OUT, NoAnswer
 from ..untrusted import loads
 from ..privileged import HelperError
 from . import Check, Scan, register
@@ -331,9 +331,12 @@ class DnsLeak(OnlineCheck):
             data = vpn.load()
         except vpn.DataError as err:
             return unknown(f"The app's list of VPN providers couldn't be read: {err}", *ev)
+        # the test's own page may have been reached round the VPN (over IPv6, with a tunnel for IPv4 alone): the network it
+        # saw is the internet provider's then, and a resolver in it is no VPN's
+        around = _reached_around(scan.host, str(you.get("ip") or ""))
         kinds: dict[str, list[dict]] = {}
         for e in resolvers:
-            kinds.setdefault(_resolver_kind(e, you, data), []).append(e)
+            kinds.setdefault(_resolver_kind(e, {} if around else you, data), []).append(e)
         if vpn_on is None:                      # any of them can be where the lookups should go, or a leak
             nets = sorted({e.get("asn") or e.get("isp") or "an unknown network" for e in resolvers})
             return unknown(f"Resolvers in {', '.join(nets)[:150]} answered your lookups. Whether that is a leak can't be "
@@ -343,7 +346,10 @@ class DnsLeak(OnlineCheck):
             return failed(f"DNS is leaking: resolvers in {', '.join(nets)[:150]} answered your lookups. That isn't the "
                           "VPN's network, a hosting network or a public DNS service: most likely your internet "
                           "provider, which then sees every site you look up.", *ev,
-                          notes=[Note("info", "How resolvers are judged",
+                          notes=[*([Note("info", "The test's page was reached outside the VPN too",
+                                         "The address it saw is not the VPN's: this computer's own routes send that "
+                                         "traffic round the tunnel.", ("net.vpn_ipv6_leak",))] if around else []),
+                                 Note("info", "How resolvers are judged",
                                       "Fine: the network your traffic exits from, the VPN provider's own, a hosting "
                                       "network (VPNs often rent their DNS servers from another hosting company than "
                                       "their exits), or a public DNS service. Anything else is an ordinary internet "
@@ -352,9 +358,24 @@ class DnsLeak(OnlineCheck):
         # a public DNS service or a hosting network's resolver can be asked through the tunnel, or outside it by the
         # router, which passes the lookups on: only this computer's own settings tell which
         from .network import dns_outside_tunnel
-        outside = dns_outside_tunnel(scan.host)
+        try:
+            outside = dns_outside_tunnel(scan.host)
+        except NoAnswer:                        # what the resolvers showed still counts
+            outside = None
         ev.append(Evidence.val("Lookups that leave this computer outside the tunnel (its settings)",
                                "couldn't be told" if outside is None else ", ".join(outside) or "none"))
+        exit_name = _network(you)
+        if "exit" in kinds and not (data.network_owner(exit_name) or data.is_datacentre(exit_name)
+                                    or data.is_public_dns(exit_name)):
+            # no VPN company's network the app knows of: a VPN of one's own (at home, at work) comes out in an ordinary
+            # provider's, and so does a connection with no VPN round it
+            if around is None or outside != []:
+                return unknown(
+                    f"The resolvers that answered are in the network websites see you in ({exit_name[:80]}), and whether that "
+                    "is your VPN's or your internet provider's couldn't be told. Run this again with the VPN off: if websites "
+                    "see you in the same network then, it is your provider's, and it sees every site you look up.", *ev)
+            return passed(f"DNS goes through the VPN: this computer sends every lookup into the tunnel, and the resolvers "
+                          f"that answered are in the network it comes out in ({exit_name[:80]}).", *ev)
         unsure = [k for k in ("public", "hosting") if k in kinds]
         if unsure and outside != []:
             nets = sorted({e.get("asn") or e.get("isp") or "?" for k in unsure for e in kinds[k]})
@@ -386,10 +407,29 @@ class DnsLeak(OnlineCheck):
                       *ev, notes=notes)
 
 
+def _network(e: dict) -> str:
+    """The network an entry of the test's report is in: "AS1221 Telstra", its provider's name, or nothing."""
+    return str(e.get("asn") or e.get("isp") or "")
+
+
+def _reached_around(host, address: str) -> bool | None:
+    """Whether the leak test's page was reached outside the VPN's tunnels, by this computer's route for the IP version of
+    the address it saw; None when that can't be told."""
+    try:
+        family = ipaddress.ip_address(address).version
+    except ValueError:
+        return None
+    links, tunnels = net.route_links(host, family), set(net.vpn_links(host))
+    if not links or not tunnels:
+        return None
+    return False if links <= tunnels else None if links & tunnels else True
+
+
 def _resolver_kind(e: dict, you: dict, data) -> str:
-    """exit (the exit's own network), vpn (a provider's), hosting, public (a public DNS service) or other."""
+    """exit (the network the test saw this computer in), vpn (a provider's), hosting, public (a public DNS service) or
+    other."""
     asn = lambda d: (re.match(r"AS\d+", str(d.get("asn") or "")) or [None])[0]  # noqa: E731
-    name = str(e.get("asn") or e.get("isp") or "")
+    name = _network(e)
     if asn(e) and asn(e) == asn(you):
         return "exit"
     if not name:
@@ -658,8 +698,9 @@ def _json(r) -> dict:
 def _owner(scan: OnlineScan, address: str) -> str:
     """Who owns an address, from RIPEstat's prefix overview: "AS1221 ASN-TELSTRA Telstra Limited"."""
     r = scan.net.http_get(f"{scan.online['ip_owner']}?{urllib.parse.urlencode({'resource': address})}")
-    asns = (_json(r).get("data") or {}).get("asns") or []
-    first = asns[0] if asns and isinstance(asns[0], dict) else {}
+    found = _json(r).get("data")
+    asns = found.get("asns") if isinstance(found, dict) else None
+    first = asns[0] if isinstance(asns, list) and asns and isinstance(asns[0], dict) else {}
     return f"AS{first.get('asn')} {first.get('holder') or ''}".strip()[:120] if first.get("asn") else ""
 
 
@@ -858,7 +899,10 @@ MAX_MAPPINGS = 128
 
 
 def _same_lan_host(url: str, host: str) -> bool:
-    u = urllib.parse.urlsplit(url)
+    try:
+        u = urllib.parse.urlsplit(url)
+    except ValueError:                          # "http://[": a device can write anything there
+        return False
     return u.scheme == "http" and u.hostname == host and is_lan(host)
 
 
@@ -908,17 +952,23 @@ class UpnpForwards(OnlineCheck):
 
     def detect_online(self, scan: OnlineScan) -> Outcome:
         replies = scan.net.ssdp_search(IGD)
-        locations = []
+        locations: list[str] = []
+        answered: dict[str, bool] = {}          # each router that did, and whether one of its answers can be used
         for rep in replies:
-            loc = rep.get("location", "")
-            if _same_lan_host(loc, rep.get("_from", "")) and loc not in locations:
+            loc, sender = rep.get("location", ""), rep.get("_from", "")
+            good = _same_lan_host(loc, sender)
+            if good and loc not in locations:
                 locations.append(loc)
-        if not locations:
+            if good or "InternetGatewayDevice" in rep.get("st", "InternetGatewayDevice"):
+                answered[sender] = answered.get(sender, False) or good
+        # a router that says its description is somewhere else (at another address, over https) is not asked for it there,
+        # and what it forwards stays unknown
+        unread = ["it gave no address of its own for its description"] if not all(answered.values()) else []
+        if not answered:
             return passed("No router answers UPnP requests on this network.",
                           Evidence.val("UPnP Internet Gateway Device", "none found"))
         mine = local_ipv4(scan)
-        forwards, all_count = [], 0
-        unread: list[str] = []                  # why the router's list, or a part of it, wasn't read
+        forwards, all_count = [], 0             # and in `unread`: why the router's list, or a part of it, wasn't read
         for loc in locations:
             host = urllib.parse.urlsplit(loc).hostname or ""       # there is one: its LOCATION was matched to it
             d = scan.net.http_get(loc, timeout=5)
@@ -962,7 +1012,7 @@ class UpnpForwards(OnlineCheck):
                     if _soap_field(body, "NewInternalClient") in mine and _soap_field(body, "NewEnabled") != "0":
                         forwards.append((_soap_field(body, "NewExternalPort"), _soap_field(body, "NewInternalPort"),
                                          _soap_field(body, "NewProtocol"), _soap_field(body, "NewPortMappingDescription")))
-        ev = [Evidence.val("UPnP router", ", ".join(urllib.parse.urlsplit(x).hostname or "" for x in locations)),
+        ev = [Evidence.val("UPnP router", ", ".join(dict.fromkeys(answered))),
               Evidence.count("Port forwards on the router", all_count)]
         ev += [Evidence.val(f"Internet port {ext}/{proto}", f"→ this machine's port {port}" + (f" ({desc[:60]})" if desc else ""))
                for ext, port, proto, desc in forwards[:15]]

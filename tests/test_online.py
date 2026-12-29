@@ -401,7 +401,8 @@ def test_upnp_forwards_to_this_machine(cat, tmp_path):
 
 def test_upnp_ignores_devices_off_the_local_network(cat, tmp_path):
     fake = FakeNet(ssdp=[{"_from": "192.168.1.1", "location": "http://203.0.113.5/desc.xml"}])
-    assert run(cat, "net.upnp_forwards", make_host(tmp_path), fake).summary.startswith("No router")
+    o = run(cat, "net.upnp_forwards", make_host(tmp_path), fake)
+    assert o.status is Status.UNKNOWN and "no address of its own" in o.summary      # a router did answer
     assert "http://203.0.113.5/desc.xml" not in fake.contacted
 
 
