@@ -2790,7 +2790,9 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
   (`itemscope`, `typeof`, a `rel` around it, each thing in it by what it says it is, and a company's own publisher in that company's); who is told about in another place of the page (`itemref`, `itemid`, `resource` and `about`,
   a `<link>` too, a list in a `rel`) isn't followed, and where a name that isn't shown is in that place, in what the book is about as well, the part counts as not read; so it does where
   one says of itself what it made (`rev="author"`). A name in a tag that says it is a company's is that company's, but where that part of it is somebody else's as well (`itemref`). Two places are taken for the same by the end of their
-  addresses (`_place`: `/people/7/` and `https://example.org/people/7`), which can hold back a page for nothing, and never passes one over. Of
+  addresses that way, but for the ones that reach somebody (`_REACHES`: `mailto:`, `tel:`, whatever has an @ in it): such an address of who made or published
+  the page is listed itself, from JSON-LD's `@id`, a tag's `resource`, `itemid`, `src`, `href` or `content`, and `<dc:publisher>`, unless a company is said to have the very same one;
+  a link that says nothing of the kind is left alone. The rest are compared by their ends (`_place`: `/people/7/` and `https://example.org/people/7`), which can hold back a page for nothing, and never passes one over. Of
   those places a number is kept, not what they are called, for 200,000 at most (`MOST_PLACES`). The links in it (`LINKS`, `data-…`, `on…`) go to other parts of the book or of a
   site (`/home/news`), which are passed over there and nowhere else (`_OF_A_SITE`), unless a folder in one is of those only a home
   folder has (`/home/jane/Pictures/`); what else such a link names (`file:`, `C:\Users\`) counts as anywhere. Each part is read as a stream, up to
