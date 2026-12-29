@@ -700,7 +700,7 @@ Where some are, by a rule, a policy or a zone that is for some alone, whoever is
 (a rule before all others, `priority="-32768"`; a port let in is asked after those that turn away): a port opened SSH to a zone made to keep others out. No rule helps against a direct one, which is asked first: that is said with them; what one does counts against it unless it is known to let on
 or to leave it to the next (`_firewalld_direct`). Where firewalld's settings can't be read, that `--add-port` is for everyone is said with it. What is let in for some and used by nobody now stays as it is. A port that a zone,
 a policy or a rule sends on (`_firewalld_sent`: `<forward-port>`, for IPv4 alone without an address of IPv6 to go to, or in the rule's own version) is let in by no rule, as something else answers there: the commands
-take that out first, and say what that means, but in a rule it is the user's to find. (43 settings, over each version of IP, tried on firewalld 2.5.2: the notes' `lab/firewalld.py`.) A zone that can't be read is said, never passed over. A remote desktop program of another account's whose
+take that out first, and say what that means, but in a rule it is the user's to find. (48 settings, over each version of IP, tried on firewalld 2.5.2: the notes' `lab/firewalld.py`.) A zone that can't be read is said, never passed over. A remote desktop program of another account's whose
 port can't be told refuses both firewalls. What `ss` says is another program's socket is never taken for one of these, whatever its port
 (`_may_be`): xrdp's named socket comes first, else what listens on the port in xrdp.ini, and where 3389 listens too, or instead, xrdp may not have been started
 again since that was changed, so the port isn't known (but for a second remote desktop, which has 3389 by right); SSH's is the
@@ -911,9 +911,9 @@ keeps, gives the commands for all of them, and refuses an option that would leav
   behind ufw's own line for it, and a line that sends another port alone on (80 to 8080): it stops at more than the app does, and at any rule for some that lets in a port in use, by its number, a list, a range or an app.
   Where the kernel has no IPv6 (`/proc/sys/net/ipv6`), ufw makes no rule for it, and none is asked for. The rules are read up to 16 MB (`UFW_MOST`): a long
   list of blocked addresses was "too large" at 256 KB. The commands for doing it by hand stop at any such rule. A relay's connection goes out, to where isn't known: any rule that keeps something from going out may be for it.
-  (67 rules on each IP version tried on ufw 0.36.2, each with a new connection from the other computer afterwards: the notes' `lab/ufw-narrow.py`; and 2,000
-  random sets of rules held against ufw's own program, with one to three connections at once, known to the app or not, and each way out followed as it is written until ufw was on; and 120,000 random
-  before.rules held against a model of netfilter: of 41,800 that cut the connection, none was missed.)
+  (94 sets of rules on each IP version tried on ufw 0.36.2, each with a new connection from the other computer, or to it, afterwards: the notes' `lab/ufw-narrow.py`; and 2,000
+  random sets of rules held against ufw's own program, with one to three connections at once, known to the app or not, and each way out followed as it is written until ufw was on; and 750,000 random
+  before.rules and after.rules held against a model of netfilter, with what answers and the policies of each table: of 309,000 that cut the connection, none was missed, nor any of 17,300 by the script.)
   A connection that comes inside another one needs what brings that in (`_by_vpn`, for ufw and firewalld alike). Which it came by is told by
   the way back to the other end as well as by the address it is to (`_came_by`: one through a VPN can be to the address on the home network);
   what counts is any VPN's interface, a TAP device with an address, PPP that isn't the way to the internet, and the kernel's own tunnels
