@@ -396,8 +396,6 @@ class Backing:
                 if nowhere:                     # from the folder mount was run in, which nothing says (cd /mnt/big: its home was taken for the
                     nowhere = m.point != "/usr" or p not in OSTREES_USR     # system's /home): known of ostree's alone
                     p = f"/{p}"
-                    if p != "/usr" and "/sysroot" in self.seen and not self._away(self.seen["/"]) and self._gone(p):
-                        p = "/sysroot"          # (with composefs, / is a view of what is in there, without these)
                 # (Fedora's /run/overlayfs is a link to the drive its changes are kept on.) Where a folder of root's alone is on the way (Fedora's,
                 # Arch's in memory, ostree's), it is that far on what the way there leads to: taken for what the link itself is on,
                 # Fedora's was in memory (review of 2026-12-29), and taken for unknown, every drive was refused for good on an Arch live system

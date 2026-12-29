@@ -290,6 +290,38 @@ def test_an_old_line_of_swap_hides_no_volume(tmp_path, fs, missing):
         assert bool(RT.blocked(said) or said.needed) is (fs is not None), (RT.blocked(said), said.needed)
 
 
+def test_a_volume_whose_file_is_gone_is_nowhere(tmp_path):
+    """An old line of crypttab: the drive its file was on was refused for good."""
+    for i, there in enumerate((True, False)):
+        h = computer(tmp_path / str(i), THREE, [SYSTEM, BIG, OTHER], ON_BIG, files={
+            "/etc/fstab": HOME, "/etc/crypttab": "old /mnt/big/old.img none luks,noauto\n", **({"/mnt/big/old.img": "x"} if there else {"/mnt/big/other": "x"})})
+        named(h, by_uuid={"ROOT": "sda2"})
+        assert may_hold(h, *(["sdb"] if there else [])) and offered(h) == ({"sdc"} if there else {"sdb", "sdc"})
+
+
+def test_what_is_mounted_is_no_closed_volume_whatever_lsblk_says_of_it(tmp_path):
+    """udev had no answer yet, or none for lsblk: no type, and a filesystem that is in use."""
+    h = computer(tmp_path, THREE, [SYSTEM, SPARE, n("sdc", "disk", ch=[n("sdc1", mp="/mnt/x")])], ROOT + "90 22 8:33 / /mnt/x rw - ext4 /dev/sdc1 rw\n", files={"/etc/fstab": HOME})
+    named(h, by_uuid={"ROOT": "sda2"})
+    assert Backing(h, blockdev.read_devices(h))._closed_drives() == set()
+
+
+def test_an_image_that_is_in_what_may_be_in_an_image(tmp_path):
+    """/home is in /mnt/a/a.img, and /mnt/a, which isn't here, may be in b.img on sdb. What was found of a.img before b.img was known isn't all there is."""
+    h = computer(tmp_path, THREE, [SYSTEM, BIG, OTHER], ON_BIG, files={
+        "/etc/fstab": "UUID=GONE /mnt/a ext4 noauto 0 0\n/mnt/a/a.img /home ext4 loop,noauto 0 0\n", "/mnt/big/b.img": "x",
+        "/etc/crypttab": "a /mnt/a/a.img none luks\nb /mnt/big/b.img none luks\n"})
+    named(h, by_uuid={"ROOT": "sda2"})
+    assert "sdb" not in offered(h) and "sdc" in offered(h)
+
+
+def test_two_that_arent_mounted_are_two(tmp_path):
+    h = computer(tmp_path, THREE, [SYSTEM, SPARE, n("sdc", "disk", ch=[n("sdc1", fs="crypto_LUKS")])], ROOT, files={"/etc/fstab": HOME + "UUID=GONE /opt ext4 noauto 0 0\n"})
+    named(h, by_uuid={"ROOT": "sda2"})
+    said = RT.blocked(RT.find(h, "sdc"))
+    assert "mount /home and /opt, and choose" in said and "the computer does without them, take the line of /home and /opt out of /etc/fstab" in said
+
+
 def test_what_to_mount_is_what_isnt_mounted(tmp_path):
     """/opt is a link into /mnt/ssd, which isn't here: "mount /opt, or take its line out of /etc/fstab", which has none for it."""
     h = computer(tmp_path, THREE, [SYSTEM, SPARE, n("sdc", "disk", ch=[n("sdc1", fs="crypto_LUKS")])], ROOT, files={"/etc/fstab": "UUID=SSD /mnt/ssd ext4 nofail 0 2\n"})
@@ -393,11 +425,12 @@ def test_a_folder_of_an_overlay_by_a_relative_name(tmp_path):
     h = computer(tmp_path / "u", THREE, [SYSTEM, BIG, OTHER], ON_BIG + line.format("/home", "/home", "u"))
     with pytest.raises(RT.Refused, match="what is under /home couldn't be read"):
         RT.disks(h)
-    for i, name in enumerate(("home", "srv")):              # (names that are there on the system's drive too)
-        h = computer(tmp_path / str(i), THREE, [SYSTEM, BIG, OTHER], ON_BIG + line.format("/home", "/home", name))
-        (h.root / "home").mkdir(exist_ok=True)
-        (h.root / "srv").mkdir()
-        with pytest.raises(RT.Refused, match="what is under /home couldn't be read"):
+    # (names that are there on the system's drive too; and ostree's own, but for another folder, and another than its own for /usr)
+    for i, (point, name) in enumerate((("/home", "home"), ("/home", "srv"), ("/home", "usr"), ("/home", ".usr-ovl-upper"), ("/usr", "srv"))):
+        h = computer(tmp_path / str(i), THREE, [SYSTEM, BIG, OTHER], ON_BIG + line.format(point, point, name))
+        for folder in ("home", "srv", "usr", ".usr-ovl-upper"):
+            (h.root / folder).mkdir(exist_ok=True)
+        with pytest.raises(RT.Refused, match=f"what is under {point} couldn't be read"):
             RT.disks(h)
     h = computer(tmp_path / "o", THREE, [SYSTEM, BIG, OTHER], ON_BIG + line.format("/usr", "usr", ".usr-ovl-upper"))      # ostree's hotfix
     (h.root / ".usr-ovl-upper").mkdir()
@@ -435,7 +468,12 @@ def test_a_layer_only_root_can_tell_the_place_of_beside_many_containers(tmp_path
         (h.root / folder).chmod(0)
     try:
         said = RT.blocked(RT.find(h, "sdb"))
-        assert "(/home, perhaps: sudo realpath /root/ov/u says where that is)" in said and asked.count("/var/lib/docker/overlay2/3/merged") <= 4
+        assert "(/home, perhaps: sudo realpath /root/ov/u says where that is)" in said
+        for i in range(6):                              # (six more to any place that is mounted)
+            os.symlink(f"/root/there/{i}", h.root / f"usr/to{i}")
+        asked.clear()
+        said = RT.blocked(RT.find(h, "sdb"))
+        assert "sudo realpath /root/ov/u says" in said and "docker" not in said and asked.count("/var/lib/docker/overlay2/3/merged") <= 2
     finally:
         for folder in ("root", "var/lib/docker"):
             (h.root / folder).chmod(0o755)
