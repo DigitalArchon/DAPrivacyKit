@@ -791,27 +791,38 @@ def _names_apart_steps(host) -> list[Step]:
     """What to do about a domain whose names are looked up outside the VPN (network.names_apart), devices of the local network's
     own aside."""
     from ...host import NoAnswer
-    from ...network import carrying_vpn_links, vpn_links
-    from ..network import names_apart, names_under
+    from ...network import by_route, carrying_vpn_links, vpn_links
+    from ..network import names_apart, names_under, resolved_links
     vpns = vpn_links(host)
+    others = "whatever the VPN takes" if vpns else "whatever takes the others"
     try:
+        set_up = resolved_links(host)
         apart = [a for a in names_apart(host, vpns, carrying_vpn_links(host, vpns) if vpns else []) if not a.local]
     except NoAnswer:
         return []
-    links = [n for n in dict.fromkeys(n for a in apart for n in a.links) if n != "Global"]
+    sections = [*dict.fromkeys(n for a in apart for n in a.links)]
+    links = [n for n in sections if not by_route(n)]
     steps = []
     if links:
         steps.append(Step(f"If you don't know the domain: {names_under([a for a in apart if set(a.links) & set(links)])}",
-                          "Its names are looked up on the network that gave it out, whatever the VPN takes. A workplace's or a home router's own "
+                          f"Its names are looked up on the network that gave it out, {others}. A workplace's or a home router's own "
                           "domain is right as it is: its names are known only there. For any other, the first command lists every domain and the "
                           "others take them off that connection, until it next connects: names of devices there stop being found by their short "
-                          "names too. For a VPN set up in NetworkManager, the DNS priority above does it for good, for every network.",
-                          commands=["resolvectl domain", *(f'sudo resolvectl domain {shlex.quote(n)} ""' for n in links)]))
+                          "names too." + (" For a VPN set up in NetworkManager, its DNS priority (ipv4.dns-priority -50) does it for good, for every network." if vpns else ""),
+                          # (without a domain, one that wasn't asked other names is asked all of them, unless it is told not to be)
+                          commands=["resolvectl domain", *(c for n in links for c in (f'sudo resolvectl domain {shlex.quote(n)} ""', *(
+                              [f"sudo resolvectl default-route {shlex.quote(n)} no"] if not set_up[n]["default_route"] else [])))]))
     if any("Global" in a.links for a in apart):
         steps.append(Step(f"A domain in this computer's own settings: {names_under([a for a in apart if 'Global' in a.links])}",
-                          "Domains= in systemd-resolved's settings sends the names under it to the DNS servers set there, whatever the VPN takes. "
+                          "Domains= in systemd-resolved's settings sends the names under it to the DNS servers set there, " + others + ". "
                           "The command shows the settings and the file each is in; take the domain out if you don't need it.",
                           commands=["systemd-analyze cat-config systemd/resolved.conf"]))
+    for n in sections:
+        if n != "Global" and by_route(n):
+            steps.append(Step(f"A DNS delegate: {names_under([a for a in apart if n in a.links])}",
+                              f"A file for systemd-resolved sends the names under it to the DNS servers it names, {others}. The command shows it and "
+                              "where it is; take it out if you don't need it, then restart systemd-resolved (or the computer).",
+                              commands=[f"grep -rs . --include={shlex.quote(n.removeprefix('Delegate ') + '.dns-delegate')} /etc/systemd /run/systemd /usr/lib/systemd"]))
     return steps
 
 

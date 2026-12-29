@@ -1129,10 +1129,11 @@ def resolved_links(host: Host) -> dict[str, dict]:
     name: str | None = None
     label = ""
     for line in r.stdout.splitlines():
-        m = re.match(r"^(Global|Link \d+ \((\S+)\))", line)
-        if m:
-            name, label = m.group(2) or "Global", ""
-            out[name] = {"servers": False, "default_route": False, "route_all": False, "dot": None, "mdns": None,
+        if section := net.resolved_section(line):
+            name, label = section, ""
+            # (a delegate's lookups are encrypted as the global settings say, which come first)
+            dot = out.get("Global", {}).get("dot") if name != "Global" and net.by_route(name) else None
+            out[name] = {"servers": False, "default_route": False, "route_all": False, "dot": dot, "mdns": None,
                          "llmnr": None, "domains": [], "fallback": []}
             continue
         if name is None:
@@ -1180,10 +1181,18 @@ def resolved_destinations(links: dict[str, dict]) -> list[str]:
     return [n for n, s in links.items() if s["servers"] and (s["default_route"] or n == "Global")]
 
 
+def _servers_by_route(host: Host, asked: list[str]) -> list[str]:
+    """The DNS servers of those among `asked` that have no link of their own (net.by_route)."""
+    from ..vpn import resolver_addresses
+    return [a for name, found in resolver_addresses(host).items() if name in asked and net.by_route(name) for a in found]
+
+
 # endings no internet site has: kept for local names (RFC 6761, 6762 appendix G and 8375, ICANN's .internal), those of
-# containers (LXD's, Incus's), and the ones home routers give the network they make
+# containers (LXD's, Incus's), "invalid" (domain_not_set.invalid, a router's without one), and the ones home routers and
+# Windows' connection sharing give the network they make (none is in the root zone: IANA's list of 2026-12-29)
 LOCAL_NAMES = {"lan", "home", "local", "localdomain", "localhost", "internal", "intranet", "private", "corp", "home.arpa",
-               "test", "lxd", "incus", "fritz.box", "speedport.ip", "attlocal.net"}
+               "test", "invalid", "lxd", "incus", "fritz.box", "speedport.ip", "attlocal.net", "mshome.net", "router", "gateway", "station",
+               "wlan", "intern", "workgroup", "homenet", "localnet", "modem"}
 # the addresses of private networks, looked up backwards ("whose is 192.168.1.5?")
 _PRIVATE_REVERSE = re.compile(r"(?:^|\.)(?:(?:10|127|168\.192|254\.169|(?:1[6-9]|2\d|3[01])\.172|(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])"
                               r"\.100)\.in-addr|(?:[cd]\.f|[89ab]\.e\.f)\.ip6)\.arpa$")
@@ -1228,7 +1237,7 @@ def names_apart(host: Host, vpns: list[str], full: list[str]) -> list[NamesApart
         domains = [d for d in s["domains"] if d != "."]
         if not domains or not s["servers"] or name in all_of_it or name in full:
             continue
-        if name in vpns or name == "Global":            # each server by the way to it
+        if name in vpns or net.by_route(name):          # each server by the way to it
             by = {a: _tunnels_server_by(host, name, a) if name in vpns else _resolver_by(host, a) for a in servers.get(name, [])}
             if by and all(via in vpns for via in by.values()):
                 continue
@@ -1254,11 +1263,13 @@ def _ways(apart: list[NamesApart]) -> str:
 
 
 def apart_evidence(apart: list[NamesApart]) -> list[Evidence]:
-    """A line for each, by its domain; a company's is a name, left out of a report that hides names."""
+    """A line for each, by its domain; a company's is a name, left out of a report that hides names, where it is known from here alone: so
+    each of those is in it, and first (the eleventh was left out here, and stood in the text)."""
+    ours = [a for a in apart if not a.local and not anybodys_sites(a.domain)]
     return [Evidence.val(a.domain if named else f"Names under {a.domain}", ("names under it are " if named else "") +
                          (f"asked of {', '.join(a.ways)[:200]}" if a.ways else "answered on this computer, or by a server whose route isn't known"),
                          named=named)
-            for a in apart[:10] for named in [not a.local and not anybodys_sites(a.domain)]]
+            for a in [*ours, *[a for a in apart if a not in ours][:10]] for named in [a in ours]]
 
 
 def apart_notes(apart: list[NamesApart], vpn: bool = True) -> list[Note]:
@@ -1289,7 +1300,8 @@ def resolved_announces(links: dict[str, dict], proto: str) -> bool:
 
 def resolved_answers(host: Host) -> bool | None:
     """Whether programs' lookups go through systemd-resolved: /etc/resolv.conf names its stub (127.0.0.53, or
-    127.0.0.54), or nsswitch.conf's hosts line asks it (nss-resolve); None when resolv.conf can't be read."""
+    127.0.0.54), or nsswitch.conf's hosts line asks it (nss-resolve) and it runs: Arch's names it as it comes, and
+    without it the lookups go to resolv.conf's servers. None when resolv.conf can't be read, or that isn't known."""
     conf = host.read_sys("/etc/resolv.conf")
     if conf is None:
         return None
@@ -1297,7 +1309,12 @@ def resolved_answers(host: Host) -> bool | None:
     if any(s.startswith(("127.0.0.53", "127.0.0.54")) for s in servers):
         return True
     hosts = re.search(r"^\s*hosts:(.*)$", host.read_sys("/etc/nsswitch.conf") or "", re.M)
-    return bool(hosts and re.search(r"\bresolve\b", hosts.group(1)))
+    if not hosts or not re.search(r"\bresolve\b", hosts.group(1)):
+        return False
+    try:
+        return bool(resolved_links(host))
+    except NoAnswer:
+        return None
 
 
 def route_link(host: Host, address: str) -> str | None:
@@ -1425,6 +1442,14 @@ def app_servers_unsure(host: Host, prov, full: list[str]) -> list[str] | None:
     else:
         servers = [a for found in tunnel_resolvers(host, full).values() for a in found]
     return [a for a in servers if a not in prov.resolvers and _resolver_by(host, a) is None] if servers else None
+
+
+def app_unsure(host: Host) -> str:
+    """The VPN app that lets lookups out to its own server alone, where which way that one is reached can't be told, or ""."""
+    vpns = vpn_links(host)
+    full = carrying_vpn_links(host, vpns) if vpns else []
+    app = protecting_app(host, full) if full else None
+    return app.name if app and app_servers_unsure(host, app, full) != [] else ""
 
 
 @register
@@ -1583,16 +1608,16 @@ class VpnLeaks(Check):
         # A "~." routing domain on the VPN's link (or the global settings) sends every query there and keeps the
         # other links out, unless they carry "~." too (systemd-resolved(8)); without one, every link with
         # DefaultRoute is asked as well. One without a DNS server is asked nothing, and keeps nothing out.
-        from ..vpn import resolver_addresses, tunnel_resolvers
+        from ..vpn import tunnel_resolvers
         asked = resolved_destinations(links)
         captured = [name for name in asked if links[name]["route_all"]]
         # (a container's or a virtual machine's link: its server is on this computer, and whom that asks isn't read)
         here = [name for name in asked if name not in vpns and net.HOST_ONLY_IFACES.match(name)]
-        leaking = [name for name in asked if name not in (*vpns, *here, "Global")]
-        # the global settings' servers have no link of their own: each is reached by whatever route leads to it, and one
+        leaking = [name for name in asked if name not in (*vpns, *here) and not net.by_route(name)]
+        # the global settings' servers, and a DNS delegate's, have no link of their own: each is reached by whatever route leads to it, and one
         # on the local network (DNS=192.168.1.1 in resolved.conf, or a nameserver it took from resolv.conf) is outside.
         # So are the fallback servers it was built with, asked where no link and no setting has one to ask
-        servers = resolver_addresses(host).get("Global", []) if "Global" in asked else [] if asked else links.get("Global", {}).get("fallback") or []
+        servers = _servers_by_route(host, asked) if asked else links.get("Global", {}).get("fallback") or []
         global_out, lost = [], []
         for a in servers:
             via = _resolver_by(host, a)
@@ -1838,10 +1863,9 @@ def _tunnels_asked(host: Host, vpns: list[str], full: list[str], app) -> list[st
         return sorted({t for t in through if t is not None}) if servers and all(t in vpns for t in through) else []
     links, tunnels = resolved_links(host), asked_tunnels(host, vpns, full)
     leaking = VpnLeaks._leaking(host, vpns, full, []) if links else None
-    if leaking is None or leaking and not app or tunnel_dns_outside(host, tunnels, vpns, app):
+    if leaking is None or leaking and not app or tunnel_dns_outside(host, tunnels, vpns, app) or app and app_servers_unsure(host, app, full) != []:
         return []
-    from ..vpn import resolver_addresses
-    of_all = resolver_addresses(host).get("Global", []) if "Global" in resolved_destinations(links) else []
+    of_all = _servers_by_route(host, resolved_destinations(links))
     return [n for n in vpns if n in tunnels and links.get(n, {}).get("servers") or n in {_resolver_by(host, a) for a in of_all}]
 
 
@@ -1861,6 +1885,8 @@ def dns_outside_tunnel(host: Host) -> list[str] | None:
     if leaking is None:                     # but for the VPN's own servers that are known to be asked outside it
         return own or None
     if app:
+        if app_servers_unsure(host, app, full) != []:
+            return own or None
         leaking = []                # its app rejects lookups to other links' servers
     return leaking + own
 
@@ -1875,6 +1901,9 @@ def firefox_doh(scan: Scan) -> tuple[int, list[str]]:
     profiles = mozilla_profiles(scan.host, scan.paths, family_names("mozilla"))
     return len(profiles), [p.label for p in profiles
                            if ff_value(p, firefox_prefs(scan.host, p.path), "network.trr.mode") in (2, 3)]
+
+
+OTHERS_ENCRYPTED = "Every other lookup"            # the evidence beside names that go elsewhere: the guide is about those then
 
 
 @register
@@ -1913,6 +1942,8 @@ class DnsUnencrypted(Check):
             shown, said = [*ev, *more, *apart_evidence(apart)], [*first, *apart_notes(apart, bool(tunnel)), *notes]
             if not away:
                 return passed(f"{text}{but}.", *shown, notes=said)
+            if not tunnel:
+                shown.append(Evidence.val(OTHERS_ENCRYPTED, "encrypted (DNS over TLS)"))
             if ways := _ways(away):
                 return warned(f"{text}, except for {names_under(away)}: those are sent unencrypted, via {ways}.", *shown, notes=said)
             return unknown(f"{text}, except for {names_under(away)}: whether those are encrypted couldn't be told.", *shown, notes=said)
@@ -1920,7 +1951,10 @@ class DnsUnencrypted(Check):
         def unencrypted(text: str, warn: bool = False) -> Outcome:
             if tunnel:
                 return encrypted(f"DNS lookups go inside the VPN tunnel ({', '.join(tunnel)}), encrypted on their way",
-                                 Evidence.val(f"Every {'other ' if apart else ''}lookup goes into", ", ".join(tunnel)), first=(tunnel_note,))
+                                 Evidence.val(f"{OTHERS_ENCRYPTED} goes into" if apart else "Every lookup goes into", ", ".join(tunnel)), first=(tunnel_note,))
+            if app := app_unsure(host):
+                return unknown(f"Couldn't tell whether lookups go into the VPN's tunnel, encrypted on their way: which way the DNS server that {app}'s app "
+                               "set is reached couldn't be read. One on your local network is asked outside the tunnel, unencrypted.", *ev, notes=notes)
             if not warn and profiles and len(doh) == profiles:
                 # what a browser looks up is the most of it: a risk, below the problem
                 return warned("Firefox encrypts its own lookups (DNS over HTTPS), but other programs' are sent "

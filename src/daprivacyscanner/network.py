@@ -103,6 +103,22 @@ def ephemeral_range(host: Host) -> tuple[int, int]:
         return DEFAULT_EPHEMERAL
 
 
+# the sections of `resolvectl status`: the settings for all of it, each link's, and since systemd 258 each DNS delegate's (a domain
+# with servers of its own, dns-delegate.d), which come last and were taken for more of the last link's, a VPN's mostly
+RESOLVED_SECTION = re.compile(r"^(?:Global|Link \d+ \((\S+)\)|(Delegate \S.*?)\s*$)")
+
+
+def resolved_section(line: str) -> str | None:
+    """Whose settings follow a line of `resolvectl status`: "Global", an interface's name, "Delegate corp"; None for any other line."""
+    m = RESOLVED_SECTION.match(line)
+    return (m.group(1) or m.group(2) or "Global") if m else None
+
+
+def by_route(section: str) -> bool:
+    """Whether systemd-resolved asks the servers of a section by the route to each: they have no link of their own."""
+    return section == "Global" or section.startswith("Delegate ")
+
+
 # interfaces that reach only this computer's own containers and virtual machines (Docker's, Podman's, libvirt's, LXC's
 # bridges and the virtual cables to them): a service bound to their address isn't offered to other machines
 HOST_ONLY_IFACES = re.compile(r"^(docker\d*|br-[0-9a-f]{12}|virbr\d+|lxcbr\d+|lxdbr\d+|podman\d+|cni-?\w*|veth\w*|vnet\d+|"

@@ -1014,7 +1014,10 @@ those it is unknown (`_leaking`). A server set on a VPN's own link is asked thro
 (`_tunnels_server_by`): a WireGuard file's `DNS = 192.168.1.1` stays in the tunnel, and was asked on the local network only by older ones. Such a
 server in an app that rejects other lookups is judged by its route: Mullvad's firewall lets it be asked outside the tunnel alone.
 Unknown too is a server set in such an app whose route can't be read, unless it is the provider's own in the tunnel
-(`app_servers_unsure`; `resolvers` in vpn-providers.yaml). A leak that is known is said all the same, with a line that the rest couldn't
+(`app_servers_unsure`; `resolvers` in vpn-providers.yaml), in net.vpn_leaks, net.dns_unencrypted and net.dns_leak alike. `resolve` in nsswitch.conf says that
+systemd-resolved answers only where it runs (`resolved_answers`): Arch's has it as it comes. A DNS delegate (systemd 258: a file in dns-delegate.d, listed by
+`resolvectl status` after the links) is a section of its own (`network.resolved_section`), whose servers are asked by the route to each, as the global ones are;
+they were taken for the last link's, a VPN's mostly. A leak that is known is said all the same, with a line that the rest couldn't
 be told: an unknown never hides it. In an ordinary provider's
 network the routes have to go into the tunnel as well (a VPN of one's own, at home or at work, comes out in an ordinary provider's
 network); its page is reached over IPv6 round a tunnel for IPv4 alone, and then the network it saw is the internet provider's
@@ -1027,7 +1030,9 @@ That can be meant (a company's split DNS, a home router's `lan`), or be a networ
 tunnel takes, in net.vpn_leaks, net.dns_unencrypted and net.dns_leak alike. An ending no internet site has (`LOCAL_NAMES`, private addresses looked up
 backwards) leaves the pass standing, with the exception in it: nearly every home network has one. An ending sites of all kinds have (`com`, `co.uk`) is a
 finding, and any other a risk, with the domain named so that the user can tell whether it is theirs. A domain that may be an employer's is a
-name (`named` evidence), left out of a report that hides names. An app that rejects lookups to others' servers (Mullvad's) rejects these too.
+name (`named` evidence), left out of a report that hides names, all through: so each of those is in the evidence, however many there are (`apart_evidence`). The
+commands that take a domain off a connection also keep it from being asked every name where it wasn't (`resolvectl default-route LINK no`: without a
+domain for routing alone it is a default route). An app that rejects lookups to others' servers (Mullvad's) rejects these too.
 
 ### Check for updates…
 

@@ -12,7 +12,7 @@ from ... import network as net
 from ...fix import BluetoothSet, Command, GSettingsSet, NmSet, RootChange, WriteFile, bus_reload, shell
 from ...guide import Guide, Option, Step
 from .._util import human_size, installed, isfile, processes, read_text, removed_while_running, systemctl_state
-from ..network import by_containers, docker_published
+from ..network import OTHERS_ENCRYPTED, by_containers, docker_published
 from . import (RemoteAccess, guide, is_address, option, evidence, unit_exists, service_off, dropin, flathub_install, install, remove, remote_access,
                remote_ports_text, remote_session)
 
@@ -1117,6 +1117,10 @@ def dns_unencrypted(check, scan, outcome, resolved: bool | None = None):
               "provider still see the address of every server you connect to and, for most sites, its name, which "
               "the browser sends unencrypted as each connection starts (Encrypted Client Hello hides it, where both "
               "the site and the browser use it). A VPN or Tor hides those too.")
+    from .advice import _names_apart_steps
+    if resolved is None and any(e.label.startswith(OTHERS_ENCRYPTED) for e in outcome.evidence) and (names := _names_apart_steps(scan.host)):
+        return Guide(check.id, "Encrypt DNS", "Every other lookup is encrypted on its way. Those for the names under a domain that has a DNS server of its own "
+                     "go there as that server takes them.", [*names, Step("Check again", "Scan again: no names should be left out of what it says then.")])
     if resolved is None:
         resolved = any(str(v).startswith("127.0.0.53") for v in evidence(outcome, "Nameservers in /etc/resolv.conf"))
     path = "/etc/systemd/resolved.conf.d/60-daprivacyscanner-dot.conf"
