@@ -2590,13 +2590,20 @@ and at `/cdrom` and `/iso`, where anybody can mount a stick, only with the kerne
 `Backing._live`, and the drives of the layers that can be told count all the same (`_known`: the one a live system writes to was
 offered when another layer couldn't be found); where the live system was started to keep its changes (`persistent`, `persistence`,
 `rd.live.overlay=`, `rd.overlay=`, `cow_label=`, `cow_device=`) and its writable layer can't be found, the device that command names counts,
-or every drive is refused (`_kept`: Ubuntu's start-up system mounts it at `/cow`, which no list of mounts has once the system runs,
-and finds it by its label, `writable` or `casper-rw`; dracut's `readonly` has it beneath a layer in memory, so the named device counts
-whatever the upper layer is on); a layer reached through a folder this user may not look into can be on any drive; a
+or every drive is refused, as it is where `/proc/cmdline` can't be read (`_kept`: Ubuntu's start-up system mounts it at `/cow`, which no list of mounts has once the system runs,
+and finds it by its label, `writable` or `casper-rw`, which can be a file's on a drive nothing names; dracut's `readonly` has it beneath a layer in memory, so the named device counts
+whatever the upper layer is on); a layer reached through a folder this user may not look into is on what the way there is on as far as it can
+be followed (Fedora's link leads out of memory, Arch's folder and ostree's don't); an overlay's options have a space, a comma, a colon and a
+backslash escaped, twice over, and NixOS's name the layers by where its start-up system had the root (`/mnt-root`, `_layers`); a
 filesystem the kernel says is mounted (`/sys/fs/ext4` and its like, by device) and that the mount table doesn't have, a container's say,
 may be the system's too (`_unseen`): `dd` writes over it all the same, and what to do is to close the container or restart, not to unmount;
 a further device that fstab's options name (an XFS's log) counts wherever the filesystem itself is, closed or not connected, and one that
-isn't connected either is on none (`_named_device`); a mount point named through a link is where mount puts it (`_place`); a folder that fstab binds to `/tmp`, say, and that isn't there is what the system does without, `Backing._missing`; swap on a ZFS volume is on its pool's drives, by udev's name for it); every drive is refused while that
+isn't connected either is on none (`_named_device`), unless the filesystem itself is here, whose other part is then here by another name;
+what `/etc/fstab` or crypttab names and udev has no link for is taken for not connected only where it can't be inside of something that
+isn't open (`_any_closed`: an encrypted volume, one crypttab alone names because its header is kept apart, a RAID's member, a bcache, a Stratis
+pool, a DRBD or BitLocker, or an LVM group with room for a volume that isn't active, `_has_room`; swap with another key at each start holds nothing, and a
+volume isn't inside of itself when its own key or header is looked for, `opening`); a UUID may stand in quotes (`as_node`), and a device may be named by a udev
+rule's own link, `/dev/usbkey` (`blockdev.kernel_name`); a mount point named through a link is where mount puts it (`_place`); a folder that fstab binds to `/tmp`, say, and that isn't there is what the system does without, `Backing._missing`; swap on a ZFS volume is on its pool's drives, by udev's name for it); every drive is refused while that
 can't be told, `/etc/fstab` or the mount table being unreadable included, and one with a partition or an open volume
 `lsblk` didn't list (looked for upwards as well, `left_out`), or whose type it doesn't say (`_kind_missing`), is refused by itself. None of this is the last word: every
 command that erases begins with `sudo wipefs -qna DEVICE &&`. That opens the drive as its only user and changes
@@ -2619,10 +2626,10 @@ open, `wipefs -n` succeeds on it (tried on Fedora 45), and without it the other 
 LUKS volume whose own keys are elsewhere shows as nothing known: `blkid -p` in the guide says what its first bytes are, before anything it is
 in is closed (BitLocker and VeraCrypt keep their keys with what they encrypt, plain dm-crypt has none). What other volumes may need of
 the drive and only their owner can tell is a step of its own (`_needed`, "Keep the keys other drives need"): a key file crypttab names there, in
-systemd's form or Debian's `passdev`; the header of an open volume that is on no device; and `/etc/crypttab` itself where only root can read
+systemd's form or Debian's `passdev`, or in `tcrypt-keyfile=`, each of them; the header of an open volume that is on no device; and `/etc/crypttab` itself where only root can read
 it (0600, as Fedora's installer makes it), with the command that shows it: unreadable is never taken for empty. What the computer starts from
 can have its key on a stick that crypttab doesn't name: the kernel's command line (`rd.luks.*` of systemd and dracut, `cryptkey=` of
-mkinitcpio's encrypt hook, Debian's `cryptopts=`) and `/etc/crypttab.initramfs` are read too (`Backing.volumes`; a path of theirs without a
+mkinitcpio's encrypt hook, Debian's `cryptopts=`) and `/etc/crypttab.initramfs` are read too (`Backing.volumes`, which says so where one can't be; a path of theirs without a
 device is in the start-up image, and left out). A drive with nothing on it is asked about as well: a stick can be the key itself, with
 no filesystem, and nothing shows that. A line of it whose
 header isn't there any more (the device holds another filesystem now) stops nothing. A file's path says which drive it is on only once all
@@ -2637,7 +2644,7 @@ Neither is ever "all of it on this drive", which alone says that a header goes w
 of a volume on a share was offered for erasing: the look at the fixes of 2026-12-29). Only where both are to be in one folder that isn't
 there until something is mounted do they go together, whichever drive that is (`Backing.beside`), and not where something is to be mounted on
 either file itself (a file of another drive's can be bound over it), nor in a folder that is several shown as one, a pool or an overlay, each on a
-drive of its own (`Later.apart`). What a systemd drop-in adds to fstab's line (`Options=rtdev=…`)
+drive of its own, or that may be one: of a type that isn't known, a folder of one of these, or an automount's whose map doesn't say (`Later.apart`). What a systemd drop-in adds to fstab's line (`Options=rtdev=…`)
 is looked at beside the line (`Backing.system`), not taken for the same because the place and the device are. A header that isn't where it is said to
 be, with all mounted, is on no drive that is known: the step for keys says to look for it, on every drive with something on it. A path that goes through a folder the user may not look into
 (`/root/header`) says nothing of the drive, for a link in there can lead to any (`Backing._follow`; it was taken for the system's own, and the

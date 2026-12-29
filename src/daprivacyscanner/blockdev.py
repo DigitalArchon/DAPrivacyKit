@@ -245,17 +245,22 @@ def seen_mounts(mounts: list[Mount]) -> dict[str, Mount]:
 
 def kernel_name(host: Host, node: str) -> str | None:
     """The kernel's name (sda2, dm-1) of a device by its node: /dev/sda2, /dev/dm-1, /dev/mapper/NAME, a link to one in
-    /dev/disk. None where /sys has none by it."""
-    name = node.removeprefix("/dev/")
-    if name.startswith("mapper/"):
-        wanted = name.removeprefix("mapper/")
-        return next((k for k, v in dm_names(host).items() if v == wanted), None)
-    if "/" in name:
+    /dev/disk, or one of a udev rule's own (SYMLINK+="usbkey": /dev/usbkey, a stick with a key was offered for erasing without a
+    word of it). None where /sys has none by it."""
+    for _ in range(5):                          # (a rule's own can lead to one in /dev/disk)
+        name = node.removeprefix("/dev/")
+        if name.startswith("mapper/"):
+            wanted = name.removeprefix("mapper/")
+            return next((k for k, v in dm_names(host).items() if v == wanted), None)
+        if "/" not in name and sys_block(host, name) is not None:
+            return name
+        if not node.startswith("/"):
+            return None
         try:
-            name = os.path.basename(os.readlink(host.sys_path(node)))
+            node = os.path.normpath(os.path.join(os.path.dirname(node), os.readlink(host.sys_path(node))))
         except (OSError, ValueError):
             return None
-    return name if sys_block(host, name) is not None else None
+    return None
 
 
 def device_of(host: Host, m: Mount) -> str | None:

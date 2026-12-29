@@ -201,9 +201,8 @@ def test_a_layer_in_a_folder_of_roots_alone_isnt_in_memory(tmp_path):
     try:
         named(h, by_uuid={"AB-12": "sda1"})
         assert offered(h) == {"sdc"}
-        (h.root / "dev/disk/by-uuid/AB-12").unlink()
-        with pytest.raises(RT.Refused, match="keeps its changes on couldn't be found"):
-            RT.disks(h)
+        (h.root / "dev/disk/by-uuid/AB-12").unlink()                    # by the way there alone
+        assert offered(h) == {"sdc"}
     finally:
         (h.root / "run/initramfs/overlayfs/LiveOS").chmod(0o755)
 

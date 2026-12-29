@@ -4051,7 +4051,7 @@ def erase_facts(args: dict) -> dict:
 
 
 def key_places(args: dict) -> dict:
-    """{"places": {a file /etc/crypttab names as a key (its third field) or a header (header=): [the path with its links
+    """{"places": {a file /etc/crypttab names as a key (its third field, tcrypt-keyfile=) or a header (header=): [the path with its links
     followed, whether something is there]}}, for Retire a drive: a link in a folder of root's can lead to the drive that is to be
     erased. Only those files, never one the request names; nothing of them is opened. What can't be told is left out."""
     try:
@@ -4059,7 +4059,7 @@ def key_places(args: dict) -> dict:
     except (OSError, Refused) as e:
         raise Refused(f"/etc/crypttab couldn't be read: {e}") from None
     fields = [ln.split() for ln in lines if ln.strip() and not ln.lstrip().startswith("#")]
-    named = [x for f in fields for x in (*f[2:3], *(o.removeprefix("header=") for o in ",".join(f[3:4]).split(",") if o.startswith("header=")))]
+    named = [x for f in fields for x in (*f[2:3], *(o.partition("=")[2] for o in ",".join(f[3:4]).split(",") if o.startswith(("header=", "tcrypt-keyfile="))))]
     table = _watch_mountinfo()
     places = {}
     for path in list(dict.fromkeys(named))[:KEY_PLACES]:

@@ -358,12 +358,11 @@ def _needed(d: Disk, host: Host, devices: list[blockdev.Device], where: Backing)
     lines, d.crypttab_shut = where.volumes()
     empty = len(d.tree) == 1 and not d.tree[0].fstype       # nothing on it that has a name: a key can be, as it is, and nothing shows that
     told: set[tuple[str, ...]] = set()
-    for said, f in lines:
+    for said, f in where.opening(lines):
         on = where.volume(f[1])
         if on and on <= {d.name}:
             continue                            # all of it is on this drive
         whose = f"{f[0]}, an encrypted volume{_apart(on, d)}, is opened with a "
-        key = where.place(f[2]) if len(f) > 2 and not where.beside(f[1], f[2]) else Place()
         which = blockdev.kernel_name(host, where.as_node(f[1])) or f[1]
         if not empty:                           # (a header has a name, and a blank drive nothing that has one)
             for option in _header_options(f):
@@ -371,29 +370,31 @@ def _needed(d: Disk, host: Host, devices: list[blockdev.Device], where: Backing)
                     told.add((which, option))
                     d.needed.append(f"{whose}header kept apart from it, which holds its keys and couldn't be found ({option}, in {said}). Look "
                                     "for it on this drive, and copy it to another one if it is there.")
-        if (which, *f[2:3]) in told or not which and any(f[2:3] == list(k[1:]) for k in told):
-            continue                            # by crypttab and by the kernel's command line
-        told.add((which, *f[2:3]))
-        if d.name in key.on:
-            d.needed.append(f"{whose}key on this drive ({said} names it: {f[2]}). Copy that key to another drive and change that, "
-                            "or make sure that its passphrase opens it.")
-        elif empty:
-            continue                            # no file is on it
-        elif waiting := [p for p, later in key.waiting.items() if later.may_be_on(d.name)]:
-            first = key.waiting[waiting[0]]
-            d.needed.append(f"{whose}key in {f[2]} ({said} names it), and " + (
-                f"{waiting[0]} is a folder {first.by} makes of others, without saying on which drives they are: this may be one. Copy that "
-                "key to another drive and change that, or make sure that its passphrase opens the volume." if first.by else
-                f"{waiting[0]}, which isn't mounted now, {'is' if first.is_on(d.name) else 'may be'} on this drive. Mount it ({first.how}), and "
-                "if the key is there, copy it to another drive and change that, or make sure that its passphrase opens the volume."))
-        elif key.shut:
-            d.keys_shut.append(f[2])
-            d.needed.append(f"{whose}key in {f[2]} ({said} names it), and only the administrator can tell where that is: a link there "
-                            "can lead to this drive. If it does, copy the key to another drive and change that, or make sure that its "
-                            "passphrase opens the volume.")
-        elif key.lost:
-            d.needed.append(f"{whose}key that couldn't be found ({f[2]}, in {said}). If it is on this drive, copy it to another one, or "
-                            "make sure that its passphrase opens the volume.")
+        for named in ("".join(f[2:3]), *_key_files(f)):
+            if (which, named) in told or not which and any(k[1:] == (named,) for k in told):
+                continue                            # by crypttab and by the kernel's command line
+            told.add((which, named))
+            key = where.place(named) if named and not where.beside(f[1], named) else Place()
+            if d.name in key.on:
+                d.needed.append(f"{whose}key on this drive ({said} names it: {named}). Copy that key to another drive and change that, "
+                                "or make sure that its passphrase opens it.")
+            elif empty:
+                continue                            # no file is on it
+            elif waiting := [p for p, later in key.waiting.items() if later.may_be_on(d.name)]:
+                first = key.waiting[waiting[0]]
+                d.needed.append(f"{whose}key in {named} ({said} names it), and " + (
+                    f"{waiting[0]} is a folder {first.by} makes of others, without saying on which drives they are: this may be one. Copy that "
+                    "key to another drive and change that, or make sure that its passphrase opens the volume." if first.by else
+                    f"{waiting[0]}, which isn't mounted now, {'is' if first.is_on(d.name) else 'may be'} on this drive. Mount it ({first.how}), and "
+                    "if the key is there, copy it to another drive and change that, or make sure that its passphrase opens the volume."))
+            elif key.shut:
+                d.keys_shut.append(named)
+                d.needed.append(f"{whose}key in {named} ({said} names it), and only the administrator can tell where that is: a link there "
+                                "can lead to this drive. If it does, copy the key to another drive and change that, or make sure that its "
+                                "passphrase opens the volume.")
+            elif key.lost:
+                d.needed.append(f"{whose}key that couldn't be found ({named}, in {said}). If it is on this drive, copy it to another one, or "
+                                "make sure that its passphrase opens the volume.")
     if empty:
         return
     kernel = {name: k for k, name in blockdev.dm_names(host).items()}
@@ -449,7 +450,7 @@ def _keys_of_another(d: Disk, host: Host, devices: list[blockdev.Device], where:
         if why:
             return why
     mine = {kernel.get(x.name, x.name): x for x in d.tree}
-    for said, f in where.volumes()[0]:
+    for said, f in where.opening(where.volumes()[0]):
         for option in _header_options(f):
             if where.beside(f[1], option):
                 continue                        # they go together
@@ -503,6 +504,11 @@ def _apart(on: set[str] | None, d: Disk) -> str:
 def _header_options(f: list[str]) -> list[str]:
     """What a line of crypttab (its fields) says of a header kept apart: a device, or a file."""
     return [o.removeprefix("header=") for o in (f[3] if len(f) > 3 else "").split(",") if o.startswith("header=")]
+
+
+def _key_files(f: list[str]) -> list[str]:
+    """What it says of VeraCrypt's key files, which its volume needs beside the passphrase."""
+    return [o.removeprefix("tcrypt-keyfile=") for o in (f[3] if len(f) > 3 else "").split(",") if o.startswith("tcrypt-keyfile=")]
 
 
 def _listed(names: list[str]) -> str:
