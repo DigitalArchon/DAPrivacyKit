@@ -1533,8 +1533,9 @@ checks:
         query off the other links (systemd-resolved(8)); without one, links with DefaultRoute are asked too'
       - 'Only when lookups go through systemd-resolved (its stub in /etc/resolv.conf, or resolve in nsswitch.conf''s
         hosts line); otherwise the nameservers in /etc/resolv.conf, by the interface `ip route get` sends each through'
-      - 'A resolver on this computer other than those (dnsmasq, unbound, AdGuard Home on a loopback address): whom it
-        asks is in its own settings, which aren''t read: unknown'
+      - 'A resolver on this computer other than those (dnsmasq, unbound, AdGuard Home on a loopback address, on this
+        computer''s own address on the network, or in a container): whom it asks is in its own settings, which
+        aren''t read: unknown, unless another server is known to be asked outside the tunnel, which is said'
       - 'The DNS servers on the VPN''s own link, each by the interface `ip route get` sends it through: a WireGuard
         file''s DNS = 192.168.1.1, or a VPN app''s custom server on the local network, is asked outside the tunnel'
       - 'IPv6 around a tunnel that carries IPv4 alone (AllowedIPs = 0.0.0.0/0 on a dual-stack network): `ip -6 route get`

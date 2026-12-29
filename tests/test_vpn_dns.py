@@ -15,7 +15,7 @@ def tunnel_host(tmp_path, resolvectl=RESOLVECTL_ROUTED, files=None, commands=Non
     return make_host(tmp_path, files={f"/sys/class/net/{iface}/uevent": "DEVTYPE=wireguard\n",
                                       "/sys/class/net/wlp0s20f3/uevent": "DEVTYPE=wlan\n", "/proc/net/route": ROUTE,
                                       **(files or {})},
-                     commands={"resolvectl status": resolvectl,
+                     commands={"resolvectl status": resolvectl, "ip route get 10.2.0.1": f"10.2.0.1 dev {iface} src 10.2.0.2 uid 1000\n    cache\n",
                                "ip -4 route get 1.1.1.1": V4_TUNNEL.replace("wg0", iface), **(commands or {})})
 
 

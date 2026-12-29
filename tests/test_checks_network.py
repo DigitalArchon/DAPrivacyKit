@@ -327,7 +327,8 @@ ROUTE = "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\nwg0\t000
 def vpn_host(tmp_path, resolvectl):
     return make_host(tmp_path, files={"/sys/class/net/wg0/uevent": "DEVTYPE=wireguard\nINTERFACE=wg0\n",
                                       "/sys/class/net/wlp0s20f3/uevent": "DEVTYPE=wlan\n", "/proc/net/route": ROUTE},
-                     commands={"resolvectl status": resolvectl})
+                     commands={"resolvectl status": resolvectl, "ip route get 10.2.0.1": "10.2.0.1 dev wg0 src 10.2.0.2 uid 1000\n    cache\n",
+                               "ip -4 route get 1.1.1.1": "1.1.1.1 dev wg0 table 51820 src 10.2.0.2\n"})
 
 
 # the same, with "~." on the VPN's link: every query goes there and the Wi-Fi's DNS isn't asked (systemd-resolved(8))

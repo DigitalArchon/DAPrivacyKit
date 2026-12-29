@@ -384,14 +384,17 @@ class DnsLeak(OnlineCheck):
             through = ("DNS goes through the VPN: this computer sends every lookup into the tunnel, and the resolvers that answered "
                        f"are in the network it comes out in ({exit_name[:80]}){beside}.")
         # (the network websites see this computer in can be one as well: that a resolver is in it says no more of the way there)
-        shared = not data.network_owner(exit_name) and (data.is_datacentre(exit_name) or data.is_public_dns(exit_name))
-        unsure = [k for k in ("exit", "public", "hosting", "vpns") if k in kinds and (k != "exit" or shared)]
+        def anybodys(k: str) -> bool:           # (a VPN company's own that answers anybody: a router can be set to it)
+            return any(data.is_public_dns(_network(e)) or not data.network_owner(_network(e)) and data.is_datacentre(_network(e)) for e in kinds[k])
+        unsure = [k for k in ("exit", "public", "hosting", "vpns", "vpn") if k in kinds and (k not in ("exit", "vpn") or anybodys(k))]
         if unsure and outside != []:
             nets = sorted({e.get("asn") or e.get("isp") or "?" for k in unsure for e in kinds[k]})
             where = (f"this computer sends lookups outside the tunnel ({', '.join(outside)[:120]})" if outside else
                      "this computer's settings don't say whether its lookups go into the tunnel")
-            what = " or ".join(x for k, x in (("public", "a public DNS service"), ("hosting", "a hosting network"), ("vpns", "another VPN company's"))
-                               if k in kinds or k != "vpns")
+            theirs = ["your VPN's own, which answers anybody's lookups" for k in ("exit", "vpn") for e in kinds.get(k, [])[:1]
+                      if data.network_owner(_network(e)) and anybodys(k)]
+            what = " or ".join(dict.fromkeys(theirs + [x for k, x in (("public", "a public DNS service"), ("hosting", "a hosting network"), ("vpns", "another VPN company's"))
+                                                       if k in kinds or k != "vpns" and not theirs]))
             return unknown(f"Resolvers in {', '.join(nets)[:150]} answered, {what}: "
                            f"they could be asked through the VPN or by your router outside it, and {where}.", *ev,
                            notes=[Note("info", "How resolvers are judged",

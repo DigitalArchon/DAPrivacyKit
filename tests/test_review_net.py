@@ -508,7 +508,8 @@ def test_lookups_routed_into_the_vpn_tunnel_are_protected(cat, tmp_path):
                                       "/sys/class/net/wg0-mullvad/uevent": "DEVTYPE=wireguard\n",
                                       "/sys/class/net/wlp0s20f3/uevent": "DEVTYPE=wlan\n"},
                      commands={"resolvectl status": MULLVAD_RESOLVECTL,
-                               "ip -4 route get 1.1.1.1": "1.1.1.1 dev wg0-mullvad table 1836018789 src 10.64.0.2\n"})
+                               "ip -4 route get 1.1.1.1": "1.1.1.1 dev wg0-mullvad table 1836018789 src 10.64.0.2\n",
+                               "ip route get 10.64.0.1": "10.64.0.1 dev wg0-mullvad src 10.64.0.2\n"})
     o = detect(cat, "net.dns_unencrypted", make_scan(host))
     assert o.status is Status.PASS and "inside the VPN tunnel (wg0-mullvad)" in o.summary
     assert o.notes[0].title == "Lookups go inside the VPN"

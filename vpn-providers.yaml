@@ -67,7 +67,9 @@
 #   datacentres  Text found in the names of hosting networks that VPNs commonly rent exit servers
 #                from. A match is a hint ("a datacentre network, typical of VPNs"), never proof.
 #   public_dns   Text found in the names of the networks of public DNS services. A VPN may send its
-#                users' lookups to one inside the tunnel: that isn't a leak to the internet provider.
+#                users' lookups to one inside the tunnel: that isn't a leak to the internet provider. A VPN
+#                company's own network is named here where it answers anybody's lookups (Mullvad's DNS
+#                service): that it answered doesn't show that the lookup came through the VPN.
 
 schema_version: 1
 
@@ -723,4 +725,5 @@ providers:
 datacentres: [M247, Datacamp, CDN77, Leaseweb, OVH, Hetzner, DigitalOcean, Vultr, Choopa, Zenlayer, xTom,
               Clouvider, HostRoyale, Tzulo, Performive, GSL Networks]
 
-public_dns: [Cloudflare, Google, Quad9, OpenDNS, Cisco, AdGuard, NextDNS, CleanBrowsing, Control D, DNS.WATCH]
+public_dns: [Cloudflare, Google, Quad9, OpenDNS, Cisco, AdGuard, NextDNS, CleanBrowsing, Control D, DNS.WATCH,
+             31173 Services, Mullvad]

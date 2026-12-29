@@ -14,11 +14,13 @@ from conftest import make_host
 from daprivacyscanner.model import Status
 from daprivacyscanner.online import FakeNet, HttpResult
 from test_checks_network import RESOLVECTL_LEAK
+from test_checks_network import RESOLVECTL_ROUTED as ROUTED
 from test_review_b14_system import MINE, router
 from test_review_b15_network import GET4, GET6, NO_ANSWER, V6_TUNNEL, silent_routes
 from test_vpn_dns import V4_TUNNEL, V6_LAN
 
 TELSTRA, M247, CLOUDFLARE, MULLVAD = "AS1221 Telstra", "AS9009 M247", "AS13335 CLOUDFLARENET", "AS39351 31173 Services AB"
+PROTON = "AS62371 Proton AG"
 
 
 def report(address, you, *resolvers):
@@ -81,23 +83,20 @@ def test_a_vpns_or_hosting_network_is_still_its_exit(cat, tmp_path, exit_):
     assert out.status is Status.PASS and "DNS goes through the VPN" in out.summary
 
 
-@pytest.mark.parametrize("exit_, sure", [(M247, False), (CLOUDFLARE, False), (MULLVAD, True)])
+@pytest.mark.parametrize("exit_, sure", [(M247, False), (CLOUDFLARE, False), (MULLVAD, False), (PROTON, True)])
 @pytest.mark.parametrize("others", [(), (CLOUDFLARE,)])
 def test_a_resolver_in_the_exits_own_network_may_have_been_asked_beside_the_tunnel(cat, tmp_path, exit_, sure, others):
     """Cloudflare, or a hosting network, that both the VPN comes out in and the router asks: it was the VPN's, "DNS goes through the VPN",
-    with a note that some lookups don't (the review of 2a4b87b)."""
+    with a note that some lookups don't (the review of 2a4b87b). Mullvad's own too: it answers anybody, a router set to it as well."""
     from daprivacyscanner.host import CommandResult
     net = report("203.0.114.7", exit_, exit_, *others)
     sure = sure and CLOUDFLARE not in others
     out = leak(cat, tmp_path, net, **{"resolvectl status": CommandResult((), 0, RESOLVECTL_LEAK, "")})
     assert out.status is (Status.PASS if sure else Status.UNKNOWN) and "DNS goes through the VPN" not in out.summary
-    assert "wlp0s20f3" in str(out.notes) if sure else (CLOUDFLARE if exit_ == MULLVAD else exit_) in out.summary and "wlp0s20f3" in out.summary
+    assert "wlp0s20f3" in str(out.notes) if sure else (CLOUDFLARE if exit_ == PROTON else exit_) in out.summary and "wlp0s20f3" in out.summary
     out = T.run(cat, "net.dns_leak", make_host(tmp_path / "bare"), net, vpn_active=True)      # and where they don't say
     assert out.status is (Status.PASS if sure else Status.UNKNOWN) and "DNS goes through the VPN" not in out.summary
     assert "settings" in out.summary
-
-
-PROTON = "AS62371 Proton AG"
 
 
 @pytest.mark.parametrize("exit_", [PROTON, M247, "AS14061 DigitalOcean, LLC"])
@@ -113,7 +112,71 @@ def test_another_vpn_companys_resolver_isnt_ones_own_vpns(cat, tmp_path, exit_):
     (host.sys_path("/sys/class/net/wg0-mullvad")).mkdir()
     (host.sys_path("/sys/class/net/wg0-mullvad/uevent")).write_text("DEVTYPE=wireguard\n")
     out = T.run(cat, "net.dns_leak", host, report("203.0.114.7", M247, MULLVAD), vpn_active=True)
-    assert out.status is Status.PASS and "your VPN's own network" in out.summary
+    assert out.status is Status.UNKNOWN and "your VPN's own, which answers anybody's lookups" in out.summary and "another VPN" not in out.summary
+
+
+STUB = "Global\n         Protocols: -LLMNR -mDNS\n  resolv.conf mode: stub\n       DNS Servers: {}\n\nLink 5 (wg0)\n    Current Scopes: none\n         Protocols: -DefaultRoute\n"
+HERE = "local 192.168.1.20 dev lo src 192.168.1.20 uid 1000\n    cache <local>\n"
+
+
+def resolving(tmp_path, conf, status, **ways):
+    from daprivacyscanner.host import CommandResult
+    host = silent_routes(tmp_path, **{GET4: V4_TUNNEL, GET6: V6_TUNNEL, "resolvectl status": CommandResult((), 0, status, ""), "ip route get 192.168.1.20": HERE,
+                                      "ip route get 0.0.0.0": "local 0.0.0.0 dev lo\n", "ip route get ::ffff:127.0.0.1": "local 127.0.0.1 dev lo\n", "ip route get ::1": "local ::1 dev lo\n",
+                                      "ip route get 172.17.0.2": "172.17.0.2 dev docker0 src 172.17.0.1\n", "ip route get 192.168.1.1": "192.168.1.1 dev wlp0s20f3\n", **ways})
+    path = host.sys_path("/etc/resolv.conf")
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(f"nameserver {conf}\n")
+    return host
+
+
+@pytest.mark.parametrize("server", ["192.168.1.20", "0.0.0.0", "::ffff:127.0.0.1", "172.17.0.2"])
+@pytest.mark.parametrize("how", ["resolv.conf", "global", "the tunnel's own"])
+def test_a_resolver_on_an_address_of_this_computers_own_is_on_this_computer(cat, tmp_path, server, how):
+    """AdGuard Home or Pi-hole at the address the other devices use, in a container too: only 127.x counted, and the rest was "into the VPN"."""
+    from conftest import detect, ev, make_scan
+    status = {"resolv.conf": STUB.format("10.2.0.1"), "global": STUB.format(server), "the tunnel's own": ROUTED.replace("10.2.0.1", server)}[how]
+    assert how != "the tunnel's own" or server in status
+    host = resolving(tmp_path, server if how == "resolv.conf" else "127.0.0.53", status)
+    out = detect(cat, "net.vpn_leaks", make_scan(host))
+    assert out.status is Status.UNKNOWN and "a program on this computer answers them" in out.summary and ev(out)["Lookups answered by a program on this computer"] == server
+    for exit_, resolver in ((M247, M247), (CLOUDFLARE, CLOUDFLARE), (M247, MULLVAD)):
+        out = T.run(cat, "net.dns_leak", host, report("203.0.114.7", exit_, resolver), vpn_active=True)
+        assert out.status is Status.UNKNOWN and "DNS goes through" not in out.summary
+
+
+@pytest.mark.parametrize("server, via", [("192.168.1.1:5353", "wlp0s20f3"), ("fe80::1%wlp0s20f3", "wlp0s20f3"), ("[2001:db8::1]:53", "wlp0s20f3"), ("127.0.0.1:5353", "lo"), ("[::1]:5353", "lo"),
+                                         ("10.2.0.1", "wg0"), ("10.9.9.9", None)])
+def test_a_resolvers_way_is_told_however_its_address_is_written(tmp_path, server, via):
+    from daprivacyscanner.checks.network import _resolver_by
+    assert _resolver_by(resolving(tmp_path, "x", "", **{"ip route get 2001:db8::1": "2001:db8::1 dev wlp0s20f3\n"}), server) == via
+
+
+def test_a_catch_all_on_a_link_without_a_server_catches_nothing(cat, tmp_path):
+    """systemd-resolved asks a link nothing without a server: the Wi-Fi's router answered, and it was "routed to wg0 (~.)"."""
+    from conftest import detect, ev, make_scan
+    host = resolving(tmp_path, "127.0.0.53", ROUTED.replace("       DNS Servers: 10.2.0.1\n", ""))
+    out = detect(cat, "net.vpn_leaks", make_scan(host))
+    assert out.status is Status.FAIL and "wlp0s20f3" in out.summary and "Every lookup routed to" not in ev(out)
+
+
+def test_what_leaks_is_said_though_a_resolver_here_cant_be_told(cat, tmp_path):
+    """What leaves outside the VPN for sure was hidden behind "couldn't tell where lookups go"."""
+    from conftest import detect, make_scan
+    from daprivacyscanner.checks.network import dns_outside_tunnel
+    for n, (conf, status) in enumerate((("127.0.0.1", STUB.format("127.0.0.1")), ("127.0.0.53", STUB.format("127.0.0.1")))):
+        out = detect(cat, "net.vpn_leaks", make_scan(resolving(tmp_path / str(n), conf, status, **{GET6: V6_LAN})))
+        assert out.status is Status.FAIL and "IPv6 traffic leaves by wlp0s20f3" in out.summary and "DNS queries" not in out.summary
+        assert [x.title for x in out.notes][0] == "Where DNS lookups go couldn't all be told" and "in its own settings" in out.notes[0].text
+    host = resolving(tmp_path / "3", "127.0.0.53", ROUTED.replace("10.2.0.1", "127.0.0.1 192.168.1.1"))
+    out = detect(cat, "net.vpn_leaks", make_scan(host))
+    assert out.status is Status.FAIL and "192.168.1.1 (through wlp0s20f3)" in out.summary and dns_outside_tunnel(host) == ["192.168.1.1 (through wlp0s20f3)"]
+
+
+def test_the_vpns_own_server_whose_way_isnt_told_is_unknown(cat, tmp_path):
+    from conftest import detect, make_scan
+    out = detect(cat, "net.vpn_leaks", make_scan(resolving(tmp_path, "127.0.0.53", ROUTED.replace("10.2.0.1", "10.9.9.9"))))
+    assert out.status is Status.UNKNOWN and "Couldn't tell where DNS lookups go" in out.summary
 
 
 @pytest.mark.parametrize("exit_, resolver", [(M247, CLOUDFLARE), (M247, M247), (CLOUDFLARE, CLOUDFLARE), (TELSTRA, TELSTRA)])
