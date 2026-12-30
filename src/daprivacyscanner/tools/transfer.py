@@ -607,13 +607,15 @@ def outbox_dir(host: Host, name: str) -> Path:
 
 
 _WATCHES: dict[Path, tuple[float, bool]] = {}       # the unit's file -> when it was last asked, and whether it ran
-_GONE: dict[Path, float] = {}                       # an Outbox that a share which doesn't answer is in the way of -> when it is looked at again
+# an Outbox that a share which doesn't answer is in the way of -> when it is looked at again, and what its folders are links to (() where that isn't known)
+_GONE: dict[Path, tuple[float, tuple]] = {}
 
 
 def permanent_outbox(host: Host, within: float = 5) -> str:
     """The permanent Outbox (app.metadata_outbox): "on" where its path unit is there, enabled (linked from default.target.wants) and running, so that ~/Outbox is watched,
     and that is a folder it works in; "stopped" where it is set up and doesn't clean, or that can't be told; "" where it isn't set up. The page asks often: systemctl is
-    asked again after `within` seconds, and a share that a folder in it leads to, once it didn't answer, after a minute."""
+    asked again after `within` seconds, and a share that a folder in it is on, once it didn't answer in 2, after a minute, or once the folder leads somewhere else."""
+    from .. import remote
     from . import integration, metadata
     d = Path(host.environ.get("XDG_CONFIG_HOME") or host.home / ".config") / "systemd" / "user"
     unit = f"{integration.OUTBOX_UNIT}.path"
@@ -625,14 +627,21 @@ def permanent_outbox(host: Host, within: float = 5) -> str:
         runs = r.ok and r.stdout.strip() == "active"
         _WATCHES[d / unit] = time.monotonic(), runs
     folder = metadata.outbox_dir(host.home)
-    if not runs or time.monotonic() < _GONE.get(folder, 0.0):
+
+    def leads() -> tuple:           # (what the links say: nothing at the end of one is looked at)
+        return tuple(os.readlink(p) if os.path.islink(p) else "" for p in (folder / metadata.CLEANED, folder / metadata.ORIGINALS))
+    until, led = _GONE.get(folder, (0.0, ()))
+    if not runs or time.monotonic() < until and (not any(led) or led == leads()):
         return "stopped"
-    at = time.monotonic()
-    if not metadata.outbox_not_ready(folder, wait=2):
-        return "on"
-    if time.monotonic() - at > 1:           # (a folder that is there is looked at in no time: put right, it is "on" at once)
-        _GONE[folder] = time.monotonic() + 60
-    return "stopped"
+    try:
+        return "stopped" if remote.in_time(metadata.outbox_not_ready, folder, timeout=2, name="outbox") else "on"
+    except remote.NoAnswer:
+        try:
+            led = remote.in_time(leads, timeout=1, name="outbox")
+        except remote.NoAnswer:
+            led = ()
+        _GONE[folder] = time.monotonic() + 60, led
+        return "stopped"
 
 
 def make_outbox(host: Host, name: str) -> Path:

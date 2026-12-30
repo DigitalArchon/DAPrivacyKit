@@ -1517,22 +1517,26 @@ def outbox_dir(home: Path) -> Path:
 
 
 def _in_the_way(d: Path) -> str:
-    if d.is_dir():
-        return "" if os.access(d, os.W_OK | os.X_OK) else "shut" if d.stat().st_uid == os.geteuid() else "theirs"
-    return "" if not os.path.lexists(d) or d.is_file() and not d.is_symlink() else "none"
+    try:
+        st = os.stat(d)
+    except OSError as e:
+        if e.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.EACCES):
+            return "none" if os.path.lexists(d) else ""
+        return "gone"                                   # (a share mounted "soft" says so itself)
+    if stat.S_ISDIR(st.st_mode):
+        return "" if os.access(d, os.W_OK | os.X_OK) else "shut" if st.st_uid == os.geteuid() else "theirs"
+    return "" if stat.S_ISREG(st.st_mode) and not d.is_symlink() else "none"
 
 
-def outbox_folder_in_the_way(folder: Path, wait: float | None = None) -> tuple[Path, str] | None:
+def outbox_folder_in_the_way(folder: Path) -> tuple[Path, str] | None:
     """The one that the worker can't put anything in, of the two folders it makes in the Outbox and needs for every file, and why: "shut", "theirs" (another account's,
-    that is shut), "none" (no folder, or a link that leads to none), "gone" (a link to a share that doesn't answer in `wait` seconds, SHARE_WAIT if none is given). (A file by its
-    name was put in to be cleaned, and is moved out of the way first.)"""
+    that is shut), "none" (no folder, or a link that leads to none), "gone" (on a share that doesn't answer in SHARE_WAIT, by a link or mounted there). (A file by its name
+    was put in to be cleaned, and is moved out of the way first.)"""
     from .. import remote
     for d in (folder / CLEANED, folder / ORIGINALS):
         try:
-            why = remote.in_time(_in_the_way, d, timeout=remote.SHARE_WAIT if wait is None else wait, name="outbox") if d.is_symlink() else _in_the_way(d)
-        except PermissionError:
-            why = "none"
-        except (remote.NoAnswer, OSError):              # (one mounted "soft" says so itself)
+            why = remote.in_time(_in_the_way, d, timeout=remote.SHARE_WAIT, name="outbox")
+        except remote.NoAnswer:
             why = "gone"
         if why:
             return d, why
@@ -1551,10 +1555,10 @@ def outbox_itself(folder: Path) -> str:
     return "shut" if folder.stat().st_uid == os.geteuid() else "theirs"
 
 
-def outbox_not_ready(folder: Path, wait: float | None = None) -> str:
+def outbox_not_ready(folder: Path) -> str:
     """Why nothing put in the Outbox would be cleaned, for what is there: outbox_itself, or "inside" (outbox_folder_in_the_way); "" where nothing is in the way. The
     worker goes by the same, and so do the check and the guide: with a link there, files were said to be cleaned that weren't (the review of 9a60707)."""
-    return outbox_itself(folder) or ("inside" if outbox_folder_in_the_way(folder, wait) else "")
+    return outbox_itself(folder) or ("inside" if outbox_folder_in_the_way(folder) else "")
 
 
 def _free_name(folder: Path, name: str) -> Path:
@@ -1691,7 +1695,7 @@ def run_outbox(host: Host, folder: Path | None = None, settle: float = 2.0,
     ready: dict[Path, os.stat_result] = {}
     seen: dict[str, tuple[int, int, int]] = {}
     for entry in sorted(folder.iterdir(), key=lambda e: (e.name not in (CLEANED, ORIGINALS), e.name)):       # (what is in its own folders' way first)
-        if entry.is_symlink() or not entry.is_file() or SKIP_NAMES.search(entry.name):
+        if gone and inside and entry == inside[0] or entry.is_symlink() or not entry.is_file() or SKIP_NAMES.search(entry.name):
             continue
         try:
             st = os.stat(entry, follow_symlinks=False)

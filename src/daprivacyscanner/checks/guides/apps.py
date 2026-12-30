@@ -376,7 +376,7 @@ def shared_file_metadata(check, scan, outcome):
 @guide("app.metadata_outbox")
 def metadata_outbox(check, scan, outcome):
     from ...fix import MakeDir, UserUnitSet
-    from ...remote import SHARE_WAIT
+    from ...remote import SHARE_WAIT, mounts
     from ...tools import integration as I
     from ...tools.metadata import outbox_dir, outbox_folder_in_the_way, outbox_itself
     host = scan.host
@@ -411,8 +411,10 @@ def metadata_outbox(check, scan, outcome):
                 # (in the same folder: moving another account's somewhere else takes the right to write in it)
                 "theirs": (f"~/Outbox/{name} belongs to another account of this computer, and nothing can be put in it.", "Give it another name: the Outbox makes the folder "
                            "by itself.", f"mv -i ~/Outbox/{name} ~/Outbox/{name}-old"),
-                "gone": (f"~/Outbox/{name} is a link to a network share that doesn't answer.", "Connect the share again. Or take the link away: the Outbox then makes a "
-                         "folder by itself.", f"unlink ~/Outbox/{name}"),
+                "gone": (f"~/Outbox/{name} is on a network share that doesn't answer.", "Connect the share again. Or unmount it: the folder it is mounted on is used then.",
+                         f"sudo umount -l ~/Outbox/{name}") if str(outbox / name) in (at for at, _ in mounts()) else (
+                        f"~/Outbox/{name} is a link to a network share that doesn't answer.", "Connect the share again. Or take the link away: the Outbox then makes a "
+                        "folder by itself.", f"unlink ~/Outbox/{name}"),
                 "none": (f"~/Outbox/{name} isn't a folder.", "Move it somewhere else: the Outbox makes the folder by itself.", f"mv -i ~/Outbox/{name} ~/Outbox-{name}-old")}[state]
 
     def blocks(host) -> str:

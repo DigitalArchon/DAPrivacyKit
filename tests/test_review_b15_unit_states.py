@@ -230,7 +230,8 @@ def test_a_folder_of_the_outbox_that_leads_to_a_share_that_is_gone(tmp_path, cat
         assert not run.cleaned and [n for n, _ in run.not_cleaned] == ["pic.jpg"] and "share that doesn't answer" in run.not_cleaned[0][1], run
 
 
-def test_the_page_asks_a_share_that_is_gone_once_a_minute(tmp_path, cat, monkeypatch, gone):
+@pytest.mark.parametrize("then", ["the share is back", "the link is taken away"])
+def test_the_page_asks_a_share_that_is_gone_once_a_minute(tmp_path, cat, monkeypatch, gone, then):
     """It asks every two seconds, and each time waited for as long as the share takes."""
     h, sc = outbox(tmp_path, cat, monkeypatch, "enabled", "active")
     wants = h.home / ".config/systemd/user/default.target.wants"
@@ -239,6 +240,7 @@ def test_the_page_asks_a_share_that_is_gone_once_a_minute(tmp_path, cat, monkeyp
         (wants / UNIT).symlink_to(f"../{UNIT}")
     monkeypatch.setattr(transfer, "_WATCHES", {})
     monkeypatch.setattr(transfer, "_GONE", {})
+    monkeypatch.setattr(remote, "SHARE_WAIT", 10.0)                                         # (what ships: the page gives up sooner)
     assert transfer.permanent_outbox(h) == "on"
     link = h.home / "Outbox/Cleaned"
     link.symlink_to(tmp_path / "nas")
@@ -249,11 +251,32 @@ def test_the_page_asks_a_share_that_is_gone_once_a_minute(tmp_path, cat, monkeyp
     asked = M.outbox_not_ready
     monkeypatch.setattr(M, "outbox_not_ready", lambda *a, **k: pytest.fail("asked again"))
     assert transfer.permanent_outbox(h) == "stopped"
-    transfer._GONE.update({f: time.monotonic() - 1 for f in transfer._GONE})                # a minute on, and the link is gone
     monkeypatch.setattr(M, "outbox_not_ready", asked)
     gone(link, None)
-    link.unlink()
+    if then == "the share is back":
+        (tmp_path / "nas").mkdir()
+        assert transfer.permanent_outbox(h) == "stopped"                                    # (nothing here shows it)
+        transfer._GONE.update({f: (time.monotonic() - 1, led) for f, (_, led) in transfer._GONE.items()})       # a minute on
+    else:
+        link.unlink()                                                                       # what the guide says to do: seen at once
     assert transfer.permanent_outbox(h) == "on"
+
+
+@pytest.mark.parametrize("name", ["Cleaned", "Originals"])
+def test_a_share_mounted_on_a_folder_of_the_outbox(tmp_path, cat, monkeypatch, gone, name):
+    """No link says so: only the table of mounts does."""
+    h, _ = outbox(tmp_path, cat, monkeypatch, "enabled", "active")
+    h.runner.handlers["mat2"] = fake_mat2()
+    box = h.home / "Outbox"
+    (box / name).mkdir()
+    (box / "pic.jpg").write_text("x")
+    gone(box / name, "silent")
+    monkeypatch.setattr(remote, "mounts", lambda mountinfo=None: [("/", "ext4"), (str(box / name), "nfs4")])
+    assert M.outbox_not_ready(box) == "inside"
+    [step] = [s for s in guide(cat, h).steps if s.commands]
+    assert "is on a network share that doesn't answer" in step.text and step.commands == [f"sudo umount -l ~/Outbox/{name}"]
+    run = M.run_outbox(h, settle=0)
+    assert not run.cleaned and [n for n, _ in run.not_cleaned] == ["pic.jpg"]
 
 
 @skip_if_root
