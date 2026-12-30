@@ -10,6 +10,7 @@ import pytest
 from conftest import detect, ev, make_host, make_scan
 from daprivacyscanner import context, report, server
 from daprivacyscanner.checks import network as N
+from daprivacyscanner.checks.guides import expiry_line, tmpfiles_path
 from daprivacyscanner import fix as F
 from daprivacyscanner.history import LastReport
 from daprivacyscanner.model import Status
@@ -378,7 +379,6 @@ def test_no_name_is_left_in_part_whatever_is_in_it(cat, tmp_path):
     and twice). Found that way: a name cut at a comma in the rule's text, at an apostrophe in a command, at a bracket after "~/'"."""
     import random
 
-    from daprivacyscanner.checks.guides import expiry_line, tmpfiles_path
     between = [", ", " (", ") ", ")", "'", "'s ", '"', "; ", " - ", " and ", ". ", " in ", " is ", "\\", "[", "] ", ": ", ":", " ", " ", "", "|", "&", " the ", "=", " --x=", "%", "$", " (3 files)", "é", "\\'"]
     host = nas(tmp_path, "/mnt/known")
     (tmp_path / "away").mkdir()
@@ -446,3 +446,94 @@ def test_folders_of_the_users_that_arent_under_home_are_private_too(tmp_path):
     red = report.Redactor(host)
     assert red.text(f"Found in {tmp_path}/data/docs/Jones, Zed/x and {tmp_path}/data/down/Jones is open") == "Found in ~/[redacted] and ~/[redacted] is open"
     assert red.text(f"{tmp_path}/data/docs2/x, /usr/share/x").endswith("/data/docs2/x, /usr/share/x")
+
+
+ODD = ["Taxes (Jones)", "Jones, Zed", "[Jones] Taxes", "{Jones} Taxes", "Smith & Jones", "Taxes - Jones", "Jones Dr. Zed", "(Zed) Jones; Taxes"]
+
+
+@pytest.mark.parametrize("name", ODD)
+def test_a_folders_name_goes_whole_from_what_the_checks_say(cat, tmp_path, name):
+    """"Trash folder: ~/[redacted], Zed/Trash": in a sentence a name ended at its bracket or comma. The names there are on the disk say where it does."""
+    host = make_host(tmp_path, home_files={f"{name}/Trash/files/x": "x", f"{name}/Trash/info/x": "x", f"{name}/bashrc": "x", f"{name}/bin/tool": "x"},
+                     files={"/etc/passwd": "alice:x:1000:1000:Alice:/home/alice:/bin/bash\n", "/etc/group": "alice:x:1000:\n"})
+    (host.home / ".local/share").mkdir(parents=True, exist_ok=True)
+    (host.home / ".local/share/Trash").symlink_to(host.home / name / "Trash")
+    (host.home / ".bashrc").symlink_to(host.home / name / "bashrc")
+    (host.home / name / "bin").chmod(0o777)
+    (host.home / name / "bashrc").chmod(0o666)
+    host.environ["PATH"] = f"{host.home}/{name}/bin:/usr/bin"
+    raw = Runner(cat, host).scan(only=["enc.trash", "auth.startup_files_writable"]).to_dict()
+    raw["results"]["made.up"] = {**raw["results"]["enc.trash"], "id": "made.up", "items": [],
+                                 "summary": f"Backups in ~/{name}/old aren't encrypted, and ~/{name} is open to others.",
+                                 "notes": [{"title": f"What is in ~/{name}", "text": f"Kept in ~/{name} (3 files), for good."}],
+                                 "evidence": [{"kind": "count", "label": f"Files in ~/{name}", "value": "3"}]}
+    plain = json.dumps(raw, ensure_ascii=False)
+    assert plain.count(name) >= 6
+    red = report.Redactor(host).report(json.loads(plain))
+    text = json.dumps(red["results"], ensure_ascii=False)
+    for word in ("Jones", "Zed", "Taxes", "Smith"):
+        assert word not in text, text[max(0, text.find(word) - 160):text.find(word) + 60]
+    made = red["results"]["made.up"]
+    assert made["summary"] == "Backups in ~/[redacted] aren't encrypted, and ~/[redacted] is open to others."
+    assert made["notes"][0]["text"] == "Kept in ~/[redacted] (3 files), for good." and made["evidence"][0]["label"] == "Files in ~/[redacted]"
+
+
+@pytest.mark.parametrize("name", [*ODD, "100% Jones"])
+def test_a_screenshots_folders_name_goes_whole_from_history(cat, tmp_path, name):
+    """Its rule has the brackets escaped twice: that line wasn't known for the same path, and the name stayed in part, also once the folder is gone."""
+    host = nas(tmp_path)
+    field = tmpfiles_path(host.home / name / "Shots")
+    assert field
+    own = "/.config/user-tmpfiles.d/60-daprivacyscanner-screenshots.conf"
+    entry = a_change({"kind": "file", "path": f"{host.home}{own}", "display": f"~{own}", "backup": None, "mode": None, "after_sha": "x", "dirs": [],
+                      "text": f"Delete everything in ~/{name}/Shots once it is 30 days old", "lines": [f"+ {expiry_line(field, 30)}"]}, "desk.screenshots")
+    for there in (False, True):
+        if there:
+            (host.home / name / "Shots").mkdir(parents=True)
+        for fmt in ("text", "json"):
+            out = report.export_all(None, cat, [entry], {}, fmt, host, redact=True)
+            left = [x for x in out.splitlines() if any(w in x for w in ("Jones", "Zed", "Taxes", "Smith"))]
+            assert not left and "once it is 30 days old" in out, left
+
+
+def test_an_export_asks_nothing_of_a_share(cat, tmp_path, monkeypatch):
+    """~/Pictures a link to a folder of a NAS that has gone: a shared export waited for it, for good. The disk's own names are looked at, never a share's."""
+    mounts = "/dev/sda1 / ext4 rw 0 0\nnas:/x /mnt/nas nfs4 rw,hard 0 0\nnas:/y /srv/it cifs rw 0 0\n"
+    host = make_host(tmp_path, home_files={"Jones, Zed/x": "x"}, files={"/proc/mounts": mounts})
+    for link, to in (("Pictures", "/mnt/nas/Pictures"), ("Way", "Round/it"), ("Round", "/srv"), ("Loop", "Loop")):
+        (host.home / link).symlink_to(to)
+    asked = []
+
+    def watched(name):
+        real = getattr(os, name)
+
+        def call(path, *a, **k):
+            if isinstance(path, (str, os.PathLike)) and str(path).startswith(("/mnt/nas", "/srv/it", *(f"{host.home}/{n}/" for n in ("Pictures", "Way", "Round/it")))):
+                asked.append((name, str(path)))
+            return real(path, *a, **k)
+        monkeypatch.setattr(os, name, call)
+    for name in ("lstat", "stat", "readlink", "scandir", "listdir"):
+        watched(name)
+    said = "In ~/Pictures/Jones Shots/a.png, ~/Way/Zed/b.png, ~/Loop/Zed and ~/Jones, Zed/x now."
+    raw = {"results": {"desk.bluetooth": {"id": "desk.bluetooth", "status": "pass", "error": "", "evidence": [], "summary": said, "notes": [],
+                                       "effective_severity": 0, "base_severity": 3, "severity_reason": "", "is_finding": False, "kind": "finding"}}}
+    for fmt in ("text", "json"):
+        out = report.export(raw, cat, fmt, host, True)
+        assert "In ~/[redacted], ~/[redacted], ~/[redacted] and ~/[redacted] now." in out, out
+    disk = report._Disk(host)
+    assert disk.real(f"{host.home}/Way/b") == ("/srv/it/b", False) and not disk.there(f"{host.home}/Pictures/x")
+    assert not disk.there("/mnt/nas/Pictures") and disk.names("/srv/it") == {} and disk.there(f"{host.home}/Jones, Zed/x")
+    assert not asked
+    # what home itself is on is looked at, share or not: nothing of the app goes without it
+    at_home = make_host(tmp_path / "h", home_files={"a/b": "x"}, files={"/proc/mounts": f"nas:/home {tmp_path}/h nfs4 rw 0 0\n"})
+    assert report._Disk(at_home).there(f"{at_home.home}/a/b")
+
+
+def test_a_computers_name_as_a_volume_group_has_it(tmp_path):
+    """An installer names the volume group after the computer: "jones--pc--vg-root" is /dev/mapper's way to write jones-pc-vg, root."""
+    red = report.Redactor(make_host(tmp_path, files={"/proc/sys/kernel/hostname": "jones-pc.acme.example\n"}))
+    for s in ("jones--pc--vg-root", "jones-pc-vg", "jones-pc.local", "jones-pc.acme.example"):
+        assert "jones" not in red.text(f"The swap is on {s}, encrypted.").lower(), red.text(s)
+    # (but not a word that everybody has)
+    common = report.Redactor(make_host(tmp_path / "2", files={"/proc/sys/kernel/hostname": "localhost.localdomain\n"}))
+    assert common.text("Only localhost is asked") == "Only localhost is asked"
