@@ -2028,8 +2028,9 @@ def _ufw_from_here(rule: _UfwRule) -> bool:
         nets = [(w[0], ipaddress.IPv4Network((int.from_bytes(int(w[1], 16).to_bytes(4, sys.byteorder), "big"), int(w[7], 16).bit_count()), strict=False)) for w in ways if len(w) > 7]
     except (OSError, ValueError, OverflowError):
         return False
-    # (all of it: 192.168.0.0/16 is a whole company's too, though virbr0 has a part of it)
-    return any(HOST_ONLY.match(card) and net.prefixlen and source.subnet_of(net) for card, net in nets)
+    # (all of it: 192.168.0.0/16 is a whole company's too, though virbr0 has a part of it. The narrowest way there is taken: an office's Wi-Fi can have a part of docker0's)
+    ours = max((net.prefixlen for card, net in nets if HOST_ONLY.match(card) and source.subnet_of(net)), default=0)
+    return ours > 0 and not any(net.prefixlen >= ours and net.overlaps(source) for card, net in nets if not HOST_ONLY.match(card))
 
 
 def _ufw_turns_away(use: dict, added: list[str], kept: dict[int, list[_UfwRule]]) -> _UfwWay | None:

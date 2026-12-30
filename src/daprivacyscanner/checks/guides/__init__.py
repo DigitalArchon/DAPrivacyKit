@@ -307,6 +307,9 @@ def _came_by(scan: Scan, client: str, server: str) -> tuple[str, bool]:
     return (at if back != "lo" and at in net.tunnel_links(scan.host, addresses) else back), at == back    # (from here to the VPN's address: from here)
 
 
+TAILSCALE = re.compile(r"tailscale\d+$")         # (its own rules let in what comes over it, before ufw's and firewalld's)
+
+
 def _started_by(host, name: str) -> bool:
     """Whether a program called so is among those that started this one, and still run."""
     pid = "self"
@@ -344,7 +347,8 @@ def remote_access(scan: Scan) -> list[RemoteAccess]:
     its maker's relay servers (TeamViewer, AnyDesk, RustDesk) needs no incoming port unless it listens for direct
     connections. One that takes connections on this computer alone (xrdp too), where SSH's server runs, is taken to be used through SSH, and
     needs its port. Whether it is over IPv4 or IPv6 is told by the other end's address, or by what listens on those ports. A desktop or a tmux that
-    was started over SSH keeps the SSH_CONNECTION of that day: one that isn't there any more says nothing of who is connected now."""
+    was started over SSH keeps the SSH_CONNECTION of that day: one that isn't there any more says nothing of who is connected now, and its port counts beside
+    SSH's others where one that may be SSH's still listens there."""
     from ...peer import TABLES, connected
     env = scan.host.environ
     out: list[RemoteAccess] = []
@@ -353,17 +357,23 @@ def remote_access(scan: Scan) -> list[RemoteAccess]:
     def over(ports) -> frozenset[int]:
         return frozenset().union(*(s.families for s in reach if f"{s.port}/{s.proto}" in ports)) or frozenset({4, 6})
     ssh, no_ssh = _ssh_ports(scan, reach)
+    procs, own = processes(scan.host), processes(scan.host, own=True)
     if env.get("SSH_CONNECTION") or env.get("SSH_TTY") or env.get("SSH_CLIENT"):
         # SSH_CONNECTION: "client address, client port, server address, server port"; SSH_CLIENT, the older one,
         # has no server address
         # (sshd writes UNKNOWN for one that doesn't come over a network: a virtual machine's own way in)
         conn, client = ([] if not is_address(next(iter(x), "").partition("%")[0]) else x for x in ((env.get("SSH_CONNECTION") or "").split(), (env.get("SSH_CLIENT") or "").split()))
         port = conn[3] if len(conn) == 4 else client[2] if len(client) == 3 else ""
-        # (Tailscale's own SSH server takes them itself: the kernel has none of them)
-        if len(conn) == 4 and conn[1].isdigit() and port.isdigit() and not _started_by(scan.host, "tailscaled") and connected(
-                (conn[0], int(conn[1])), (conn[2], int(port)), [str(scan.host.sys_path(x)) for x in TABLES]) is False:
+        port = port if port.isdecimal() else ""                 # (whatever somebody wrote in it)
+        # (Tailscale's own SSH server takes them itself: the kernel has none of them. In a tmux it isn't among those that started this one: told by its
+        # network where nothing else here can be SSH's server)
+        if len(conn) == 4 and conn[1].isdecimal() and port and not _started_by(scan.host, "tailscaled") and connected(
+                (conn[0], int(conn[1])), (conn[2], int(port)), [str(scan.host.sys_path(x)) for x in TABLES]) is False and (
+                ssh or "tailscaled" not in procs or not TAILSCALE.match(_came_by(scan, conn[0], conn[2])[0])):
+            if any(s.proto == "tcp" and str(s.port) == port and _may_be(s, *SSHD) for s in reach):
+                ssh, no_ssh = sorted({*ssh, f"{port}/tcp"}), False
             conn, client, port = [], [], ""
-        ports = [f"{port}/tcp"] if port.isdigit() else ssh or ["22/tcp"]
+        ports = [f"{port}/tcp"] if port else ssh or ["22/tcp"]
         other = next(iter(conn or client), "").lower()          # (::ffff:10.0.0.2 is IPv4's)
         # (from this computer itself: the end of a tunnel, over whichever that is)
         families = over(ports) if not other else frozenset({4, 6}) if other == "::1" or other.startswith(("127.", "::ffff:127.")) \
@@ -371,10 +381,9 @@ def remote_access(scan: Scan) -> list[RemoteAccess]:
         link, surely = _came_by(scan, other, conn[2] if len(conn) == 4 else "")
         itself = link == "lo"                                   # (or by its address on the network)
         out.append(RemoteAccess("ssh", "SSH", tuple(ports), session=True, families=frozenset({4, 6}) if itself else families,
-                                unknown=not port.isdigit() and no_ssh, link="" if itself else link, itself=itself,
+                                unknown=not port and no_ssh, link="" if itself else link, itself=itself,
                                 card=link if surely else "", client=other.removeprefix("::ffff:").partition("%")[0],
                                 server=conn[2].lower().removeprefix("::ffff:").partition("%")[0] if len(conn) == 4 else ""))
-    procs, own = processes(scan.host), processes(scan.host, own=True)
     by_ssh = any(p in procs for p in SSHD)
     if env.get("XRDP_SESSION") or "xrdp" in procs:
         (configured, by_none), session, label = _xrdp_ports(scan), bool(env.get("XRDP_SESSION")), "xrdp (remote desktop)"
