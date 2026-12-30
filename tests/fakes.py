@@ -180,12 +180,16 @@ class FakeSystem:
         self.calls = []
         self.mounted, self.busy = set(), set()        # mount units mounted; those that can't unmount (busy)
         self.linked = set()                           # unit files linked in with `systemctl enable /path`
+        self.loads = True                             # whether firewalld, started, can use its settings
 
     def __call__(self, argv):
         self.calls.append(list(argv))
         a = list(argv)
         if a[0] == "snapper":                          # its clean-up: nothing to delete in a fixture
             return 0, "", ""
+        if a == ["firewall-cmd", "--state"]:
+            on = self.units.get("firewalld.service", ["", ""])[1] == "active"
+            return (0, "running\n", "") if on and self.loads else (251, "", "failed\n") if on else (252, "", "not running\n")
         if a[0] == "systemctl":
             verb, unit = a[1], a[-1]
             if verb == "daemon-reload":

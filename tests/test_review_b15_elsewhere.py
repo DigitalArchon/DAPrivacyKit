@@ -207,16 +207,17 @@ def test_so_many_a_minute_is_everyone(firewalld, also, rule, limited):  # noqa: 
     assert bool(also()) is limited
 
 
-@pytest.mark.parametrize("rule", ['<source address="10.9.0.0/16"/><destination address="10.0.0.1"/><service name="ssh"/>', '<destination address="10.0.0.1"/><service name="ssh"/>', '<source address="10.9.0.0/16"/><service name="cut"/>',
+@pytest.mark.parametrize("rule", ['<source address="10.9.0.0/16"/><destination address="10.0.0.1"/><service name="ssh"/>', '<destination address="10.0.0.1"/><service name="ssh"/>', '<source address="10.9.0.0/16"/><service name="cut"/>', '<source address="10.9.0.0/16"/><service name="gone"/>',
                                   '<source address="10.9.0.0/16"/><source-port port="5000" protocol="tcp"/>'])
 def test_a_rule_that_may_let_some_in_is_for_some(firewalld, rule):  # noqa: F811
     """One with a <destination> was passed over, and SSH opened to everyone beside it."""
-    said, cmds = firewalld({f"{MINE}public.xml": NONE.format(f'<rule family="ipv4">{rule}<accept/></rule>')}, KNOWN)
+    said, cmds = firewalld({f"{MINE}public.xml": NONE.format(f'<rule family="ipv4">{rule}<accept/></rule>'), "/etc/firewalld/services/other.xml": "<service/>"}, KNOWN)
+    cmds[-1] = cmds[-1].removeprefix(MADE)
     assert cmds[-1] == ALONE and "is let in for some alone, by its zone public" in said
 
 
 @pytest.mark.parametrize("zone, text, step", [
-    ("home", '<zone><service name="ssh"/></zone>', "--zone=home --add-port=51820/udp"), ("home", '<zone><service name="cut"/></zone>', "--zone=home " + wireguard()), ("drop", '<zone target="DROP"/>', "--zone=drop " + wireguard()), ("mine", None, "--zone=mine " + wireguard())])
+    ("home", '<zone><service name="ssh"/></zone>', "--zone=home --add-port=51820/udp"), ("home", '<zone><service name="cut"/></zone>', "--zone=home " + wireguard()), ("home", '<zone><service name="gone"/></zone>', "--zone=home " + wireguard()), ("drop", '<zone target="DROP"/>', "--zone=drop " + wireguard()), ("mine", None, "--zone=mine " + wireguard())])
 def test_nor_in_one_of_firewallds_own_zones(firewalld, zone, text, step):  # noqa: F811
     """A network card's zone, as NetworkManager has it, with no file in /etc/firewalld."""
     commands = {**WIRED, **listed({UUID: ("802-3-ethernet", zone)}, {UUID: "eth0"})}
@@ -406,30 +407,32 @@ def test_a_default_zone_that_lets_a_network_in_whatever_the_port(firewalld):  # 
 
 
 SOME = '<source address="10.9.0.0/16"/>'
+MADE = "sudo mkdir -p /etc/firewalld/services && echo '<service/>' | sudo tee /etc/firewalld/services/gone.xml && "
 
 
 @pytest.mark.parametrize("zone, for_some", [
-    # (a service whose file is broken: what else it lets in is known, and what that one does isn't)
+    # (a service whose file is broken, or that isn't there: what else it lets in is known, and what that one does, or did, isn't)
+    ('<service name="ssh"/><service name="gone"/>', True), ('<port port="22" protocol="tcp"/><service name="gone"/>', True), ('<service name="gone"/>', True),
     ('<service name="ssh"/><service name="cut"/>', True), ('<port port="22" protocol="tcp"/><service name="cut"/>', True), ('<service name="cut"/>', True),
     ('<protocol value="tcp"/>', True), ('<protocol value="6"/>', True), ('<source-port port="5000" protocol="tcp"/>', True),
     ('<protocol value="udp"/>', False), ('<source-port port="5000" protocol="udp"/>', False), ('<port port="80" protocol="tcp"/>', False)])
 def test_a_zone_that_may_let_some_in(firewalld, zone, for_some):  # noqa: F811
     """SSH was let in for everyone beside it."""
     said, cmds = firewalld({**SHUT, f"{MINE}home.xml": f"<zone>{SOME}{zone}</zone>"}, KNOWN)
-    assert ("22/tcp is let in for some alone, by its zone home" in said) is for_some and cmds[-1] == (ALONE if for_some else OFFLINE + "--add-port=22/tcp && " + START)
+    assert ("22/tcp is let in for some alone, by its zone home" in said) is for_some and cmds[-1] == MADE * ("gone" in zone) + (ALONE if for_some else OFFLINE + "--add-port=22/tcp && " + START)
     # the same said by a rule, and by the default zone for everyone, which isn't for some
     if "protocol value" in zone:
         said, cmds = firewalld({f"{MINE}public.xml": NONE.format(f'<rule family="ipv4">{SOME}{zone}<accept/></rule>')}, KNOWN)
         assert ("22/tcp is let in for some alone, by its zone public" in said) is for_some and cmds[-1] == (ALONE if for_some else OFFLINE + "--add-port=22/tcp && " + START)
-    if "cut" in zone:
+    if "cut" in zone or "gone" in zone:
         assert "for some alone" not in firewalld({f"{MINE}public.xml": f"<zone>{zone}</zone>"}, KNOWN)[0]
 
 
 def test_a_policy_that_may(firewalld):  # noqa: F811
     policy = '<policy target="CONTINUE"><ingress-zone name="lan"/><egress-zone name="HOST"/>{}</policy>'
-    for inside, for_some in (('<protocol value="tcp"/>', True), ('<service name="cut"/>', True), ('<protocol value="udp"/>', False)):
+    for inside, for_some in (('<protocol value="tcp"/>', True), ('<service name="cut"/>', True), ('<service name="gone"/>', True), ('<protocol value="udp"/>', False)):
         said, cmds = firewalld({**SHUT, "/etc/firewalld/policies/p.xml": policy.format(inside)}, KNOWN)
-        assert ("22/tcp is let in for some alone, by its policy p" in said) is for_some and (cmds[-1] == ALONE) is for_some
+        assert ("22/tcp is let in for some alone, by its policy p" in said) is for_some and (cmds[-1] == MADE * ("gone" in inside) + ALONE) is for_some
 
 
 def test_a_vpns_port_that_nobody_lets_in(firewalld):  # noqa: F811
@@ -483,7 +486,7 @@ def test_a_service_that_isnt_there(firewalld, files, whose):  # noqa: F811
     said, cmds = firewalld(files, KNOWN)
     assert said == (f"firewalld can't load its settings: its {whose} names the service gone, which is not there. Started like this it leaves out all of yours, and uses the ones it came with, "
                     "which may not let in what this machine is used through (SSH (22/tcp)). The last command makes that service first, with nothing in it (or take it out of the file).")
-    assert cmds[-1] == OFFLINE + "--new-service=gone && " + START
+    assert cmds[-1] == MADE + START
     assert firewalld({**files, "/etc/firewalld/services/gone.xml": "<service/>"}, KNOWN) == ("", [])
     assert firewalld(files, {}, env={}, listeners=[SSHD]) == ("", [])                                   # (used by nobody from elsewhere: the helper asks firewalld itself)
 
@@ -491,11 +494,58 @@ def test_a_service_that_isnt_there(firewalld, files, whose):  # noqa: F811
 def test_two_of_them_beside_what_else_there_is(firewalld):  # noqa: F811
     said, cmds = firewalld({**SHUT, f"{MINE}lan.xml": f'<zone>{GONE}<service name="old"/></zone>'}, KNOWN)
     assert "public, doesn't let 22/tcp in" in said and "The last command makes those services first, with nothing in them (or take them out of the file)." in said
-    assert cmds[-1] == OFFLINE + "--new-service=gone && " + OFFLINE + "--new-service=old && " + OFFLINE + "--add-port=22/tcp && " + START
+    # (--new-service does nothing where another one is missing too. And that zone is for a network card alone, or for nobody: what it lets in may be SSH's)
+    both = MADE.replace("gone.xml", "gone.xml /etc/firewalld/services/old.xml")
+    assert cmds[-1] == both + OFFLINE + "--add-port=22/tcp && " + START
+    # a name firewalld takes for none can't be made
+    said, cmds = firewalld({f"{MINE}lan.xml": f'<zone>{GONE}<service name="my.service"/></zone>'}, KNOWN)
+    assert "The last command makes gone first, with nothing in it (or take it out of the file). Take my.service out of the file first: firewalld takes no service of such a name." in said
+    assert cmds[-1] == MADE + START
+    said, cmds = firewalld({f"{MINE}lan.xml": '<zone><service name="my.service"/></zone>'}, KNOWN)
+    assert "The last command makes" not in said and "Take my.service out of the file first" in said and cmds[-1] == START
+
+
+CORP = "/etc/firewalld/services/corp.xml"
+
+
+def test_a_service_that_includes_one_that_isnt_there(firewalld):  # noqa: F811
+    """firewalld doesn't load that either, and nothing was said of it. Which ports that one had isn't known."""
+    corp = {CORP: '<service><port port="22" protocol="tcp"/><include service="gone"/></service>'}
+    for files in ({}, {f"{MINE}public.xml": ZONE.format('<service name="corp"/>')}):
+        said, cmds = firewalld({**corp, **files}, KNOWN)
+        assert said.startswith("firewalld can't load its settings: its service corp names the service gone, which is not there. ") and cmds[-1] == MADE + START
+    said, cmds = firewalld({**SHUT, **corp, f"{MINE}home.xml": f'<zone>{SOME}<service name="corp"/></zone>'}, KNOWN)
+    assert "22/tcp is let in for some alone, by its zone home" in said and cmds[-1] == MADE + ALONE
+    # two that include each other
+    assert firewalld({CORP: '<service><include service="it"/></service>', CORP.replace("corp", "it"): '<service><include service="corp"/></service>'}, KNOWN) == ("", [])
+
+
+def test_a_link_that_leads_nowhere(cat, tmp_path, monkeypatch):
+    """`KeyError` in the guide, for a service's file that is a link to one that was removed; and for a link to itself."""
+    from fakes import FakeSystem
+    from test_guides import build, options, rooted
+    from test_review_b15_lockout import FILES
+    for kind, whose in (("services", "the file of its service corp"), ("zones", "corp.xml in /etc/firewalld/zones")):
+        for to in ("/nowhere/corp.xml", "corp.xml", "ssh.xml"):
+            host = rooted(make_host(tmp_path / f"{kind}{to.strip('/')[:3]}", files={**FILES, "/etc/firewalld/services/ssh.xml": FILES["/usr/lib/firewalld/services/ssh.xml"],
+                                                                                 "/etc/firewalld/zones/ssh.xml": "<zone/>"}, env=SSH, commands=KNOWN),
+                          FakeSystem({"firewalld.service": ["disabled", "inactive"]}), monkeypatch)
+            host.sys_path(f"/etc/firewalld/{kind}/corp.xml").symlink_to(to)
+            said = " ".join(options(build(cat, host, "net.firewall_off", listeners=[SSHD]))["Start and enable firewalld"].blockers)
+            assert (f"firewalld can't load its settings: {whose} is broken. " in said) is (to != "ssh.xml"), (kind, to, said)
+
+
+def test_a_file_that_cant_be_read_for_another_reason(tmp_path):
+    from daprivacyscanner.host import Host, Unreadable
+    (tmp_path / "it").symlink_to("it")
+    with pytest.raises(Unreadable):
+        Host.read_file(tmp_path / "it")
+    assert Host.read_file(tmp_path / "none") is None
 
 
 @pytest.mark.parametrize("files, what", [
     ({f"{MINE}lan.xml": "<zone"}, "lan.xml in /etc/firewalld/zones"), ({"/etc/firewalld/services/unused.xml": "<service"}, "the file of its service unused"),
+    ({"/etc/firewalld/services/empty.xml": ""}, "the file of its service empty"),
     ({f"{MINE}lan.xml": '<zone><service name="cut"/></zone>'}, "the file of its service cut")])
 def test_a_file_that_is_broken(firewalld, files, what):  # noqa: F811
     said, cmds = firewalld(files, KNOWN)
@@ -506,8 +556,11 @@ def test_a_file_that_is_broken(firewalld, files, what):  # noqa: F811
 @pytest.mark.parametrize("answer, says", [
     ((0, "", ""), ""), ((127, "", "no such program"), ""), ((2, "usage: see firewall-offline-cmd man page", "unrecognized arguments: --check-config"), ""), ((124, "", "timed out"), ""),
     ((101, "", "Configuration error: INVALID_SERVICE: Zone 'lan': 'gone' not among existing services\n"),
-     "firewalld can't load its settings (INVALID_SERVICE: Zone 'lan': 'gone' not among existing services). Started like this it leaves out all of yours, and uses the ones it came with, so "
-     "nothing was changed. Make that service first, with nothing in it: sudo firewall-offline-cmd --new-service=gone (or take it out of the file). Then choose this again"),
+     "firewalld says that its settings aren't right (INVALID_SERVICE: Zone 'lan': 'gone' not among existing services). With most such faults it starts all the same, leaves out all of "
+     "yours and uses the ones it came with, so nothing was changed. Make that service first, with nothing in it: echo '<service/>' | sudo tee /etc/firewalld/services/gone.xml (or take it "
+     "out of the file). Then choose this again"),
+    ((101, "", "Configuration error: INVALID_SERVICE: Service 'corp': Included service 'gone1' not found.\n"), "sudo tee /etc/firewalld/services/gone1.xml (or"),
+    ((101, "", "Configuration error: INVALID_SERVICE: Zone 'lan': 'a.b' not among existing services\n"), "it came with, so nothing was changed. Take it out of the file first. Then choose this again"),
     ((112, "Configuration error: INVALID_ZONE: not a valid zone file: unclosed token: line 2, column 0\n", ""), "Put that right first (sudo firewall-offline-cmd --check-config says nothing once it is).")])
 def test_the_helper_asks_firewalld_first(root, monkeypatch, answer, says):  # noqa: F811
     from fakes import FakeSystem
@@ -522,11 +575,55 @@ def test_the_helper_asks_firewalld_first(root, monkeypatch, answer, says):  # no
     monkeypatch.setattr(helper, "RUN", s)
     r = request("set_service", unit="firewalld.service", enable=True, start=True)
     assert r["ok"] is (not says) and s.units["firewalld.service"] == (["disabled", "inactive"] if says else ["enabled", "active"]) and says in r.get("error", "")
-    # (not for another one, nor where it runs already: it has loaded them)
-    s.calls.clear()
+    assert "set to start with this computer" not in r.get("error", "")
+    # (where it runs already as well: they are what it starts with the next time. And not for another unit)
     s.units["firewalld.service"] = ["disabled", "active"]
-    assert request("set_service", unit="firewalld.service", enable=True, start=True)["ok"] and request("set_service", unit="fstrim.timer", enable=True, start=True)["ok"]
-    assert not any(c[0] == "firewall-offline-cmd" for c in s.calls)
+    assert request("set_service", unit="firewalld.service", enable=True, start=True)["ok"] is (not says) and s.units["firewalld.service"] == ["disabled" if says else "enabled", "active"]
+    s.calls.clear()
+    assert request("set_service", unit="fstrim.timer", enable=True, start=True)["ok"] and not any("firewall" in c[0] for c in s.calls)
+
+
+@pytest.mark.parametrize("answer, why", [
+    ((251, "", "failed\n"), "it couldn't load your settings, and ran with the ones it came with (sudo tail /var/log/firewalld says why)"),
+    ((124, "", "timed out"), "it didn't say that it runs with your settings"), ((252, "", "not running\n"), "it didn't say that it runs with your settings")])
+@pytest.mark.parametrize("enabled", ["disabled", "enabled"])
+def test_and_whether_it_took_them_once_it_runs(root, monkeypatch, answer, why, enabled):  # noqa: F811
+    """A zone for a list of addresses that isn't there: --check-config says nothing of it, and SSH's own port was shut (firewalld 2.1.1 and 2.5.2)."""
+    from fakes import FakeSystem
+
+    class System(FakeSystem):
+        def __call__(self, argv):
+            real = super().__call__(argv)
+            return answer if argv == ["firewall-cmd", "--state"] else (0, "", "") if argv[0] == "firewall-offline-cmd" else real
+    s = System({"firewalld.service": [enabled, "inactive"]})
+    monkeypatch.setattr(helper, "RUN", s)
+    r = request("set_service", unit="firewalld.service", enable=True, start=True)
+    assert not r["ok"] and r["error"] == f"firewalld was started, and turned off again: {why}" + (
+        ". It is set to start with this computer, and does the same then: sudo systemctl disable firewalld" if enabled == "enabled" else "")
+    assert s.units["firewalld.service"] == [enabled, "inactive"] and "change_id" not in r
+    # it can't be turned off again: that is in History, to be put back
+    monkeypatch.setattr(System, "__call__", lambda self, argv: (1, "", "Job failed") if argv[:2] in (["systemctl", "disable"], ["systemctl", "stop"]) else answer if argv[0] == "firewall-cmd"
+                        else (0, "", "") if argv[0] == "firewall-offline-cmd" else FakeSystem.__call__(self, argv))
+    r = request("set_service", unit="firewalld.service", enable=True, start=True)
+    assert not r["ok"] and "recorded, so it can be put back" in r["error"] and r["change_id"] and s.units["firewalld.service"] == ["enabled", "active"]
+    # one that runs already isn't turned off
+    s = FakeSystem({"firewalld.service": ["disabled", "active"]})
+    s.loads = False
+    monkeypatch.setattr(helper, "RUN", lambda argv: (0, "", "") if argv[0] == "firewall-offline-cmd" else s(argv))
+    assert request("set_service", unit="firewalld.service", enable=True, start=True)["ok"] and s.units["firewalld.service"] == ["enabled", "active"]
+
+
+def test_the_command_by_hand_turns_it_off_again(tmp_path):
+    """What is shown, run by sh: with programs that write down what they are asked."""
+    import subprocess
+    (tmp_path / "bin").mkdir()
+    for name, body in (("sudo", 'exec "$@"'), ("firewall-offline-cmd", "exit $CHECK"), ("firewall-cmd", 'echo "state"; exit $STATE'), ("systemctl", 'echo "$1 $2"; case $1 in enable) exit $START;; esac')):
+        (tmp_path / "bin" / name).write_text(f"#!/bin/sh\n{body}\n")
+        (tmp_path / "bin" / name).chmod(0o755)
+    off = "disable --now\nfirewalld is off again: it could not start with your settings. /var/log/firewalld says why.\n"
+    for check, start, state, said in ((0, 0, 0, "enable --now\nstate\n"), (1, 0, 0, ""), (0, 0, 251, "enable --now\nstate\n" + off), (0, 1, 0, "enable --now\n" + off)):
+        env = {"PATH": f"{tmp_path}/bin:/usr/bin:/bin", "CHECK": str(check), "START": str(start), "STATE": str(state)}
+        assert subprocess.run(["sh", "-c", network.FIREWALLD_START], env=env, capture_output=True, text=True, timeout=20).stdout == said
 
 
 @pytest.mark.parametrize("zone, said", [

@@ -1588,16 +1588,33 @@ REMOTE_ACCESS = frozenset({"ssh.service", "ssh.socket", "sshd.service", "xrdp.se
                            "rustdesk.service"})
 
 
-def _firewalld_loads() -> None:
+def _firewalld_loads(was: tuple[str, str]) -> None:
     """Refused where firewalld says it can't load its settings (a zone that names a service whose package is gone, one broken file). It starts all the same (2.5), leaves out
-    every one of them, and uses those it came with: nobody could connect any more but at SSH's usual port, whatever was let in, and that one was open to everyone."""
+    every one of them, and uses those it came with: nobody could connect any more but at SSH's usual port, whatever was let in, and that one was open to everyone.
+    It doesn't look at all of them (_firewalld_runs)."""
     code, out, err = RUN(["firewall-offline-cmd", "--check-config"])
-    if code == 0 or not (said := re.search(r"Configuration error: *(\S.*)", f"{out}\n{err}")):       # (not installed, or one that doesn't know that: nothing is known)
+    if code == 0 or not (said := re.search(r"Configuration error: *(\S.*)", f"{out}\n{err}")):       # (not installed, one that doesn't know that, or no answer)
         return
-    gone = re.search(r"'([\w.+-]+)' not among existing services", said.group(1))
-    raise Refused(f"firewalld can't load its settings ({said.group(1).strip()[:200]}). Started like this it leaves out all of yours, and uses the ones it came with, so nothing "
-                  "was changed. " + (f"Make that service first, with nothing in it: sudo firewall-offline-cmd --new-service={gone.group(1)} (or take it out of the file). " if gone else
-                                     "Put that right first (sudo firewall-offline-cmd --check-config says nothing once it is). ") + "Then choose this again")
+    gone = re.search(r"'([^']+)' not among existing services|Included service '([^']+)' not found", said.group(1))
+    name = (gone.group(1) or gone.group(2)) if gone else ""
+    raise Refused(f"firewalld says that its settings aren't right ({said.group(1).strip()[:200]}). With most such faults it starts all the same, leaves out all of yours and uses the ones "
+                  "it came with, so nothing was changed. " + (
+                      # (firewall-offline-cmd --new-service does nothing where two are missing)
+                      f"Make that service first, with nothing in it: echo '<service/>' | sudo tee /etc/firewalld/services/{name}.xml (or take it out of the file). "
+                      if re.fullmatch(r"[A-Za-z0-9_-]+", name) else "Take it out of the file first. " if name else
+                      "Put that right first (sudo firewall-offline-cmd --check-config says nothing once it is). ") + "Then choose this again" + _firewalld_at_boot(was))
+
+
+def _firewalld_at_boot(was: tuple[str, str]) -> str:
+    return ". It is set to start with this computer, and does the same then: sudo systemctl disable firewalld" if was[0] == "enabled" and was[1] != "active" else ""
+
+
+def _firewalld_runs() -> str:
+    """Why firewalld, just started, doesn't run with the settings it has: it says so itself. `--check-config` says nothing of a list of addresses or a helper that isn't there, and
+    may not answer in time: SSH's own port was shut after it (the tenth look at the fixes of the review of 90f51be)."""
+    code, out, err = RUN(["firewall-cmd", "--state"])
+    return "" if code == 0 else "it couldn't load your settings, and ran with the ones it came with (sudo tail /var/log/firewalld says why)" if "failed" in f"{out} {err}".split() \
+        else "it didn't say that it runs with your settings"
 
 
 class NoState(Refused):
@@ -1718,8 +1735,8 @@ def set_service(args: dict) -> dict:
             else None
         if why:
             raise Refused(f"{u} can't be turned on: " + why.format(u=u))
-    if start is True and "firewalld.service" in units and before["firewalld.service"][1] != "active":
-        _firewalld_loads()
+    if start is True and "firewalld.service" in units:
+        _firewalld_loads(before["firewalld.service"])
     had = _unit_dirs()
     want = "masked" if mask else "enabled" if enable else "disabled"
     change = {"services": [{"unit": u, "before": before[u],
@@ -1741,6 +1758,9 @@ def set_service(args: dict) -> dict:
                 raise Refused(f"{u} didn't stay running (systemctl status {u} says why)")
             if enable is not None and (before[u][0] in ("enabled", "disabled") or mask) and now[u][0] != want:
                 raise Refused(f"{u} is {now[u][0]} now, not {want}")
+            if start is True and u == "firewalld.service" and before[u][1] != "active" and (why := _firewalld_runs()):
+                _set_units({u: (False if before[u][0] == "disabled" else None, False)}, now)
+                raise Refused(f"firewalld was started, and turned off again: {why}{_firewalld_at_boot(before[u])}")
     except Refused as e:
         # a unit whose state can't be read now had one before: it changed, and is recorded so
         after = {s["unit"]: _state_after(s["unit"], s["after"]) for s in change["services"]}

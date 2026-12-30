@@ -7,7 +7,7 @@ import pytest
 
 from conftest import make_host, make_scan
 from daprivacyscanner import helper
-from daprivacyscanner.checks.guides import remote_access
+from daprivacyscanner.checks.guides import network, remote_access
 from daprivacyscanner.network import Listener
 from fakes import FakeSystem
 from test_guides import build, rooted
@@ -259,7 +259,7 @@ def test_firewalld_can_have_another_zone_or_a_rule_for_the_connection(cat, tmp_p
         g = build(cat, host, "net.firewall_off", listeners=[SSHD])
         blockers = " ".join(offered(g)["Start and enable firewalld"].blockers)
         assert bool(blockers) is bool(why and env) and (why if env else "") in blockers
-        assert bool(g.steps[0].commands) is bool(blockers) and (not blockers or g.steps[0].commands[-1].endswith("sudo firewall-offline-cmd --check-config && sudo systemctl enable --now firewalld"))
+        assert bool(g.steps[0].commands) is bool(blockers) and (not blockers or g.steps[0].commands[-1].endswith(network.FIREWALLD_START))
         if env and why.startswith("the zone lan"):
             assert "sudo firewall-offline-cmd --zone=lan '--add-rich-rule=rule priority=" in g.steps[0].commands[-1] and "--add-port" not in g.steps[0].commands[-1]
 

@@ -215,7 +215,7 @@ CARD = {("ip", "-4", "route", "get", "10.0.0.2"): "10.0.0.2 dev eth0 src 10.0.0.
 OTHER = "22222222-2222-4333-8444-555555555555"
 DIRECT = '<direct><rule priority="0" table="filter" ipv="ipv4" chain="INPUT">-s 10.0.0.0/8 -j {}</rule></direct>'
 OFFLINE = "sudo firewall-offline-cmd "
-START = "sudo firewall-offline-cmd --check-config && sudo systemctl enable --now firewalld"
+START = network.FIREWALLD_START
 RICH = "'--add-rich-rule=rule priority=\"-32768\" family=\"ipv4\" source address=\"{}\" port port=\"22\" protocol=\"tcp\" accept'"
 OUTWARDS = '<policy target="{}"><ingress-zone name="HOST"/><egress-zone name="ANY"/>{}</policy>'
 
@@ -573,7 +573,7 @@ IN = '<policy target="{}"><ingress-zone name="{}"/><egress-zone name="{}"/>{}</p
     ({f"{MINE}public.xml": ZONE.format(AWAY.replace("10.0.0.0/8", "203.0.113.0/24"))}, False), ({f"{MINE}public.xml": ZONE.format(AWAY.replace("10.0.0.0/8", "203.0.113.0/24").replace("address", 'invert="true" address'))}, True),
     ({f"{MINE}public.xml": ZONE.format(AWAY.replace("10.0.0.0/8", "10.0.0.0/8").replace("address", 'invert="true" address'))}, False), ({f"{MINE}public.xml": ZONE.format(AWAY.replace("ipv4", "ipv6"))}, False),
     ({f"{MINE}public.xml": ZONE.format('<rule><port port="80" protocol="tcp"/><drop/></rule>')}, False), ({f"{MINE}public.xml": ZONE.format('<rule><port port="20-25" protocol="tcp"/><drop/></rule>')}, True),
-    ({f"{MINE}public.xml": ZONE.format('<rule><service name="ssh"/><drop/></rule>')}, True), ({f"{MINE}public.xml": ZONE.format('<rule><service name="cut"/><drop/></rule>')}, True),
+    ({f"{MINE}public.xml": ZONE.format('<rule><service name="ssh"/><drop/></rule>')}, True), ({f"{MINE}public.xml": ZONE.format('<rule><service name="cut"/><drop/></rule>')}, True), ({f"{MINE}public.xml": ZONE.format('<rule><service name="gone"/><drop/></rule>')}, True),
     ({f"{MINE}public.xml": ZONE.format('<rule><icmp-type name="echo-request"/><drop/></rule>')}, False), ({f"{MINE}public.xml": ZONE.format('<rule><source address="nonsense"/><drop/></rule>')}, True),
     ({"/etc/firewalld/policies/p.xml": IN.format("DROP", "ANY", "ANY", "")}, False), ({"/etc/firewalld/policies/p.xml": IN.format("DROP", "ANY", "HOST", "")}, True),
     ({"/etc/firewalld/policies/p.xml": IN.format("DROP", "public", "HOST", "")}, True), ({"/etc/firewalld/policies/p.xml": IN.format("DROP", "home", "HOST", "")}, False),

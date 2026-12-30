@@ -7,6 +7,7 @@ import pytest
 from daprivacyscanner import network
 from daprivacyscanner.checks import guides
 from daprivacyscanner.checks.guides import remote_access, remote_session
+from daprivacyscanner.checks.guides.network import FIREWALLD_START
 from daprivacyscanner.context import ContextValue
 
 from conftest import make_host, make_scan, sample
@@ -204,7 +205,7 @@ def test_firewalld_over_ssh_on_another_port_is_refused_with_the_commands(cat, tm
     g = build(cat, host, "net.firewall_off", listeners=[])
     plan = options(g)["Start and enable firewalld"]
     assert "default zone, public, doesn't let 2222/tcp in" in plan.blockers[0]
-    assert g.steps[0].commands[-1] == "sudo firewall-offline-cmd --add-port=2222/tcp && sudo firewall-offline-cmd --check-config && sudo systemctl enable --now firewalld"
+    assert g.steps[0].commands[-1] == "sudo firewall-offline-cmd --add-port=2222/tcp && " + FIREWALLD_START
 
 
 def test_firewalld_zone_ranges_and_the_administrators_copy(cat, tmp_path, system, monkeypatch):
@@ -233,7 +234,7 @@ def test_firewalld_settings_only_root_can_read_refuse_it(cat, tmp_path, system, 
     g = build(cat, host, "net.firewall_off", listeners=[])
     plan = options(g)["Start and enable firewalld"]
     assert "can only be read as administrator" in plan.blockers[0]
-    assert "sudo firewall-offline-cmd --add-port=22/tcp && sudo firewall-offline-cmd --check-config && sudo systemctl enable --now firewalld" in g.steps[0].commands
+    assert "sudo firewall-offline-cmd --add-port=22/tcp && " + FIREWALLD_START in g.steps[0].commands
 
 
 def test_firewalld_from_the_machine_itself_is_as_before(cat, tmp_path, system, monkeypatch):
