@@ -361,8 +361,9 @@ where the disk keeps permissions (the app says when it doesn't).
   whatever its names (`~/[redacted]`); in a program's hidden folder the program's folders stay, for what they say,
   and the rest goes from the first name a person chose (`~/.var/app/org.example.Notes/data/[redacted]`). Read it
   before you post it all the same: a name that runs on like a sentence may be cut where the sentence seems to go
-  on. The names of drives and shares go too, wherever they are mounted, and what is below them as under your home;
-  a folder outside your home that nothing says is a drive (`/srv/data`) stays as it is.
+  on. The names of drives and shares go too, wherever they are mounted, and what is below them as under your home.
+  What is in the system's own folders stays, also where one of those is a disk of yours (`/srv`, `/opt`), and so does
+  a folder outside your home that nothing says is a drive (`/srv/data`).
 - **Export everything…** also includes accepted findings and every change in History, with everything
   History shows: what each step ran and wrote, how to undo it by hand, what reverting ran, where the change
   came from, and failed attempts. Keep it with your backups. It never includes the backed-up files themselves.

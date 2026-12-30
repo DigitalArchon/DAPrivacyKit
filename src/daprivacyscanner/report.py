@@ -59,7 +59,7 @@ _NEXT_PATH = re.compile(r"(, (?=~?/)|; [^/~;]* in (?=~?/))")
 _IS_IN = re.compile(r"([^/~]* in )(~?/.*)", re.S)
 _COUNTED = re.compile(r"(?: \([\d.,]+ (?:files?|items?|folders?|bytes|[kKMGT]?i?B)\))?(?: and (?:\d+ )?more)?\Z")
 # remote.gone_note's: the only place a share that has gone is named
-_GONE = re.compile(r"(/.+?) didn't answer within \d")
+_GONE = re.compile(r"(~?/.+?) didn't answer within \d")
 _DRIVES_ROOT = re.compile(MOUNT_ROOTS)
 # (or in the root folder, or in one of the system's: _hidden_drive)
 _BELOW = re.compile(rf"(?:{MOUNT_ROOTS}|(?<![\w.~\]-])(?:/\w+)?/)\[drive\]/(?!\[(?:redacted|profile)\])")
@@ -67,13 +67,13 @@ _BELOW = re.compile(rf"(?:{MOUNT_ROOTS}|(?<![\w.~\]-])(?:/\w+)?/)\[drive\]/(?!\[
 _DRIVE = re.compile(rf"(?:{MOUNT_ROOTS}[^/]+(?=/|\Z)|/media/(?!(?:cdrom|dvd|floppy|usb)\d*\Z)[^/]+\Z)", re.S)
 # anywhere else, what is a drive is what is known to be mounted there ("/srv/archive/Jones", "/data"), for the folders themselves say nothing of it; but not
 # where the system mounts its own, whose names are the same on every computer
-_SYSTEM_MOUNT = re.compile(r"""/(?:(?:bin|boot|dev|efi|etc|gnu|lib\w*|nix|ostree|proc|run|sbin|snap|swap|sys|sysroot|usr|var/(?:cache|crash|db|log|spool|
+_SYSTEM_MOUNT = re.compile(r"""/(?:(?:bin|boot|dev|efi|etc|gnu|lib(?:32|64|x32|exec)?|nix|ostree|proc|run|sbin|snap|swap|sys|sysroot|usr|var/(?:cache|crash|db|log|spool|
     lib/(?:containerd|containers|docker|flatpak|incus|kubelet|libvirt|lxc|lxd|machines|portables|private|snapd|waydroid)))(?:/.*)?|
     home|media(?:/(?:cdrom|dvd|floppy|usb)\d*)?|mnt|opt|root|srv|tmp|var(?:/lib)?(?:/[^/]+)?|(?:.*/)?\.snapshots)?""", re.S | re.X)
 # what is mounted in a program's folder under home and is no drive or vault of the user's
 _PROGRAMS_OWN = frozenset({"fuse.portal", "fuse.gvfsd-fuse", "fuse.fuse-overlayfs", "fuse.snapfuse"})
-# the labels of evidence that says where a drive is mounted (enc.removable_unencrypted, context.detect_fde), and the trash folder at the top of one
-_MOUNTED_AT = re.compile(r".* is mounted at|Not encrypted|Its encryption couldn't be read \(.*\)", re.S)
+# the labels of evidence that says where a drive is mounted (enc.removable_unencrypted, context.detect_fde and _vm), and the trash folder at the top of one
+_MOUNTED_AT = re.compile(r".* is mounted at|Not encrypted|Folder shared with the host|Its encryption couldn't be read \(.*\)", re.S)
 _DRIVES_TRASH = re.compile(r"(/.+?)/\.Trash(?:-\d+|/\d+)(?:/.*)?", re.S)
 # a text that starts with one, and may go on: ", /" starts the next path, for no name has a "/" in it
 _DRIVE_FIRST = re.compile(rf"\A({MOUNT_ROOTS})(?!\[drive\])[^/]+?(?=, /|/|\Z)", re.S)
@@ -165,6 +165,26 @@ def other_accounts(host: Host) -> list[str]:
             full = f[4].split(",")[0].strip()
             names += [f[0], full, *re.split(r"\s+", full), os.path.basename(f[5].rstrip("/"))]
     return [n for n in dict.fromkeys(names) if n and n.lower() not in GENERIC_NAMES]
+
+
+# words that say what a volume is for, or what made it, and not whose it is: luks-…, vgmint-root, ubuntu--vg-ubuntu--lv, veracrypt1
+_VOLUMES_WORDS = frozenset("""archive backup backups boot cache cr crypt cryptdata crypthome cryptlvm cryptroot cryptswap data disk dm drive enc encrypted external files
+    log luks lv lvm media opt pool pv safe srv storage swap system tmp usb var vault veracrypt vg vgfedora vgkubuntu vgmint vgubuntu volume""".split())
+
+
+def volume_names(host: Host) -> list[str]:
+    """The names that encrypted and other mapped volumes are opened under (/dev/mapper/Taxes), of those open now and of crypttab's, where somebody chose one."""
+    from .blockdev import dm_names
+    from .checks._util import GENERIC_NAMES
+    try:
+        table = [line.split()[0] for line in (host.read_sys("/etc/crypttab") or "").split("\n") if line.split() and not line.lstrip().startswith("#")]
+    except (OSError, Unreadable):
+        table = []
+    try:
+        table += dm_names(host).values()
+    except (OSError, Unreadable):
+        pass
+    return [n for n in dict.fromkeys(table) if not UUID.search(n) and not {w for w in re.split(r"[\W\d_]+", n.lower()) if w} <= GENERIC_NAMES | _VOLUMES_WORDS]
 
 
 # what a check adds in brackets after a saved network's name: "Airport (Enhanced Open)", "Airport (permanent)"
@@ -290,6 +310,13 @@ _IN_WORDS = re.compile(r"[^\W_]+(?:'[a-z]+)?")
 _NAMED_PATHS = re.compile(r"""(?:"(~?/(?:[^"\\\n]|\\.)*)"|'(~?/(?:[^'\\\n]|\\.)*)')(?![^\W_])|(?<![\w"'/~.-])(~?/[^\s"']+)(?=\s|\Z)""")
 # what can come after a path that a text names exactly; anything else is more of a longer name
 _AFTER = r"""(?=[\s'"”’()\[\]{}<>|`,;:.!?…]|\Z)"""
+
+
+def _any_of(paths: Iterable[str]) -> re.Pattern:
+    """Any of these paths in a text, the longest first."""
+    return re.compile("(?<![\\w.~-])(" + "|".join(map(re.escape, sorted(paths, key=len, reverse=True))) + ")" + _AFTER)
+
+
 # folders of the system's that a link of the user's can lead to, and what is in them isn't the user's for that
 _SYSTEMS = frozenset("bin boot dev etc home lib lib64 media mnt opt proc root run sbin srv sys tmp usr var".split())
 
@@ -422,6 +449,10 @@ class _Disk:
 
 
 class Redactor:
+    # the patterns of `known` and of `_on_drives`, each made once for all texts: by the text, a long History took a minute
+    _known_at: re.Pattern | None = None
+    _on_drives_at: re.Pattern | None = None
+
     def __init__(self, host: Host, chosen: Iterable[str] = ()):
         """`chosen`: names the user gave things (key files, wallets: evidence marked `named`), replaced wherever
         they appear; `report` adds a report's own."""
@@ -436,7 +467,7 @@ class Redactor:
         self._elsewhere: dict[str, str] = {}        # what stands for a folder of the user's own that is elsewhere, and where that is
         self._away = self._folders_away(host, list(homes))
         short = self.hostname.partition(".")[0]                 # ("jones-pc" of jones-pc.example.org is said by itself too)
-        self._base = [self.hostname, *([short] if short.lower() not in GENERIC_NAMES else []), self.login, *self.words, *saved_network_names(host), *other_accounts(host)]
+        self._base = [self.hostname, *([short] if short.lower() not in GENERIC_NAMES else []), self.login, *self.words, *saved_network_names(host), *other_accounts(host), *volume_names(host)]
         self._chosen: list[str] = []
         self.known: list[str] = []          # whole paths a report names (add_paths), replaced first, longest first
         self.drives: re.Pattern | None = None       # where drives are (add_drives): "/mnt/Backup, Jones & Co (old)"
@@ -479,10 +510,12 @@ class Redactor:
         out = []
         for file in ("/proc/mounts", "/etc/fstab"):
             try:
-                lines = (host.read_sys(file) or "").splitlines()
+                lines = (host.read_sys(file) or "").split("\n")
             except (OSError, Unreadable):   # (fstab can hold a share's password, and be root's to read: the export goes on)
                 continue
-            out += [(unescape_mount(f[1]).rstrip("/"), "".join(f[2:3])) for f in (line.split() for line in lines) if len(f) > 1 and not f[0].startswith("#")]
+            # (at a space or a tab alone: any other, a no-break space say, is part of a name)
+            out += [(unescape_mount(f[1]).rstrip("/"), "".join(f[2:3])) for f in (re.split(r"[ \t]+", line.strip(" \t")) for line in lines)
+                    if len(f) > 1 and not f[0].startswith("#")]
         return out
 
     def add_mounts(self, points: Iterable[str]) -> None:
@@ -495,8 +528,11 @@ class Redactor:
         """Where `report` says that drives are mounted, which they may be no more."""
         results = [*((report or {}).get("results") or {}).values(), *(((report or {}).get("context") or {}).get("values") or {}).values()]
         self.add_mounts([*(e["value"] for r in results for e in r.get("evidence") or [] if e.get("kind") == "path" and isinstance(e.get("value"), str)
-                           and _MOUNTED_AT.fullmatch(str(e.get("label")))),
-                         *(m.group(1) for r in results for n in r.get("notes") or [] if (m := _GONE.match(str(n.get("text")))))])
+                           and _MOUNTED_AT.fullmatch(str(e.get("label"))))])
+        gone = [m.group(1) for r in results for n in r.get("notes") or [] if (m := _GONE.match(str(n.get("text"))))]
+        self.add_mounts(gone)
+        self._vaults |= {v for p in gone if (v := self._tilde(p)).startswith("~/")}
+        self.add_homes(gone)
 
     def add_drives(self, paths: Iterable[str]) -> None:
         """Each of `paths` is a path from start to end: the drive it is on goes from every text, whatever its label has in it ("Backup, Jones & Co"),
@@ -504,7 +540,9 @@ class Redactor:
         paths = [p for p in paths if isinstance(p, str)]
         self.add_mounts(m.group(1) for p in paths if (m := _DRIVES_TRASH.fullmatch(p)))
         whole = [(p, d) for p in paths if (d := self._drive_of(p))]
-        self._on_drives |= {p for p, d in whole if p.rstrip("/") != d}
+        if not (found := {p for p, d in whole if p.rstrip("/") != d}) <= self._on_drives:
+            self._on_drives |= found
+            self._on_drives_at = _any_of(self._on_drives)
         self._drives_known({d for p, d in whole if not any(p == k or p.startswith(k + "/") for k in self._mounts)})
 
     def _drives_known(self, found: set[str]) -> None:
@@ -515,14 +553,17 @@ class Redactor:
             self.drives = re.compile("(" + "|".join(map(self._named, sorted(self._drives, key=len, reverse=True))) + r")(?!\w)")
 
     def _named(self, d: str) -> str:
-        """The pattern of a drive in a text: one that isn't in a folder of drives where a path starts ("/data", and not in "/usr/share/data"), and none where
-        it is home that is named, which is on it."""
-        home = f"(?!{re.escape(self.home[len(d):])}(?![\\w-]|\\.\\w))" if self.home.startswith(d + "/") else ""
-        return ("" if _DRIVE.match(d) else r"(?<![\w.~\]-])") + re.escape(d) + home
+        """The pattern of a drive in a text (that has home as ~): one that isn't in a folder of drives where a path starts ("/data", and not in
+        "/usr/share/data"). Also as a line of the app's own rule for old screenshots has it, where a name's "[" is a "\\\\["."""
+        from .checks.guides import tmpfiles_path
+        rule = tmpfiles_path(d) or d
+        spelt = "|".join(map(re.escape, dict.fromkeys((rule[1:-1] if rule.startswith('"') else rule, d))))
+        return ("" if _DRIVE.match(d) else r"(?<![\w.~\]-])") + f"(?:{spelt})"
 
     def _drive_of(self, p: str) -> str:
-        """The drive that a path from start to end is on: the nearest one known above it, or else the one its folder says. "" where it is on none, or home's."""
-        if self._home.match(p):
+        """The drive that a path from start to end is on: the nearest one known above it, or else the one its folder says. "" where it is on none, or what is home's
+        is on it: that goes as what is under home does."""
+        if self._home.match(p) or any(at.match(p) for at, _ in self._away):
             return ""
         m = _DRIVE.match(p)
         return max((d for d in self._drives if p == d or p.startswith(d + "/")), key=len, default=m.group(0) if m else "")
@@ -539,9 +580,8 @@ class Redactor:
     def _without_drives(self, s: str) -> str:
         """The drives known here, or named by the report, gone from a text, whatever is in their labels; the paths on them that it names
         first, each exactly."""
-        if self._on_drives and "/" in s:
-            s = re.sub("(?<![\\w.~-])(" + "|".join(map(re.escape, sorted(self._on_drives, key=len, reverse=True))) + ")" + _AFTER,
-                       lambda m: self._whole_on_a_drive(m.group(1)) if _all_of_it(m) else m.group(1), s)
+        if self._on_drives_at and "/" in s:
+            s = self._on_drives_at.sub(lambda m: self._whole_on_a_drive(m.group(1)) if _all_of_it(m) else m.group(1), s)
         return self._labels(self.drives, s, known=True) if self.drives else s
 
     def _labels(self, drives: re.Pattern, s: str, known: bool = False) -> str:
@@ -661,13 +701,15 @@ class Redactor:
             cand = cand[:-1]                            # the sentence's full stop
         return i + len(cand)
 
+    def known_in(self, s: str) -> str:
+        """The whole paths under home that the report names (add_paths) redacted, exactly, however their names run: each where it is that path itself, not
+        the start of a longer one ("~/a b" in "~/a b/c")."""
+        if self._known_at and "~/" in s:
+            s = self._known_at.sub(lambda m: self.path(m.group(1)) if _all_of_it(m) else m.group(1), s)      # (else a longer one's: _extent's)
+        return s
+
     def paths_in(self, s: str) -> str:
-        """Every path under home in `s` redacted: the report's own whole paths first (add_paths: exactly, however
-        their names run), then any other, found by _extent."""
-        if self.known and "~/" in s:
-            # each where it is that path itself: not the start of a longer one ("~/a b" in "~/a b/c")
-            s = re.sub("(?<![\\w.~-])(" + "|".join(map(re.escape, self.known)) + ")" + _AFTER,
-                       lambda m: self.path(m.group(1)) if _all_of_it(m) else m.group(1), s)      # (else a longer one's: _extent's)
+        """Every path under home in `s` redacted (after known_in), up to where it ends by _extent."""
         out, i = [], 0
         while True:
             j = s.find("~/", i)
@@ -722,7 +764,9 @@ class Redactor:
         self._known_too({v for p in paths if isinstance(p, str) and (v := self._tilde(p)).startswith("~/")})
 
     def _known_too(self, found: set[str]) -> None:
-        self.known = sorted({p for p in {*self.known, *found} if self.path(p) != p}, key=len, reverse=True)
+        if new := {p for p in found.difference(self.known) if self.path(p) != p}:
+            self.known = sorted({*self.known, *new}, key=len, reverse=True)
+            self._known_at = _any_of(self.known)
 
     def add_profiles(self, report: dict | None, entries: Iterable[dict] = ()) -> None:
         # Browser checks use MozProfile.label as an evidence label. Learn the
@@ -783,12 +827,13 @@ class Redactor:
             self._set_names(found)
 
     def text(self, s: str) -> str:
-        """Prose (a summary, a note, a command line): the drives in it and every path under home redacted (_drives_in,
-        paths_in), then names, hardware and network addresses, UUIDs and browser profiles."""
+        """Prose (a summary, a note, a command line): the paths under home that are known, the drives in it and every other path under home redacted
+        (known_in, _drives_in, paths_in), then names, hardware and network addresses, UUIDs and browser profiles. Home is ~ before a drive is looked for:
+        it, or ~/Documents, can be on one, and what is there is looked up by its whole name, which nothing on a drive is."""
         if not isinstance(s, str) or not s:
             return s
         s = _SHELL_WORD.sub(lambda m: self._shell_word(m.group(0)), s)
-        return self._rest(self.paths_in(self._profile_names(self._tilde(self._drives_in(s)))))
+        return self._rest(self.paths_in(self._profile_names(self._drives_in(self.known_in(self._tilde(s))))))
 
     def _shell_word(self, word: str) -> str:
         """An argument of a command, taken out of its quotes, redacted as what it is, and quoted again; as it was where nothing in it is."""
@@ -810,8 +855,8 @@ class Redactor:
         if not isinstance(s, str) or not s:
             return s
         s = _SHELL_WORD.sub(lambda m: self._shell_word(m.group(0)), s)          # (before a drive is looked for: "/mnt/Bob'" would take the quote)
-        s = _DRIVE_FIRST.sub(r"\1[drive]", self._without_drives(s))
-        t = self._profile_names(self._tilde(s))
+        s = _DRIVE_FIRST.sub(r"\1[drive]", self._without_drives(self._tilde(s)))
+        t = self._profile_names(s)
         return self._rest(self.path(t)) if self.whole_path(t) else self.text(s)
 
     def listed(self, s: str, label: bool = False) -> str:
