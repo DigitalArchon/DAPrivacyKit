@@ -108,10 +108,10 @@ def remove_made_dirs(dirs: list[str]) -> list[str]:
             continue
         try:
             st = in_time(os.lstat, d, timeout=SHARE_WAIT, name="made-folder")
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
             continue
-        except NoAnswer:
-            notes.append(f"{_shown(d)} was left: the drive or network share there doesn't answer")
+        except (NoAnswer, OSError) as e:                    # (a share that is gone can say so itself: "Transport endpoint is not connected")
+            notes.append(f"{_shown(d)} was left: " + ("it can't be looked at" if isinstance(e, PermissionError) else "the drive or network share there doesn't answer"))
             kept.append(d)
             continue
         if not stat.S_ISDIR(st.st_mode):

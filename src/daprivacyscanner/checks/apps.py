@@ -962,7 +962,7 @@ class MetadataOutbox(Check):
 
     def detect(self, scan: Scan) -> Outcome:
         from ..tools import integration as I
-        from ..tools.metadata import outbox_dir, outbox_not_ready
+        from ..tools.metadata import NOT_CLEANED, OWN_FOLDERS, outbox_dir, outbox_folder_in_the_way, outbox_not_ready
         from ._util import user_unit_off, user_unit_runs
         units = I.outbox_units(scan.paths.config_home, I.program(scan.host.environ))
         present = {p: read_text(scan.host, p) for p in units}
@@ -988,6 +988,9 @@ class MetadataOutbox(Check):
                            f"The Outbox is set up but isn't watching ~/Outbox ({off}): what you put in it isn't cleaned.") + " Set up… puts that right, or says how.", *ev)
         if not mat2:
             return warned("The Outbox is set up, but mat2 isn't installed, so it can't clean anything.", *ev)
+        if outbox_folder_in_the_way(outbox_dir(scan.host.home), OWN_FOLDERS):
+            return warned(f"Files put in ~/Outbox are cleaned of metadata into ~/Outbox/Cleaned, but its folder {NOT_CLEANED} can't be used: one that can't be cleaned stays in "
+                          "~/Outbox. Set up… says how to put that right.", *ev)
         return passed("Files put in ~/Outbox are cleaned of metadata into ~/Outbox/Cleaned.", *ev)
 
 

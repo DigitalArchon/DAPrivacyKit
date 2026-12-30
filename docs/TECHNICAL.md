@@ -3067,17 +3067,25 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
   disk the original is on, never `/tmp`. A run that stops anyway says so in a notification. Nothing is deleted.
   `~/Outbox` has to be a folder of its own: the worker reads and moves nothing through a link, so where it is a link, a file, another account's, shut or gone, or nothing can be put in the folders in it that the worker needs, the check doesn't pass, the browser tool doesn't point to it, and the guide says what
   to do (`metadata.outbox_not_ready`, which all three go by). So it is where one of them can only be read (`readonly`: by the filesystem, or against what its permissions say, where
-  `chmod` changes nothing), leads back into the Outbox (`loop`: what was put there was cleaned again at every pass), or is a mount that has nothing there any more, though the
-  list has it (`gone`). What a link leads to isn't changed. What each thing in it is (a link, a folder, a file that waits to be cleaned) is
+  `chmod` changes nothing), leads back into the Outbox (`loop`: what was put there was cleaned again at every pass), is the same folder as `Cleaned` (`same`: the originals would be
+  among the clean copies), or is a mount that has nothing there any more, though the
+  list has it (`gone`). The worker does without `Not cleaned` (what can't be cleaned stays in the Outbox then, and is said to), so what is wrong with that one stops nothing: the
+  check doesn't pass and the guide says what to do, without holding the set-up up. What a link leads to isn't changed. What each thing in it is (a link, a folder, a file that waits to be cleaned) is
   read from the Outbox's own list alone (`_outboxes_own`, `_files_in`: the kind that a directory entry carries), which nothing mounted on one, or at the end of a link, has to answer
   for; those are asked only in a thread that can be let go of (`_no_use`: `stat`, then `statvfs`, which the kernel has no old answer for). A command is given only for what is known to
   be there: `unlink` for a link that the list says is one, `umount` for what the mount table has (`remote.mount_point`, by where the folder really is); where neither is known, the
   guide says to connect the share again, and nothing else, for it can be somebody's only copy of a file.
   The worker does everything with a file in steps, on a thread that is let go of when one of them takes longer than its time (`_paced`: `STEP_WAIT`, a minute, for nobody waits for
-  the worker, and a disk that is busy is slow; `CLEAN_WAIT` for the programs that clean), and which starts no other step, should it come back. After one it asks what has gone, and
+  the worker, and a disk that is busy is slow; `CLEAN_WAIT` for the programs that clean), and which starts no other step, should it come back: a look and the change that follows from it are two steps, never one. After one it asks what has gone, and
   doesn't try the other files there. A file is put away by one function (`_put`): renamed, or, where the folder is on another disk (a link to one, or a mount), copied under a hidden name,
-  written out, renamed, and only then taken away here, as long as it is still the file that was cleaned; one that was replaced or written to meanwhile is cleaned next, and a clean copy
-  whose original can't be put away is taken out again. What couldn't be moved even to `Not cleaned` is in `OutboxRun.stayed`, and said to be in `~/Outbox` still; what the passes
+  written out, renamed, and only then taken away here, as long as it is still the file that was cleaned; one that was replaced or written to meanwhile is cleaned next (another pass is made
+  wherever a file's name is still there), and a clean copy whose original can't be put away is taken out again.
+  Nothing is ever deleted or replaced on the strength of an error, for a share can do what it was asked and lose the answer. A name is free only where the system says that nothing has it
+  (`_is_there`; `lexists` is False for every error), and a rename never replaces (`_rename`: `RENAME_NOREPLACE`, where the filesystem has that). Where the original can't be deleted once it
+  is copied, its copy in `Originals` goes only if the system refused, and the original could be opened once more (`_taken_away`); else both stay. Where putting the original away took too
+  long, its clean copy stays until it is known where the original is (`_Unsure`): a rename that is under way in the kernel can't be called back, and may go through minutes later.
+  The worker runs in a process of its own, which the unit's leaves behind should it be unable to end (`app.apart`): a thread that waits in the kernel for a FUSE share outlives even SIGKILL,
+  and systemd starts the unit again only once the one before is through. What couldn't be moved even to `Not cleaned` is in `OutboxRun.stayed`, and said to be in `~/Outbox` still; what the passes
   before did is said where a later one can't go on (`OutboxFailed`). Who has a file open for writing is read from `/proc/PID/fdinfo` and the mount tables: a file on a network share
   isn't looked at itself, unless the Outbox is on that share; any program's log on one that was gone had the worker, and the TempOutbox, wait for good.
 - **File chooser** (`tools/pick.py`): pywebview's dialog in the window, zenity or kdialog in a browser, else a

@@ -38,14 +38,14 @@ def names(d: Path) -> list[str]:
 @pytest.fixture
 def other_disk(monkeypatch, tmp_path):
     """other_disk(folder): a link to a folder on another disk, which nothing can be renamed to or from."""
-    real, at = os.rename, tmp_path / "other"
+    real, at = M._rename, tmp_path / "other"
     at.mkdir()
 
-    def rename(src, dst, **k):
+    def rename(src, dst):
         if (os.path.realpath(os.path.dirname(src)).startswith(str(at))) != (os.path.realpath(os.path.dirname(dst)).startswith(str(at))):
             raise OSError(errno.EXDEV, "Invalid cross-device link")
-        return real(src, dst, **k)
-    monkeypatch.setattr(os, "rename", rename)
+        return real(src, dst)
+    monkeypatch.setattr(M, "_rename", rename)
 
     def go(d: Path) -> Path:
         (at / d.name).mkdir()
@@ -81,7 +81,7 @@ def test_no_room_on_the_other_disk(box, other_disk, monkeypatch, name):  # noqa:
 
     def full(src, out, pace, sync=False):
         real(src, out, pace, sync)
-        if sync:
+        if sync and "/other/" in os.readlink(f"/proc/self/fd/{out.fileno()}"):
             raise OSError(errno.ENOSPC, "No space left on device")
     monkeypatch.setattr(M, "_copied", full)
     put_in(box.at, pic_jpg="one")
@@ -130,9 +130,9 @@ def test_what_takes_its_place_meanwhile_is_cleaned_next(box, other_disk, monkeyp
 @pytest.fixture
 def goes(monkeypatch, dead):  # noqa: F811
     """goes(folder, after): nothing can be renamed into it once that many have been, and it doesn't say so."""
-    real, release, count, going = os.rename, threading.Event(), {}, {}
+    real, release, count, going = M._rename, threading.Event(), {}, {}
 
-    def rename(src, dst, **k):
+    def rename(src, dst):
         d = os.path.dirname(dst)
         if d in going:
             count[d] = count.get(d, 0) + 1
@@ -141,8 +141,8 @@ def goes(monkeypatch, dead):  # noqa: F811
                 assert threading.current_thread() is not threading.main_thread()
                 release.wait(30)
                 raise OSError(errno.EIO, "gone")
-        return real(src, dst, **k)
-    monkeypatch.setattr(os, "rename", rename)
+        return real(src, dst)
+    monkeypatch.setattr(M, "_rename", rename)
     monkeypatch.setattr(M, "STEP_WAIT", .3)
     yield lambda d, after: going.update({str(d): after})
     release.set()
@@ -302,7 +302,7 @@ def test_a_link_back_into_the_outbox(cat, box, name):  # noqa: F811
     put_in(box.at, pic_jpg="one", note_xyz="two")
     first = M.run_outbox_settled(box.h, sleep=lambda s: None)
     if name == M.NOT_CLEANED:
-        assert names(box.at / M.CLEANED) == ["pic.jpg"] and first.cleaned == ["pic.jpg"] and first.stayed == ["note.xyz"] and check(cat).detect(make_scan(box.h)).status is Status.PASS
+        assert names(box.at / M.CLEANED) == ["pic.jpg"] and first.cleaned == ["pic.jpg"] and first.stayed == ["note.xyz"] and "Not cleaned can't be used" in check(cat).detect(make_scan(box.h)).summary
         return
     assert not first.cleaned and names(box.at / M.NOT_CLEANED) == ["note.xyz", "pic.jpg"] and "leads back into the Outbox" in first.not_cleaned[0][1]
     assert commands(cat, box.h) == [f"unlink ~/Outbox/{name}"] and "again and again" in plan_of(cat, box.h).blockers[0] and page(box) == "stopped"
@@ -327,7 +327,7 @@ def test_another_accounts_mount_isnt_a_folder_that_can_be_used(cat, box, dead): 
 
 def test_not_cleaned_is_looked_at_once(box, monkeypatch):  # noqa: F811
     asked, real = [], M._in_the_way
-    monkeypatch.setattr(M, "_in_the_way", lambda d, kind: asked.append(d.name) or real(d, kind))
+    monkeypatch.setattr(M, "_in_the_way", lambda d, *a: asked.append(d.name) or real(d, *a))
     put_in(box.at, **{f"{i}_xyz": str(i) for i in range(6)})
     assert len(M.run_outbox(box.h).not_cleaned) == 6 and asked.count(M.NOT_CLEANED) == 1
 
@@ -470,7 +470,7 @@ def said(h) -> list[tuple[str, ...]]:
 
 @pytest.mark.parametrize("cleaned, moved, stayed, words", [
     (2, 1, 0, ("Outbox: 2 cleaned, in ~/Outbox/Cleaned; 1 couldn't be cleaned (moved to ~/Outbox/Not cleaned)", "The originals are in ~/Outbox/Originals.")),
-    (0, 0, 3, ("Outbox: 3 couldn't be cleaned (still in ~/Outbox)", "Set up… for the Outbox, in the app, says what is in the way.")),
+    (0, 0, 3, ("Outbox: 3 couldn't be cleaned (still in ~/Outbox)", "Set up… for the Outbox, in the app, says what is in the way, if it still is.")),
     (0, 1, 0, ("Outbox: 1 couldn't be cleaned (moved to ~/Outbox/Not cleaned)",)),
     (0, 0, 0, None)])
 def test_it_says_where_they_are(tmp_path, cleaned, moved, stayed, words):

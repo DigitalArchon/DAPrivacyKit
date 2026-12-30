@@ -5,6 +5,7 @@ helper (docs/TECHNICAL.md, design rule 3)."""
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import secrets
 import shlex
@@ -615,6 +616,34 @@ def outbox_cli() -> int:
     return 0
 
 
+def apart(work: Callable[[], int]) -> int:
+    """`work()` in a process of its own, and what it returns (or 1). Nothing ends a thread that waits in the kernel for a share that has gone, SIGKILL included, nor the process
+    it is in, however little that has left to do: it is left behind, and this one ends. systemd starts the Outbox's unit again only once the one before is through."""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    hears, says = os.pipe()
+    pid = os.fork()                                     # (no thread has been started yet)
+    if not pid:
+        code = 1
+        try:
+            os.close(hears)
+            code = work()
+        except BaseException:  # noqa: BLE001 - a process of this one's own: it ends here, whatever happens
+            import traceback
+            traceback.print_exc()
+        finally:
+            with contextlib.suppress(Exception):
+                sys.stdout.flush()
+                sys.stderr.flush()
+            with contextlib.suppress(OSError):
+                os.write(says, bytes([code & 0xff]))
+            os._exit(code & 0xff)
+    os.close(says)
+    with os.fdopen(hears, "rb") as f:
+        said = f.read(1)
+    return said[0] if said else 1                     # (killed, without a word)
+
+
 class CloseGuard:
     """Closing the window when that would leave ~/TempBrowser open, its files in it (a viewer View offline… opened, or
     another program, is using a file in it: browser.left_open_by), puts the close off, and the page asks (quit() in
@@ -933,7 +962,7 @@ def main(argv: list[str] | None = None) -> None:
     if args.verify:
         raise SystemExit(verify_cli(args.verify, args.key, args.checksum))
     if args.outbox:
-        raise SystemExit(outbox_cli())
+        raise SystemExit(apart(outbox_cli))
     if args.box:
         raise SystemExit(box_cli(args.box))
     open_tool = None
