@@ -63,13 +63,14 @@ def close(seen):
     r = page.post("/api/tools/ramdisk/close", headers=H, json={"disk": "browser" if name == "TempBrowser" else "tool", "which": seen["which"]})
     return [r.status_code, r.json().get("error"), sorted(p.name for p in disk.iterdir()) if os.path.ismount(disk) else None]
 mount()
-number, seen = disk.stat().st_dev, status()
-if how != "the same":                                   # closed in another window, and opened again there
-    for _ in range(50):                                 # (a program beside this one can take the number that came free: once more, then)
-        subprocess.run(["umount", str(disk)], check=True)
-        mount()
-        if disk.stat().st_dev == number:
-            break
+for _ in range(50):
+    number, seen = disk.stat().st_dev, status()
+    if how == "the same":
+        break
+    subprocess.run(["umount", str(disk)], check=True)   # closed in another window, and opened again there
+    mount()
+    if disk.stat().st_dev == number:                    # (a program beside this one can take the number that came free, and keep it: once more from this one, then)
+        break
 (disk / "draft.txt").write_text("the draft")
 got = {"seen": [seen["open"], seen["files"]], "same number": disk.stat().st_dev == number, "first": close(seen)}
 if os.path.ismount(disk):
