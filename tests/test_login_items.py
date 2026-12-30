@@ -100,6 +100,24 @@ def test_baseline_marks_new_items_and_keeps_only_hashes(tmp_path):
     assert diff(old, report(["x"]))["new_items"] == {}
 
 
+def test_the_notification_says_of_an_entry_that_couldnt_be_read_before_that_it_may_have_been_there(cat, tmp_path, monkeypatch):
+    from daprivacyscanner import app as app_mod
+    from daprivacyscanner.host import Host
+    host = login_host(tmp_path, crontab="0 3 * * * /home/alice/bin/backup\n")
+    monkeypatch.setattr(Host, "local", classmethod(lambda cls: host))
+    reads = host.runner.handlers["crontab"]
+    said = []
+    for answers, added in ((False, ""), (True, ""), (True, "sync")):           # (the first scan: nothing to compare with)
+        host.runner.handlers["crontab"] = reads if answers else lambda argv: CommandResult(argv, 124, "", "timed out")
+        if added:
+            (host.home / ".config/autostart").mkdir(parents=True)
+            (host.home / ".config/autostart/sync.desktop").write_text(SYNC)
+        host.runner.calls.clear()
+        app_mod.scan_cli(cat, as_json=False, notify=True, admin=False, quiet=True, redact=False)
+        said.append([c[-1] for c in host.runner.calls if c[0] == "notify-send" and "new in what starts" in c[-2]])
+    assert said[0] == [] and said[1][0].startswith("1 new entry since the last scan, or not readable until now. ") and said[2][0].startswith("1 new entry since the last scan. ")
+
+
 def test_report_and_scheduled_scan_name_new_items(cat, tmp_path, monkeypatch, capsys):
     from daprivacyscanner import app as app_mod
     from daprivacyscanner.host import Host

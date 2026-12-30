@@ -361,7 +361,7 @@ where the disk keeps permissions (the app says when it doesn't).
   whatever its names (`~/[redacted]`); in a program's hidden folder the program's folders stay, for what they say,
   and the rest goes from the first name a person chose (`~/.var/app/org.example.Notes/data/[redacted]`). Read it
   before you post it all the same: a name that runs on like a sentence may be cut where the sentence seems to go
-  on.
+  on. The names of drives and shares go too, wherever they are mounted, and what is below them as under your home.
 - **Export everything…** also includes accepted findings and every change in History, with everything
   History shows: what each step ran and wrote, how to undo it by hand, what reverting ran, where the change
   came from, and failed attempts. Keep it with your backups. It never includes the backed-up files themselves.
@@ -764,8 +764,10 @@ reuses the space: only disk encryption protects against someone who reads the ch
 
 Before you give someone a USB stick, SD card or external disk: **Choose a drive…** lists what it carries
 besides your files (trash, thumbnails, files other systems leave, lock files with your name). You see
-every file before anything is deleted, and only those are: one that changed since stays. Folders and files the app
-couldn't look into are listed, so you know what it can't say anything about. Deleting doesn't erase; to erase, see *Retire a drive*.
+every file before anything is deleted, and only those are: one that changed since stays. (On a stick or a card with FAT or
+exFAT, a file replaced by another of the same name, size and time can't be told from it.) Folders and files the app
+couldn't look into are listed, so you know what it can't say anything about. On a drive with a great many files, the app stops after a
+while and says so: **Look at the rest of the drive** goes on from there. Deleting doesn't erase; to erase, see *Retire a drive*.
 
 ### Retire a drive
 
@@ -803,7 +805,7 @@ reach it, it says so). **Presentation mode · Turn off** in the top bar puts eve
 the window that turned it on. Closing that window puts everything back too; closing another window of the app (one
 the right-click entries opened, say) leaves it on. While it is on, **What it changed…** lists each setting it
 changed, the commands that did it, and how each goes back by hand. It isn't a fix: nothing of it is in History.
-The app looks again every 20 seconds: if banners show again (somebody turned them back on in the desktop's menu) or a
+The app looks again every 20 seconds: if banners show again (somebody turned them back on in the desktop's menu, or the desktop's panel was restarted) or a
 clipboard program was started since, the bar at the top says so and offers **Turn it on again**. Look at the bar before you share
 your screen.
 

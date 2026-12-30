@@ -91,8 +91,9 @@ carried out.
    names, wherever a line is about an account), who is logged in by itself, and the host and Bluetooth names a scan or
    a fix found before they were changed: the names now say nothing of those. A drive's label goes whole, whatever is in
    it: where drives are mounted is known from what the report names as paths, from what a change recorded and from this
-   computer's mounts and fstab (`Redactor.add_drives`), and what somebody named below it goes as it does under the home
-   (in a sentence, a comma in a label had cut it short). One many computers have ("laptop",
+   computer's mounts and fstab (`Redactor.add_drives`; a mount point goes whole however far down, `/mnt/nas/Jones`, `add_mounts`; an fstab that only
+   root may read is done without, never an error), another drive's whose name begins the same (`Backup 2024 Jones`, where `Backup` is known) goes to its end, and what
+   somebody named below it goes as it does under the home, in a sentence too (a comma in a label had cut it short). One many computers have ("laptop",
    "linux"), an ordinary word elsewhere, goes from the result that gives and quotes it. What the app keeps between runs
    is the least that does the job ([section 14](#14-what-the-app-stores)), and "Export everything" hands all of
    it over. An export is a file readable by the user alone (0600), whether `--export` writes it or the window's
@@ -490,7 +491,8 @@ and never touches the network (rule 10).
 ### After a scan
 
 `history.py` keeps a baseline of the last scan (statuses and severities only; inventory entries as salted
-HMACs, never names) so the next scan can say what is new, resolved or worse, and a store of accepted
+HMACs, never names) so the next scan can say what is new, resolved or worse (an entry of an inventory that no scan before had read whole may have been there: "new, or not
+readable until now", `read_first`), and a store of accepted
 findings with the severity each was accepted at. An accepted finding comes back when its severity rises
 above that; until then it is in none of what changed since the last scan (new, resolved, changed, not checked
 again: `acceptedHidden` on the page, `history.hidden` for the terminal's line), and "accepted", never "to do",
@@ -574,7 +576,10 @@ writing (`trees.stamp`), and a folder that goes whole by all that is in it, howe
 changed isn't begun, and one that changes between that look and its own turn stays, with its record in the trash: a file
 restored from the trash and another trashed under its name was deleted for it (the review of 43020bf). A program's own store
 (`live=True`: a history, an index, a cache) is cleared of whatever it holds by then, as the program writes it all the time;
-there the names are what was agreed to.
+there the names are what was agreed to. FAT and exFAT have no numbers of their own for files: the kernel gives them, and gives others once it has let go
+of a file (measured on Linux 7.0 and 7.3; not on ext4, NTFS, btrfs, XFS, f2fs or UDF), as network shares and FUSE filesystems may. There the number doesn't
+count (`trees.number`, by the filesystem's type in `/proc/self/mountinfo`): a stick nobody had touched "had changed". What tells a file from another of its name there is its
+kind, size and time. The identity is the one seen as the file was chosen (`looked`), not one taken when the list is done.
 
 `DeleteFiles` deletes from descriptors: the root folder is opened one name at a time without following a link (from
 the home's real path, or from /), each folder below it opened the same way and checked to be on the root's
@@ -741,7 +746,8 @@ port can't be told refuses both firewalls. What `ss` says is another program's s
 (`_may_be`): xrdp's named socket comes first, else what listens on the port in xrdp.ini, and where 3389 listens too, or instead, xrdp may not have been started
 again since that was changed, so the port isn't known (but for a second remote desktop, which has 3389 by right); SSH's is the
 named one's, else those of sshd_config, 22 without one (`_ssh_ports`). Such a file says where a server listens only where that server was
-started since the file, or a folder of it, was last changed (`_read_as_it_is`: the process's start against the file's ctime); else the port isn't known: xrdp was on 3390, its file
+started since the file, or a folder of it, was last changed (`_read_as_it_is`: the process's start against the file's ctime); else the port isn't known (an SSH server told to read its settings again
+has them from then: `systemctl reload` leaves the process and moves the unit's last change, `_reloaded`; and xrdp's settings, where only root may read them, give no port, not 3389): xrdp was on 3390, its file
 said 3391, which another program had, and that one was let in. All of this is asked again before the plan's first step and right before the start: who is connected and
 through what, what firewalld's files and ufw's rules do with it, what listens. A plan lasts 15 minutes, and a zone changed meanwhile shut out the session it was made for.
 Where that would cut it off by now, or can't be told, the step isn't done, and the guide opened again says what it would do. A service of firewalld's counts only for the
@@ -1091,9 +1097,11 @@ Unknown too is a server set in such an app whose route can't be read, unless it 
 (`app_servers_unsure`; `resolvers` in vpn-providers.yaml), in net.vpn_leaks, net.dns_unencrypted and net.dns_leak alike. Who is asked first is decided in one place (`network.lookups`), from /etc/resolv.conf and the `hosts:` line of
 nsswitch.conf read as the C library reads them (measured with glibc 2.39 in a network namespace): the first `nameserver` line is asked, the next only where it
 doesn't answer or fails, never on "no such name", and none after the third; a line that is indented or in capitals, or an address with `#` right after it, is no server; the last `hosts:` line
-counts, and `#` in the middle of one begins no comment. systemd-resolved is asked first where `resolve` comes before `dns` and it runs (Arch's has it as it comes), or where its stub is the first
+counts, and `#` in the middle of one begins no comment. A stub in resolv.conf counts for nothing where systemd-resolved doesn't run. systemd-resolved is asked first where `resolve` comes before `dns` and it runs (Arch's has it as it comes), or where its stub is the first
 server: named anywhere in the file had been enough, and with the router first, three checks said that DNS was protected. Where the router or another server is asked beside it, that is
-said and never passes, and the guides have the step that makes systemd-resolved the only one (`order_steps`). A file that isn't there or can't be read is unknown, never
+said and never passes, and the guides have the step that makes systemd-resolved the only one (`order_steps`; only where it is known to run: without it, a
+resolv.conf that names it alone would leave no DNS). Where the VPN's own server comes first and systemd-resolved after it (the resolvconf package), systemd-resolved is
+judged by its own settings for what the first doesn't answer: into the tunnel as well is a pass, to the Wi-Fi's router a leak. A file that isn't there or can't be read is unknown, never
 systemd-resolved. A `resolvectl status` that failed is no answer (unknown),
 not a computer without systemd-resolved: only where the command isn't there, or it says that the service isn't, or can't be started (`NOT_RESOLVED`), or there is
 neither a system bus (`NO_BUS`: a container) nor `/run/systemd/resolve`, is it one (what it said isn't repeated where a delegate's name is in it); a link or delegate that went as it was being listed is asked about again, once. A DNS delegate (systemd 258: a file in dns-delegate.d, listed by
@@ -2726,8 +2734,9 @@ or entering other filesystems: trash folders (`.Trash-UID`, `.Trash/UID`, `.Tras
 system folders, `System Volume Information`, and lock files that name the user. Every file is listed;
 deletion needs confirmation and is refused while a program holds one, and only what was listed goes (section 4). What couldn't
 be looked into, a folder closed to this user or a file that can't be read, is listed too (`Plan.unread`), never passed over, and a list of
-drives that failed is said, not "no removable drive". The walk is bounded (`WALK_LIMIT` entries, `WALK_TIME` seconds: then it says that
-there is more) and runs, with what is made of it for the page, off the server's loop, as every look of a tool at a user's folder does
+drives that failed is said, not "no removable drive". The walk is bounded (`WALK_LIMIT` entries, `WALK_TIME` seconds): then it says that
+there is more, and **Look at the rest of the drive** goes on from the folder and the name it had come to (`Rest`; the server keeps where, by the plan's id), whether or not
+what was found is deleted first. An ext4 drive's `lost+found`, which only root may look into, is said for what it is. The walk runs, with what is made of it for the page, off the server's loop, as every look of a tool at a user's folder does
 (`server.looked_at`).
 
 **Retire a drive** (`tools/retire.py`; helper `erase_facts`): every whole drive with its kind, transport,
@@ -3407,7 +3416,9 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
   says it keeps recording. While on, what to put back is in
   `$XDG_STATE_HOME/daprivacyscanner/presentation.json` (0600), so a crash leaves a way back. That it is on is no proof that nothing
   shows: the status is what the desktop says now (`lapsed`: what turning it on would change again, `_back`), asked again every 20 seconds while
-  it is on, with what couldn't be read, and **Turn it on again** turns those off (`renew`), keeping what was there first. One that was turned off and
+  it is on, with what couldn't be read, and **Turn it on again** turns those off (`renew`), keeping what was there first. A Do Not Disturb that the desktop has
+  forgotten (plasmashell was restarted: the app's hold is there, and the notification server says it isn't inhibited; seen on Plasma 6.7) is one of those (`Inhibitor.forgotten`).
+  Commands that turn a clipboard program or Xfce's banners off are read back, for up to two seconds (`READ_BACK`). One that was turned off and
   couldn't put everything back says so (`ending`) until it has. plasmashell saves its settings a while after a change, so Klipper's isn't judged
   in the first 30 seconds.
 - **Screenshots that expire** (desk.screenshots, and the thumbnails' rule): a user tmpfiles.d rule of the app's own
@@ -3415,7 +3426,7 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
   name is written so that it can mean no other (`guides.tmpfiles_path`; tried with systemd-tmpfiles itself): `~/Project[12]/Screenshots` cleaned
   `~/Project1/Screenshots`. The rule goes by age and takes whatever is in the folder, so it is offered only for one that holds nothing but screenshots and
   recordings (`desktop.not_captures`), and a folder the user chose in Spectacle, which can hold anything, has a step of its own that says that everything in it
-  goes. The check says what a rule in place takes besides, one that reaches other folders, and one that isn't applied since its timer doesn't run.
+  goes. Each folder in the rule keeps its own number of days and its place, and one can be taken out of it by itself. The check says what a rule in place takes besides, one that reaches other folders, and one that isn't applied since its timer doesn't run.
 - **Before you travel** (`tools/travel.py`): the scan's own checks that matter on a trip, with their last
   results and buttons. No detection of its own.
 - **Folders kept in memory** (`mount_tmpfs`: `~/.cache/thumbnails`, `~/.local/share/gvfs-metadata`, and

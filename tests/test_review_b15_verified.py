@@ -201,6 +201,43 @@ def test_networkmanager_says_a_value_with_what_it_means(tmp_path):
     assert res.ok, res
 
 
+@pytest.mark.parametrize("before, words", [("", "the default"), ("1", "1")])
+def test_a_networks_setting_is_said_in_words_at_each_turn(tmp_path, before, words):
+    h = make_host(tmp_path)
+    h.runner.handlers["nmcli"] = fake = FakeNmcli({UUID: {"connection.id": "Home", "ipv6.ip6-privacy": before}})
+    log, res = go(h, NmSet(UUID, "Home", "ipv6.ip6-privacy", "2"))
+    entry = log.get(res.entry_id)
+    record = entry["records"][0]
+    assert NmSet.changed_back(record, h) is None and NmSet.changed_back({**record, "uuid": "gone"}, h) is None      # (one that isn't there says nothing)
+    fake.connections[UUID]["ipv6.ip6-privacy"] = "0 (disabled)"
+    [r] = revert_entry(entry, h, log)
+    assert r.conflict and "has changed since" in r.message and f"back to {words}, over the value it has now (0 (disabled))" in r.force_does
+    fake.connections[UUID]["ipv6.ip6-privacy"] = "2"
+    h.runner.handlers["nmcli"] = lambda a: OK if "modify" in a else fake(a)
+    [r] = revert_entry(entry, h, log)
+    assert not r.ok and f"couldn't be put back to {'its default' if not before else before}: it is 2" in r.message
+    h.runner.handlers["nmcli"] = lambda a: fail("no answer")
+    assert "no longer exists" in revert_entry(entry, h, log)[0].message
+    # put back though it can't be read first (a plan that failed, undone): the command's own answer counts then
+    reads = []
+
+    def nmcli(a):
+        reads.append(a)
+        return fail("busy") if len(reads) == 1 else fake(a)
+    h.runner.handlers["nmcli"] = nmcli
+    assert NmSet.revert(record, P._ctx(h), force=True).ok and fake.connections[UUID]["ipv6.ip6-privacy"] == before
+
+
+def test_a_bluetooth_name_that_isnt_taken_isnt_told(tmp_path):
+    """The name it has can be the one somebody gave the computer: it is in no message, and no other setting is called a name."""
+    for what, value, said in (("alias", "computer", "Bluetooth's name didn't take computer: it is another one"), ("discoverable", "off", "Bluetooth discoverable didn't take")):
+        h = make_host(tmp_path / what)
+        h.runner.handlers["bluetoothctl"] = lambda a: OK if a[1] != "show" else CommandResult(a, 0, "Controller 00:11:22:33:44:55 (public)\n\tName: Jos-box\n"
+                                                                                             "\tAlias: Jos-box\n\tPowered: yes\n\tDiscoverable: yes\n")
+        _, res = go(h, BluetoothSet(what, value))
+        assert not res.ok and said in res.error and "Jos-box" not in res.error
+
+
 def test_the_adapters_own_name_can_be_another_than_recorded(tmp_path):
     h = make_host(tmp_path)
     names = {"Name": "box-renamed", "Alias": "Printer"}
