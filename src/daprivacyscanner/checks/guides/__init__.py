@@ -648,7 +648,7 @@ def tmpfiles_path(path) -> str | None:
 
 def tmpfiles_folders(rule: str) -> tuple[dict[str, str], list[str]]:
     """What the lines of a rule of the app's own clean: each folder one names (as systemd has the path: no "/" at its end, nor two in a row), with its
-    line, and the patterns, which reach whatever fits them (written before the names were escaped)."""
+    line, and the patterns that empty whatever fits them (written before the names were escaped; one that keeps it: kept_by_hand)."""
     import shlex
     folders: dict[str, str] = {}
     patterns: list[str] = []
@@ -664,9 +664,15 @@ def tmpfiles_folders(rule: str) -> tuple[dict[str, str], list[str]]:
             path = "/" + "/".join(p for p in path.split("/") if p not in ("", "."))
             if path not in folders or empties(line) and not empties(folders[path]):     # (the first counts; one that keeps it keeps it from an outer one's)
                 folders[path] = line
-        else:
+        elif empties(line):
             patterns.append(field)
     return folders, patterns
+
+
+def kept_by_hand(rule: str) -> list[str]:
+    """The lines of a rule of the app's own that keep whatever fits a pattern ("x ~/Pictures/Screenshots/keep-*.png"): the app writes none, and
+    left them out of what it wrote next, and of what it said is kept."""
+    return [ln.strip() for ln in rule.split("\n") if ln.strip() and not empties(ln) and not tmpfiles_folders(ln)[0]]
 
 
 def empties(line: str) -> bool:
@@ -685,6 +691,19 @@ def in_place(folder) -> Path:
     be a link to another drive's, and Spectacle save by that one's path: a folder of the rule inside another then was in neither."""
     p = Path(folder)
     return Path(os.path.realpath(p.parent)) / p.name
+
+
+def as_known(scan: Scan, path) -> Path:
+    """A path of in_place as its user knows it: by ~/Pictures, or by home, where that is a link to where it is. It is shown so, and what it is
+    called is then left out of a shared report as everything under home is."""
+    from .._util import xdg_user_dir
+    p, home = Path(path), scan.host.home
+    if not p.is_relative_to(home):
+        for base in (*(d for n in ("PICTURES", "VIDEOS") if (d := xdg_user_dir(scan.host, scan.paths, n) or home / n.capitalize())), home):
+            real = os.path.realpath(base)
+            if str(base) != real and p.is_relative_to(real):
+                return base / p.relative_to(real)
+    return p
 
 
 def rule_over(folders: dict[str, str], folder) -> str | None:

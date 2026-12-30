@@ -3167,7 +3167,7 @@ function handoverPlan(p, back, goOn) {
     try {
       const r = await api("POST", "/api/tools/handover/clean", { plan_id: p.plan_id, confirm: true });
       const left = r.left || [];
-      fill(out, h("div", { class: `verdict ${p.files || !left.length ? "ok" : "warn"}` }, h("div", { class: "vtitle" }, p.files || r.deleted || r.skipped
+      fill(out, h("div", { class: `verdict ${left.length || (r.skipped && !r.deleted) ? "warn" : "ok"}` }, h("div", { class: "vtitle" }, p.files || r.deleted || r.skipped
         ? `Deleted ${plural(r.deleted, "file")}` + (r.skipped ? `; ${r.skipped} couldn't be (another account's, or gone already)` : "")
         : left.length ? `Not removed: ${plural(left.length, "folder")} still there` : "Removed the empty folders"),
         left.length ? h("p", { class: "small" }, "Still on the drive, with something in it or not yours to delete: ",
@@ -3468,10 +3468,13 @@ async function presentationSet(what) {
   try { return await api("POST", `/api/tools/presentation/${what}`); }
   finally { presentationAsked++; presentationBusy--; }
 }
+// what it is now, and whether that is so still: an answer from before or while it was turned on or off here says nothing of now
+async function presentationNow() {
+  const n = presentationAsked, d = await api("GET", "/api/tools/presentation");
+  return [d, n === presentationAsked && !presentationBusy];
+}
 async function presentationLook() {
-  const n = presentationAsked;
-  // (an answer from before it was turned on or off here says nothing of now)
-  try { const d = await api("GET", "/api/tools/presentation"); if (n === presentationAsked && !presentationBusy) { presentationIs(d); return; } }
+  try { const [d, now] = await presentationNow(); if (now) { presentationIs(d); return; } }
   catch { /* the banner says when the app is gone */ }
   // asked again whatever became of this one: turning it off, or on again, may have failed meanwhile, and then nothing else asks
   clearTimeout(presentationTimer);
@@ -3481,8 +3484,9 @@ async function presentationLook() {
 // what Presentation mode changed, the commands that did it, and how each goes back by hand (it isn't a fix:
 // nothing of it is in History, so this is where to see it)
 async function presentationChanged() {
-  let d;
-  try { d = await api("GET", "/api/tools/presentation"); } catch (e) { toast(e.message, "error"); return; }
+  let d, now;
+  try { [d, now] = await presentationNow(); } catch (e) { toast(e.message, "error"); return; }
+  if (!now) { toast("Presentation mode was being turned on or off just then: look again in a moment.", "error"); return; }
   presentationIs(d);
   modal({ title: "What Presentation mode changed", wide: true, body: [
     d.notes?.length ? h("div", { class: "notebox small" }, d.notes.join(" ")) : null,
@@ -3510,9 +3514,9 @@ async function presentationRenew(reload) {
 }
 
 async function openPresentation(reload) {
-  let d;
-  try { d = await api("GET", "/api/tools/presentation"); } catch (e) { toast(e.message, "error"); return; }
-  if (d.on) { presentationIs(d); reload?.(); return; }
+  let d, now;
+  try { [d, now] = await presentationNow(); } catch (e) { toast(e.message, "error"); return; }
+  if (d.on) { if (now) presentationIs(d); reload?.(); return; }
   modal({ title: "Presentation mode", wide: true, body: [
     h("p", {}, "Before you share your screen: notification banners and clipboard history are turned off together, so a message "
       + "or something you copied earlier doesn't pop up in front of everyone. Turning it off puts each one back as it was."),

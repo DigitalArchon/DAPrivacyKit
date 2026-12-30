@@ -1834,6 +1834,16 @@ check(!partSeen.includes("Nothing to clean") && partSeen.includes("60 folders or
     const t = text(".modal .handover");
     check(t.includes(says) && !t.includes("Deleted 0") && (!left.length || t.includes(left[0])), `${says}: ` + t.slice(0, 200));
   }
+  // files that couldn't be deleted (another account's trash, which can be read and not written to) aren't said in green
+  for (const [answer, kind] of [[{ deleted: 0, skipped: 3, left: ["/media/a/STICK/.Trash-1001"] }, "warn"], [{ deleted: 0, skipped: 3, left: [] }, "warn"], [{ deleted: 2, skipped: 1, left: ["/media/a/STICK/.Trash-1001"] }, "warn"],
+    [{ deleted: 3, skipped: 0, left: [] }, "ok"]]) {
+    await seenOf({ files: 3, groups: g({ count: 3, bytes: 3, files: ["a", "b", "c"], part: "", since: "" }) });
+    routes["POST /api/tools/handover/clean"] = () => ({ lines: [], ...answer });
+    $(".modal .handover label.confirm input").click(); await tick();
+    $$(".modal .handover button.danger").at(-1).click(); await tick(); await tick();
+    const v = $$(".modal .handover .verdict").find(x => x.textContent.includes(`Deleted ${answer.deleted}`));
+    check(v?.classList.contains(kind) && v.textContent.includes("Still on the drive") === answer.left.length > 0, `what came of ${JSON.stringify(answer)}: ${v?.className}`);
+  }
   routes["POST /api/tools/handover/clean"] = cleaned;
 }
 const cutShort = await seenOf({ truncated: true });
@@ -2015,6 +2025,19 @@ check(presCalls.at(-1) === "renew" && $("#presentation-chip").textContent.includ
       if (late) await say();
       check(!says().includes("although") && $("#presentation-chip").classList.contains("hidden"), `turning it off isn't a lapse (${late}): ` + says());
     }
+    // the same for "What it changed…", pressed meanwhile: neither a lapse nor on again
+    let done;
+    routes["POST /api/tools/presentation/off"] = () => new Promise(r => { done = r; });
+    $$("#toasts .toast").forEach(x => x.remove());
+    window.presentationIs({ on: true, since: 1790000000, lapsed: [], notes: [] });
+    const turning = window.presentationOff(); await tick();
+    const asked = window.presentationChanged(); await tick();
+    done({ on: false, since: null, lapsed: [], notes: [], plan: [], desktop: "GNOME", changed: [], undo: [], messages: [], kept: [], failed: [] });
+    await turning; await tick();
+    answer({ on: true, since: 1790000000, lapsed: ["CopyQ"], notes: ["CopyQ records what you copy, although Presentation mode is on."], changed: [], undo: [], ran: [] });
+    await asked; await tick();
+    check(!says().includes("although") && says().includes("look again in a moment") && $("#presentation-chip").classList.contains("hidden") && !text(".modal").includes("What Presentation mode changed"),
+      "what it changed, asked as it was turned off: " + says());
     routes["POST /api/tools/presentation/off"] = off;
   }
   // the same, where turning it off or on again failed: its answer isn't used, and it is asked again all the same (nothing else asks)

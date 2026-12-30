@@ -4,6 +4,7 @@ and only a folder of screenshots, and what couldn't be looked at on a drive is s
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -787,5 +788,119 @@ def test_a_folder_of_the_rule_that_is_a_link_by_now_can_be_taken_out(tmp_path, c
     h = shots(tmp_path, {"Data/shots/a.png": "x", "Pictures/Screenshots/a.png": "x"}, rule=f"{OUTER_30}\ne ~/Pictures/Old - - - cmM:30d\n")
     (h.home / "Pictures/Old").symlink_to(h.home / "Data/shots")
     step = next(s for s in guided(cat, h) if "~/Pictures/Old" in s.title)
-    assert step.title == "A link the rule names: ~/Pictures/Old" and "nothing in the folder it leads to is deleted" in step.text
+    assert step.title == "A link the rule names: ~/Pictures/Old" and "so this line deletes nothing now" in step.text
     assert go(h, step.options[0].plan).ok and rule(h).splitlines()[1:] == [OUTER_30]
+    assert "Old" not in " ".join(looked(cat, h)[1]["Keep screenshots for 90 days"].side_effects)
+
+
+def applied_now(h, tmp_path, days=30):
+    """The rule of the app's, run by systemd as if that many days had gone by."""
+    copy = tmp_path / "copy.conf"
+    copy.write_text((h.home / RULE).read_text().replace(f":{days}d", ":0"))
+    subprocess.run(["systemd-tmpfiles", "--user", "--clean", str(copy)], capture_output=True, timeout=60)
+
+
+STOP_INNER, STOP_OUTER = f"Stop deleting what is in ~/{INNER}", "Stop deleting what is in ~/Pictures/Screenshots"
+
+
+@pytest.mark.skipif(not shutil.which("systemd-tmpfiles"), reason="needs systemd-tmpfiles")
+@pytest.mark.parametrize("now", ["link", "mount"])
+def test_what_was_taken_out_as_a_link_or_a_mount_is_kept_once_it_is_a_folder_again(tmp_path, cat, monkeypatch, now):
+    """No line reached it then, so none was written to keep it: as a folder again it went with the one around it."""
+    h = shots(tmp_path, NESTED if now == "mount" else {"Pictures/Screenshots/a.png": "x", "Data/Rec/take.webm": "x"}, rule=f"{OUTER_30}\n{INNER_90}\n")
+    real = os.path.ismount
+    with monkeypatch.context() as m:
+        if now == "mount":
+            m.setattr(os.path, "ismount", lambda p: str(p) == str(h.home / INNER) or real(p))
+        else:
+            (h.home / INNER).symlink_to(h.home / "Data/Rec")
+        o, opts = looked(cat, h)
+        # (a link's line empties nothing: it isn't said to go on doing so)
+        assert ("goes on emptying" in " ".join(opts["Keep screenshots for 90 days"].side_effects)) is (now == "mount")
+        assert go(h, opts[STOP_INNER]).ok
+    assert rule(h).splitlines()[1:] == [OUTER_30, f"x ~/{INNER}"]
+    if now == "link":
+        applied_now(h, tmp_path)
+        assert (h.home / INNER).is_symlink()                            # (nor is the link itself taken for an old file)
+        (h.home / INNER).unlink()
+        os.rename(h.home / "Data/Rec", h.home / INNER)
+    applied_now(h, tmp_path)
+    assert (h.home / INNER / "take.webm").exists()
+
+
+@pytest.mark.parametrize("saves", ["", INNER])
+@pytest.mark.parametrize("first, then", [(STOP_OUTER, STOP_INNER), (STOP_INNER, STOP_OUTER)])
+def test_what_is_kept_is_kept_whichever_is_taken_out_first(tmp_path, cat, monkeypatch, saves, first, then):
+    h = shots(tmp_path, NESTED, saves, rule=f"{OUTER_30}\n{INNER_90}\n")
+    for label in (first, then):
+        plan = looked(cat, h)[1][label]
+        assert "kept from then on" in plan.side_effects[0] and go(h, plan).ok
+    assert rule(h).splitlines()[1:] == [f"x ~/{INNER}"]
+    now = time.time
+    monkeypatch.setattr(time, "time", lambda: now() + 40 * 86400)
+    again = looked(cat, h)[1]["Keep screenshots for 30 days"]
+    assert f"What is in ~/{INNER} is still left alone." in again.side_effects and go(h, again).ok
+    assert (h.home / INNER / "take.webm").exists() and not (h.home / "Pictures/Screenshots/a.png").exists()
+    shutil.rmtree(h.home / INNER)                                       # gone: nothing to choose about it
+    assert not [s for s in guided(cat, h) if INNER in s.title]
+
+
+@pytest.mark.parametrize("how", ["pictures", "home"])
+def test_a_folder_that_is_elsewhere_is_shown_and_shared_by_the_name_it_has_at_home(tmp_path, cat, how):
+    """~/Pictures, or home itself, a link: the rule needs the folder's one path, and the page and a redacted report had it too, client and all."""
+    from daprivacyscanner.report import Redactor, export_all
+    h = shots(tmp_path, {"x": ""}, "Pictures/PrivateClient divorce screenshots")
+    away = tmp_path / "data/pics"
+    away.mkdir(parents=True)
+    if how == "pictures":
+        (h.home / "Pictures").symlink_to(away)
+    else:
+        (h.home / "Pictures").mkdir()
+        os.rename(h.home, tmp_path / "data/alice")
+        h.home.symlink_to(tmp_path / "data/alice")
+    (h.home / "Pictures/PrivateClient divorce screenshots").mkdir()
+    (h.home / "Pictures/PrivateClient divorce screenshots/a.png").write_text("x")
+    shown = "~/Pictures/PrivateClient divorce screenshots"
+    assert go(h, looked(cat, h)[1][f"Delete everything in {shown} after 30 days"]).ok
+    assert os.path.realpath(h.home / "Pictures") in (h.home / RULE).read_text()
+    o, opts = looked(cat, h)
+    assert ("The rule empties", shown) in [(e.label, e.value) for e in o.evidence] and str(tmp_path) not in " ".join([*opts, *(str(e.value) for e in o.evidence)])
+    red = Redactor(h)
+    assert "PrivateClient" not in json.dumps([red.evidence(e.to_dict()) for e in o.evidence] + [red.text(k) for k in opts])
+    entries = log_for(h).entries()
+    assert "PrivateClient" in json.dumps(entries)
+    for fmt in ("text", "json"):
+        assert "PrivateClient" not in export_all(None, cat, entries, {}, fmt, h, redact=True)
+
+
+@pytest.mark.parametrize("saves", ["Pictures", "data/Pictures"])
+def test_photos_in_pictures_arent_counted_by_another_path_of_it(tmp_path, cat, saves):
+    h = shots(tmp_path, {"data/Pictures/me.jpg": "x", "data/Pictures/cat.jpg": "x", "data/Pictures/Screenshot_1.png": "x"})
+    (h.home / "Pictures").symlink_to(h.home / "data/Pictures")
+    (h.home / ".config").mkdir(exist_ok=True)
+    (h.home / ".config/spectaclerc").write_text(f"[ImageSave]\nimageSaveLocation={(h.home / saves).as_uri()}\n")
+    assert looked(cat, h)[0].summary.startswith("1 screenshot or screen recording is kept")
+    assert "Spectacle saves there now" in next(s for s in guided(cat, h) if s.title == "Screenshots saved straight into Pictures").text
+
+
+def test_a_link_to_the_other_folder_counts_nothing_twice(tmp_path, cat):
+    h = shots(tmp_path, {"data/Screenshots/a.png": "x", "Pictures/me.jpg": "x"}, "data/Screenshots", rule="e ~/data/Screenshots - - - cmM:30d\n")
+    (h.home / "Pictures/Screenshots").symlink_to(h.home / "data/Screenshots")
+    assert looked(cat, h)[0].summary == "1 screenshot or screen recording is kept, each for at most 30 days."
+
+
+def test_one_file_the_rule_keeps_isnt_said_to_go(tmp_path, cat):
+    h = shots(tmp_path, {"Pictures/Screenshots/best.png": "x"}, rule=f"{OUTER_30}\nx ~/Pictures/Screenshots/best.png\n")
+    o, _ = looked(cat, h)
+    assert o.status is Status.PASS and "at most" not in o.summary
+    assert ("The rule leaves alone", "~/Pictures/Screenshots/best.png") in [(e.label, e.value) for e in o.evidence]
+
+
+def test_a_line_somebody_wrote_that_keeps_a_pattern_is_neither_lost_nor_called_a_risk(tmp_path, cat):
+    """"The rule cleans: keep-*.png", and the next option left the line out and deleted them."""
+    line = "x ~/Pictures/Screenshots/keep-*.png"
+    h = shots(tmp_path, {"Pictures/Screenshots/a.png": "x", "Pictures/Screenshots/keep-1.png": "x"}, rule=f"{OUTER_30}\n{line}\n")
+    o, opts = looked(cat, h)
+    assert "reaches others" not in o.summary and ("The rule leaves alone what fits", str(h.home / "Pictures/Screenshots/keep-*.png")) in [(e.label, e.value) for e in o.evidence]
+    for label in ("Keep screenshots for 90 days", STOP_OUTER):
+        assert not opts[label].actions and "a line of your own" in opts[label].blockers[0]
