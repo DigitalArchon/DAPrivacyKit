@@ -93,7 +93,10 @@ carried out.
    a fix found before they were changed: the names now say nothing of those. A drive's label goes whole, whatever is in
    it: where drives are mounted is known from what the report names as paths, from what a change recorded and from this
    computer's mounts and fstab (`Redactor.add_drives`; a mount point goes whole however far down, `/mnt/nas/Jones`, `add_mounts`; an fstab that only
-   root may read is done without, never an error), another drive's whose name begins the same (`Backup 2024 Jones`, where `Backup` is known) goes to its end, and what
+   root may read is done without, never an error). One mounted anywhere else (`/srv/archive/Jones`, `/data`) is a drive by that alone: this computer's mounts and fstab, what the
+   report says a drive was mounted at (`_MOUNTED_AT`, `add_mounted`), a share that didn't answer, or the top that a drive's trash folder is at; it is shown as `/srv/[drive]` or `/[drive]`.
+   Not where the system mounts its own (`_SYSTEM_MOUNT`), and a folder like `/srv/data` that nothing says is a drive stays readable. A vault opened in a program's folder under
+   the home (Cryptomator's) loses the name it was given alone, another drive's whose name begins the same (`Backup 2024 Jones`, where `Backup` is known) goes to its end, and what
    somebody named below it goes as it does under the home, in a sentence too (a comma in a label had cut it short). Where a label ends in a sentence is
    `_label_end`'s: at a separator, a full stop (not "St." or an initial's) or a word a sentence goes on with, in quotes at the closing one, and past any
    word when a folder follows (`/media/jo/my backup/jones`), so that "Kept on /mnt/backup. Nothing on it is encrypted" keeps its "Nothing". An apostrophe

@@ -115,7 +115,7 @@ def test_a_share_in_a_folder_of_them_goes_whole(cat, tmp_path):
         {"kind": "delete", "label": "the trash", "root": f"{where} & Son/.Trash-1000/files", "deleted": 3, "text": f"Deleted 3 items (1.2 MB) of the trash in {where} & Son/.Trash-1000/files"}]}]
     for fmt in ("text", "json"):
         out = report.export_all(None, cat, entries, {}, fmt, gone, True)
-        assert "PrivateClient" not in out and "Son" not in out and "of the trash in /mnt/[drive]/[redacted]" in out
+        assert "PrivateClient" not in out and "Son" not in out and "of the trash in /mnt/[drive]/.Trash-1000/files" in out      # (a drive's top, by its trash)
 
 
 def test_another_drives_name_that_begins_the_same_goes_whole(tmp_path):
