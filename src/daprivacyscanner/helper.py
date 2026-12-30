@@ -887,7 +887,8 @@ def _load_change(change_id: object) -> dict:
 
 def list_changes(args: dict) -> dict:
     """The calling user's changes in the journal, and what became of those put back or failed lately: {"change_id",
-    "state" (intent, applied, failed, reverted), "action", "time", "text"}. An app whose request timed out learns
+    "state" (intent, applied, failed, reverted), "action", "time", "text", and "left" for one in the journal, which can
+    be put back: one that failed part way}. An app whose request timed out learns
     from it whether the change was made."""
     uid = _caller()[0]
     out = []
@@ -907,7 +908,7 @@ def list_changes(args: dict) -> dict:
             if not isinstance(c, dict) or c.get("uid") != uid:
                 continue
             out.append({"change_id": m[1], "state": c.get("state", "applied"), "action": c.get("action", ""),
-                        "time": c.get("time") or c.get("created"), "text": c.get("text") or _change_text(c)})
+                        "time": c.get("time") or c.get("created"), "text": c.get("text") or _change_text(c), "left": d == CHANGES_DIR})
     out.sort(key=lambda c: c["time"] or 0)
     return {"changes": out[-1000:]}
 
@@ -1609,12 +1610,36 @@ def _firewalld_at_boot(was: tuple[str, str]) -> str:
     return ". It is set to start with this computer, and does the same then: sudo systemctl disable firewalld" if was[0] == "enabled" and was[1] != "active" else ""
 
 
-def _firewalld_runs() -> str:
+# what firewalld's unit says it can't run beside (Conflicts=): systemd stops these as it starts, and nftables.service clears every rule there is as it stops
+FIREWALLD_STOPS = ("nftables.service", "iptables.service", "ip6tables.service", "ebtables.service", "ipset.service")
+
+
+def _firewalld_runs(was: tuple[str, str]) -> str:
     """Why firewalld, just started, doesn't run with the settings it has: it says so itself. `--check-config` says nothing of a list of addresses or a helper that isn't there, and
-    may not answer in time: SSH's own port was shut after it (the tenth look at the fixes of the review of 90f51be)."""
-    code, out, err = RUN(["firewall-cmd", "--state"])
-    return "" if code == 0 else "it couldn't load your settings, and ran with the ones it came with (sudo tail /var/log/firewalld says why)" if "failed" in f"{out} {err}".split() \
-        else "it didn't say that it runs with your settings"
+    may not answer in time: SSH's own port was shut after it (the tenth look at the fixes of the review of 90f51be). Asked twice, as it answers once it has loaded them all."""
+    for _ in range(2):
+        code, out, err = RUN(["firewall-cmd", "--state"])
+        if code == 0:
+            return ""
+        if "failed" in f"{out} {err}".split():
+            return "it couldn't load your settings, and used the ones it came with (sudo tail /var/log/firewalld says why)" + _firewalld_at_boot(was)
+    return "it didn't say that it runs with your settings"
+
+
+def _firewalld_off(was: tuple[str, str], now: tuple[str, str], stopped: dict[str, tuple[str, str]], why: str) -> Refused:
+    """firewalld turned off again, and what it had stopped started: what to say of it."""
+    u = "firewalld.service"
+    try:
+        _set_units({u: (False if was[0] == "disabled" else None, False)}, {u: now})
+        if _unit_state(u)[1] not in ("inactive", "failed"):
+            raise Refused("something started it again")
+    except Refused as e:
+        return Refused(f"firewalld is on, and couldn't be turned off again ({e}): {why}. Turn it off yourself: sudo systemctl disable --now firewalld")
+    try:
+        _set_units({x: (None, True) for x in stopped}, {x: (st[0], "inactive") for x, st in stopped.items()})
+    except Refused as e:
+        return Refused(f"firewalld was started, and turned off again: {why}. {' and '.join(stopped)}, which it stops, couldn't be started again: {e}")
+    return Refused(f"firewalld was started, and turned off again: {why}")
 
 
 class NoState(Refused):
@@ -1680,7 +1705,8 @@ def _set_units(want: dict[str, tuple[bool | None, bool | None]], now: dict[str, 
         if together:
             now = {**now, **{u: (now[u][0], "active" if on else "inactive") for u in flip}}
     for on in (False, True):
-        run = [u for u in units if want[u][1] is on and (now[u][1] == "active") != on]
+        # (one on its way up is stopped too: "activating", where systemctl gave no answer in time)
+        run = [u for u in units if want[u][1] is on and (now[u][1] != "active" if on else now[u][1] not in ("inactive", "failed"))]
         if run:
             _do(["systemctl", "start" if on else "stop", *run])
 
@@ -1735,14 +1761,22 @@ def set_service(args: dict) -> dict:
             else None
         if why:
             raise Refused(f"{u} can't be turned on: " + why.format(u=u))
+    stopped: dict[str, tuple[str, str]] = {}
     if start is True and "firewalld.service" in units:
         _firewalld_loads(before["firewalld.service"])
+        if before["firewalld.service"][1] != "active":
+            stopped = {u: _unit_state(u) for u in FIREWALLD_STOPS if RUN(["systemctl", "is-active", u])[1].strip() == "active"}
     had = _unit_dirs()
     want = "masked" if mask else "enabled" if enable else "disabled"
     change = {"services": [{"unit": u, "before": before[u],
                             "after": [want if enable is not None else before[u][0],
                                       ("active" if start else "inactive") if start is not None else before[u][1]]}
-                           for u in units]}
+                           for u in units] + [{"unit": u, "before": st, "after": [st[0], "inactive"]} for u, st in stopped.items()]}
+    before.update(stopped)
+
+    def those(after: dict[str, tuple[str, str]]) -> list[dict]:
+        """For the journal: what was asked for, and what else was stopped by it."""
+        return [{"unit": u, "before": before[u], "after": after[u]} for u in after if u in units or after[u] != before[u]]
     _journal_begin(change)
     try:
         _set_units({u: (enable, start) for u in units}, before)
@@ -1758,26 +1792,25 @@ def set_service(args: dict) -> dict:
                 raise Refused(f"{u} didn't stay running (systemctl status {u} says why)")
             if enable is not None and (before[u][0] in ("enabled", "disabled") or mask) and now[u][0] != want:
                 raise Refused(f"{u} is {now[u][0]} now, not {want}")
-            if start is True and u == "firewalld.service" and before[u][1] != "active" and (why := _firewalld_runs()):
-                _set_units({u: (False if before[u][0] == "disabled" else None, False)}, now)
-                raise Refused(f"firewalld was started, and turned off again: {why}{_firewalld_at_boot(before[u])}")
+            if start is True and u == "firewalld.service" and before[u][1] != "active" and (why := _firewalld_runs(before[u])):
+                raise _firewalld_off(before[u], now[u], stopped, why)
     except Refused as e:
         # a unit whose state can't be read now had one before: it changed, and is recorded so
         after = {s["unit"]: _state_after(s["unit"], s["after"]) for s in change["services"]}
-        if all(after[u] == before[u] for u in units):
+        if all(after[u] == before[u] for u in after):
             _journal_close(change, "failed", failed=str(e))
             raise
         made = sorted(_unit_dirs() - had)
-        _journal_save(change, services=[{"unit": u, "before": before[u], "after": after[u]} for u in units],
+        _journal_save(change, services=those(after),
                       state="failed", failed=str(e), **({"dirs": made} if made else {}))
         raise Refused(f"{e} (what it had changed by then is recorded, so it can be put back)",
                       {"change_id": change["id"]}) from None
-    after = {u: _state_after(u, now[u]) for u in units}
-    if all(after[u] == before[u] for u in units):
+    after = {u: _state_after(u, now[u]) for u in units} | {u: _state_after(u, (st[0], "inactive")) for u, st in stopped.items()}
+    if all(after[u] == before[u] for u in after):
         _journal_forget(change)
         return {"changed": False}
     made = sorted(_unit_dirs() - had)
-    _journal_save(change, services=[{"unit": u, "before": before[u], "after": after[u]} for u in units],
+    _journal_save(change, services=those(after),
                   state="applied", **({"dirs": made} if made else {}))
     return {"changed": True, "change_id": change["id"], "warnings": [], "dirs": made}
 

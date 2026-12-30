@@ -212,6 +212,10 @@ def test_a_change_the_helper_made_that_history_doesnt_know_is_taken_up_unless_fo
     found = log.get(stray)
     assert found["title"] == "Recovered: Write a drop-in" and found["records"][0]["change_id"] == stray
     assert "administrator helper's own record" in UndoLog.via_text(found)
+    # one that failed, and left something: it can be put back; nothing is left of the other
+    half = "e" * 32
+    failed = [{"change_id": half, "state": "failed", "left": True, "action": "set_service", "time": 4, "text": "units w"}, {"change_id": "f" * 32, "state": "failed", "left": False, "action": "x", "time": 5, "text": "v"}]
+    assert log.reconcile(Helper(listing=listing + failed)) == 1 and log.get(half)["records"][0]["outcome"] == "unknown" and UndoLog.can_undo(log.get(half)["records"][0])
     # forgotten entries' changes stay forgotten: not taken up again
     log.forget(everything=True)
     listing.append({"change_id": gone, "state": "reverted", "action": "x", "time": 3, "text": "z"})

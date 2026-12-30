@@ -11,7 +11,9 @@ from conftest import make_host, make_scan
 from daprivacyscanner import helper, peer
 from daprivacyscanner import network as net
 from daprivacyscanner.checks.guides import network, remote_access
+from daprivacyscanner.fix import RootChange
 from daprivacyscanner.network import Listener
+from fakes import FakeSystem
 from test_review_b14_helper import request, write
 from test_review_b15_answers import ALONE, CARDS, LINK, ONE_OF_THEM, SHUT, VNC, WIRED, trusted
 from test_review_b15_helper import root, ufw  # noqa: F401 - fixtures
@@ -64,7 +66,6 @@ def test_what_else_can_keep_those_out(firewalld, also, files, why):  # noqa: F81
 
 
 def test_and_with_ufw(cat, tmp_path, monkeypatch):
-    from fakes import FakeSystem
     from test_guides import build, options, rooted
     said = "Somebody who uses VNC (x11vnc), through SSH from another one, which one of them turns away or none lets in, can't connect any more."
     for n, (env, listeners) in enumerate([(SSH, [SSHD, VNC]), (SSH, [SSHD]), ({}, [SSHD, VNC])]):
@@ -523,7 +524,6 @@ def test_a_service_that_includes_one_that_isnt_there(firewalld):  # noqa: F811
 
 def test_a_link_that_leads_nowhere(cat, tmp_path, monkeypatch):
     """`KeyError` in the guide, for a service's file that is a link to one that was removed; and for a link to itself."""
-    from fakes import FakeSystem
     from test_guides import build, options, rooted
     from test_review_b15_lockout import FILES
     for kind, whose in (("services", "the file of its service corp"), ("zones", "corp.xml in /etc/firewalld/zones")):
@@ -536,12 +536,51 @@ def test_a_link_that_leads_nowhere(cat, tmp_path, monkeypatch):
             assert (f"firewalld can't load its settings: {whose} is broken. " in said) is (to != "ssh.xml"), (kind, to, said)
 
 
-def test_a_file_that_cant_be_read_for_another_reason(tmp_path):
-    from daprivacyscanner.host import Host, Unreadable
-    (tmp_path / "it").symlink_to("it")
-    with pytest.raises(Unreadable):
-        Host.read_file(tmp_path / "it")
-    assert Host.read_file(tmp_path / "none") is None
+def test_a_folder_a_file_only_root_reads_and_a_zone_in_place_of_the_packages(cat, tmp_path, monkeypatch):
+    """`KeyError` for a folder called like a service's file, or a link through a file; a zone's file that is the administrator's alone was "broken", and one that
+    leads nowhere wasn't noticed where firewalld has a zone of that name."""
+    from test_guides import build, options, rooted
+    from test_review_b15_lockout import FILES
+
+    def said(do, **files):
+        host = rooted(make_host(tmp_path / f"h{len(list(tmp_path.iterdir()))}", files={**FILES, "/etc/firewalld/services/mine.xml": "<service/>", f"{MINE}lan.xml": "<zone/>", **files}, env=SSH, commands=KNOWN),
+                      FakeSystem({"firewalld.service": ["disabled", "inactive"]}), monkeypatch)
+        do(lambda p: host.sys_path(f"/etc/firewalld/{p}"))
+        return " ".join(options(build(cat, host, "net.firewall_off", listeners=[SSHD]))["Start and enable firewalld"].blockers)
+    broken = "firewalld can't load its settings: {} is broken. "
+    assert said(lambda at: None) == ""
+    assert broken.format("the file of its service corp") in said(lambda at: at("services/corp.xml").mkdir())
+    assert broken.format("the file of its service corp") in said(lambda at: at("services/corp.xml").symlink_to("mine.xml/corp.xml"))
+    assert broken.format("public.xml in /etc/firewalld/zones") in said(lambda at: at("zones/public.xml").symlink_to("/nowhere/public.xml"))
+    assert broken.format("the file of its service ssh") in said(lambda at: at("services/ssh.xml").symlink_to("/nowhere/ssh.xml"))
+    # what this account can't read isn't broken: a zone is said, whose rules can be about this connection. Of a service, that what the zone lets in isn't known
+    alone = said(lambda at: at("zones/lan.xml").chmod(0))
+    assert "lan.xml in /etc/firewalld/zones couldn't be read" in alone and "broken" not in alone
+    assert said(lambda at: at("services/mine.xml").chmod(0)) == ""
+    for name in ("mine", "has"):
+        alone = said(lambda at: at("services/mine.xml").chmod(0), **{f"{MINE}public.xml": f'<zone><service name="{name}"/></zone>', "/etc/firewalld/services/has.xml": '<service><include service="mine"/></service>'})
+        assert "public, lets in couldn't be read (its file, or that of a service it names, is broken, isn't there or is the administrator's alone to read)" in alone
+
+
+def test_a_zone_put_together_from_a_folder(firewalld):  # noqa: F811
+    """zones/public/web.xml is in place of public.xml: SSH was shut, and nothing said of it (firewalld 2.1.1's own code)."""
+    web = {f"{MINE}public/web.xml": '<zone><port port="80" protocol="tcp"/></zone>'}
+    said, cmds = firewalld(web, KNOWN)
+    assert "its zone public is put together from the files in /etc/firewalld/zones/public, which weren't looked at: starting firewalld could cut that connection off. Look first" in said
+    assert "What firewall-offline-cmd lets in there isn't in its zone public, which goes by the files in its folder alone: put it in one of those." in said
+    assert "sudo sh -c 'cat /etc/firewalld/zones/public/*.xml'     # does that zone let in what you are connected by?" in cmds and cmds[-1] == START
+    assert firewalld({f"{MINE}public/readme.txt": "x"}, KNOWN) == ("", []) and firewalld(web, {}, env={}, listeners=[SSHD]) == ("", [])
+
+
+def test_what_is_sure_beside_a_service_that_isnt_there(firewalld):  # noqa: F811
+    """SSH is let in by name: that another one's service isn't there takes nothing from it."""
+    both = f'<service name="ssh"/>{GONE}'
+    for files in ({f"{MINE}public.xml": f"<zone>{both}</zone>"}, {**SHUT, f"{MINE}near.xml": f'<zone><source address="10.0.0.0/8"/>{both}</zone>'}):
+        said, cmds = firewalld(files, KNOWN)
+        assert said.startswith("firewalld can't load its settings: ") and cmds[-1] == MADE + START
+    # (what lets containers in by a whole protocol says nothing of SSH's port)
+    for all_of in ('<protocol value="tcp"/>', '<source-port port="5000" protocol="tcp"/>'):
+        assert "for some alone" not in firewalld({**SHUT, f"{MINE}pods.xml": f'<zone><interface name="docker0"/>{all_of}</zone>'}, KNOWN)[0]
 
 
 @pytest.mark.parametrize("files, what", [
@@ -564,8 +603,6 @@ def test_a_file_that_is_broken(firewalld, files, what):  # noqa: F811
     ((101, "", "Configuration error: INVALID_SERVICE: Zone 'lan': 'a.b' not among existing services\n"), "it came with, so nothing was changed. Take it out of the file first. Then choose this again"),
     ((112, "Configuration error: INVALID_ZONE: not a valid zone file: unclosed token: line 2, column 0\n", ""), "Put that right first (sudo firewall-offline-cmd --check-config says nothing once it is).")])
 def test_the_helper_asks_firewalld_first(root, monkeypatch, answer, says):  # noqa: F811
-    from fakes import FakeSystem
-
     class System(FakeSystem):
         def __call__(self, argv):
             if argv[0] == "firewall-offline-cmd":
@@ -585,13 +622,11 @@ def test_the_helper_asks_firewalld_first(root, monkeypatch, answer, says):  # no
 
 
 @pytest.mark.parametrize("answer, why", [
-    ((251, "", "failed\n"), "it couldn't load your settings, and ran with the ones it came with (sudo tail /var/log/firewalld says why)"),
+    ((251, "", "failed\n"), "it couldn't load your settings, and used the ones it came with (sudo tail /var/log/firewalld says why)"),
     ((124, "", "timed out"), "it didn't say that it runs with your settings"), ((252, "", "not running\n"), "it didn't say that it runs with your settings")])
 @pytest.mark.parametrize("enabled", ["disabled", "enabled"])
 def test_and_whether_it_took_them_once_it_runs(root, monkeypatch, answer, why, enabled):  # noqa: F811
     """A zone for a list of addresses that isn't there: --check-config says nothing of it, and SSH's own port was shut (firewalld 2.1.1 and 2.5.2)."""
-    from fakes import FakeSystem
-
     class System(FakeSystem):
         def __call__(self, argv):
             real = super().__call__(argv)
@@ -600,13 +635,17 @@ def test_and_whether_it_took_them_once_it_runs(root, monkeypatch, answer, why, e
     monkeypatch.setattr(helper, "RUN", s)
     r = request("set_service", unit="firewalld.service", enable=True, start=True)
     assert not r["ok"] and r["error"] == f"firewalld was started, and turned off again: {why}" + (
-        ". It is set to start with this computer, and does the same then: sudo systemctl disable firewalld" if enabled == "enabled" else "")
+        ". It is set to start with this computer, and does the same then: sudo systemctl disable firewalld" if enabled == "enabled" and answer[0] == 251 else "")
     assert s.units["firewalld.service"] == [enabled, "inactive"] and "change_id" not in r
     # it can't be turned off again: that is in History, to be put back
     monkeypatch.setattr(System, "__call__", lambda self, argv: (1, "", "Job failed") if argv[:2] in (["systemctl", "disable"], ["systemctl", "stop"]) else answer if argv[0] == "firewall-cmd"
                         else (0, "", "") if argv[0] == "firewall-offline-cmd" else FakeSystem.__call__(self, argv))
     r = request("set_service", unit="firewalld.service", enable=True, start=True)
-    assert not r["ok"] and "recorded, so it can be put back" in r["error"] and r["change_id"] and s.units["firewalld.service"] == ["enabled", "active"]
+    assert r["error"].startswith(f"firewalld is on, and couldn't be turned off again (systemctl failed: Job failed): {why}") and "Turn it off yourself: sudo systemctl disable --now firewalld (what" in r["error"]
+    assert "recorded, so it can be put back" in r["error"] and r["change_id"] and s.units["firewalld.service"] == ["enabled", "active"]
+    # (History says the same of it, if the app wasn't there any more to hear it)
+    [c] = [c for c in request("list_changes")["result"]["changes"] if c["change_id"] == r["change_id"]]
+    assert (c["state"], c["left"]) == ("failed", True) and not RootChange.settle({"outcome": "unknown", "text": "x (under way)", "change_id": c["change_id"]}, c)
     # one that runs already isn't turned off
     s = FakeSystem({"firewalld.service": ["disabled", "active"]})
     s.loads = False
@@ -614,17 +653,95 @@ def test_and_whether_it_took_them_once_it_runs(root, monkeypatch, answer, why, e
     assert request("set_service", unit="firewalld.service", enable=True, start=True)["ok"] and s.units["firewalld.service"] == ["enabled", "active"]
 
 
+class Beside(FakeSystem):
+    """systemd, with nftables.service, which firewalld's unit doesn't run beside; and a start that takes its time."""
+    state, slow, busy = (0, "running\n", ""), False, ""
+
+    def __call__(self, argv):
+        if argv[0] in ("firewall-offline-cmd", "firewall-cmd"):
+            self.calls.append(list(argv))
+            return (0, "", "") if argv[0] != "firewall-cmd" else self.state.pop(0) if isinstance(self.state, list) else self.state
+        if self.busy and argv[:2] == ["systemctl", "start"] and argv[-1] == self.busy:
+            return 1, "", "Job failed"
+        real = super().__call__(argv)
+        if argv[-1] == FWD and argv[1] in ("enable", "start") and self.units[FWD][1] == "active":
+            self.units["nftables.service"][1] = "inactive"
+            if self.slow:
+                self.units[FWD][1] = "activating"
+                return 124, "", "systemctl timed out"
+        return real
+
+
+FWD = "firewalld.service"
+
+
+def test_what_firewalld_stops_is_started_again(root, monkeypatch):  # noqa: F811
+    """nftables.service was left off, and every rule of its gone: by a start that failed, and by one that was put back."""
+    def there(**kw):
+        s = Beside({FWD: ["disabled", "inactive"], "nftables.service": ["enabled", "active"], **kw.pop("units", {})})
+        s.__dict__.update(kw)
+        monkeypatch.setattr(helper, "RUN", s)
+        return s, request("set_service", unit=FWD, enable=True, start=True)
+    s, r = there(state=(251, "", "failed\n"))
+    assert not r["ok"] and "change_id" not in r and s.units == {FWD: ["disabled", "inactive"], "nftables.service": ["enabled", "active"]}
+    s, r = there(state=(251, "", "failed\n"), busy="nftables.service")
+    assert r["error"].startswith("firewalld was started, and turned off again: ") and "nftables.service, which it stops, couldn't be started again: systemctl failed: Job failed (what it had" in r["error"]
+    s.busy = ""
+    assert request("revert", change_id=r["change_id"])["ok"] and s.units["nftables.service"] == ["enabled", "active"]
+    s, r = there()
+    assert r["ok"] and s.units == {FWD: ["enabled", "active"], "nftables.service": ["enabled", "inactive"]}
+    back = request("revert", change_id=r["result"]["change_id"])["result"]
+    assert back["ok"] and "nftables.service enabled and running again" in back["message"] and s.units == {FWD: ["disabled", "inactive"], "nftables.service": ["enabled", "active"]}
+    s, r = there(units={"nftables.service": ["disabled", "inactive"]})
+    assert r["ok"] and [x["unit"] for x in helper._load_change(r["result"]["change_id"])["services"]] == [FWD]
+
+
+@pytest.mark.parametrize("enabled", ["disabled", "enabled"])
+def test_a_start_that_takes_too_long_is_stopped(root, monkeypatch, enabled):  # noqa: F811
+    """It was "enabled again", and firewalld came on after that: "activating" was no reason to stop it."""
+    s = Beside({FWD: [enabled, "inactive"], "nftables.service": ["enabled", "inactive"]})
+    s.slow = True
+    monkeypatch.setattr(helper, "RUN", s)
+    r = request("set_service", unit=FWD, enable=True, start=True)
+    assert not r["ok"] and s.units[FWD] == ["enabled", "activating"]
+    assert request("revert", change_id=r["change_id"])["result"]["ok"] and s.units[FWD] == [enabled, "inactive"]
+
+
+def test_firewalld_is_asked_twice(root, monkeypatch):  # noqa: F811
+    """It answers once it has loaded all it has, which can take longer than one question waits."""
+    for state, on in (([(124, "", "firewall-cmd timed out"), (0, "running\n", "")], True), ([(124, "", ""), (251, "", "failed\n")], False), ([(124, "", ""), (124, "", "")], False)):
+        s = Beside({FWD: ["disabled", "inactive"], "nftables.service": ["disabled", "inactive"]})
+        s.state = state
+        monkeypatch.setattr(helper, "RUN", s)
+        assert request("set_service", unit=FWD, enable=True, start=True)["ok"] is on and s.units[FWD] == (["enabled", "active"] if on else ["disabled", "inactive"]) and not state
+
+
+def test_nftables_is_said_to_be_stopped(cat, tmp_path, monkeypatch):
+    from test_guides import build, options, rooted
+    from test_review_b15_lockout import FILES
+    for state in ("active", "inactive"):
+        host = rooted(make_host(tmp_path / state, files={**FILES, f"{MINE}public.xml": "<zone/>"}, env=SSH, commands=KNOWN),
+                      FakeSystem({FWD: ["disabled", "inactive"], "nftables.service": ["enabled", state]}), monkeypatch)
+        g = build(cat, host, "net.firewall_off", listeners=[SSHD])
+        assert ("firewalld stops nftables.service as it starts, and the rules that one loaded are gone then" in " ".join(g.steps[0].side_effects)) is (state == "active")
+        assert options(g) and g.steps[0].commands[-1].endswith(network.firewalld_start(("nftables.service",) if state == "active" else ()))
+        assert ("systemctl start nftables.service; " in g.steps[0].commands[-1]) is (state == "active")
+
+
 def test_the_command_by_hand_turns_it_off_again(tmp_path):
     """What is shown, run by sh: with programs that write down what they are asked."""
     import subprocess
     (tmp_path / "bin").mkdir()
-    for name, body in (("sudo", 'exec "$@"'), ("firewall-offline-cmd", "exit $CHECK"), ("firewall-cmd", 'echo "state"; exit $STATE'), ("systemctl", 'echo "$1 $2"; case $1 in enable) exit $START;; esac')):
+    for name, body in (("sudo", 'exec "$@"'), ("firewall-offline-cmd", "exit $CHECK"), ("firewall-cmd", 'echo "state"; exit $STATE'), ("systemctl", '[ "$1" = is-active ] && exit $IS; echo "$1 $2"; case $1 in enable) exit $START;; esac')):
         (tmp_path / "bin" / name).write_text(f"#!/bin/sh\n{body}\n")
         (tmp_path / "bin" / name).chmod(0o755)
-    off = "disable --now\nfirewalld is off again: it could not start with your settings. /var/log/firewalld says why.\n"
-    for check, start, state, said in ((0, 0, 0, "enable --now\nstate\n"), (1, 0, 0, ""), (0, 0, 251, "enable --now\nstate\n" + off), (0, 1, 0, "enable --now\n" + off)):
-        env = {"PATH": f"{tmp_path}/bin:/usr/bin:/bin", "CHECK": str(check), "START": str(start), "STATE": str(state)}
-        assert subprocess.run(["sh", "-c", network.FIREWALLD_START], env=env, capture_output=True, text=True, timeout=20).stdout == said
+    off = "firewalld is off, now and at the next start: it did not start, or not with your settings. See above, and /var/log/firewalld.\n"
+    still = "firewalld is STILL ON, maybe without your settings: sudo systemctl stop firewalld\n"
+    for check, start, state, there, said in ((0, 0, 0, 0, "enable --now\nstate\n"), (1, 0, 0, 0, ""), (0, 0, 251, 3, "enable --now\nstate\ndisable --now\nstart nftables.service\n" + off),
+                                             (0, 0, 251, 0, "enable --now\nstate\ndisable --now\nstart nftables.service\n" + still), (0, 1, 0, 3, "enable --now\ndisable --now\nstart nftables.service\n" + off)):
+        env = {"PATH": f"{tmp_path}/bin:/usr/bin:/bin", "CHECK": str(check), "START": str(start), "STATE": str(state), "IS": str(there)}
+        ran = subprocess.run(["sh", "-c", network.firewalld_start(("nftables.service",))], env=env, capture_output=True, text=True, timeout=20)
+        assert ran.stdout == said and (ran.returncode == 0) is (not check and not start and not state)
 
 
 @pytest.mark.parametrize("zone, said", [
@@ -637,9 +754,8 @@ def test_nobody_from_elsewhere_comes_by_a_containers_zone(firewalld, also, zone,
 
 
 @pytest.mark.parametrize("closed, says", [
-    ("zones/public.xml", "can only be read as administrator"), ("zones", "can only be read as administrator"), ("", "couldn't be read (its file, or that of a service it names, is broken or isn't there)")])
+    ("zones/public.xml", "can only be read as administrator"), ("zones", "can only be read as administrator"), ("", "couldn't be read (its file, or that of a service it names, is broken, isn't there or is the administrator's alone to read)")])
 def test_why_a_zone_couldnt_be_read(cat, tmp_path, monkeypatch, closed, says):
-    from fakes import FakeSystem
     from test_guides import build, options, rooted
     from test_review_b15_lockout import FILES
     host = rooted(make_host(tmp_path / "h", files={**FILES, f"{MINE}public.xml": ZONE.format("") if closed else "<zone>"}, env=SSH, commands=KNOWN),

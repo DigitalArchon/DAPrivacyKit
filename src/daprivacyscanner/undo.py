@@ -301,11 +301,12 @@ class UndoLog:
                     n += 1
                     self._restate(e)
             for cid, c in sorted(changes.items(), key=lambda kv: kv[1].get("time") or 0):
-                if cid in known or c["state"] not in ("applied", "intent"):
+                half = c["state"] == "intent" or c["state"] == "failed" and bool(c.get("left"))
+                if cid in known or c["state"] != "applied" and not half:
                     continue
                 text = str(c.get("text") or c.get("action") or "a change made as administrator")[:300]
                 rec = {"kind": "root", "change_id": cid, "text": text, "ran": [], "files": [], "lines": [], "dirs": [],
-                       "recovered": True, **({"outcome": "unknown"} if c["state"] == "intent" else {})}
+                       "recovered": True, **({"outcome": "unknown"} if half else {})}
                 entries.append({"id": cid, "check_id": "", "title": f"Recovered: {text}",
                                 "applied": c.get("time") if isinstance(c.get("time"), (int, float)) else time.time(),
                                 "state": "applied", "recovered": True, "records": [rec]})

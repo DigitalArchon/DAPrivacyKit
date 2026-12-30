@@ -412,7 +412,7 @@ class Host:
             return p.read_text(encoding="utf-8", errors="replace")
         except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
             return None
-        except OSError as e:                    # (not this account's to read; a link to itself, a disk that fails)
+        except PermissionError as e:
             raise Unreadable(str(p)) from e
 
     @staticmethod

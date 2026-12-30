@@ -249,7 +249,7 @@ def test_a_zone_that_is_asked_before_one_for_the_address(firewalld, priority, wh
 def test_what_isnt_read_is_said_as_it_is(firewalld):  # noqa: F811
     for text in ("<zone><service name='ssh'>", NONE.format('<service name="cut"/>')):
         said, _ = firewalld({f"{MINE}public.xml": text})
-        assert "what firewalld's default zone, public, lets in couldn't be read (its file, or that of a service it names, is broken or isn't there)" in said and "administrator" not in said
+        assert "what firewalld's default zone, public, lets in couldn't be read (its file, or that of a service it names, is broken, isn't there or is the administrator's alone to read)" in said and "can only be read as administrator" not in said
     said, cmds = firewalld({f"{MINE}public.xml": NONE.format(FROM_LAN)}, closed=True)
     assert "can only be read as administrator" in said and "--add-port=22/tcp" in cmds[-1] and "is let in for everyone: where one of your own rules or zones keeps it to some, leave that part out" in said
     assert "for everyone: where one" not in firewalld(SHUT)[0]

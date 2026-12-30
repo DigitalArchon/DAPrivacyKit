@@ -215,7 +215,7 @@ CARD = {("ip", "-4", "route", "get", "10.0.0.2"): "10.0.0.2 dev eth0 src 10.0.0.
 OTHER = "22222222-2222-4333-8444-555555555555"
 DIRECT = '<direct><rule priority="0" table="filter" ipv="ipv4" chain="INPUT">-s 10.0.0.0/8 -j {}</rule></direct>'
 OFFLINE = "sudo firewall-offline-cmd "
-START = network.FIREWALLD_START
+START = network.firewalld_start()
 RICH = "'--add-rich-rule=rule priority=\"-32768\" family=\"ipv4\" source address=\"{}\" port port=\"22\" protocol=\"tcp\" accept'"
 OUTWARDS = '<policy target="{}"><ingress-zone name="HOST"/><egress-zone name="ANY"/>{}</policy>'
 

@@ -3293,12 +3293,12 @@ class RootChange(Action):
     def settle(record: dict, change: dict | None) -> bool:
         """A step whose outcome wasn't known (no answer came), settled from the helper's record of that change
         (helper_changes): made, it can be reverted like any; never made, or failed, there is nothing to undo; reverted
-        already, it is marked so. One the helper began and didn't finish ("intent": it stopped part way) stays not
-        known: reverting it asks the helper, which puts back what it journalled. Returns whether the record changed."""
+        already, it is marked so. One the helper began and didn't finish ("intent": it stopped part way; or one that failed
+        and "left" something, which was called never made, though firewalld was on) stays not known: reverting it asks the helper, which puts back what it journalled. Returns whether the record changed."""
         if record.get("outcome") != "unknown":
             return False
         state = (change or {}).get("state")
-        if state == "intent":
+        if state == "intent" or state == "failed" and (change or {}).get("left"):
             return False
         if state == "applied":
             record.pop("outcome")
