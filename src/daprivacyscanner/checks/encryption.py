@@ -187,7 +187,7 @@ class UnmountedUnencrypted(Check):
 def zram_backing(host, name: str) -> str | None:
     """The device a zram swap writes idle or incompressible pages back to, if any."""
     zram = name.removeprefix("/dev/")
-    backing = (host.read_sys(f"/sys/block/{zram}/backing_dev") or "none").strip()
+    backing = blockdev.block_text(host, zram, "backing_dev")
     return None if backing in ("", "none") else backing
 
 
@@ -857,8 +857,16 @@ class SnapshotsRetainDeleted(Check):
                 long_kept.append("btrbk")
                 kept_on += btrbk_volumes(host) or [None]
             ev.append(Evidence.val("btrbk snapshots", bt[1]))
+        untold = [] if ts is not None or not timeshift_unread(scan) else ["Timeshift's settings (/etc/timeshift/timeshift.json) couldn't be read"]
         r = host.run("zfs", "list", "-H", "-t", "snapshot", "-o", "name")
         zfs = r.stdout if r.ok and r.stdout.strip() else ""
+        # (its tools with nothing to list: the module isn't loaded. Any other failure was "no snapshots" too: the review of 43020bf)
+        if not r.ok and not r.missing and not re.search(r"modules? (?:is|are) not loaded", r.stderr + r.stdout):
+            untold.append(f"zfs couldn't list its snapshots ({(r.stderr or r.stdout).strip().splitlines()[0][:120] if (r.stderr or r.stdout).strip() else 'no answer'})")
+        elif zfs and "@" not in zfs:                     # (each is named dataset@snapshot)
+            zfs = ""
+            untold.append("zfs listed its snapshots in a way the app doesn't know")
+        partial = partial or bool(untold)
         if zfs:
             n = len(zfs.strip().splitlines())
             found.append("ZFS")
@@ -866,11 +874,14 @@ class SnapshotsRetainDeleted(Check):
             kept_on += zfs_snapshot_mounts(host, zfs) or [None]
             ev.append(Evidence.count("ZFS snapshots", n))
         if not found:
-            return passed("No filesystem snapshots are configured.")
+            return passed("No filesystem snapshots are configured.") if not untold else \
+                unknown(f"Whether there are filesystem snapshots couldn't be told: {'; '.join(untold)}.")
         home_in, home_unknown = home_snapshotted(scan, configs, ts, zfs)
         ev.append(Evidence.val("Home folder in them", ", ".join(home_in) if home_in
                                else "couldn't be told" if home_unknown or unread else "no"))
         notes = [] if home_in or home_unknown or unread else [HOME_OUT]
+        if untold:
+            notes.append(Note("limitation", "There may be more snapshots than these", f"{'; '.join(untold)}."))
         if home_unknown and not home_in:
             notes.append(Note("limitation", "Whether your home folder is in them couldn't be told",
                               "The mount table didn't say which subvolume or dataset holds it. If it is in them, every "
@@ -891,6 +902,8 @@ class SnapshotsRetainDeleted(Check):
             what = f"snapper's config{'s' if len(unread) > 1 else ''} ({', '.join(unread)})"
             return needs_root(f"Reading {what}", *ev) if scan.privileged is None else \
                 unknown(f"Couldn't read {what}, so how long its snapshots keep deleted files isn't known.", *ev)
+        if untold:
+            return unknown(f"The snapshots of {', '.join(found)} are kept for a short time only, but there may be others: {'; '.join(untold)}.", *ev)
         return passed(f"Snapshots are kept for a short time only: {', '.join(found)}.", *ev, partial=partial,
                       notes=[Note("info", "Deleted files still linger for a few days",
                                   "A file you delete stays in the snapshots taken before, until they are cleaned "
@@ -1115,6 +1128,14 @@ def timeshift_settings(scan: Scan) -> dict | None:
     except (ValueError, Unreadable):
         return None
     return ts if isinstance(ts, dict) else None
+
+
+def timeshift_unread(scan: Scan) -> bool:
+    """Whether Timeshift's settings are there and say nothing: unreadable, or not what Timeshift writes."""
+    try:
+        return bool((scan.host.read_sys("/etc/timeshift/timeshift.json") or "").strip()) and timeshift_settings(scan) is None
+    except Unreadable:
+        return True
 
 
 def timeshift_keeps(ts: dict) -> str:
@@ -1652,14 +1673,20 @@ class TrimThroughLuks(Check):
         crypt = {d.name for d in devices if d.type == "crypt"}
         if not crypt:
             return absent("No encrypted volumes are open.")
-        ev, on = [], []
-        for dm in sys_children(host, "/sys/block"):
+        ev, on, seen = [], [], set()
+        blocks = blockdev.sys_blocks(host)
+        if blocks is None:
+            return unknown("Couldn't list the kernel's block devices (/sys/block), so whether TRIM passes through isn't known.")
+        for dm in blocks:
             if not dm.name.startswith("dm-"):
                 continue
             name = (read_text(host, dm / "dm" / "name") or "").strip()
             if name in crypt:
-                maxb = (read_text(host, dm / "queue" / "discard_max_bytes") or "0").strip()
-                passes = maxb.isdigit() and int(maxb) > 0
+                maxb = (read_text(host, dm / "queue" / "discard_max_bytes") or "").strip()
+                if not maxb.isdigit():                  # (every device has one: it isn't "0")
+                    continue
+                seen.add(name)
+                passes = int(maxb) > 0
                 ev.append(Evidence.val(name, "TRIM passed through" if passes else "no TRIM"))
                 if passes:
                     on.append(name)
@@ -1676,6 +1703,8 @@ class TrimThroughLuks(Check):
                                       "the discard option from /etc/crypttab and, on LUKS2, run sudo cryptsetup "
                                       "--persistent refresh with the volume's name, which clears the setting kept in "
                                       "its header.", ("enc.deleted_data_recoverable",))])
+        if crypt - seen:
+            return unknown(f"Whether TRIM passes through {', '.join(sorted(crypt - seen))} couldn't be read from /sys.", *ev)
         return passed("TRIM isn't passed through encrypted volumes.", *ev,
                       notes=[Note("info", "Without TRIM, deleted files stay on the SSD",
                                   "Nothing about disk usage shows through the encryption, but the blocks of deleted "
@@ -1774,13 +1803,13 @@ class Storage:
 def _sysblock(host, d: blockdev.Device) -> Path | None:
     """/sys/block/<name> of a device-mapper device (found by its mapper name) or a disk."""
     if d.type in _DM_TYPES or d.type.startswith("dm"):
-        for dm in sys_children(host, "/sys/block"):
+        for dm in blockdev.sys_blocks(host) or ():
             if dm.name.startswith("dm-") and (read_text(host, dm / "dm" / "name") or "").strip() == d.name:
                 return dm
         return None
     while d.parent is not None:
         d = d.parent
-    return host.sys_path(f"/sys/block/{d.name}")
+    return blockdev.sys_block(host, d.name)
 
 
 def storage_of(scan: Scan, path: str) -> Storage:
@@ -1801,7 +1830,7 @@ def storage_of(scan: Scan, path: str) -> Storage:
     disk = d
     while disk.parent is not None:
         disk = disk.parent
-    rota = (read_text(host, host.sys_path(f"/sys/block/{disk.name}/queue/rotational")) or "").strip()
+    rota = blockdev.block_text(host, disk.name, "queue/rotational")
     # a virtual disk's flag says nothing about the host's drive
     st.ssd = None if scan.context["virtualization"] == "vm" else {"0": True, "1": False}.get(rota)
     top = _sysblock(host, d)

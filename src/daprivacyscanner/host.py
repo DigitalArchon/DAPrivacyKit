@@ -321,6 +321,10 @@ class FakeRunner(CommandRunner):
                 return result
         if argv in self.outputs:
             return self.outputs[argv]
+        if argv[0] == "systemctl" and argv[0] in self.installed:        # as systemd 255 says of a unit there isn't
+            verb = next((a for a in argv[1:] if a.startswith("is-")), "")
+            if verb:
+                return CommandResult(argv, 4, "not-found\n" if verb == "is-enabled" else "inactive\n")
         if argv[0] in self.installed:
             return CommandResult(argv, 1, "", "no captured output for this command")
         return CommandResult(argv, NOT_FOUND, "", f"{argv[0]}: not found")

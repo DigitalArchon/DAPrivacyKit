@@ -7,6 +7,7 @@ and the result says what would settle it (ContextValue.needs_admin)."""
 
 from __future__ import annotations
 
+import fnmatch
 import os
 import re
 import tomllib
@@ -1011,12 +1012,20 @@ class _Reader:
             self.unreadable.append(str(path))
             return None
 
-    def glob(self, directory: str, pattern: str) -> list[str]:
-        d = self.host.sys_path(directory)
+    def listed(self, directory: str, *patterns: str) -> list[str]:
+        """The names in a system folder that fit one of these patterns, sorted. A folder that can't be listed isn't an empty one, which Path.glob takes it for: a drop-in
+        that logs somebody in went unseen, and "nobody is logged in by itself" (the review of 43020bf)."""
         try:
-            return sorted(str(Path(directory) / p.name) for p in d.glob(pattern) if p.is_file())
-        except OSError:
+            return sorted(n for n in os.listdir(self.host.sys_path(directory)) if any(fnmatch.fnmatchcase(n, p) for p in patterns))
+        except (FileNotFoundError, NotADirectoryError):
             return []
+        except OSError:
+            if directory not in self.unreadable:
+                self.unreadable.append(directory)
+            return []
+
+    def glob(self, directory: str, pattern: str) -> list[str]:
+        return [f"{directory}/{n}" for n in self.listed(directory, pattern) if not os.path.isdir(self.host.sys_path(f"{directory}/{n}"))]
 
     def layered(self, paths: list[str]) -> tuple[dict, list[str]]:
         layers, used = [], []
@@ -1150,14 +1159,9 @@ SYSTEMD_UNIT_DIRS = ("/etc/systemd/system", "/usr/lib/systemd/system", "/lib/sys
 def _session_units(r: _Reader) -> list[Evidence]:
     """Sessions systemd starts by itself: an enabled service with PAMName= and a User= that isn't root opens that
     account's session at boot with no login (kiosks, cage@tty1, a Wayland compositor started as a unit)."""
-    ev, base = [], r.host.sys_path("/etc/systemd/system")
-    try:
-        wanted = {p.name for d in base.glob("*.wants") if d.is_dir() for p in d.iterdir()}
-    except OSError:
-        wanted = set()
+    ev, base = [], "/etc/systemd/system"
+    wanted = {n for d in r.listed(base, "*.wants") for n in r.listed(f"{base}/{d}", "*.service")}
     for name in sorted(wanted):
-        if not name.endswith(".service"):
-            continue
         template = re.sub(r"@[^.]+\.service$", "@.service", name)
         text = next((t for d in SYSTEMD_UNIT_DIRS for n in dict.fromkeys((name, template))
                      if (t := r.text(f"{d}/{n}"))), "")
@@ -1172,25 +1176,11 @@ def _getty(r: _Reader) -> list[Evidence]:
     itself where the system writes its units whole (NixOS's services.getty.autologinUser, in /etc/systemd/system)."""
     ev = []
     autologin = re.compile(r"^\s*ExecStart=.*\s(--autologin|-a)(\s|=)", re.M)
-    base = r.host.sys_path("/etc/systemd/system")
-    for unit in ("getty@*.service.d", "autovt@*.service.d", "serial-getty@*.service.d"):
-        try:
-            dirs = sorted(base.glob(unit))
-        except OSError:
-            dirs = []
-        for d in dirs:
-            for conf in sorted(d.glob("*.conf")):
-                t = r.text(Path("/etc/systemd/system") / d.name / conf.name) or ""
-                if autologin.search(t + " "):
-                    ev.append(Evidence.path("Console autologin", f"/etc/systemd/system/{d.name}/{conf.name}"))
-    try:
-        units = sorted(p.name for p in base.glob("*getty@*.service")) + sorted(p.name for p in base.glob("autovt@*.service"))
-    except OSError:
-        units = []
-    for name in dict.fromkeys(units):
-        t = r.text(f"/etc/systemd/system/{name}") or ""
-        if autologin.search(t + " "):
-            ev.append(Evidence.path("Console autologin", f"/etc/systemd/system/{name}"))
+    base = "/etc/systemd/system"
+    drop_ins = [f for d in r.listed(base, "getty@*.service.d", "autovt@*.service.d", "serial-getty@*.service.d") for f in r.glob(f"{base}/{d}", "*.conf")]
+    for f in [*drop_ins, *r.glob(base, "*getty@*.service"), *r.glob(base, "autovt@*.service")]:
+        if autologin.search((r.text(f) or "") + " "):
+            ev.append(Evidence.path("Console autologin", f))
     return ev
 
 
@@ -1241,6 +1231,8 @@ def detect_exposed_services(host: Host, listeners: list | None = None) -> Contex
     if not r.ok:
         return ContextValue("exposed_services", None, note=f"ss failed: {r.stderr.strip()[:200]}")
     parsed = network.parse_ss(r.stdout)
+    if r.stdout.strip() and not parsed:                 # (nothing in it is a socket: that isn't "nothing listens")
+        return ContextValue("exposed_services", None, note="ss answered in a way the app doesn't know")
     if listeners is not None:
         listeners[:] = parsed
     found = network.exposed(parsed, network.ephemeral_range(host), network.address_interfaces(host))

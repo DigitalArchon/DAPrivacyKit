@@ -21,7 +21,7 @@ from ...fix import FIREFOX_PROCESSES, FirefoxPref, FixPlan, RootChange
 from ...guide import Guide, Option, Step
 from ...model import Outcome
 from .. import Check, No, Scan
-from .._util import chromium_dirs, isfile, mozilla_profiles, processes, read_text, systemctl_state, user_unit_off
+from .._util import chromium_dirs, isfile, listed, mozilla_profiles, processes, read_text, systemctl_state, user_unit_off
 
 if TYPE_CHECKING:
     from ...blockdev import Device
@@ -694,8 +694,9 @@ def _zram_state(scan: Scan) -> tuple[str, list[str]]:
     if not host.sys_path(ZRAM_GENERATOR).exists():
         return "missing", []
     conf = [f for f in ZRAM_CONFIG_FILES if host.sys_path(f).exists()]
-    conf += [f"{d}/{c.name}" for d in (f + ".d" for f in ZRAM_CONFIG_FILES)
-             for c in sorted(host.sys_path(d).glob("*.conf")) if host.sys_path(d).is_dir()]
+    for d in (f + ".d" for f in ZRAM_CONFIG_FILES):
+        found = listed(host, d, ".conf")
+        conf += [d] if found is None else [f"{d}/{c.name}" for c in found]      # (one that can't be listed may hold somebody's)
     return ("configured", conf) if conf else ("installed", [])
 
 

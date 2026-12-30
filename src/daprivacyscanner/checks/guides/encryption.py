@@ -42,7 +42,7 @@ def hibernate_unencrypted(check, scan, outcome):
 def _zram_writeback_step(scan) -> list[Step]:
     """zram writing back to a disk: the line is in zram-generator's configuration, which is the
     distribution's or the user's, so taking it out is for the user to do."""
-    from .._util import read_text
+    from .._util import listed, read_text
     from ..encryption import ZRAM_CONFIGS, zram_backing, zram_writeback_configured
     host = scan.host
     active = [n for n, _, _ in read_swaps(host) if n.startswith("/dev/zram") and zram_backing(host, n)]
@@ -50,8 +50,7 @@ def _zram_writeback_step(scan) -> list[Step]:
         return []
     files = [f for f in ZRAM_CONFIGS if "writeback-device" in (read_text(host, host.sys_path(f)) or "")]
     for d in ("/etc/systemd/zram-generator.conf.d", "/usr/lib/systemd/zram-generator.conf.d"):
-        files += [f"{d}/{c.name}" for c in sorted(host.sys_path(d).glob("*.conf"))
-                  if "writeback-device" in (read_text(host, c) or "")]
+        files += [f"{d}/{c.name}" for c in listed(host, d, ".conf") or () if "writeback-device" in (read_text(host, c) or "")]
     cmds = []
     for f in files:
         # the distribution's own file is overridden by one of the same name in /etc, not edited

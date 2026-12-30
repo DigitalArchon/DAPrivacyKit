@@ -1138,13 +1138,13 @@ def enabled_user_units(scan: Scan) -> list[LoginItem]:
     return out
 
 
-def crontab_entries(scan: Scan) -> tuple[list[LoginItem], int, bool]:
+def crontab_entries(scan: Scan) -> tuple[list[LoginItem], int, bool | None]:
     """The user's crontab: (its entries, as hashes of their lines: the commands are never shown, they
-    can hold passwords; how many run at boot; whether crontab could be read)."""
+    can hold passwords; how many run at boot; whether crontab could be read, None where there is no crontab program)."""
     import hashlib
     r = scan.host.run("crontab", "-l")
     if r.missing:
-        return [], 0, False
+        return [], 0, None
     if not r.ok:
         return [], 0, "no crontab" in (r.stderr + r.stdout).lower()
     out, boot = [], 0
@@ -1227,9 +1227,17 @@ class LoginItems(Check):
                           "Each scan remembers a hash of every entry here (not its name), so the next one can mark what "
                           "is new; scheduled scans notify you about new entries."))
         items = [i.item for i in everything]
+        # (it timed out, or this account may not use it: "only the system's own programs start, your crontab" was said of it all the same, the review of 43020bf)
+        hidden = cron_read is False
+        if hidden:
+            notes.insert(0, Note("limitation", "Your crontab couldn't be read", "crontab -l didn't say what is in it, so commands it runs on a schedule, or at boot, aren't listed here."))
         if yours:
             return warned(f"{len(yours)} of your own: programs that start by themselves, or run instead of the "
-                          "system's.", *ev, notes=notes, items=items)
+                          "system's.", *ev, notes=notes, items=items, partial=hidden)
+        if hidden:
+            o = unknown("Only the system's own programs were found to start at login, but your crontab couldn't be read.", *ev, notes=notes)
+            o.items = items
+            return o
         return passed("Only the system's own programs start at login from the places the app reads (autostart entries, "
                       "user services, your crontab, session scripts and PATH).", *ev, notes=notes, items=items)
 

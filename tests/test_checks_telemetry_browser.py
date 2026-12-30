@@ -57,7 +57,8 @@ def test_strip_jsonc():
 # ------------------------------------------------------------------ telemetry
 
 @pytest.mark.parametrize("files, commands, status", [
-    ({"/etc/default/apport": "enabled=1\n"}, {}, Status.FAIL),
+    ({"/etc/default/apport": "enabled=1\n"}, {"systemctl is-enabled apport": "enabled\n"}, Status.FAIL),
+    ({"/etc/default/apport": "enabled=1\n"}, {}, Status.PASS),                                  # removed, its settings left behind
     ({"/etc/default/apport": "enabled=0\n"}, {}, Status.PASS),
     ({}, {"systemctl is-enabled whoopsie": "enabled\n"}, Status.FAIL),
     ({"/etc/popularity-contest.conf": 'PARTICIPATE="yes"\n'}, {}, Status.FAIL),

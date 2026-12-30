@@ -7,7 +7,7 @@ import json
 
 import pytest
 
-from conftest import ev, make_host, skip_if_root
+from conftest import ev, kernels_own, make_host, skip_if_root
 from daprivacyscanner import blockdev
 from daprivacyscanner.checks import load_all
 from daprivacyscanner.checks.guides import advice
@@ -29,7 +29,8 @@ def lsblk(host, answer, code=0):
     for key in (LSBLK, FDE):
         host.runner.outputs[key] = CommandResult(key, code, text)
     host.runner.installed.add("lsblk")
-
+    if not code:
+        kernels_own(host.root, text)
 
 
 # ------------------------------------------------------------------ Retire a drive

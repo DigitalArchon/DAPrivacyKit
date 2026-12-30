@@ -1060,9 +1060,14 @@ class SuspendKeysInRam(Check):
 
     def detect(self, scan: Scan) -> Outcome:
         from .encryption import hibernation_encrypted
-        state = (scan.host.read_sys("/sys/power/state") or "").split()
+        read = scan.host.read_sys("/sys/power/state")
+        if read is None:                                    # (a kernel that can't suspend has the file, with "disk" alone or nothing in it)
+            return unknown("/sys/power/state isn't there, so whether this machine can suspend isn't known.")
+        state = read.split()
         # suspend-to-idle (freeze) and standby keep memory powered, keys included, as suspend to RAM (mem) does
         if not {"mem", "freeze", "standby"} & set(state):
+            if set(state) - {"disk"}:
+                return unknown(f"/sys/power/state says something the app doesn't know ({' '.join(state)[:60]}), so whether this machine can suspend isn't known.")
             return passed("This machine can't suspend, so no key is left in memory while it sleeps.")
         me = memory_encryption_note(scan)
         travel = Note("info", "Shut down when travelling",

@@ -161,10 +161,10 @@ class Backing:
         if part is not False:                   # of a drive, or of a RAID or a loop device, which has drives under it
             return self.device(real.parent.name, depth + 1) if part else None
         if kernel.startswith("zram"):
-            back = self._text(f"/sys/block/{kernel}/backing_dev")
+            back = blockdev.block_text(self.host, kernel, "backing_dev")
             return self.node(back, depth + 1) if back.startswith("/") else set()
         if kernel.startswith("loop"):
-            path = self._text(f"/sys/block/{kernel}/loop/backing_file").removesuffix(" (deleted)")
+            path = blockdev.block_text(self.host, kernel, "loop/backing_file").removesuffix(" (deleted)")
             if path.startswith("/dev/"):
                 return self.node(path, depth + 1)
             return self.path(path, depth + 1, real=True) if path.startswith("/") else None
@@ -566,7 +566,7 @@ class Backing:
         an installed system whose / can't be told: its drive was offered. The kernel's command line says so there (casper: Ubuntu, Mint),
         or a file on it that is in use as a device (NixOS)."""
         return point not in ANYBODYS or bool(re.search(r"\bcasper\b|\bboot=live\b", self._text("/proc/cmdline"))) or any(
-            f"{point}/" in self._text(f"/sys/block/{name}/loop/backing_file") for name in self._loops())
+            f"{point}/" in blockdev.block_text(self.host, name, "loop/backing_file") for name in self._loops())
 
     def _kept(self) -> tuple[set[str] | None, str]:
         """(the drives a live system keeps its changes on; what its start-up command says of that, "" where it says nothing of it and
@@ -998,7 +998,7 @@ class Backing:
 
     def _kind(self, kernel: str) -> str:
         """The type of the filesystem on a device, as lsblk says; "" when it doesn't."""
-        name = self._text(f"/sys/block/{kernel}/dm/name") if kernel.startswith("dm-") else kernel
+        name = blockdev.block_text(self.host, kernel, "dm/name") if kernel.startswith("dm-") else kernel
         return next((d.fstype for d in self.devices if d.name == name and d.fstype), "")
 
     def _listed(self, folder: str, otherwise: str = "") -> bool:

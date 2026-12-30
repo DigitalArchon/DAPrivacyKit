@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import ini
-from ..host import FormatChanged, Unreadable
+from ..host import FormatChanged, NoAnswer, Unreadable
 from ..model import Evidence, Note, Outcome
 from . import Check, Scan, register
 from ._util import (absent, children, chromium_dirs, chromium_profiles, failed, firefox_prefs,
@@ -820,16 +820,23 @@ class BackgroundCallers(Check):
 
     def detect(self, scan: Scan) -> Outcome:
         host, ev = scan.host, []
+        unread: dict[str, NoAnswer] = {}
+
+        def is_so(verb: str, unit: str, user: bool = False) -> bool:
+            try:
+                return systemctl_state(host, verb, unit, user=user) in ("enabled", "active")
+            except NoAnswer as e:                       # (the others are asked all the same: what is found counts)
+                unread[unit] = e
+                return False
         for unit, verb, text, user in BACKGROUND_UNITS:
-            state = systemctl_state(host, verb, unit, user=user)
-            if state in ("enabled", "active"):
+            if is_so(verb, unit, user):
                 ev.append(Evidence.val(text.split(":")[0], text.split(": ", 1)[1]))
-        if systemctl_state(host, "is-active", "systemd-timesyncd") == "active":
+        if is_so("is-active", "systemd-timesyncd"):
             conf = host.read_sys("/etc/systemd/timesyncd.conf") or ""
             m = re.search(r"^\s*NTP\s*=\s*(\S.*)$", conf, re.M)
             ev.append(Evidence.val("systemd-timesyncd: asks time servers", (m.group(1).strip()[:150] if m else
                                    "the distribution's default pool (from /usr/lib/systemd/timesyncd.conf)")))
-        elif systemctl_state(host, "is-active", "chronyd") == "active" or systemctl_state(host, "is-active", "chrony") == "active":
+        elif is_so("is-active", "chronyd") or is_so("is-active", "chrony"):
             conf = host.read_sys("/etc/chrony.conf") or host.read_sys("/etc/chrony/chrony.conf") or ""
             servers = re.findall(r"^\s*(?:pool|server)\s+(\S+)", conf, re.M)
             ev.append(Evidence.val("chrony: asks time servers", ", ".join(servers[:4]) or "the distribution's default"))
@@ -837,8 +844,11 @@ class BackgroundCallers(Check):
                     "None of this sends anything about you beyond your address, and each has a job: firmware and "
                     "package updates, and the clock. They are listed so that what the machine does on its own "
                     "is known, not because they should be off.")
+        notes = [note] if not unread else [Note("limitation", "Some couldn't be asked about", f"systemctl didn't say whether these run: {', '.join(unread)}."), note]
         if ev:
             n = len(ev)
             return warned(f"{n} service{'s contact' if n > 1 else ' contacts'} servers in the background on a schedule.",
-                          *ev, notes=[note])
+                          *ev, notes=notes, partial=bool(unread))
+        if unread:
+            return unknown(f"Whether background services contact servers on a schedule isn't known: {next(iter(unread.values()))}.", notes=notes)
         return passed("None of the background services the app knows contacts servers on a schedule.", notes=[note])

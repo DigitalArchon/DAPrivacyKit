@@ -11,7 +11,7 @@ from daprivacyscanner import procnames
 from daprivacyscanner.checks import _util
 from daprivacyscanner import context as ctxmod
 
-from conftest import make_host, make_scan, skip_if_root
+from conftest import kernels_own, make_host, make_scan, skip_if_root
 
 # ------------------------------------------------------------------ process names
 
@@ -222,6 +222,7 @@ LUKS_ROOT = _part("nvme0n1p3", "crypto_LUKS", None,
 def _fde(tmp_path, lsblk_json, files=None, commands=None):
     from daprivacyscanner import blockdev
     host = make_host(tmp_path, files=files or {}, commands=commands or {})
+    kernels_own(host.root, lsblk_json)
     devices = blockdev.parse_lsblk(lsblk_json)
     blockdev.add_sysfs_facts(host, devices)
     return ctxmod.detect_fde(devices, "", host), devices, host

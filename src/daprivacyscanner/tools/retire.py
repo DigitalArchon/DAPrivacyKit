@@ -161,7 +161,7 @@ def _sys(host: Host, path: str) -> str:
 
 def _udev(host: Host, name: str, key: str) -> str:
     """One property of the device from udev's database (readable without root)."""
-    devno = _sys(host, f"/sys/block/{name}/dev")
+    devno = blockdev.block_text(host, name, "dev")
     if re.fullmatch(r"\d+:\d+", devno):
         m = re.search(rf"^E:{key}=(.+)$", _sys(host, f"/run/udev/data/b{devno}"), re.M)
         if m:
@@ -171,7 +171,7 @@ def _udev(host: Host, name: str, key: str) -> str:
 
 def _serial(host: Host, name: str) -> str:
     """From udev's database, or the NVMe controller's own file."""
-    return _udev(host, name, "ID_SERIAL_SHORT") or _sys(host, f"/sys/block/{name}/device/serial")
+    return _udev(host, name, "ID_SERIAL_SHORT") or blockdev.block_text(host, name, "device/serial")
 
 
 BY_ID = "/dev/disk/by-id"
@@ -210,7 +210,7 @@ def _kind(host: Host, d: Disk, vendor: str) -> str:
             or d.model.startswith(("QEMU", "VBOX", "VMware Virtual", "Virtual disk")):
         return "virtual"
     if d.name.startswith("mmcblk"):
-        return "card" if _sys(host, f"/sys/block/{d.name}/device/type") == "SD" else "emmc"
+        return "card" if blockdev.block_text(host, d.name, "device/type") == "SD" else "emmc"
     if d.name.startswith("nvme"):
         return "nvme"
     if d.transport == "usb":
@@ -342,7 +342,7 @@ def _spread(d: Disk, host: Host, devices: list[blockdev.Device], where: Backing)
 
 def _visible(host: Host, kernel: str) -> bool:
     """Whether a volume of LVM's is one its commands take, not a layer of its own (a mirror's leg, a pool's data)."""
-    return bool(re.fullmatch(r"(LVM-\w{64})?(-pool)?|LVM-\w{0,63}", blockdev.sys_text(host, f"/sys/block/{kernel}/dm/uuid")))
+    return bool(re.fullmatch(r"(LVM-\w{64})?(-pool)?|LVM-\w{0,63}", blockdev.block_text(host, kernel, "dm/uuid")))
 
 
 _OPEN_LUKS = re.compile(r"CRYPT-LUKS\d-([0-9a-f]{32})-", re.I)
@@ -353,7 +353,7 @@ def _headers_apart(host: Host, devices: list[blockdev.Device]) -> dict[str, str]
     header's, wherever that is.)"""
     opened = {}
     for name, k in ((name, k) for k, name in blockdev.dm_names(host).items() if name):
-        number = _OPEN_LUKS.match(blockdev.sys_text(host, f"/sys/block/{k}/dm/uuid"))
+        number = _OPEN_LUKS.match(blockdev.block_text(host, k, "dm/uuid"))
         if number and not any(x.fstype == "crypto_LUKS" and any(y.name == name for y in blockdev.descendants(x)) for x in devices):
             opened[number.group(1).lower()] = name
     return opened
@@ -577,7 +577,7 @@ def disks(host: Host) -> list[Disk]:
         if re.match(r"^(loop|ram|zram|dm-|md|sr|fd|nbd)", name) or re.match(r"^mmcblk\d+(boot\d+|rpmb)$", name) \
                 or re.match(r"^nvme\d+c\d+n\d+$", name):
             continue
-        base = f"/sys/block/{name}"
+        base = next((f"{b}/{name}" for b in blockdev.BLOCK_LISTS if blockdev.there(host.sys_path(f"{b}/{name}"))), f"/sys/block/{name}")
         real = str(host.sys_path(base).resolve())
         if "/virtual/block/" in real:
             continue

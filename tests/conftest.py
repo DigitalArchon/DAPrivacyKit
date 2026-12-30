@@ -238,20 +238,28 @@ def _write(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def _mounted_btrfs(root: Path, listing) -> None:
-    """The kernel's own entry for a btrfs lsblk lists on one device and shows mounted: every running system has one."""
-    if not isinstance(listing, str) or '"btrfs"' not in listing or (root / "sys/fs/btrfs").exists():
+def kernels_own(root: Path, listing) -> None:
+    """What the kernel has of the devices in an lsblk listing, which is where lsblk takes them from: each mapped one (an open LUKS volume, LVM's) in /sys/block, unless the
+    fixture has such devices there itself; and the entry of a btrfs that is listed on one device and shown mounted."""
+    if not isinstance(listing, str) or not any(f'"{x}"' in listing for x in ("btrfs", "crypt", "lvm")):
         return
     try:
-        there = [d for d in blockdev.parse_lsblk(listing) if d.fstype == "btrfs"]
+        devices = blockdev.parse_lsblk(listing)
     except (ValueError, AttributeError):
         return
-    if len(there) == 1 and there[0].mountpoints:
-        kernel = "dm-0" if there[0].type == "crypt" else there[0].name
+    numbers = {name: f"dm-{i}" for i, name in enumerate(dict.fromkeys(d.name for d in devices if d.type in ("crypt", "lvm", "dm")))}
+    made = {d.name: "CRYPT-LUKS2-0\n" if d.type == "crypt" else "LVM-0\n" for d in devices}
+    if not any(any((root / "sys" / d).glob("dm-*")) for d in ("block", "class/block")):
+        for name, number in numbers.items():
+            _write(root / f"sys/block/{number}/dm/name", name + "\n")
+            _write(root / f"sys/block/{number}/dm/uuid", made[name])
+    there = [d for d in devices if d.fstype == "btrfs"]
+    if len(there) == 1 and there[0].mountpoints and not (root / "sys/fs/btrfs").exists():
+        kernel = numbers.get(there[0].name, there[0].name)
         (root / "sys/fs/btrfs/0f0f-0f0f/devices" / kernel).mkdir(parents=True)
-        if kernel == "dm-0" and not (root / "sys/block/dm-0").exists():
-            _write(root / "sys/block/dm-0/dm/name", there[0].name + "\n")
-            _write(root / "sys/block/dm-0/dm/uuid", "CRYPT-LUKS2-0\n")
+        if kernel.startswith("dm-") and not (root / "sys/block" / kernel).exists():
+            _write(root / f"sys/block/{kernel}/dm/name", there[0].name + "\n")
+            _write(root / f"sys/block/{kernel}/dm/uuid", made[there[0].name])
 
 
 def make_host(tmp_path: Path, *, files: dict[str, str] | None = None, home_files: dict[str, str] | None = None,
@@ -272,7 +280,7 @@ def make_host(tmp_path: Path, *, files: dict[str, str] | None = None, home_files
         link.parent.mkdir(parents=True, exist_ok=True)
         os.symlink(target, link)
     for listing in (commands or {}).values():
-        _mounted_btrfs(root, listing)
+        kernels_own(root, listing)
     environ = {"HOME": str(home), **(env or {})}
     return Host(home=home, environ=environ, runner=FakeRunner(commands or {}, installed), root=root, uid=1000)
 

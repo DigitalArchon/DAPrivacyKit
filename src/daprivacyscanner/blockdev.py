@@ -290,7 +290,7 @@ def add_mount_points(host: Host, devices: list[Device]) -> None:
         if point in shown:
             continue
         kernel = device_of(host, m)
-        name = sys_text(host, f"/sys/block/{kernel}/dm/name") if kernel and kernel.startswith("dm-") else kernel
+        name = block_text(host, kernel, "dm/name") if kernel and kernel.startswith("dm-") else kernel
         if name not in by_name and m.source.startswith("/dev/") and (named := find(devices, host, m.source)):
             name = named.name
         for d in by_name.get(name or "", []):
@@ -322,13 +322,28 @@ def _shut(host: Host, kernel: str) -> bool:
     return sys_block(host, kernel) is None and None in {there(host.sys_path(f"{base}/{kernel}")) for base in ("/sys/class/block", "/sys/block")}
 
 
+# the kernel's two lists of the block devices: the whole ones, and those with the partitions
+BLOCK_LISTS = ("/sys/block", "/sys/class/block")
+
+
+def block_text(host: Host, kernel: str, what: str) -> str:
+    """What /sys says of a block device ("dm/name", "loop/backing_file"), by whichever of its two lists it is in."""
+    return next((t for base in BLOCK_LISTS if (t := sys_text(host, f"{base}/{kernel}/{what}"))), "")
+
+
 def _dm_uuid(host: Host, kernel: str) -> str | None:
     """What device-mapper says made a layer (CRYPT-LUKS2-…, LVM-…); "" where it says nothing, None where that can't be read."""
-    path = host.sys_path(f"/sys/block/{kernel}/dm/uuid")
-    try:
-        return (host.read_file(path) or "").strip() if there(path) is not None else None
-    except (Unreadable, OSError):
-        return None
+    said: str | None = ""
+    for base in BLOCK_LISTS:
+        path = host.sys_path(f"{base}/{kernel}/dm/uuid")
+        try:
+            text = (host.read_file(path) or "").strip() if there(path) is not None else None
+        except (Unreadable, OSError):
+            text = None
+        if text:
+            return text
+        said = None if text is None else said
+    return said
 
 
 def udev_property(host: Host, kernel: str, key: str) -> str:
@@ -339,21 +354,30 @@ def udev_property(host: Host, kernel: str, key: str) -> str:
 
 
 def sys_blocks(host: Host) -> list[Path] | None:
-    """/sys/block's entries: every whole device, dm-0 and loop0 included. None where they can't be listed: that was taken for
+    """Every whole block device's folder in /sys, dm-0 and loop0 included. None where they can't be listed: that was taken for
     there being none, and what a volume has beside it that only /sys shows (a snapshot, on another drive) was never asked for (the
-    review of 90f51be)."""
-    try:
-        return sorted(host.sys_path("/sys/block").iterdir())
-    except FileNotFoundError:
-        return []
-    except OSError:
-        pass
-    try:                                        # the other list has the same, and the partitions
-        found = sorted(host.sys_path("/sys/class/block").iterdir())
-    except OSError:
+    review of 90f51be). Both lists are read, and one that the first hasn't got counts by the second (which has the partitions too): with
+    /sys/block missing, empty or short of one, a volume with a snapshot on a plain drive passed for encrypted (the review of 43020bf, R7)."""
+    lists: list[dict[str, Path] | None] = []
+    for base in BLOCK_LISTS:
+        try:
+            lists.append({p.name: p for p in host.sys_path(base).iterdir()})
+        except FileNotFoundError:
+            lists.append({})
+        except OSError:
+            lists.append(None)
+    whole, every = lists
+    if whole is None and not every or every is None and not whole:
         return None
-    parts = {p: there(p / "partition") for p in found}
-    return None if None in parts.values() else [p for p, part in parts.items() if not part]
+    found = dict(whole or {})
+    for name, p in (every or {}).items():
+        if name not in found:
+            part = there(p / "partition")
+            if part is None:
+                return None
+            if not part:
+                found[name] = p
+    return [found[name] for name in sorted(found)]
 
 
 def sys_block(host: Host, kernel: str) -> Path | None:
@@ -370,12 +394,12 @@ def sys_block(host: Host, kernel: str) -> Path | None:
 def dm_names(host: Host) -> dict[str, str]:
     """dm-0 -> the name lsblk and /dev/mapper know it by ("" when it couldn't be read); none of them where /sys can't be listed
     (sys_blocks)."""
-    return {p.name: sys_text(host, f"/sys/block/{p.name}/dm/name") for p in sys_blocks(host) or () if p.name.startswith("dm-")}
+    return {p.name: block_text(host, p.name, "dm/name") for p in sys_blocks(host) or () if p.name.startswith("dm-")}
 
 
 def loop_file(host: Host, name: str) -> str | None:
     """The file a loop device reads."""
-    return sys_text(host, f"/sys/block/{name}/loop/backing_file").removesuffix(" (deleted)") or None
+    return block_text(host, name, "loop/backing_file").removesuffix(" (deleted)") or None
 
 
 def swap_areas(host: Host) -> list[tuple[str, str]]:
@@ -396,11 +420,9 @@ def add_sysfs_facts(host: Host, devices: list[Device]) -> None:
     for d in devices:
         by_name.setdefault(d.name, []).append(d)
     blocks = sys_blocks(host)
-    for d in devices if blocks is None else ():
-        d.unsure |= d.type == "crypt"           # (as below: what made it isn't known)
     for b in (p.name for p in blocks) if blocks is not None else [x for x in by_name if x.startswith("loop")]:
         if b.startswith("dm-"):
-            name, uuid = sys_text(host, f"/sys/block/{b}/dm/name"), _dm_uuid(host, b)
+            name, uuid = block_text(host, b, "dm/name"), _dm_uuid(host, b)
             for d in by_name.get(name, []):
                 d.dm_uuid = uuid or None
                 d.unsure |= uuid is None and d.type == "crypt"      # (dm-verity's and dm-integrity's are that to lsblk too)
@@ -418,13 +440,14 @@ def add_sysfs_facts(host: Host, devices: list[Device]) -> None:
     # of those devices may be missing from the list, which only the kernel's own (its `slaves`) shows
     mapped = dm_names(host)
     kernel = {name: k for k, name in mapped.items() if name}
-    # one of /sys's whose name can't be read, or whose list can't: any that isn't found by its name can be it
-    unnamed = blocks is None or "" in mapped.values()
+    # (lsblk has their names from /sys: one that isn't found there by its name is one that can't be looked at, not one with nothing beside it)
+    for d in devices:
+        d.unsure |= d.type == "crypt" and d.name not in kernel
     for name, same in by_name.items():
         if same[0].encrypting or same[0].type in ("disk", "part") or not any(d.on_crypt for d in same):
             continue
         missing = _not_listed_under(host, kernel.get(name, name), {d.parent.name for d in same if d.parent})
-        if unnamed and name not in kernel and sys_block(host, name) is None:
+        if name not in kernel and sys_block(host, name) is None:
             missing.add(None)
         if not all(d.on_crypt for d in same) or False in missing:
             for d in same:
@@ -436,7 +459,7 @@ def add_sysfs_facts(host: Host, devices: list[Device]) -> None:
     for name, same in by_name.items():
         if same[0].type not in ("lvm", "dm") or not any(d.on_crypt for d in same):
             continue
-        copies = _copied_to(host, kernel[name]) if name in kernel else {None} if unnamed else set()
+        copies = _copied_to(host, kernel[name]) if name in kernel else {None}
         # what lsblk shows of it counts too: /sys can keep one of these to itself
         layers = {d.parent.name for d in same if d.parent and d.parent.name.endswith("-real")}
         snapshots = {x.name for layer in layers for d in by_name[layer] for x in d.children} - {name}
@@ -496,7 +519,7 @@ def further_devices(host: Host, m: Mount) -> list[tuple[str | None, str]]:
     kernel = [kernel_name(host, node) for node in named_beside(m)]
     if m.fstype in ("ext3", "ext4") and (own := device_of(host, m)) and (m.device or there(host.sys_path(f"/sys/fs/ext4/{own}")) is not False):
         kernel += _journal_apart(host, own)
-    return [(k, (sys_text(host, f"/sys/block/{k}/dm/name") if k.startswith("dm-") else k) if k else "") for k in kernel]
+    return [(k, (block_text(host, k, "dm/name") if k.startswith("dm-") else k) if k else "") for k in kernel]
 
 
 def _journal_apart(host: Host, own: str) -> list[str | None]:
@@ -546,7 +569,7 @@ def _not_listed_under(host: Host, kernel: str, listed: set[str]) -> set[bool | N
         return set()
     except OSError:
         return {None}
-    names = {k: sys_text(host, f"/sys/block/{k}/dm/name") if k.startswith("dm-") else k for k in under}
+    names = {k: block_text(host, k, "dm/name") if k.startswith("dm-") else k for k in under}
     return {encrypts(host, k) for k, name in names.items() if name not in listed}
 
 
@@ -572,7 +595,7 @@ def _copied_to(host: Host, kernel: str) -> set[bool | None]:
         if not real.startswith("dm-"):
             continue
         # (LVM's own number for the layer ends as its name does)
-        said = [x for x in (sys_text(host, f"/sys/block/{real}/dm/{what}") for what in ("name", "uuid")) if x]
+        said = [x for x in (block_text(host, real, f"dm/{what}") for what in ("name", "uuid")) if x]
         if not said:
             out.add(None)
         if not any(x.endswith("-real") for x in said):
@@ -629,7 +652,7 @@ def spread_members(host: Host) -> list[Members]:
 
 
 def _members(host: Host, kernel: list[str], unread: bool = False) -> Members:
-    named = {k: sys_text(host, f"/sys/block/{k}/dm/name") if k.startswith("dm-") else k for k in kernel}
+    named = {k: block_text(host, k, "dm/name") if k.startswith("dm-") else k for k in kernel}
     return Members(frozenset(kernel), frozenset(n for n in named.values() if n), unread or not all(named.values()) or not kernel)
 
 
@@ -701,7 +724,7 @@ def find(devices: list[Device], host: Host, node: str) -> Device | None:
     name = node.removeprefix("/dev/").removeprefix("mapper/")
     if name.startswith("dm-"):
         try:
-            name = (host.read_sys(f"/sys/block/{name}/dm/name") or name).strip()
+            name = block_text(host, name, "dm/name") or name
         except Exception:  # noqa: BLE001 - unreadable sysfs: keep the kernel name
             pass
     return next((d for d in devices if d.name == name), None)

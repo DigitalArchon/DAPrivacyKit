@@ -9,7 +9,7 @@ import shlex
 
 from ...guide import Guide, Step
 from ...model import Status
-from .._util import isfile, read_text
+from .._util import isfile, listed, read_text
 from . import FLATHUB_ADD, append_line, evidence, family, guide, install, os_release
 
 
@@ -48,9 +48,12 @@ def _grub_steps(scan, param: str, args: str) -> tuple[str, list[str]]:
             add = f"s/^GRUB_CMDLINE_LINUX_DEFAULT=([^\"' ]*)[[:space:]]*$/GRUB_CMDLINE_LINUX_DEFAULT=\"\\1 {args}\"/"
         cmds = ["sudo sed -i -E -e " + shlex.quote(remove) + " -e " + shlex.quote(add) + " /etc/default/grub"]
     # /etc/default/grub.d/*.cfg is read after it (Ubuntu's cloud images set the line there): a value set there wins
-    later = [f.name for f in sorted(host.sys_path("/etc/default/grub.d").glob("*.cfg"))
-             if GRUB_DEFAULT_LINE.search(read_text(host, f) or "")] if host.sys_path("/etc/default/grub.d").is_dir() else []
-    if later:
+    dropped = listed(host, "/etc/default/grub.d", ".cfg")
+    later = [f.name for f in dropped or () if GRUB_DEFAULT_LINE.search(read_text(host, f) or "")]
+    if dropped is None:
+        say += (" /etc/default/grub.d can't be looked into here. Its files are read after this one: where one of them sets GRUB_CMDLINE_LINUX_DEFAULT too, that value wins, "
+                "and the option is to be added there (sudo grep -r GRUB_CMDLINE_LINUX_DEFAULT /etc/default/grub.d).")
+    elif later:
         say += (" GRUB_CMDLINE_LINUX_DEFAULT is set again in a file read after it, whose value wins: add the option "
                 f"there too ({', '.join('sudoedit /etc/default/grub.d/' + n for n in later)}).")
     return say, cmds
@@ -72,8 +75,7 @@ def _cmdline_rebuild(scan) -> tuple[str, str]:
     if host.runner.which("sdbootutil"):
         return ("rewrites every boot entry's options from it (sdbootutil makes the systemd-boot entries here)",
                 "sudo sdbootutil update-all-entries")
-    presets = host.sys_path("/etc/mkinitcpio.d")
-    if presets.is_dir() and any(UKI_PRESET.search(read_text(host, p) or "") for p in sorted(presets.glob("*.preset"))):
+    if any(UKI_PRESET.search(read_text(host, p) or "") for p in listed(host, "/etc/mkinitcpio.d", ".preset") or ()):
         return ("builds the unified kernel images again with it (mkinitcpio's presets make them here)",
                 "sudo mkinitcpio -P")
     r = host.run("systemctl", "--version")

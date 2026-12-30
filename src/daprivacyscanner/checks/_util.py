@@ -210,6 +210,14 @@ def listing(path: Path) -> list[Path]:
         raise Unreadable(str(path)) from e
 
 
+def listed(host: Host, path: str, suffix: str = "") -> list[Path] | None:
+    """sys_children() of the names that end so, for a guide: None where the folder can't be listed, which the guide says (Path.glob takes it for an empty one)."""
+    try:
+        return [p for p in sys_children(host, path) if p.name.endswith(suffix)]
+    except Unreadable:
+        return None
+
+
 def sys_children(host: Host, path: str) -> list[Path]:
     """listing() of a system folder (`path` as on the scanned machine: "/etc/snapper/configs")."""
     return listing(host.sys_path(path))
@@ -765,7 +773,7 @@ def systemctl_state(host: Host, verb: str, unit: str, user: bool = False) -> str
         return ""
     first, said = (r.stdout.strip().splitlines() or [""])[0], (r.stderr or "").strip()
     if r.returncode in (TIMED_OUT, CANT_RUN) or r.returncode < 0 or not first and (
-            SYSTEMD_UNREACHABLE.search(said) or said and not NO_SUCH_UNIT.search(said)):
+            SYSTEMD_UNREACHABLE.search(said) or said and not NO_SUCH_UNIT.search(said)) or not re.fullmatch(r"[a-z-]*", first):
         raise NoAnswer(f"systemctl {verb} {unit} didn't answer ({(r.stderr or '').strip()[:100] or 'no answer'})")
     return first
 

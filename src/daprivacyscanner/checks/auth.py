@@ -476,7 +476,8 @@ class RemoteDesktop(Check):
     def detect(self, scan: Scan) -> Outcome:
         host = scan.host
         found: dict[str, str] = {}
-        for s in scan.context.listeners or []:
+        ports = scan.context.listeners                  # (None: ss failed. "No server is running" was said of that: the review of 43020bf)
+        for s in ports or []:
             if s.port in REMOTE_PORTS and s.proto == "tcp" and not s.host_part.startswith(("127.", "[::1]")):
                 found[f"{REMOTE_PORTS[s.port]} port {s.port}"] = "listening" + (" on all interfaces" if s.wildcard else "")
         procs = processes(host)
@@ -494,8 +495,13 @@ class RemoteDesktop(Check):
                               "Its daemon runs (it does on every GNOME desktop), but grdctl status couldn't say whether "
                               "sharing is turned on; a listening RDP or VNC port above would show it."))
         ev = [Evidence.val(k, v) for k, v in found.items()]
+        if ports is None:
+            why = scan.context.values["exposed_services"].note or "ss didn't say"
+            notes.append(Note("limitation", "Listening ports couldn't be listed", f"{why}. A server the app doesn't know by its program's name would only show there."))
         if found:
-            return failed("A remote desktop or screen sharing server is running.", *ev, notes=notes)
+            return failed("A remote desktop or screen sharing server is running.", *ev, notes=notes, partial=ports is None)
+        if ports is None:
+            return unknown("None of the remote desktop programs the app knows is running, but what listens on this computer couldn't be listed.", notes=notes)
         return passed("No remote desktop or screen sharing server is running.", notes=notes)
 
 
