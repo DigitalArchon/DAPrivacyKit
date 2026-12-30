@@ -592,8 +592,76 @@ def test_its_global_servers_can_be_the_files_own(cat, tmp_path):
 
 def test_a_file_that_names_none_isnt_said_to_name_one(cat, tmp_path):
     host = asking(tmp_path / "1", "search lan\n", "files resolve dns")
+    host.sys_path("/proc/net").mkdir(parents=True, exist_ok=True)
+    for name in ("udp", "tcp"):                                                 # (nothing listens there)
+        host.sys_path(f"/proc/net/{name}").write_text("  sl  local_address rem_address\n")
     assert N.lookups(host) == (True, (), False) and [o.status for o in said(cat, host)] == [Status.PASS] * 2
     host = asking(tmp_path / "2", "127.0.0.1", "files resolve dns")            # (it does name one: whom that asks isn't known, and both say so)
     assert [o.status for o in said(cat, host)] == [Status.UNKNOWN] * 2
     step, = [s for s in steps(cat, asking(tmp_path / "3", "search lan\n", "files dns resolve", LEAKS)) if s.title == ALONE]
     assert "/etc/resolv.conf names no DNS server: programs ask one on this computer (127.0.0.1) before systemd-resolved" in step.text
+
+
+OWN = "-LLMNR -mDNS -DNSOverTLS DNSSEC=no/unsupported"
+MAGIC = "100.100.100.100"
+
+
+def magic(tmp_path, everywhere: str, conf: str, hosts: str = "files dns", full: bool = True):
+    """Tailscale's own DNS as systemd-resolved's server for every name: its global one, or its link's with "~."; `full`: another VPN carries the traffic."""
+    link = (f"\nLink 4 (tailscale0)\n    Current Scopes: {'DNS' if everywhere == 'link' else 'none'}\n         Protocols: -DefaultRoute {OWN}\n"
+            + (f"       DNS Servers: {MAGIC}\n        DNS Domain: ~.\n" if everywhere == "link" else ""))
+    status = f"Global\n         Protocols: {OWN}\n  resolv.conf mode: foreign\n" + (f"       DNS Servers: {MAGIC}\n" if everywhere == "global" else "") + link
+    status += f"\nLink 5 (wg0)\n    Current Scopes: none\n         Protocols: -DefaultRoute {OWN}\n" + f"\nLink 2 (wlp0s20f3)\n    Current Scopes: none\n         Protocols: -DefaultRoute {OWN}\n"
+    split = {"/proc/net/route": "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\nwlp0s20f3\t00000000\t0101A8C0\t0003\t0\t0\t0\t00000000\n"}
+    host = tunnel_host(tmp_path, status, files=({} if full else split) | {"/etc/resolv.conf": f"nameserver {conf}\n", "/etc/nsswitch.conf": f"hosts: {hosts}\n", "/sys/class/net/tailscale0/tun_flags": "0x1001\n"},
+                       commands={f"ip route get {MAGIC}": f"{MAGIC} dev tailscale0 table 52 src 100.101.102.103\n", "ip route get 192.168.1.1": "192.168.1.1 dev wlp0s20f3\n"}
+                       | ({} if full else {"ip -4 route get 1.1.1.1": "1.1.1.1 dev wlp0s20f3 src 192.168.1.5\n", "ip -6 route get 2606:4700:4700::1111": ""}))
+    return host
+
+
+@pytest.mark.parametrize("full", [True, False])
+@pytest.mark.parametrize("everywhere, conf, hosts", [("global", MAGIC, "files resolve [!UNAVAIL=return] dns"), ("global", STUB, "files dns"), ("link", STUB, "files dns")])
+def test_tailscales_dns_through_systemd_resolved_is_no_tunnel_of_another_vpn(cat, tmp_path, everywhere, conf, hosts, full):
+    """"DNS queries go through the VPN" and "inside the VPN tunnel (tailscale0), encrypted on their way": its program sends them on, wherever it is told to. And without
+    another VPN it was "sent unencrypted", which nothing here says."""
+    host = magic(tmp_path, everywhere, conf, hosts, full)
+    leaks, plain = said(cat, host)
+    assert plain.status is Status.UNKNOWN and f"Tailscale's program on this computer ({MAGIC})" in plain.summary, plain.summary
+    assert N.dns_ways(host)[0] == [] and leaks.status is (Status.UNKNOWN if full else Status.PASS), leaks.summary
+
+
+def test_tailscales_dns_beside_another_program_here(cat, tmp_path):
+    host = magic(tmp_path, "", f"{MAGIC}\nnameserver 127.0.0.1", full=False)
+    host.runner.outputs["resolvectl", "status"] = GONE
+    plain = said(cat, host)[1]
+    assert plain.status is Status.UNKNOWN and f"programs on this computer ({MAGIC}, 127.0.0.1), one of them Tailscale's" in plain.summary
+
+
+SOCKETS = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+
+
+@pytest.mark.parametrize("udp, udp6, alone", [
+    ("", "", True), ("0100007F:0277", "", True), ("3500007F:0035", "", True),         # (nobody; another port; systemd-resolved's own at 127.0.0.53)
+    ("0100007F:0035", "", False), ("00000000:0035", "", False), ("", "0" * 32 + ":0035", False), ("", "0000000000000000FFFF00000100007F:0035", False), (None, "", False)])
+def test_a_file_that_names_none_has_the_program_here_asked(cat, tmp_path, udp, udp6, alone):
+    """dnsmasq at 127.0.0.1, where the C library asks when resolv.conf names no server: "DNS queries go through the VPN", whomever that one asks."""
+    host = asking(tmp_path, "search lan\n", "files resolve dns")
+    (host.sys_path("/proc/net")).mkdir(parents=True, exist_ok=True)
+    for name, at in (("udp", udp), ("tcp", ""), ("udp6", udp6)):
+        if at is not None:
+            host.sys_path(f"/proc/net/{name}").write_text(SOCKETS + (f"   0: {at} 00000000:0000 07 00000000:00000000 00:00000000 00000000   101        0 1 2 0 0\n" if at else ""))
+    assert N.lookups(host) == (True, () if alone else ("127.0.0.1",), False)
+    leaks, plain = said(cat, host)
+    assert {leaks.status, plain.status} == {Status.PASS if alone else Status.UNKNOWN}, (leaks.summary, plain.summary)
+    host.runner.outputs["resolvectl", "status"] = CommandResult((), 0, RESOLVECTL_LEAK.replace("-DNSOverTLS", "+DNSOverTLS"))
+    plain = said(cat, host)[1]
+    assert "also names" not in plain.summary and ("names no server, at 127.0.0.1" in plain.summary) is not alone, plain.summary
+
+
+@pytest.mark.parametrize("conf, servers", [("2001:4860:4860:0:0:0:0:8888", "2001:4860:4860::8888"), ("FD00::1", "fd00::1"), ("fe80::1%eth0", "fe80::1"),
+                                           (f"{ROUTER} {STUB} 8.8.8.8 9.9.9.9", f"{ROUTER} 8.8.8.8 9.9.9.9")])
+def test_the_files_own_servers_are_known_however_they_are_written(cat, tmp_path, conf, servers):
+    """"Have programs ask systemd-resolved alone", which then has nobody to ask: it takes the servers from that very file."""
+    head = f"Global\n         Protocols: {OWN}\n  resolv.conf mode: foreign\n       DNS Servers: {servers}\n"
+    host = asking(tmp_path, conf if STUB in conf else f"{conf} {STUB}", status=f"{head}\nLink 2 (eth0)\n    Current Scopes: DNS\n         Protocols: +DefaultRoute {OWN}\n")
+    assert ALONE not in [s.title for s in steps(cat, host)]

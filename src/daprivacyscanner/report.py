@@ -11,8 +11,11 @@ import ipaddress
 import json
 import os
 import re
+import shlex
 import stat
 import time
+from bisect import bisect_left
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
@@ -50,7 +53,7 @@ _IN_A_LABEL = r"(?:[^/\s,;:()]|\([^()/\n]*\)|[,;:()](?=[^/\s,;:()]))+"
 _LABEL_WORDS = re.compile(rf"(?:{_IN_A_LABEL})?(?: {_IN_A_LABEL})*")
 _MOUNT = re.compile(rf"({MOUNT_ROOTS})(?!\[drive\])(?=[^/\s,;:()]|\([^()/\n]*\)|[,;:()][^/\s,;:()])")
 # in evidence: a list of paths, a label that says what is in one ("Unencrypted volumes in /mnt/x/Jones, Bob"), and what the app adds after a path
-_NEXT_PATH = re.compile(r"(, (?=~?/))")
+_NEXT_PATH = re.compile(r"(, (?=~?/)|; [^/~;]* in (?=~?/))")
 _IS_IN = re.compile(r"([^/~]* in )(/.*)", re.S)
 _COUNTED = re.compile(r"(?: \([\d.,]+ (?:files?|items?|folders?|bytes|[kKMGT]?i?B)\))?(?: and (?:\d+ )?more)?\Z")
 # remote.gone_note's: the only place a share that has gone is named
@@ -240,20 +243,85 @@ def _label_end(s: str, i: int, known: bool = False) -> int:
     return i + len(label)
 
 
+@lru_cache(maxsize=4)
+def _closers(s: str, end: str) -> list[int]:
+    """Where `end` closes a quote in s: not at an apostrophe in a name ("Bob's disk"), nor at one as Python shows it (\\'; a backslash of the name's own is
+    two there)."""
+    return [m.end() - 1 for m in re.finditer(rf"(?<!\\)(?:\\\\)*{end}(?![^\W_])", s)]
+
+
 def _closing(s: str, i: int, quote: str) -> int:
-    """Where what is quoted from s[i] on ends (`quote`, the character before it): not at an apostrophe in a name ("Bob's disk"), nor at one as a shell
-    command has it (shlex.quote: 'Bob'"'"'s disk') or as Python shows it (\\'). -1 where it doesn't, or `quote` is no quote."""
+    """Where what is quoted from s[i] on ends (`quote`, the character before it). -1 where it doesn't, or `quote` is no quote."""
     end = {"'": "'", '"': '"', "“": "”", "‘": "’"}.get(quote, "")
-    j = s.find(end, i) if end else -1
-    while j >= 0:
-        if end == "'" and s.startswith("""'"'"'""", j):
-            j += 5
-        elif s[j - 1] == "\\" and j > i or s[j + 1:j + 2].isalnum():
-            j += 1
-        else:
-            break
-        j = s.find(end, j)
-    return j
+    if not end or s.startswith(end, i) and not s[i + 1:i + 2].isalnum():
+        return i if end else -1
+    found = _closers(s, end)
+    at = bisect_left(found, i)
+    return found[at] if at < len(found) else -1
+
+
+# a word of a shell command that shlex.quote had to quote and that has an apostrophe in it ('Bob'"'"'s disk'), or fix.shell_path a path under home
+# (~/'Jones (Zed)/x'): from start to end it is one argument, whatever is in it
+_SHELL_WORD = re.compile(r"""~/'[^'\n]*'(?:"'"'[^'\n]*')*|'[^'\n]*'(?:"'"'[^'\n]*')+""")
+# what an argument can have before its path: --file=~/x, file:///mnt/x, +e /x
+_BEFORE_A_PATH = re.compile(r"(?:--?[\w.-]+=|[\w-]+://)?(?=~?/)")
+# a path goes on after what looks like its end ("/mnt/Backup/Jones, Zed/Shots once ..."): what comes next is a name with a "/" after it, and no other path's start
+_GOES_ON = re.compile(r"[()\[\]{}<>`|,;:][^/\n\"]{0,80}?(?<![\s~:='‘“])/(?=[^/\s])")
+_IN_WORDS = re.compile(r"[^\W_]+(?:'[a-z]+)?")
+# the paths in a record of History's: a string that is one, what is in quotes, and what stands between spaces
+_NAMED_PATHS = re.compile(r"""(?:"(~?/(?:[^"\\\n]|\\.)*)"|'(~?/(?:[^'\\\n]|\\.)*)')(?![^\W_])|(?<![\w"'/~.-])(~?/[^\s"']+)(?=\s|\Z)""")
+# what can come after a path that a text names exactly; anything else is more of a longer name
+_AFTER = r"""(?=[\s'"”’()\[\]{}<>|`,;:.!?…]|\Z)"""
+# folders of the system's that a link of the user's can lead to, and what is in them isn't the user's for that
+_SYSTEMS = frozenset("bin boot dev etc home lib lib64 media mnt opt proc root run sbin srv sys tmp usr var".split())
+
+
+def _goes_on(s: str, i: int) -> int:
+    """Where the "/" is that shows that a path goes on though a separator comes at s[i]; -1 where it ends there."""
+    m = _GOES_ON.match(s, i)
+    return -1 if m is None or _STOP_WORDS.intersection(_IN_WORDS.findall(m.group(0))) else m.end() - 1
+
+
+def _all_of_it(m: re.Match) -> bool:
+    """Whether a known path found in a text is all there is of it there, and not the start of a longer one: up to the closing quote, where it is in quotes."""
+    s, end = m.string, m.end()
+    closed = _closing(s, end, s[m.start() - 1:m.start()]) if m.start() else -1
+    return closed == end or closed < 0 and _goes_on(s, end) < 0
+
+
+def _strings(obj) -> Iterable[str]:
+    """Every string in what is made of lists and dictionaries, but a step's text, which is a sentence."""
+    if isinstance(obj, str):
+        yield obj
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            if k != "text":
+                yield from _strings(v)
+    elif isinstance(obj, (list, tuple)):
+        for v in obj:
+            yield from _strings(v)
+
+
+def _paths_named(obj) -> set[str]:
+    """The paths in History's records, each from start to end."""
+    out = set()
+    for s in _strings(obj):
+        if m := _BEFORE_A_PATH.match(s):
+            out.add(s[m.end():])
+            continue
+        for m in _SHELL_WORD.finditer(s):
+            if at := _BEFORE_A_PATH.match(word := _unquoted(m.group(0))):
+                out.add(word[at.end():])
+        for m in _NAMED_PATHS.finditer(_SHELL_WORD.sub(" ", s)):
+            p = m.group(1) or m.group(2) or m.group(3)
+            out |= {p, re.sub(r"\\(.)", r"\1", p), p.rstrip(",;:.)")}
+    return out
+
+
+def _unquoted(word: str) -> str:
+    """A _SHELL_WORD as the command gets it, home still ~."""
+    home = word.startswith("~/")
+    return ("~/" if home else "") + word[2 * home + 1:-1].replace("""'"'"'""", "'")
 
 
 class Redactor:
@@ -264,7 +332,10 @@ class Redactor:
         self.login, self.words = user_names(host)
         self.hostname = (host.read_sys("/proc/sys/kernel/hostname") or "").strip()
         self.home = str(host.home)
-        self._home = re.compile(re.escape(self.home.rstrip("/")) + r"(?![\w.-])")     # not /home/user in /home/username
+        # not /home/user in /home/username; and where it really is, should it be a link (/home -> /var/home)
+        homes = dict.fromkeys(p.rstrip("/") for p in (self.home, os.path.realpath(self.home)) if p.strip("/"))
+        self._home = re.compile("(?:" + "|".join(map(re.escape, sorted(homes, key=len, reverse=True))) + r")(?![\w.-])")
+        self._away = self._folders_away(host, list(homes))
         self._base = [self.hostname, self.login, *self.words, *saved_network_names(host), *other_accounts(host)]
         self._chosen: list[str] = []
         self.known: list[str] = []          # whole paths a report names (add_paths), replaced first, longest first
@@ -275,6 +346,27 @@ class Redactor:
         self.add_mounts(self._mounted_here(host))
         self.profiles: re.Pattern | None = None
         self._set_names(chosen)
+
+    @staticmethod
+    def _folders_away(host: Host, homes: list[str]) -> list[tuple[re.Pattern, str]]:
+        """The user's own folders that aren't under home, or are a link to one that isn't (~/Pictures to /data/pics): what is in them is as private as what
+        is, and is taken out the same way."""
+        from .checks._util import xdg_user_dir
+        from .paths import PathResolver
+        out = {}
+        for name in ("DESKTOP", "DOCUMENTS", "DOWNLOAD", "MUSIC", "PICTURES", "PUBLICSHARE", "TEMPLATES", "VIDEOS"):
+            d = str(xdg_user_dir(host, PathResolver(host.home, host.environ), name) or host.home / {"DOWNLOAD": "Downloads", "PUBLICSHARE": "Public"}.get(name, name.capitalize()))
+            for p in (d, os.path.realpath(d)):
+                if not any(p == h or p.startswith(h + "/") or h.startswith(p.rstrip("/") + "/") for h in homes) and p.strip("/") not in _SYSTEMS and not _DRIVE.match(p):
+                    out[p] = "~/" + os.path.basename(d)
+        return [(re.compile("(?<![\\w.~-])" + re.escape(p) + r"(?![\w.-])"), out[p]) for p in sorted(out, key=len, reverse=True)]
+
+    def _tilde(self, s: str) -> str:
+        """A text with home as ~, and the user's folders that are elsewhere as if they were in it."""
+        s = self._home.sub("~", s)
+        for at, name in self._away:
+            s = at.sub(name.replace("\\", r"\\"), s)
+        return s
 
     # ------------------------------------------------------------------ where drives are mounted
 
@@ -319,8 +411,8 @@ class Redactor:
         """The drives known here, or named by the report, gone from a text, whatever is in their labels; the paths on them that it names
         first, each exactly."""
         if self._on_drives and "/" in s:
-            s = re.sub("(?<![\\w.~-])(" + "|".join(map(re.escape, sorted(self._on_drives, key=len, reverse=True))) + r")(?![/\w])",
-                       lambda m: self._whole_on_a_drive(m.group(1)), s)
+            s = re.sub("(?<![\\w.~-])(" + "|".join(map(re.escape, sorted(self._on_drives, key=len, reverse=True))) + ")" + _AFTER,
+                       lambda m: self._whole_on_a_drive(m.group(1)) if _all_of_it(m) else m.group(1), s)
         return self._labels(self.drives, s, known=True) if self.drives else s
 
     def _labels(self, drives: re.Pattern, s: str, known: bool = False) -> str:
@@ -331,6 +423,7 @@ class Redactor:
             out += [s[i:m.start()], self._hidden_drive(m.group(1)) if known else m.group(1) + "[drive]"]
             if end < 0 or "\n" in s[m.end():end]:
                 i = _label_end(s, m.end(), known)
+                i = max(i, _goes_on(s, i)) if not known else i
             else:
                 below = s.find("/", m.end(), end)
                 i = below if below >= 0 else end
@@ -395,6 +488,13 @@ class Redactor:
         if before and before in "'\"":
             j = _closing(s, i, before)
             return j if j > 0 else len(s)
+        end = self._stretch(s, i, on_disk)
+        while (on := _goes_on(s, end)) > 0:
+            end = self._stretch(s, on - 1, False)
+        return end
+
+    def _stretch(self, s: str, i: int, on_disk: bool) -> int:
+        """_extent up to the first separator."""
         m = _PATH_END.search(s, i + 2)
         window = s[i:m.start() if m else len(s)]
         ends = [k for k, c in enumerate(window) if c == " "] + [len(window)]
@@ -421,8 +521,8 @@ class Redactor:
         their names run), then any other, found by _extent."""
         if self.known and "~/" in s:
             # each where it is that path itself: not the start of a longer one ("~/a b" in "~/a b/c")
-            s = re.sub("(?<![\\w.~-])(" + "|".join(map(re.escape, self.known)) + ")(?![/\\w])",
-                       lambda m: self.path(m.group(1)), s)
+            s = re.sub("(?<![\\w.~-])(" + "|".join(map(re.escape, self.known)) + ")" + _AFTER,
+                       lambda m: self.path(m.group(1)) if _all_of_it(m) else m.group(1), s)      # (else a longer one's: _extent's)
         out, i = [], 0
         while True:
             j = s.find("~/", i)
@@ -460,19 +560,19 @@ class Redactor:
                 for key in ("label", "value"):
                     v = e.get(key)
                     if isinstance(v, str):
-                        v = self._home.sub("~", v)
+                        v = self._tilde(v)
                         if v.startswith("~/") and (e.get("kind") == "path" and key == "value" or self.whole_path(v)):
                             found.add(v)
             for v in r.get("items") or []:
                 if isinstance(v, str):
-                    v = self._home.sub("~", v)
+                    v = self._tilde(v)
                     if self.whole_path(v):
                         found.add(v)
         self._known_too(found)
 
     def add_homes(self, paths: Iterable[str]) -> None:
         """Those of `paths` that are under home, each a path from start to end: a sentence that names one is redacted exactly."""
-        self._known_too({v for p in paths if isinstance(p, str) and (v := self._home.sub("~", p)).startswith("~/")})
+        self._known_too({v for p in paths if isinstance(p, str) and (v := self._tilde(p)).startswith("~/")})
 
     def _known_too(self, found: set[str]) -> None:
         self.known = sorted({p for p in {*self.known, *found} if self.path(p) != p}, key=len, reverse=True)
@@ -539,19 +639,35 @@ class Redactor:
         paths_in), then names, hardware and network addresses, UUIDs and browser profiles."""
         if not isinstance(s, str) or not s:
             return s
-        return self._rest(self.paths_in(self._profile_names(self._home.sub("~", self._drives_in(s)))))
+        s = _SHELL_WORD.sub(lambda m: self._shell_word(m.group(0)), s)
+        return self._rest(self.paths_in(self._profile_names(self._tilde(self._drives_in(s)))))
+
+    def _shell_word(self, word: str) -> str:
+        """An argument of a command, taken out of its quotes, redacted as what it is, and quoted again; as it was where nothing in it is."""
+        inner = _unquoted(word)
+        m = _BEFORE_A_PATH.match(inner)
+        out = inner[:m.end()] + self._whole(inner[m.end():]) if m else self.text(inner)
+        return word if out == inner else out if word.startswith("~/") else shlex.quote(out)
+
+    def _whole(self, p: str) -> str:
+        """What is one path from start to end."""
+        if _DRIVE.match(p):
+            return self._whole_on_a_drive(p)
+        t = self._profile_names(self._tilde(p))
+        return self.path(t) if t.startswith("~/") else self.text(p)
 
     def value(self, s):
         """A value or label: one that is a path from start to end is redacted as one (whole_path), however its names
         run; anything else as prose."""
         if not isinstance(s, str) or not s:
             return s
+        s = _SHELL_WORD.sub(lambda m: self._shell_word(m.group(0)), s)          # (before a drive is looked for: "/mnt/Bob'" would take the quote)
         s = _DRIVE_FIRST.sub(r"\1[drive]", self._without_drives(s))
-        t = self._profile_names(self._home.sub("~", s))
+        t = self._profile_names(self._tilde(s))
         return self._rest(self.path(t)) if self.whole_path(t) else self.text(s)
 
     def listed(self, s: str, label: bool = False) -> str:
-        """An evidence's value or label: each path on a drive in a list of them, or after a label's "… in", is one from start to end, for its names can
+        """An evidence's value or label: each path on a drive in a list of them, or after "… in" (`label`), is one from start to end, for its names can
         have commas and brackets. Not for what else can hold a sentence after one (History's "Deleted 2 items in /mnt/x/files. 1 item changed since")."""
         def whole(p: str) -> str:
             if not _DRIVE.match(p):
@@ -577,9 +693,9 @@ class Redactor:
         if NAMED_LABELS.match(str(e.get("label", ""))) or _names_network(e):
             out["value"] = "[redacted]" if e.get("value") not in (None, "", True, False, NOT_KEPT_VALUE) else e.get("value")
         elif isinstance(out.get("value"), str):
-            v = self._profile_names(self._home.sub("~", out["value"] if e.get("kind") != "path" else self._whole_on_a_drive(out["value"])))
+            v = self._profile_names(self._tilde(out["value"] if e.get("kind") != "path" else self._whole_on_a_drive(out["value"])))
             # evidence of the kind path is a path whole, whatever is in its names
-            out["value"] = self._rest(self.path(v)) if e.get("kind") == "path" and v.startswith("~/") else self.listed(v)
+            out["value"] = self._rest(self.path(v)) if e.get("kind") == "path" and v.startswith("~/") else self.listed(v, True)
         label = str(out["label"])
         out["label"] = "[redacted]" if e.get("named") and 0 < len(label) < SHORT else self.listed(label, True)
         return out
@@ -849,7 +965,7 @@ def export_all(report: dict | None, catalogue: Catalogue, entries: list[dict], a
         assert host is not None                     # refused above
         red = Redactor(host)
         # (what a step changed is a path from start to end where it is one: its words and commands name the same)
-        named = [v for e in entries for r in e.get("records", []) for k, v in r.items() if k != "text"]
+        named = _paths_named([e.get("records", []) for e in entries])
         red.add_drives(named)
         red.add_homes(named)
         if report:

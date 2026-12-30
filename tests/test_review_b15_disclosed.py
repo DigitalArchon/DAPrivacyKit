@@ -369,3 +369,80 @@ def test_an_odd_text_doesnt_take_long():
         red.drives, red._on_drives, red._drives = None, set(), set()
         red._drives_in(s)
     assert time.monotonic() - start < 5
+
+
+# ------------------------------------------------------------------ any name there can be, in every shape a change or a check gives it
+
+def test_no_name_is_left_in_part_whatever_is_in_it(cat, tmp_path):
+    """Names with commas, brackets, quotes, backslashes and small words in them, as paths, in sentences, in lists, in lines of a file and in commands (quoted once,
+    and twice). Found that way: a name cut at a comma in the rule's text, at an apostrophe in a command, at a bracket after "~/'"."""
+    import random
+
+    from daprivacyscanner.checks.guides import expiry_line, tmpfiles_path
+    between = [", ", " (", ") ", ")", "'", "'s ", '"', "; ", " - ", " and ", ". ", " in ", " is ", "\\", "[", "] ", ": ", ":", " ", " ", "", "|", "&", " the ", "=", " --x=", "%", "$", " (3 files)", "é", "\\'"]
+    host = nas(tmp_path, "/mnt/known")
+    (tmp_path / "away").mkdir()
+    (host.home / "Pictures").symlink_to(tmp_path / "away")
+
+    def name(r):
+        s = "Zq" + r.choice("abcd")
+        for _ in range(r.randint(0, 4)):
+            s += r.choice(between) + r.choice(["Zq", "zq"]) + r.choice("abcd")
+        return s + r.choice(["", "", "", ")", "'", ".", " (3 files)", "\\"])
+    for seed in range(150):
+        r = random.Random(seed)
+        p, q = (r.choice([str(host.home), "/mnt/known", "/mnt/" + name(r), "/run/media/alice/" + name(r), str(tmp_path / "away")]) + "/" + "/".join(name(r) for _ in range(r.randint(1, 3)))
+                for _ in range(2))
+        one, other = host.display(p := type(host.home)(p)), str(q)
+        records = [{"kind": "file", "path": str(p), "display": one, "backup": None, "mode": None, "after_sha": "x", "text": f"Delete everything in {one} once it is 30 days old ({one})",
+                    "lines": [f"+ {expiry_line(tmpfiles_path(p), 30)}"], "dirs": [other, str(p.parent)]},
+                   {"kind": "filecmd", "path": str(p), "display": one, "backup": None, "mode": None, "after_sha": "1", "argv": ["cp", str(p), f"--to={other}"], "dirs": [], "lines": [],
+                    "ran": [F.shell(["cp", one, other]), F.shell(["sh", "-c", F.shell(["cp", str(p), other])])], "text": f"narrow ({one})"},
+                   {"kind": "gsettings", "schema": "a.b", "key": "c", "before": repr([str(p), "/srv/keep", other]), "after": "@as []", "was_default": False, "ran": [], "text": "It"}]
+        entry = {"id": "e1", "check_id": "desk.screenshots", "title": "It", "applied": 1.0, "state": "failed", "error": f"{F.shell(['x', one])} failed: no", "failed_step": F.shell(["chmod", "600", one, "end"]), "records": records}
+        raw = {"results": {"desk.screenshots": {"id": "desk.screenshots", "status": "warn", "summary": "s", "error": "", "items": [one, other], "evidence": [
+            {"kind": "path", "label": "The rule empties", "value": one}, {"kind": "path", "label": "The rule empties", "value": other},
+            {"kind": "value", "label": f"Files in {one}", "value": f"30 days in {one}; 90 days in {other} (a rule of this app's, daily)"}],
+            "notes": [{"title": "t", "text": f"What is in {one} is kept. {other!r} isn't"}]}}}
+        out = [json.dumps(report.Redactor(host).report(raw), ensure_ascii=False), *(report.export_all(None, cat, [entry], {}, fmt, host, redact=True) for fmt in ("text", "json"))]
+        for text in out:
+            at = text.lower().find("zq")
+            assert at < 0, (seed, one, other, text[max(0, at - 100):at + 60])
+        assert "chmod 600 " in out[1] and " end)" in out[1] and "once it is 30 days old" in out[1] and "/srv/keep" in out[1]
+
+
+def test_a_command_with_a_list_in_it_is_shared_whole(cat, tmp_path):
+    """The GNOME indexer's undo ended at the first folder: what else it puts back was gone."""
+    host = nas(tmp_path)
+    before = f"['&DESKTOP', '{host.home}/Work', '&MUSIC', '&PICTURES']"
+    entry = a_change({"kind": "gsettings", "schema": "a.b", "key": "folders", "before": before, "after": "@as []", "was_default": False, "ran": [], "text": "It"}, "desk.file_indexing")
+    line, = [x for x in report.export_all(None, cat, [entry], {}, "text", host, redact=True).splitlines() if "undo by hand" in x]
+    assert line.endswith(F.shell(["gsettings", "set", "a.b", "folders", "['&DESKTOP', '~/[redacted]', '&MUSIC', '&PICTURES']"]))
+
+
+def test_a_name_that_ends_in_a_backslash_takes_nothing_with_it(tmp_path):
+    red = report.Redactor(nas(tmp_path))
+    for p in ("/mnt/Jones\\", f"{red.home}/Jones\\"):
+        assert red.text(f"{p!r} is readable by 3 accounts").endswith("]' is readable by 3 accounts")
+
+
+def test_a_long_run_of_quotes_takes_no_time(tmp_path):
+    import time
+    red = report.Redactor(nas(tmp_path, "/mnt/a"))
+    for text in ("'/mnt/a\\" * 8000, "'/mnt/a'\"'\"'" * 8000, '"/mnt/a\\"' * 8000, "/mnt/a, b" * 8000):
+        t = time.monotonic()
+        red.text(text)
+        assert time.monotonic() - t < 3
+
+
+def test_folders_of_the_users_that_arent_under_home_are_private_too(tmp_path):
+    """~/Documents a link to /data/docs, or Downloads set to be /data/down."""
+    host = nas(tmp_path)
+    (tmp_path / "data/docs").mkdir(parents=True)
+    (host.home / "Documents").symlink_to(tmp_path / "data/docs")
+    (host.home / "Music").symlink_to("/usr")                            # (and not the system's own, whatever links to it)
+    (host.home / ".config").mkdir()
+    (host.home / ".config/user-dirs.dirs").write_text(f'XDG_DOWNLOAD_DIR="{tmp_path}/data/down"\n')
+    red = report.Redactor(host)
+    assert red.text(f"Found in {tmp_path}/data/docs/Jones, Zed/x and {tmp_path}/data/down/Jones is open") == "Found in ~/[redacted] and ~/[redacted] is open"
+    assert red.text(f"{tmp_path}/data/docs2/x, /usr/share/x").endswith("/data/docs2/x, /usr/share/x")

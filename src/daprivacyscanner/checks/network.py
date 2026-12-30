@@ -8,6 +8,7 @@ import re
 import socket
 import time
 from collections import Counter
+from collections.abc import Iterable
 from pathlib import Path
 from typing import NamedTuple
 
@@ -1139,6 +1140,19 @@ def _an_address(text: str) -> bool:
     return True
 
 
+def file_servers(host: Host) -> set[str]:
+    """Every DNS server /etc/resolv.conf names, also those past the third, each address written one way (one_way)."""
+    return {one_way(a) for a in re.findall(r"^\s*nameserver[ \t]+(\S+)", host.read_sys("/etc/resolv.conf") or "", re.M)}
+
+
+def one_way(server: str) -> str:
+    """An address as it is written shortest, without its link: "FD00:0::1%eth0" is fd00::1."""
+    try:
+        return str(ipaddress.ip_address(server.partition("%")[0]))
+    except ValueError:
+        return server.lower()
+
+
 def is_stub(server: str) -> bool:
     """Whether a DNS server's address is one of systemd-resolved's own on this computer."""
     return server in ("127.0.0.53", "127.0.0.54")
@@ -1180,6 +1194,17 @@ def _resolved_runs(host: Host) -> bool | None:
         return None
 
 
+def _nobody_at_53(host: Host) -> bool:
+    """Whether nothing answers DNS at 127.0.0.1 here, by the kernel's lists of its sockets; False where that can't be told."""
+    lists = [host.read_sys(f"/proc/net/{t}") for t in ("udp", "tcp")]
+    if None in lists:
+        return False
+    lists += [host.read_sys(f"/proc/net/{t}6") for t in ("udp", "tcp")]         # (not there where IPv6 is off)
+    # (127.0.0.1, any address, or either as IPv6 has them; the bytes of each four are in the computer's own order)
+    at = {line.split()[1] for text in lists if text for line in text.splitlines()[1:] if len(line.split()) > 1}
+    return not any(a in ("0100007F:0035", "7F000001:0035") or re.fullmatch(r"0+:0035|0{16}(?:0000FFFF|FFFF0000)(?:0100007F|7F000001|0{8}):0035", a) for a in at)
+
+
 def lookups(host: Host) -> Lookups:
     named = nameservers(host)
     # (a file that names none has the C library ask this computer: resolv.conf(5))
@@ -1197,7 +1222,7 @@ def lookups(host: Host) -> Lookups:
         runs = stub_first or _resolved_runs(host)       # (Arch's names it as it comes: without it the lookups go to resolv.conf's servers)
         if runs and not goes_on:
             return Lookups(True, ())
-        if runs and named == []:                        # (nothing is likely to answer there: it was "also names 127.0.0.1" of a file that names nothing)
+        if runs and named == [] and _nobody_at_53(host):        # (nothing answers there: "also asks 127.0.0.1" would be said for nothing)
             return Lookups(True, ())
         if runs or runs is None:
             return Lookups(True if runs and named is not None else None, own)
@@ -1795,7 +1820,7 @@ class VpnLeaks(Check):
         servers = _servers_by_route(host, asked) if asked else links.get("Global", {}).get("fallback") or []
         global_out: list[str] = []
         for a in servers:
-            via = _resolver_by(host, a)
+            via = _asked_by(host, a)
             if via is None:
                 lost.append(a)
             elif via == "lo":
@@ -2070,7 +2095,7 @@ def _tunnels_asked(host: Host, vpns: list[str], full: list[str], app) -> list[st
     if leaking is None or leaking and not app or tunnel_dns_outside(host, tunnels, vpns, app) or app and app_servers_unsure(host, app, full) != []:
         return []
     of_all = _servers_by_route(host, resolved_destinations(links))
-    return [n for n in vpns if n in first or n in tunnels and links.get(n, {}).get("servers") or n in {_resolver_by(host, a) for a in of_all}]
+    return [n for n in vpns if n in first or n in tunnels and links.get(n, {}).get("servers") or n in {_asked_by(host, a) for a in of_all}]
 
 
 def dns_outside_tunnel(host: Host) -> list[str] | None:
@@ -2129,6 +2154,9 @@ class DnsUnencrypted(Check):
                       "lookups, not other programs'. Chromium-based browsers have one too (Settings → Privacy and "
                       "security → Security → Use secure DNS), which the app doesn't read. Only the system's DNS, which "
                       "every program uses, decides this result.")]
+        def tailscales(asked: Iterable[str]) -> Outcome:
+            return unknown(f"DNS lookups go to Tailscale's program on this computer ({', '.join(asked)}), which asks the servers that its own settings name, or "
+                           "else your network's: whether that is encrypted can't be told from here. The DNS page of Tailscale's admin console names them.", *ev, notes=notes)
         # in the VPN's tunnel, lookups are encrypted on the way like the rest of the traffic; some names' may go elsewhere
         # (a home router's "lan", a company's domain), as plain as that link's are
         tunnel, apart = dns_ways(host)
@@ -2189,12 +2217,19 @@ class DnsUnencrypted(Check):
                                "lookups.", *ev, notes=notes)
             values = set(dot.values())
             if values == {"yes"} and asks.servers and not tunnel:
-                return warned("systemd-resolved encrypts DNS (DNS over TLS), but /etc/resolv.conf also names " + ", ".join(asks.servers[:3]) + ": whatever "
+                return warned("systemd-resolved encrypts DNS (DNS over TLS), but " + (
+                              "/etc/resolv.conf also names " if servers else "programs also ask this computer itself, since /etc/resolv.conf names no server, at ")
+                              + ", ".join(asks.servers[:3]) + ": whatever "
                               "systemd-resolved doesn't answer is asked there, unencrypted" + (
                                   " unless the program there encrypts what it sends on" if all(a.startswith("127.") or a == "::1" for a in asks.servers) else "")
                               + ".", *ev, notes=notes)
             if values == {"yes"}:
                 return encrypted("DNS is encrypted (DNS over TLS) on every link lookups go to")
+            if not tunnel and values != {"yes"}:            # (Tailscale's own, for every name: sent on by its program)
+                from ..vpn import resolver_addresses
+                those = {a for n, found in resolver_addresses(host).items() if n in dest for a in found}
+                if those and those <= {*TAILSCALES_DNS} and not asks.servers:
+                    return tailscales(sorted(those))
             if "no" in values or values - {"yes", "opportunistic", None}:
                 return unencrypted("DNS queries are sent unencrypted.")
             if "opportunistic" in values:
@@ -2204,8 +2239,10 @@ class DnsUnencrypted(Check):
                 return unencrypted("")
             return unknown("Couldn't tell whether DNS over TLS is on for every link lookups go to.", *ev, notes=notes)
         if asked and set(asked) <= {*TAILSCALES_DNS} and not tunnel:
-            return unknown(f"DNS lookups go to Tailscale's program on this computer ({', '.join(asked)}), which asks the servers that its own settings name, or "
-                           "else your network's: whether that is encrypted can't be told from here. The DNS page of Tailscale's admin console names them.", *ev, notes=notes)
+            return tailscales(asked)
+        if not tunnel and {*asked} & {*TAILSCALES_DNS} and all(a in TAILSCALES_DNS or a.startswith("127.") or a == "::1" for a in asked):
+            return unknown(f"DNS lookups go to programs on this computer ({', '.join(asked)}), one of them Tailscale's, which ask the servers in their own settings: "
+                           "whether that is encrypted can't be told from here.", *ev, notes=notes)
         loopback = bool(asked) and all(s.startswith("127.") or s == "::1" for s in asked)
         if loopback and asks.after:
             return unknown(f"DNS goes through a local resolver at {', '.join(asked[:2])}, and to systemd-resolved for what that one doesn't "

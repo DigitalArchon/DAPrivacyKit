@@ -96,8 +96,10 @@ carried out.
    somebody named below it goes as it does under the home, in a sentence too (a comma in a label had cut it short). Where a label ends in a sentence is
    `_label_end`'s: at a separator, a full stop (not "St." or an initial's) or a word a sentence goes on with, in quotes at the closing one, and past any
    word when a folder follows (`/media/jo/my backup/jones`), so that "Kept on /mnt/backup. Nothing on it is encrypted" keeps its "Nothing". An apostrophe
-   in a quoted name isn't the end of it, however a shell command or Python writes it (`_closing`). In evidence, each path of a list is one from start to
-   end (`listed`); History's words are sentences, and what they say after a path stays ("1 item changed since"). One many computers have ("laptop",
+   in a quoted name isn't the end of it, however a shell command or Python writes it (`_closing`). An argument that a shell
+   command quotes is taken out of its quotes, redacted as one path and quoted again (`_shell_word`), `~/'My Clients'/x` too. In evidence, each path of a list is one from start to
+   end (`listed`); the paths History's records hold are learnt whole before its sentences are read (`_paths_named`), and a home that is a link, and the folders the user
+   keeps elsewhere (`~/Pictures` on another drive), are home by either path (`_folders_away`); History's words are sentences, and what they say after a path stays ("1 item changed since"). One many computers have ("laptop",
    "linux"), an ordinary word elsewhere, goes from the result that gives and quotes it. What the app keeps between runs
    is the least that does the job ([section 14](#14-what-the-app-stores)), and "Export everything" hands all of
    it over. An export is a file readable by the user alone (0600), whether `--export` writes it or the window's
@@ -1101,14 +1103,17 @@ Unknown too is a server set in such an app whose route can't be read, unless it 
 (`app_servers_unsure`; `resolvers` in vpn-providers.yaml), in net.vpn_leaks, net.dns_unencrypted and net.dns_leak alike. Who is asked first is decided in one place (`network.lookups`), from /etc/resolv.conf and the `hosts:` line of
 nsswitch.conf read as the C library reads them (measured with glibc 2.39 in a network namespace): the first `nameserver` line is asked, the next only where it
 doesn't answer or fails, never on "no such name", and none after the third; a line that is indented or in capitals, or an address with `#` right after it, is no server; the last `hosts:` line
-counts, and `#` in the middle of one begins no comment. A file that names no server has 127.0.0.1 asked. A stub in resolv.conf counts for nothing where systemd-resolved doesn't run. systemd-resolved is asked first where `resolve` comes before `dns` and it runs (Arch's has it as it comes), or where its stub is the first
+counts, and `#` in the middle of one begins no comment. A file that names no server has 127.0.0.1 asked: that counts as a server unless the kernel lists nothing at port 53 there (`_nobody_at_53`; a list that
+can't be read is no proof), for a program can answer it and send every name to the router. A stub in resolv.conf counts for nothing where systemd-resolved doesn't run. systemd-resolved is asked first where `resolve` comes before `dns` and it runs (Arch's has it as it comes), or where its stub is the first
 server: named anywhere in the file had been enough, and with the router first, three checks said that DNS was protected. Where the router or another server is asked beside it, that is
 said and never passes, and the guides have the step that makes systemd-resolved the only one (`order_steps`; only where it is known to run: without it, a
 resolv.conf that names it alone would leave no DNS, and so it would where it has no server but the file's own, which it reads while the file isn't its own, and there is no NetworkManager to give it one). Where the VPN's own server comes first and systemd-resolved after it (the resolvconf package), systemd-resolved is
 judged by its own settings for what the first doesn't answer: into the tunnel as well is a pass, to the Wi-Fi's router a leak, and the names with a server of their own are said there too. An app that rejects lookups to others' servers lets out those it set
 (`_let_out`: on its tunnel's link; it is that one's way that has to be known, `app_servers_unsure`): a router resolv.conf still names from before the VPN is rejected, and
 systemd-resolved answers. Tailscale's own address (100.100.100.100, which it writes to resolv.conf where there is no systemd-resolved) is routed to its tunnel and answered on this
-computer, by a program that asks the network's servers for the rest: no lookup is in a tunnel for that, unless Tailscale carries the traffic (`_asked_by`). A file that isn't there or can't be read is unknown, never
+computer, by a program that asks the network's servers for the rest: no lookup is in a tunnel for that, unless Tailscale carries the traffic (`_asked_by`), and whether what that program asks is encrypted is unknown, never a finding; it is the same where
+systemd-resolved has that address, as a global server or its link's, and where another program on this computer is asked first and that one next. Servers that systemd-resolved
+read from resolv.conf are told as the file's own however either writes them (`file_servers`, `one_way`). A file that isn't there or can't be read is unknown, never
 systemd-resolved. A `resolvectl status` that failed is no answer (unknown),
 not a computer without systemd-resolved: only where it says that the service isn't there, or can't be started (`NOT_RESOLVED`), or there is neither the command
 or a system bus (`NO_BUS`: a container) nor `/run/systemd/resolve`, and resolv.conf doesn't name the stub, is it one (what it said isn't repeated where a delegate's name is in it); a link or delegate that went as it was being listed is asked about again, once. A DNS delegate (systemd 258: a file in dns-delegate.d, listed by
@@ -2745,7 +2750,7 @@ drives that failed is said, not "no removable drive". The walk is bounded (`WALK
 there is more, and **Look at the rest of the drive** goes on from the folder and the name it had come to (`Rest`; the server keeps where, by the plan's id), whether or not
 what was found is deleted first. A folder deleted whole that one look didn't see to its end is said to be (`part`; `since`, what an earlier look had of it; `shut`, something in it couldn't be looked into), and only the files
 listed go: the folder, with its links and empty folders, goes with the last part, and stays while files listed before are in it. None of those is said to hold no files,
-and a folder that was to go and is still there after is named (`Done.left`), not passed over. Going on, and cleaning, are of the same drive
+and a folder that was to go and is still there after is named (`Done.left`), not passed over: the result is a warning where something is left, or nothing was deleted. Going on, and cleaning, are of the same drive
 (`_which`: the device number, the top's own number, the UUID and the size, for a stick put in where another was gets the same mount point and device number). An ext4 drive's `lost+found`, which only root may look into, is said for what it is. The walk runs, with what is made of it for the page, off the server's loop, as every look of a tool at a user's folder does
 (`server.looked_at`).
 
@@ -3427,7 +3432,7 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
   `$XDG_STATE_HOME/daprivacyscanner/presentation.json` (0600), so a crash leaves a way back. That it is on is no proof that nothing
   shows: the status is what the desktop says now (`lapsed`: what turning it on would change again, `_back`), asked again every 20 seconds while
   it is on, with what couldn't be read, and **Turn it on again** turns those off (`renew`), keeping what was there first. What a look sees while it is being turned on or off
-is no lapse (`presentationBusy`). A Do Not Disturb that the desktop has
+is no lapse (`presentationBusy`), and isn't shown by What it changed… either (`presentationNow`). A Do Not Disturb that the desktop has
   forgotten (plasmashell was restarted: the app's hold is there, and the notification server says it isn't inhibited; seen on Plasma 6.7) is one of those (`Inhibitor.forgotten`).
   Commands that turn a clipboard program or Xfce's banners off are read back, for up to two seconds (`READ_BACK`), and CopyQ isn't turned off
   unless it says just before what it was. One that was turned off and
@@ -3443,7 +3448,10 @@ is no lapse (`presentationBusy`). A Do Not Disturb that the desktop has
   line that keeps it (`x`), for without any the outer one's took it on; that line stays, whatever becomes of the outer one's. systemd-tmpfiles knows the folders inside by
   the words of their paths, so of a folder the rule has by two paths (`~/Pictures` a link to another drive's, and Spectacle saving by that one's) both lines reach the files, and the one that empties
   it soonest wins: the check says what comes of that, and the rule is written with each folder by its one path (`guides.in_place`, `rule_in_place`; held against systemd-tmpfiles on
-  random rules). A folder of the rule that has become a link since is one it does nothing with, and can be taken out. The check says what a rule in place takes besides, one that reaches other folders, and one that isn't applied since its timer doesn't run.
+  random rules). The line that keeps a folder taken out is written by those words too, whatever reaches the folder at the time: a link can be a folder again, a drive's mount be gone, and
+  the outer folder be put in the rule afterwards. A line of the user's own that keeps a pattern (`x ~/Pictures/Screenshots/keep-*.png`) can't be kept in what the app writes, so the guide
+  changes nothing while there is one, and says so (`kept_by_hand`). Files are counted by where they really are, once, and paths shown as the user knows them (`as_known`: by `~/Pictures`, not by
+  what it is a link to). A folder of the rule that has become a link since is one it does nothing with, and can be taken out. The check says what a rule in place takes besides, one that reaches other folders, and one that isn't applied since its timer doesn't run.
 - **Before you travel** (`tools/travel.py`): the scan's own checks that matter on a trip, with their last
   results and buttons. No detection of its own.
 - **Folders kept in memory** (`mount_tmpfs`: `~/.cache/thumbnails`, `~/.local/share/gvfs-metadata`, and

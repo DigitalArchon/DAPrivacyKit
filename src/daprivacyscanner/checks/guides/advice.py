@@ -793,15 +793,15 @@ def vpn_leaks(check, scan, outcome):
 def order_steps(host) -> list[Step]:
     """What to do where programs ask another server before or after systemd-resolved (network.lookups), whatever that one is set to."""
     from ...vpn import resolver_addresses
-    from ..network import _resolved_runs, lookups, nameservers, nm_connections, resolved_destinations, resolved_links
+    from ..network import _resolved_runs, file_servers, lookups, nameservers, nm_connections, one_way, resolved_destinations, resolved_links
     asks = lookups(host)
     # (only where it is known to run: a computer whose resolv.conf names it alone, and that doesn't have it, looks up nothing)
     if not asks.servers or asks.resolved is None or not (asks.resolved or asks.after) or not _resolved_runs(host):
         return []
     manager = nm_connections(host) is not None
     if not manager:             # asked alone it has to have a server of its own: its global ones can be this file's, which it reads while the file isn't its own
-        asked = resolved_destinations(resolved_links(host))
-        if not any(a not in asks.servers or name != "Global" for name, found in resolver_addresses(host).items() if name in asked for a in found):
+        asked, own = resolved_destinations(resolved_links(host)), file_servers(host)
+        if not any(one_way(a) not in own or name != "Global" for name, found in resolver_addresses(host).items() if name in asked for a in found):
             return []
     one = len(asks.servers) == 1
     return [Step("Have programs ask systemd-resolved alone",
