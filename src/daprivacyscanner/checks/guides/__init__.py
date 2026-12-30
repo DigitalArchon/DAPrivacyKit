@@ -254,17 +254,34 @@ def _may_be(s, *names: str) -> bool:
     return not s.process or s.process == "systemd" or s.process in names
 
 
-def _read_as_it_is(host, name: str, *files: str) -> bool | None:
-    """Whether a server called `name` runs with its settings as these files have them now: it was started after the last of them was changed (ctime: a file put in place of
-    another, or copied with its old date, counts). None where that can't be told. Edited since, they say nothing of the port it is on, whatever listens at the one
-    they give: xrdp was on 3390, its file said 3391, which another program had, and that one was let in (the review of 43020bf, 5)."""
+def _reloaded(host, pid: str, units: tuple[str, ...]) -> float:
+    """When the server `pid`, the main process of one of these units, was last told to read its settings again, by systemd: it stays the same process then (OpenSSH's; tried on
+    systemd 259 and 262). 0 where that isn't known."""
+    from datetime import datetime, timezone
+    from .._util import output
+    if not units:
+        return 0
+    said = output(host.run("systemctl", "show", "--property=ActiveState,MainPID,StateChangeTimestamp", "--timestamp=us+utc", *units)) or ""
+    when = [0.0]
+    for unit in said.split("\n\n"):
+        have = dict(ln.partition("=")[::2] for ln in unit.splitlines())
+        m = re.fullmatch(r"\w+ (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{6}) UTC", have.get("StateChangeTimestamp", ""))
+        if m and have.get("ActiveState") == "active" and have.get("MainPID") == pid:
+            when.append(datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S.%f").replace(tzinfo=timezone.utc).timestamp())
+    return max(when)
+
+
+def _read_as_it_is(host, name: str, *files: str, units: tuple[str, ...] = ()) -> bool | None:
+    """Whether a server called `name` runs with its settings as these files have them now: it was started, or as one of `units` reloaded, after the last of them was changed
+    (ctime: a file put in place of another, or copied with its old date, counts). None where that can't be told. Edited since, they say nothing of the port it is on, whatever
+    listens at the one they give: xrdp was on 3390, its file said 3391, which another program had, and that one was let in (the review of 43020bf, 5)."""
     from .._util import children, comm
     boot = re.search(r"^btime (\d+)$", read_text(host, host.sys_path("/proc/stat")) or "", re.M)
     started = []
     for p in children(host.sys_path("/proc")):
         try:
             if p.name.isdigit() and comm(p) == name:        # (the oldest: one is started for each connection)
-                started.append(int((p / "stat").read_text(errors="replace").rpartition(")")[2].split()[19]))
+                started.append((int((p / "stat").read_text(errors="replace").rpartition(")")[2].split()[19]), p.name))
         except (OSError, ValueError, IndexError):
             return None
     if not boot or not started:
@@ -273,7 +290,8 @@ def _read_as_it_is(host, name: str, *files: str) -> bool | None:
         changed = max(os.stat(host.sys_path(f)).st_ctime for f in files)
     except OSError:
         return None
-    return changed < int(boot.group(1)) + min(started) / os.sysconf("SC_CLK_TCK")
+    ticks, pid = min(started)
+    return changed < int(boot.group(1)) + ticks / os.sysconf("SC_CLK_TCK") or changed < _reloaded(host, pid, units)
 
 
 def _sshd_files(host) -> list[str]:
@@ -291,7 +309,7 @@ def _sshd_files(host) -> list[str]:
 def _ssh_ports(scan: Scan, reach: list) -> tuple[list[str], bool]:
     """The ports SSH's server takes connections at, and whether that couldn't be told: the sockets with its name, else the ports its settings
     give, 22 without one. Where they can be read and 22 listens beside another one, or in its place, which it is isn't known: they count from
-    its next start."""
+    its next start, or from when it is told to read them again. Where nothing else listens that could be its, it is there whenever that was."""
     from ..network import sshd_lines
     named = sorted({f"{s.port}/tcp" for s in reach if s.proto == "tcp" and s.process in SSHD})
     if named:
@@ -302,7 +320,8 @@ def _ssh_ports(scan: Scan, reach: list) -> tuple[list[str], bool]:
     free = {str(s.port) for s in reach if s.proto == "tcp" and _may_be(s)}
     at = sorted((given or {"22"}) & free) or sorted({"22"} & free)
     also = {"22"} & free if given else set()
-    return [f"{p}/tcp" for p in sorted({*at, *also})], not at or bool(also - given) or _read_as_it_is(scan.host, "sshd", *_sshd_files(scan.host)) is False
+    return [f"{p}/tcp" for p in sorted({*at, *also})], not at or bool(also - given) or not free <= {*at} and _read_as_it_is(
+        scan.host, "sshd", *_sshd_files(scan.host), units=("ssh.service", "sshd.service")) is False
 
 
 def _xrdp_as_set(scan: Scan) -> bool:
@@ -320,16 +339,21 @@ def _xrdp_as_set(scan: Scan) -> bool:
 XRDP_INI = "/etc/xrdp/xrdp.ini"
 
 
-def _xrdp_ports(scan: Scan) -> tuple[list[str], bool]:
+def _xrdp_ports(scan: Scan) -> tuple[list[str], bool, bool]:
     """By the first port= of xrdp.ini: 3389, tcp://:3389, tcp://.:3389 (this computer alone), tcp6://…, several with a space between. And
     whether it takes connections by none, only from the machine this virtual one runs on (vsock://-1:3389, or use_vsock with a number
-    alone: Hyper-V's enhanced session): nothing `ss -tuln` lists, and no firewall here is in its way."""
-    text = read_text(scan.host, scan.host.sys_path(XRDP_INI)) or ""
+    alone: Hyper-V's enhanced session): nothing `ss -tuln` lists, and no firewall here is in its way. And whether the file could be read:
+    one that is root's and xrdp's to read passed for one without a port, and 3389 for the port it has."""
+    from ...host import Unreadable
+    try:
+        text = scan.host.read_sys(XRDP_INI) or ""
+    except (Unreadable, OSError):
+        return [], False, False
     m = re.search(r"^[ \t]*port[ \t]*=(.*)$", text, re.M | re.I)
     all_ = [x for x in re.split(r"[\s,]+", m.group(1) if m else "") if x]
     by_number = bool(re.search(r"^[ \t]*use_vsock[ \t]*=[ \t]*(?:true|yes|on|1)\b", text, re.M | re.I))
     outside = [x for x in all_ if not (x.lower().startswith("vsock:") or by_number and x.isdigit())]
-    return [f"{p.group(1)}/tcp" for x in outside if (p := re.search(r"(?:^|:)(\d+)$", x))], bool(all_) and not outside
+    return [f"{p.group(1)}/tcp" for x in outside if (p := re.search(r"(?:^|:)(\d+)$", x))], bool(all_) and not outside, True
 
 
 def is_address(text: str) -> bool:
@@ -437,7 +461,7 @@ def remote_access(scan: Scan) -> list[RemoteAccess]:
                                 server=conn[2].lower().removeprefix("::ffff:").partition("%")[0] if len(conn) == 4 else ""))
     by_ssh = any(p in procs for p in SSHD)
     if env.get("XRDP_SESSION") or "xrdp" in procs:
-        (configured, by_none), session, label = _xrdp_ports(scan), bool(env.get("XRDP_SESSION")), "xrdp (remote desktop)"
+        (configured, by_none, read), session, label = _xrdp_ports(scan), bool(env.get("XRDP_SESSION")), "xrdp (remote desktop)"
 
         named = any(s.process == "xrdp" for s in scan.context.listeners or [])
 
@@ -448,7 +472,7 @@ def remote_access(scan: Scan) -> list[RemoteAccess]:
         # where that is another remote desktop's, which has its own port let in.) Or at any other
         none = not named and scan.context.listeners is not None and not any(
             s.proto == "tcp" and _may_be(s, "xrdp") and (no_ssh or f"{s.port}/tcp" not in ssh) for s in reach)
-        sure = named or none or _xrdp_as_set(scan)
+        sure = named or none or read and _xrdp_as_set(scan)
         usual = {"3389/tcp"} - {*known} if not sure and any(at(s, ("3389/tcp",)) for s in reach) and not (
             "krdpserver" in procs or "gnome-remote-de" in procs and _system_grd(scan.host)) else set()
         here = not known and not usual and any(at(s) for s in scan.context.listeners or [])       # on this computer alone
@@ -609,9 +633,10 @@ def tmpfiles_path(path) -> str | None:
     too), so ~/Project[12]/Screenshots cleaned ~/Project1/Screenshots and left its own (the review of 43020bf). What a
     pattern gives a meaning to is escaped, then the specifiers (%), and the whole quoted when it has spaces, quotes or
     backslashes (34 odd names tried with systemd-tmpfiles itself). None for a name no rule can be trusted with (a line
-    break in it, or bytes that aren't text)."""
+    break or another control character in it, or bytes that aren't text). Any other goes: a no-break space, or the joiner
+    that isn't seen in a Persian name, isn't "printable" either, and is a name like any other."""
     p = str(path)
-    if not p.isprintable() or not p.startswith("/"):
+    if re.search(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]", p) or not p.startswith("/"):
         return None
     p = re.sub(r"([\\*?\[\]{}])", r"\\\1", p).replace("%", "%%")
     if re.search(r"""[\s"'\\]""", p):
@@ -625,7 +650,7 @@ def tmpfiles_folders(rule: str) -> tuple[dict[str, str], list[str]]:
     import shlex
     folders: dict[str, str] = {}
     patterns: list[str] = []
-    for line in rule.splitlines():
+    for line in rule.split("\n"):                       # (as systemd's: not at the other marks Python ends a line at)
         if not line.strip() or line.lstrip()[0] in "#;":
             continue
         try:
@@ -646,23 +671,24 @@ def tmpfiles_available(scan: Scan) -> bool | No:
         "have: delete old ones by hand from time to time.")
 
 
-def expire_actions(scan: Scan, name: str, lines: list[str], text: str) -> list:
+def expire_actions(scan: Scan, name: str, lines: list[str], text: str, timer: bool = True) -> list:
     """Writes ~/.config/user-tmpfiles.d/60-daprivacyscanner-<name>.conf with `lines` (unless it has
-    them already) and turns the daily clean-up timer on where it isn't enabled, or doesn't run."""
+    them already) and, with `timer`, turns the daily clean-up timer on where it isn't enabled, or doesn't run."""
     from ...fix import UserUnitSet, WriteFile
     path = scan.paths.config_home / "user-tmpfiles.d" / f"60-daprivacyscanner-{name}.conf"
     content = TMPFILES_HEADER + "".join(ln + "\n" for ln in lines)
     acts: list[Action] = []
     if read_text(scan.host, path) != content:
         acts.append(WriteFile(path, lambda old: content, text, scan.host.display(path)))
-    if user_unit_off(scan.host, TMPFILES_TIMER):
+    if timer and user_unit_off(scan.host, TMPFILES_TIMER):
         acts.append(UserUnitSet(TMPFILES_TIMER, True, "systemd's daily clean-up of your files, which applies the rule"))
     return acts
 
 
 def expire_rule(scan: Scan, name: str) -> str | None:
-    """The app's rule of that name, as written (None if there is none)."""
-    return read_text(scan.host, scan.paths.config_home / "user-tmpfiles.d" / f"60-daprivacyscanner-{name}.conf")
+    """The app's rule of that name, as written (None if there is none, or nothing is left in it)."""
+    text = read_text(scan.host, scan.paths.config_home / "user-tmpfiles.d" / f"60-daprivacyscanner-{name}.conf") or ""
+    return text if any(ln.strip() and ln.lstrip()[0] not in "#;" for ln in text.split("\n")) else None
 
 
 SWAP_SIZE_NOTE = "Without swap on disk, hibernation isn't possible."

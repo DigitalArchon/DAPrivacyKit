@@ -10,7 +10,7 @@ besides the files on it, cleaned before it is given to someone.
   metadata (AppleDouble ._ files, checked by their magic number; .Spotlight-V100, .fseventsd...),
   Windows' System Volume Information, and lock or owner files that name the user (LibreOffice's
   .~lock.NAME#, Office's ~$NAME). The walk stays on the drive's filesystem and follows no links; what it couldn't
-  look into is listed, never passed over.
+  look into is listed, never passed over. A drive with more on it than one look takes is gone on with from there (Rest).
 - The plan lists every file it would delete (DeleteFiles: each a regular file inside its group's
   folder, and still the one that was listed), and deleting needs the user's confirmation. It is a tool, not a fix: nothing goes in
   History.
@@ -26,6 +26,7 @@ import stat
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Iterator
 
 from .. import blockdev, trees
 from ..fix import DeleteFiles, FixContext
@@ -36,6 +37,7 @@ WALK_TIME = 45.0                # seconds a drive is looked through, before what
 LIST_LIMIT = 5_000              # paths listed per group (the rest are counted)
 LIST_UNREAD = 50                # and of what couldn't be looked into
 APPLEDOUBLE_MAGIC = b"\x00\x05\x16\x07"
+LOST_FOUND = "lost+found"       # at an ext drive's top: where a disk check puts what it recovered, root's own
 SYSTEM_MOUNTS = frozenset({"/", "/home", "/boot", "/boot/efi", "/efi", "/usr", "/var", "/tmp"})
 
 GROUPS = {
@@ -136,6 +138,7 @@ def drives(host: Host) -> list[Drive]:
 class Group:
     id: str
     folders: list[str] = field(default_factory=list)      # folders removed whole (relative to the drive)
+    part: str = ""                                        # the one of them this look didn't see all of
     files: list[Path] = field(default_factory=list)       # every file to delete
     actions: list[DeleteFiles] = field(default_factory=list)
     bytes: int = 0
@@ -144,7 +147,16 @@ class Group:
         title, text = GROUPS[self.id]
         rel = [str(f.relative_to(top)) for f in self.files[:LIST_LIMIT]]
         return {"id": self.id, "title": title, "text": text, "count": len(self.files), "bytes": self.bytes,
-                "folders": self.folders, "files": rel, "more": max(0, len(self.files) - LIST_LIMIT)}
+                "folders": self.folders, "part": self.part, "files": rel, "more": max(0, len(self.files) - LIST_LIMIT)}
+
+
+@dataclass
+class Rest:
+    """Where a look at the drive ended before all of it was seen: the next one goes on from there. (To clean what was found and
+    look again got no further on a drive whose own files are more than one look takes: the review of 43020bf's fixes.)"""
+    folder: list[str]                   # the way from the drive's top to the folder that was being looked at
+    name: str                           # the first name in it that wasn't, or
+    within: Rest | None = None          # the folder deleted whole that was being gone through, and where in that
 
 
 @dataclass
@@ -154,10 +166,16 @@ class Plan:
     groups: list[Group] = field(default_factory=list)
     media: list[str] = field(default_factory=list)          # files Remove metadata can show
     media_count: int = 0
-    truncated: bool = False
+    rest: Rest | None = None                                # more on the drive than was looked at
+    begun: str = ""                                         # where this look went on from; "" from the start
+    lost_found: bool = False                                # its lost+found is root's to look into
     unread: list[str] = field(default_factory=list)         # folders and files that couldn't be looked into
     in_use: list[str] = field(default_factory=list)         # programs holding a file this would delete
     ids: dict[str, tuple[int, int]] = field(default_factory=dict)   # each folder deleted from: (device, inode)
+
+    @property
+    def truncated(self) -> bool:
+        return self.rest is not None
 
     @property
     def actions(self) -> list[DeleteFiles]:
@@ -166,7 +184,8 @@ class Plan:
     def to_dict(self) -> dict:
         return {"drive": self.drive.to_dict(), "groups": [g.to_dict(self.top) for g in self.groups],
                 "files": sum(len(g.files) for g in self.groups), "bytes": sum(g.bytes for g in self.groups),
-                "media": self.media, "media_count": self.media_count, "truncated": self.truncated,
+                "media": self.media, "media_count": self.media_count, "truncated": self.truncated, "begun": self.begun,
+                "lost_found": self.lost_found,
                 "unreadable": self.unread[:LIST_UNREAD], "unreadable_count": len(self.unread),
                 "in_use": self.in_use,
                 "steps": [a.describe() for a in self.actions]}
@@ -183,11 +202,11 @@ def find(host: Host, mount: str) -> Drive:
 
 
 def _identity(folder: Path) -> tuple[int, int]:
-    """(device, inode) of a real folder, never through a link: the same folder when deleting, or not."""
+    """(device, inode where the drive keeps it) of a real folder, never through a link: the same folder when deleting, or not."""
     st = os.stat(folder, follow_symlinks=False)
     if not stat.S_ISDIR(st.st_mode):
         raise OSError(f"{folder} isn't a folder")
-    return st.st_dev, st.st_ino
+    return st.st_dev, trees.number(st)
 
 
 def _same_folders(p: Plan) -> bool:
@@ -215,15 +234,16 @@ class _Enough(Exception):
     """More on the drive than is looked at (WALK_LIMIT, WALK_TIME)."""
 
 
-def plan(host: Host, mount: str) -> Plan:
+def plan(host: Host, mount: str, on: Rest | None = None) -> Plan:
     """What cleaning the drive would delete now: every file, by group. Changes nothing. What couldn't be looked into is
     listed too: with a folder that can't be read, what is in it went unsaid, and the drive passed for clean (the review of
-    43020bf)."""
+    43020bf). `on`: where an earlier look ended, to go on from. Each folder's own entries are looked at in the order of their
+    names, then the folders in it in that order: everything before that place was seen."""
     drive = find(host, mount)
     top = host.sys_path(drive.mount)
     try:
         dev = os.stat(top, follow_symlinks=False).st_dev
-        p = Plan(drive, top)
+        p = Plan(drive, top, begun="/".join([*on.folder, on.name]) if on else "")
         p.ids[str(top)] = _identity(top)
     except OSError as e:
         raise Refused(f"{drive.mount} can't be read: {e.strerror or e}") from None
@@ -231,44 +251,67 @@ def plan(host: Host, mount: str) -> Plan:
     looked, until = 0, time.monotonic() + WALK_TIME
     uid = str(host.uid)
     singles: dict[str, list[Path]] = {}
+    stats: dict[Path, os.stat_result] = {}              # each as it was when it was looked at: what the list is of
 
-    def entries(fd: int, way: list[str]) -> list[tuple[str, os.stat_result]]:
-        """What is in the folder open as `fd`, `way` there from the drive's top, with each one's own stat."""
+    def seen_before(way: list[str], n: str, at: Rest | None) -> bool:
+        """Whether the entry `n` itself of the folder `way` was looked at last time, which ended `at` (what is in it: `to_go_into`)."""
+        return at is not None and way == at.folder[:len(way)] and (len(way) < len(at.folder) or n < at.name)
+
+    def to_go_into(fd: int, way: list[str], at: Rest | None) -> list[str]:
+        """The folders in a folder on the way to where the last look ended, or in that one, that it hadn't gone into yet."""
+        if at is None or way != at.folder[:len(way)]:
+            return []
+        there = len(way) == len(at.folder)
+        try:
+            with os.scandir(fd) as names:
+                return [e.name for e in names if (e.name < at.name if there else e.name >= at.folder[len(way)])
+                        and e.is_dir(follow_symlinks=False)]
+        except OSError:
+            return []                                           # `entries` says so
+
+    def entries(fd: int, way: list[str], at: Rest | None) -> Iterator[tuple[str, os.stat_result]]:
+        """What is in the folder open as `fd`, `way` there from the drive's top, with each one's own stat, one at a time: gathered
+        first, all that was seen of the folder a look ended in was lost."""
         nonlocal looked
-        out = []
         try:
             names = sorted(os.listdir(fd))
         except OSError:
             p.unread.append("/".join(way) or ".")
-            return []
+            return
         for n in names:
-            looked += 1
+            if seen_before(way, n, at):
+                continue
+            looked += at is None or n != at.name or way != at.folder    # the one gone on with isn't counted: there is always one more
             if looked > WALK_LIMIT or time.monotonic() > until:
+                p.rest = Rest(way, n)
                 raise _Enough
             try:
-                out.append((n, os.stat(n, dir_fd=fd, follow_symlinks=False)))
+                st = os.stat(n, dir_fd=fd, follow_symlinks=False)
             except FileNotFoundError:
                 continue
             except OSError:
                 p.unread.append("/".join([*way, n]))
-        return out
+                continue
+            yield n, st
 
     def whole(fd: int, way: list[str], gid: str) -> None:
         """The folder `way`, the last of it in the folder open as `fd`: every file in it, however deep."""
         folder = top.joinpath(*way)
         files: list[Path] = []
         size = 0
+        at = on.within if on is not None and [*on.folder, on.name] == way else None
 
         def enter(sub: int, below: list[str]) -> list[str]:
             nonlocal size
-            folders = []
-            for n, st in entries(sub, [*way, *below]):
+            folders = to_go_into(sub, [*way, *below], at)
+            for n, st in entries(sub, [*way, *below], at):
                 if stat.S_ISDIR(st.st_mode):
                     folders.append(n)
                 elif stat.S_ISREG(st.st_mode) and st.st_dev == dev:
-                    files.append(folder.joinpath(*below, n))
+                    files.append(f := folder.joinpath(*below, n))
+                    stats[f] = st
                     size += st.st_size
-            return folders[::-1]
+            return sorted(folders, reverse=True)                # taken from the end
         full = False
         try:
             try:
@@ -276,38 +319,51 @@ def plan(host: Host, mount: str) -> Plan:
                 missed = trees.descend(way[-1], enter, dev=dev, dir_fd=fd)
             except _Enough:
                 missed, full = [], True
+                p.rest = Rest(way[:-1], way[-1], within=p.rest)
         except OSError:                                         # another account's, say
             p.unread.append("/".join(way))
             return
         p.unread += ["/".join([*way, m]) for m in missed]
         g = groups.setdefault(gid, Group(gid))
         g.folders.append("/".join(way))
+        g.part = g.folders[-1] if full else g.part
         g.files += files
         g.bytes += size
         g.actions.append(DeleteFiles(folder, files, GROUPS[gid][0].lower(), f"{drive.mount}/{'/'.join(way)}",
-                                     prune=True, remove_root=True))
+                                     prune=True, remove_root=True, looked=stats))
         if full:
             raise _Enough
 
     def shared_trash(fd: int, way: list[str]) -> list[str]:
         """.Trash at the top: one folder per user inside."""
-        for n, st in entries(fd, way):
+        for n, st in entries(fd, way, on):
             if n.isdigit() and stat.S_ISDIR(st.st_mode) and st.st_dev == dev:
                 whole(fd, [*way, n], "own_trash" if n == uid else "other_trash")
         return []
 
+    def whole_of(way: list[str], n: str) -> str | None:
+        """The group of the folder `n`, when it is one that is deleted whole."""
+        m = TRASH_UID.match(n)
+        gid = (("own_trash" if m.group(1) == uid else "other_trash") if m else TOP_FOLDERS.get(n)) if not way else None
+        return gid or ANY_FOLDERS.get(n)
+
+    def roots_own(fd: int, way: list[str], n: str) -> bool:
+        return not way and n == LOST_FOUND and not os.access(n, os.R_OK | os.X_OK, dir_fd=fd)
+
     def enter(fd: int, way: list[str]) -> list[str]:
         if way == [".Trash"]:
             return shared_trash(fd, way)
-        folders = []
-        for n, st in entries(fd, way):
+        # (one deleted whole was gone through where its name came: never as one of the user's)
+        folders = [n for n in to_go_into(fd, way, on) if whole_of(way, n) is None and not roots_own(fd, way, n)]
+        for n, st in entries(fd, way, on):
             path = top.joinpath(*way, n)
             if stat.S_ISDIR(st.st_mode):
                 if st.st_dev != dev:                            # something else mounted there
                     continue
-                m = TRASH_UID.match(n)
-                gid = (("own_trash" if m.group(1) == uid else "other_trash") if m else TOP_FOLDERS.get(n)) if not way else None
-                gid = gid or ANY_FOLDERS.get(n)
+                if roots_own(fd, way, n):
+                    p.lost_found = True                         # said for what it is: every ext4 drive has one
+                    continue
+                gid = whole_of(way, n)
                 if gid is not None:
                     whole(fd, [*way, n], gid)
                 else:
@@ -325,6 +381,7 @@ def plan(host: Host, mount: str) -> Plan:
                 gid = "mac" if ours else None
             if gid is not None:
                 singles.setdefault(gid, []).append(path)
+                stats[path] = st
                 g = groups.setdefault(gid, Group(gid))
                 g.files.append(path)
                 g.bytes += st.st_size
@@ -332,16 +389,17 @@ def plan(host: Host, mount: str) -> Plan:
                 p.media_count += 1
                 if len(p.media) < 50:
                     p.media.append(str(path))
-        return folders[::-1]                                    # taken from the end
+        return sorted(folders, reverse=True)
 
     try:
         p.unread += trees.descend(top, enter, dev=dev)
     except _Enough:
-        p.truncated = True
+        pass                                                    # p.rest says where
     except OSError as e:
         raise Refused(f"{drive.mount} can't be read: {e.strerror or e}") from None
     for gid, files in singles.items():
-        groups[gid].actions.append(DeleteFiles(top, files, GROUPS[gid][0].lower(), drive.mount, prune=False))
+        groups[gid].actions.append(DeleteFiles(top, files, GROUPS[gid][0].lower(), drive.mount, prune=False,
+                                               looked=stats))
     p.groups = [groups[g] for g in GROUPS if g in groups]          # in GROUPS' order
     p.in_use = _in_use(host, p)
     return p

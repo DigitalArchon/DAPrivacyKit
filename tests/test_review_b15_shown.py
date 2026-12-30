@@ -310,7 +310,7 @@ def test_a_folder_the_user_chose_is_asked_for_by_itself(tmp_path, cat):
     chosen = looked(cat, h)[1]["Delete everything in ~/Music/Studio recordings after 90 days"]
     assert go(h, chosen).ok
     lines = [ln for ln in (h.home / RULE).read_text().splitlines() if ln.startswith("e ")]
-    assert lines == [f'e "{h.home}/Music/Studio recordings" - - - cmM:90d', f"e {h.home}/Pictures/Screenshots - - - cmM:30d"]
+    assert lines == [f"e {h.home}/Pictures/Screenshots - - - cmM:30d", f'e "{h.home}/Music/Studio recordings" - - - cmM:90d']
     assert looked(cat, h)[0].status.value == "pass"
 
 
@@ -455,3 +455,107 @@ def test_a_survey_leaves_out_what_it_is_told_to_at_the_top_only(tmp_path):
     assert trees.survey(tmp_path / "s", but=but).sign == s.sign != trees.survey(tmp_path / "s").sign
     (tmp_path / "s/d/mark").write_text("changed")
     assert trees.survey(tmp_path / "s", but=but).sign != s.sign
+
+
+# ------------------------------------------------------------------ what the readers of these fixes found (2026-12-30)
+
+@pytest.mark.parametrize("name", ["Mes\u00a0images", "\u0639\u06a9\u0633\u200c\u0647\u0627", "a\u2009b", "\u202eodd", "caf\u00e9 \u00ad"])
+def test_a_name_with_a_character_that_isnt_printed_is_a_name(tmp_path, cat, name):
+    """French's no-break space, Persian's joiner: such a folder was refused, and a good rule for it called a pattern."""
+    h = shots(tmp_path, {f"{name}/Screenshots/a.png": "x", ".config/user-dirs.dirs": f'XDG_PICTURES_DIR="$HOME/{name}"\n'})
+    o, opts = looked(cat, h)
+    assert not opts["Keep screenshots for 30 days"].blockers and go(h, opts["Keep screenshots for 30 days"]).ok
+    assert [*tmpfiles_folders((h.home / RULE).read_text())[0]] == [str(h.home / name / "Screenshots")]
+    assert looked(cat, h)[0].status.value == "pass"
+    (h.home / RULE).write_text(f"e {h.home}/{name}/Screenshots - - - cmM:30d\n" if " " not in name else (h.home / RULE).read_text())
+    assert looked(cat, h)[0].status.value == "pass"                 # as it was written before names were escaped
+
+
+@pytest.mark.parametrize("name", ["a\nb", "a\tb", "a\x7fb", "a\x85b", "a\u2028b", "a\udce9b", "a\rb"])
+def test_one_no_rule_can_be_trusted_with_is_refused(name):
+    assert tmpfiles_path("/home/alice/" + name) is None and tmpfiles_path("relative") is None
+
+
+def test_a_line_python_would_break_is_one_line():
+    assert tmpfiles_folders("e /a\u2028b - - - 30d\n# e /c - - - 30d\n; no\n\ne /d - - - 1d") == ({"/d": "e /d - - - 1d"}, ["/a\u2028b"])
+
+
+TWO = {"Pictures/Screenshots/a.png": "x", "Music/Studio recordings/take.webm": "x"}
+STUDIO = "Music/Studio recordings"
+
+
+def rule(h) -> str:
+    return (h.home / RULE).read_text().replace(str(h.home), "~")
+
+
+def test_what_was_applied_isnt_offered_again(tmp_path, cat):
+    """Every folder's line stays where it is in the rule: written in another order, each option was new again for good."""
+    h = shots(tmp_path, TWO, STUDIO)
+    assert go(h, looked(cat, h)[1]["Delete everything in ~/Music/Studio recordings after 90 days"]).ok
+    assert go(h, looked(cat, h)[1]["Keep screenshots for 30 days"]).ok
+    was = rule(h)
+    opts = looked(cat, h)[1]
+    assert [*opts] == ["Delete everything in ~/Music/Studio recordings after 30 days", "Stop deleting what is in ~/Music/Studio recordings",
+                       "Keep screenshots for 90 days", "Stop deleting what is in ~/Pictures/Screenshots"]        # (one with nothing to do isn't)
+    assert go(h, opts["Keep screenshots for 90 days"]).ok and rule(h) == was.replace("cmM:30d", "cmM:90d")
+
+
+def test_each_folder_is_said_with_its_own_time(tmp_path, cat):
+    h = shots(tmp_path, TWO, STUDIO, rule='e "~/Music/Studio recordings" - - - cmM:90d\ne ~/Pictures/Screenshots - - - cmM:30d\n')
+    o, _ = looked(cat, h)
+    after = next(e.value for e in o.evidence if e.label == "Deleted after")
+    assert "each for at most 90 days" in o.summary and "90 days in ~/Music/Studio recordings; 30 days in ~/Pictures/Screenshots" in after
+    (h.home / "Pictures/Screenshots/notes.txt").write_text("mine")
+    o, _ = looked(cat, h)
+    assert next(e.value for e in o.evidence if e.label == "Deleted after") == "30 days"
+    (h.home / STUDIO / "original.wav").write_text("mine")
+    o, _ = looked(cat, h)
+    assert "deletes 2 files" in o.summary and "90 days in ~/Music" in next(e.value for e in o.evidence if e.label == "Deleted after")
+
+
+def test_a_folder_the_rule_goes_on_emptying_is_said_and_can_be_taken_out(tmp_path, cat):
+    """An older version's rule for a folder with the user's own files in it: kept without a word whenever another option was used."""
+    h = shots(tmp_path, TWO | {STUDIO + "/original.wav": "x"}, STUDIO, rule='e ~/Pictures/Screenshots - - - cmM:30d\ne "~/Music/Studio recordings" - - - cmM:30d\n')
+    _, opts = looked(cat, h)
+    assert opts["Keep screenshots for 90 days"].side_effects[0].startswith("The rule goes on emptying ~/Music/Studio recordings (after 30 days) too")
+    log = go(h, opts["Stop deleting what is in ~/Music/Studio recordings"])
+    assert log.ok and "Studio" not in rule(h) and "e ~/Pictures/Screenshots - - - cmM:30d" in rule(h)
+    o, opts = looked(cat, h)
+    assert "Stop deleting what is in ~/Music/Studio recordings" not in opts and "also deletes" not in o.summary
+    assert "goes on emptying" not in " ".join(opts["Keep screenshots for 90 days"].side_effects)
+    assert go(h, opts["Stop deleting what is in ~/Pictures/Screenshots"]).ok        # the last of them: no rule is left
+    o, opts = looked(cat, h)
+    assert "Deleted after" not in [e.label for e in o.evidence] and not any(k.startswith("Stop") for k in opts)
+
+
+def test_stopping_one_folder_doesnt_start_the_others(tmp_path, cat):
+    """The clean-up timer is off: taking a folder out of the rule isn't to turn it on for the rest."""
+    h = shots(tmp_path, TWO, STUDIO, rule='e ~/Pictures/Screenshots - - - cmM:30d\ne "~/Music/Studio recordings" - - - cmM:30d\n')
+    h.runner.handlers["systemctl"] = FakeUserSystemctl({TMPFILES_TIMER: "disabled"})
+    _, opts = looked(cat, h)
+    assert [a.kind for a in opts["Stop deleting what is in ~/Music/Studio recordings"].actions] == ["file"]
+    assert [a.kind for a in opts["Keep screenshots for 30 days"].actions] == ["file", "userunit"]      # that one does
+
+
+def test_a_folder_no_program_saves_to_any_more_can_still_be_taken_out(tmp_path, cat):
+    h = shots(tmp_path, TWO, rule='e ~/Pictures/Screenshots - - - cmM:30d\ne "~/Music/Studio recordings" - - - cmM:60d\n')
+    steps = guided(cat, h)
+    step = next(s for s in steps if s.title == "Another folder the rule empties: ~/Music/Studio recordings")
+    assert "after 60 days" in step.text and [o.label for o in step.options] == ["Stop deleting what is in ~/Music/Studio recordings"]
+
+
+def guided(cat, h):
+    scan = make_scan(h, desktop=("kde",), plasma_major=6)
+    check = load_all()["desk.screenshots"](cat["desk.screenshots"])
+    return check.plan_guide(scan, check.detect(scan)).steps
+
+
+def test_a_folder_of_the_users_choosing_is_a_folder_of_their_own(tmp_path, cat):
+    """Spectacle saving to ~/Screenshots: "aren't saved in a folder of their own" was said beside the options for it, and others named to
+    look through."""
+    h = shots(tmp_path, {"Screenshots/a.png": "x", "Pictures/me.jpg": "x"}, "Screenshots")
+    steps = guided(cat, h)
+    assert "aren't saved in a folder" not in " ".join(s.text for s in steps) and "look through ~/Screenshots for" in steps[-1].text
+    h = shots(tmp_path / "none", {"Pictures/me.jpg": "x"})
+    steps = guided(cat, h)
+    assert "aren't saved in a folder" in " ".join(s.text for s in steps) and "~/Pictures/Screenshots" in steps[-1].text

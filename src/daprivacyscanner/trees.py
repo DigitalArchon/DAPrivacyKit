@@ -15,9 +15,11 @@ which mount something is on, it is left alone."""
 from __future__ import annotations
 
 import errno
+import functools
 import hashlib
 import os
 import stat
+import time
 from pathlib import Path
 from typing import Callable, Iterator, NamedTuple
 
@@ -234,11 +236,61 @@ def _own_folder(name: str, fd: int, dev: int) -> bool | None:
         return None
 
 
+# Filesystems whose files get another number (inode) each time the kernel has let go of them and looks again. FAT and exFAT keep
+# none on the drive: every file of a stick had a new one after its memory was wanted for something else, on Linux 7.0 and 7.3
+# (measured 2026-12-30; size and times stayed; ext4, NTFS, Btrfs, XFS, F2FS and UDF keep theirs). A share's may be made up here
+# (cifs without serverino), and a FUSE filesystem's are what its program says ("fuse…").
+NUMBERED_ANEW = frozenset({"vfat", "msdos", "exfat", "cifs", "smb3"})
+MOUNTINFO = "/proc/self/mountinfo"
+
+
+@functools.lru_cache(maxsize=64)
+def _numbered_anew(table: str, dev: int, _second: int) -> bool:
+    try:
+        text = Path(table).read_text(encoding="utf-8", errors="surrogateescape")
+    except OSError:
+        return False
+    want = f"{os.major(dev)}:{os.minor(dev)}"
+    for ln in text.splitlines():
+        mount, _, kind = ln.partition(" - ")            # ID parent MAJOR:MINOR root point options [tags] - fstype source options
+        if mount.split()[2:3] == [want] and kind:
+            fstype = kind.split()[0]
+            return fstype in NUMBERED_ANEW or fstype.startswith("fuse")
+    return False                                        # a Btrfs subvolume's isn't in the table: its numbers stay
+
+
+def number(st: os.stat_result) -> int:
+    """An entry's own number, for telling later whether it is still that one; 0 where its filesystem numbers it anew meanwhile
+    (NUMBERED_ANEW): a drive nobody had touched was said to have changed since it was looked at. Which filesystem it is on is
+    asked of the kernel once a second at most: thousands are asked about at a time."""
+    return 0 if _numbered_anew(MOUNTINFO, st.st_dev, int(time.monotonic())) else st.st_ino
+
+
 def stamp(st: os.stat_result) -> tuple[int, ...]:
-    """What tells an entry from one put under its name since, and from itself written to since: its filesystem, kind, number,
-    size and when it was last written to. (Not when the entry itself last changed: that is so when another name of the same
-    file goes, and the plan deleting both of them would find the second changed.)"""
-    return (st.st_dev, stat.S_IFMT(st.st_mode), st.st_ino, st.st_size, st.st_mtime_ns)
+    """What tells an entry from one put under its name since, and from itself written to since: its filesystem, kind, number
+    (where it keeps it), size and when it was last written to. (Not when the entry itself last changed: that is so when another
+    name of the same file goes, and the plan deleting both of them would find the second changed.)"""
+    return (st.st_dev, stat.S_IFMT(st.st_mode), number(st), st.st_size, st.st_mtime_ns)
+
+
+def lstat(path: Path | str) -> os.stat_result:
+    """os.lstat, also for a path longer than the kernel takes at once (4,096 bytes): gone down to a folder at a time."""
+    try:
+        return os.lstat(path)
+    except OSError as e:
+        if e.errno != errno.ENAMETOOLONG:
+            raise
+    way, _, name = os.fspath(path).rpartition("/")
+    flags = os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC
+    fd = os.open("/" if way.startswith("/") else ".", flags)
+    try:
+        for n in filter(None, way.split("/")):
+            below = os.open(n, flags, dir_fd=fd)
+            os.close(fd)
+            fd = below
+        return os.stat(name, dir_fd=fd, follow_symlinks=False)
+    finally:
+        os.close(fd)
 
 
 class Survey(NamedTuple):

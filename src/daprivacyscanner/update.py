@@ -45,7 +45,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from . import __version__, about, launch
+from . import __version__, about, launch, trees
 from .untrusted import loads
 from .host import Host
 
@@ -344,7 +344,7 @@ class Staged:
 
 
 def _identity(st: os.stat_result) -> tuple:
-    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+    return (st.st_dev, trees.number(st), st.st_size, st.st_mtime_ns)
 
 
 def _sha256(path: Path) -> str:

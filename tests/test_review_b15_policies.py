@@ -3,6 +3,7 @@
 this machine is used through (the review of 2a4b87b, 6 and 9). Tried against ufw 0.36.2 (the notes)."""
 from __future__ import annotations
 
+import os
 import subprocess
 from functools import partial
 
@@ -10,6 +11,7 @@ import pytest
 
 from daprivacyscanner.checks.guides import network
 from daprivacyscanner.helper import shell_setting
+from daprivacyscanner.host import CommandResult
 from daprivacyscanner.network import Listener
 from test_review_b14_helper import request, write
 from test_review_b15_helper import root, ufw  # noqa: F401 - fixtures
@@ -31,6 +33,9 @@ def options(cat, tmp_path, monkeypatch):
         from test_guides import build, rooted
         files = {**(more or {}), **({f"/sys/class/net/{tunnel}/uevent": "DEVTYPE=wireguard\n"} if tunnel else {}), "/etc/ufw/ufw.conf": conf, **({} if default is None else {"/etc/default/ufw": default})}
         host = rooted(make_host(tmp_path, files=files, env=env or {}, commands={("ip", "-o", "addr", "show"): addresses, **(commands or {})}), FakeSystem({"ufw.service": ["enabled", "active"]}), monkeypatch)
+        if SHOW in (commands or {}):                    # asked of systemd, which the fake one answers else
+            real = host.runner.handlers["systemctl"]
+            host.runner.handlers["systemctl"] = lambda argv, *a, **k: CommandResult(SHOW, 0, commands[SHOW]) if tuple(argv) == SHOW else real(argv, *a, **k)
         if procs:
             monkeypatch.setattr(guides, "processes", lambda host, own=False: {p: [1] for p in procs})
         step = next(s for s in build(cat, host, "net.firewall_off", listeners=listeners).steps if s.title == "Turn on ufw")
@@ -459,3 +464,49 @@ def test_a_session_by_way_of_a_program_here_is_promised_nothing(options, client,
     step, said, why = options(policies(ipv6=ipv6), [Listener("tcp", "*", 22), Listener("tcp", "0.0.0.0", 443)], {"SSH_CONNECTION": f"{client} 5000 {server} 22"}, addresses=ADDRESSES, tunnel=tunnel, commands=ways)
     assert not why and "so the connection isn't cut" not in said and "SSH is used from this computer itself, by way of another program" in said
     assert "These stop being reachable: 443/tcp" in said and not any(o.recommended for o in step.options) and ("through a VPN (wg0)" in said) is bool(tunnel)
+
+
+# ------------------------------------------------------------------ what the readers of these fixes found (2026-12-30)
+
+@pytest.mark.parametrize("mode, listens, unknown", [(0o644, [3389, 3390], False), (0, [3389, 3390], True), (0, [3389], True), (0, [], True)])
+def test_xrdps_settings_that_cant_be_read_give_no_port(options, monkeypatch, mode, listens, unknown):
+    """Root's and xrdp's own to read: 3389 was taken for its port, let in, and the connection said not to be cut."""
+    from daprivacyscanner.checks import guides
+    if os.geteuid() == 0:
+        pytest.skip("root reads it")
+    real = guides._xrdp_ports
+    monkeypatch.setattr(guides, "_xrdp_ports", lambda scan: scan.host.sys_path("/etc/xrdp/xrdp.ini").chmod(mode) or real(scan))
+    step, said, why = options(policies(), [Listener("tcp", "0.0.0.0", p) for p in listens], XRDP, procs=["xrdp"],
+                              more={"/etc/xrdp/xrdp.ini": "[Globals]\nport=3390\n", **started()})
+    assert ("couldn't be found" in why) is unknown is bool(why) and ("isn't cut" in said) is (not unknown)
+    if mode:
+        assert step.options[0].plan.actions[0].args["allow"] == ["3390/tcp"]
+
+
+SHOW = ("systemctl", "show", "--property=ActiveState,MainPID,StateChangeTimestamp", "--timestamp=us+utc", "ssh.service", "sshd.service")
+NONE = "ActiveState=inactive\nStateChangeTimestamp=\nMainPID=0\n"
+
+
+def unit(pid=90, state="active", when="Fri 2100-01-01 00:00:00.000001 UTC"):
+    return f"ActiveState={state}\nStateChangeTimestamp={when}\nMainPID={pid}\n"
+
+
+@pytest.mark.parametrize("others, after, says, unknown", [
+    ([], True, None, False), ([], False, None, False),                              # nothing else listens that could be SSH's: it is at 22
+    ([8080], True, None, False), ([8080], False, None, True),
+    # reloaded since, as the app does when it turns password logins off: the same process, with the settings as they are
+    ([8080], False, unit() + "\n" + NONE, False), ([8080], False, NONE + "\n" + unit(), False), ([8080], False, unit() + "\n" + unit(), False),
+    ([8080], False, unit(when="Mon 2001-01-01 00:00:00.000001 UTC"), True),         # but not since these were written
+    ([8080], False, unit(pid=91), True), ([8080], False, unit(state="failed"), True), ([8080], False, NONE + "\n" + NONE, True),
+    ([8080], False, unit(when=""), True), ([8080], False, unit(when="nonsense"), True), ([8080], False, "nonsense\n\n=\n", True)])
+@pytest.mark.parametrize("what", ["vnc", "xrdp"])
+def test_ssh_that_was_told_to_read_its_settings_again_has_them(options, others, after, says, unknown, what):
+    """The app's own option for keys alone has SSH's server reload: the firewall was then refused to who uses VNC through SSH."""
+    more = {"/etc/ssh/sshd_config": "Include /etc/ssh/sshd_config.d/*.conf\n", "/etc/ssh/sshd_config.d/10-daprivacyscanner.conf": "PasswordAuthentication no\n",
+            "/etc/xrdp/xrdp.ini": "[Globals]\nport=tcp://.:3389\n", **started("sshd", after)}
+    own = Listener("tcp", "127.0.0.1", 5901, "Xtigervnc") if what == "vnc" else Listener("tcp", "127.0.0.1", 3389, "xrdp")
+    step, said, why = options(policies(), [own, Listener("tcp", "0.0.0.0", 22, ""), *(Listener("tcp", "0.0.0.0", p, "") for p in others)],
+                              {} if what == "vnc" else XRDP, procs=["Xtigervnc" if what == "vnc" else "xrdp", "sshd"], more=more,
+                              commands={SHOW: says} if says else {})
+    assert ("couldn't be found" in why) is unknown is bool(why), why
+    assert step.options[0].plan.actions[0].args["allow"] == ["22/tcp"]

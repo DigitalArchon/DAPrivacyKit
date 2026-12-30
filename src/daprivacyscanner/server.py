@@ -3195,6 +3195,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
     # Before you hand over a drive: the plan lists every file; deleting needs its id and a confirmation.
     # A tool, not a fix: nothing goes in History.
     handover_plans: dict[str, tuple[float, object]] = {}
+    handover_rests: dict[str, tuple[float, str, object]] = {}      # of the plans that ended before the drive did: where to go on
 
     @app.get("/api/tools/handover", dependencies=[Depends(auth)])
     async def tools_handover():
@@ -3206,17 +3207,23 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
 
     @app.post("/api/tools/handover/plan", dependencies=[Depends(auth)])
     async def tools_handover_plan(request: Request):
-        """Body {"mount"}: what cleaning that drive would delete now, every file listed. Changes nothing."""
+        """Body {"mount", "after"?: a plan_id}: what cleaning that drive would delete now, every file listed. Changes nothing.
+        `after`: that plan's look ended before the drive did, and this one goes on from there."""
         from .tools import handover
         body = await body_of(request)
         mount = body.get("mount")
         if not isinstance(mount, str):
             return JSONResponse({"error": "Choose a drive."}, status_code=400)
+        rest = None
+        if body.get("after") is not None:
+            when, of, rest = handover_rests.get(str(body["after"]), (0.0, "", None))
+            if of != mount or time.time() - when > PLAN_TTL:
+                return JSONResponse({"error": "That list has expired: look at the drive again."}, status_code=400)
         host = make_host()
 
         def look():
             """The plan and what is shown of it, both off the loop: sizing each file there held up Stop and Quit."""
-            p = handover.plan(host, mount)
+            p = handover.plan(host, mount, rest)
             return p, p.to_dict()
         try:
             p, shown = await looked_at(look, limit=VIEW_WAIT)
@@ -3225,8 +3232,12 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         now = time.time()
         for k in [k for k, (t, _) in handover_plans.items() if now - t > PLAN_TTL]:
             del handover_plans[k]
+        for k in [k for k, (t, _, _) in handover_rests.items() if now - t > PLAN_TTL]:
+            del handover_rests[k]
         pid = uuid.uuid4().hex
         handover_plans[pid] = (now, p)
+        if p.rest is not None:
+            handover_rests[pid] = (now, mount, p.rest)
         return {"plan_id": pid, **shown}
 
     @app.post("/api/tools/handover/clean", dependencies=[Depends(auth)])

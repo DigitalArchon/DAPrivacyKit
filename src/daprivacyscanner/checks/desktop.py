@@ -859,21 +859,26 @@ class Screenshots(Check):
             if d not in (pictures, videos, host.home):
                 dirs.add(d)
         rule = _expiry(scan, "screenshots")
-        expires = re.search(r":(\d+)d\s*$", rule or "", re.M)
-        # the folders the rule empties; systemd-tmpfiles goes into none that is itself a link
+        # the folders the rule empties, each at its own age; systemd-tmpfiles goes into none that is itself a link
         folders, patterns = tmpfiles_folders(rule or "")
         covered = {c for c in folders if not os.path.islink(c)}
+        ages = {c: int(m.group(1)) for c in sorted(covered) if (m := re.search(r":(\d+)d\s*$", folders[c]))}
+
+        def deleted_after(which: list[str]) -> str:
+            days = {ages[c] for c in which}
+            return f"{days.pop()} days" if len(days) == 1 else "; ".join(f"{ages[c]} days in {host.display(Path(c))}" for c in which)
         if patterns:
             return warned("The rule that deletes old screenshots names a folder in a way that reaches others beside it: "
                           "set it again with Guide…, or take it back in History.",
                           *[Evidence.path("The rule cleans", p) for p in patterns])
-        others = [f for c in sorted(covered) for f in not_captures(Path(c))[0]]
+        beside = {c: found for c in sorted(covered) if (found := not_captures(Path(c))[0])}
+        others = [f for found in beside.values() for f in found]
         if others:
             return warned(f"The rule that deletes old screenshots also deletes {len(others)} "
                           f"file{'s' if len(others) > 1 else ''} in the same folder that "
                           f"{'aren' if len(others) > 1 else 'isn'}'t screenshots or recordings: move "
                           f"{'them' if len(others) > 1 else 'it'} somewhere else to keep {'them' if len(others) > 1 else 'it'}.",
-                          Evidence.val("Deleted after", f"{expires.group(1)} days" if expires else "the rule's time"),
+                          Evidence.val("Deleted after", deleted_after(list(beside)) if {*beside} <= {*ages} else "the rule's time"),
                           *[Evidence.path("In a folder the rule empties", host.display(f)) for f in others[:5]])
         kept, loose = Tally(), Tally()          # in a folder the rule empties; anywhere else, kept for good
         for d in dirs:
@@ -892,16 +897,17 @@ class Screenshots(Check):
         off = _not_applied(scan, "screenshots")
         if off:
             ev.append(Evidence.val("This app's rule that deletes old ones", f"isn't applied: {off}"))
-        if expires:
-            ev.append(Evidence.val("Deleted after", f"{expires.group(1)} days (a rule of this app's, daily), in "
-                                   + ", ".join(host.display(Path(c)) for c in sorted(covered))))
+        if ages:
+            ev.append(Evidence.val("Deleted after", (f"{max(ages.values())} days (a rule of this app's, daily), in "
+                                                     + ", ".join(host.display(Path(c)) for c in sorted(covered)))
+                                   if len({*ages.values()}) == 1 else f"{deleted_after(list(ages))} (a rule of this app's, daily)"))
             if not loose.files:
                 what = f"{t.files} screenshot{'s and screen recordings are' if t.files > 1 else ' or screen recording is'}"
-                return passed(f"{what} kept, each for at most {expires.group(1)} days.", *ev)
+                return passed(f"{what} kept, each for at most {max(ages.values())} days.", *ev)
         age = int((time.time() - (loose.oldest or time.time())) / 86400)
         n = loose.files
         what = f"{n} screenshot{'s and screen recordings are' if n > 1 else ' or screen recording is'}"
-        if expires:
+        if ages:
             ev.append(Evidence.val("Outside those folders", loose.describe()))
             return warned(f"{what} kept for good outside the folder{'s' if len(covered) > 1 else ''} the rule empties "
                           f"(such as straight in Pictures); the oldest is {age} day{'' if age == 1 else 's'} old.",

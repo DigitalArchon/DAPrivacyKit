@@ -3107,7 +3107,11 @@ const NOT_ERASED = "Deleting doesn't erase. On a USB stick, an SD card or a disk
 async function openHandover() {
   const body = h("div", { class: "handover" });
   let chosen = null;
-  const m = modal({ title: "Before you hand over a drive", wide: true, body, buttons: [{ label: "Close", kind: "primary" }] });
+  modal({ title: "Before you hand over a drive", wide: true, body, buttons: [{ label: "Close", kind: "primary" }] });
+  // the rest of a drive that one look didn't get through: from where that look (`p`) ended
+  const goOn = async (p) => {
+    fill(body, handoverPlan(await api("POST", "/api/tools/handover/plan", { mount: p.drive.mount, after: p.plan_id }), start, goOn));
+  };
   const start = async () => {
     let d;
     try { d = await api("GET", "/api/tools/handover"); } catch (e) {
@@ -3119,7 +3123,7 @@ async function openHandover() {
     const look = h("button", { class: "primary", disabled: !chosen }, "Look at the drive");
     look.addEventListener("click", async () => {
       look.disabled = true; look.textContent = "Looking…";
-      try { fill(body, handoverPlan(await api("POST", "/api/tools/handover/plan", { mount: chosen }), start, m.close)); }
+      try { fill(body, handoverPlan(await api("POST", "/api/tools/handover/plan", { mount: chosen }), start, goOn)); }
       catch (e) { toast(e.message, "error"); look.disabled = false; look.textContent = "Look at the drive"; }
     });
     fill(body,
@@ -3140,7 +3144,15 @@ async function openHandover() {
   await start();
 }
 
-function handoverPlan(p, back, closeAll) {
+function handoverPlan(p, back, goOn) {
+  const restButton = () => {
+    const b = h("button", { class: "small" }, "Look at the rest of the drive");
+    b.addEventListener("click", async () => {
+      b.disabled = true; b.textContent = "Looking…";
+      try { await goOn(p); } catch (e) { toast(e.message, "error"); b.disabled = false; b.textContent = "Look at the rest of the drive"; }
+    });
+    return h("div", { class: "orow" }, b);
+  };
   const confirm = h("input", { type: "checkbox" });
   const go = h("button", { class: "danger", disabled: true }, `Delete ${plural(p.files, "file")}`);
   const out = h("div", {});
@@ -3151,7 +3163,9 @@ function handoverPlan(p, back, closeAll) {
       const r = await api("POST", "/api/tools/handover/clean", { plan_id: p.plan_id, confirm: true });
       fill(out, h("div", { class: "verdict ok" }, h("div", { class: "vtitle" }, `Deleted ${plural(r.deleted, "file")}`
         + (r.skipped ? `; ${r.skipped} couldn't be (another account's, or gone already)` : "")),
-        partial ? h("p", { class: "small" }, "What couldn't be looked at is still on the drive.") : null,
+        p.truncated ? h("p", { class: "small" }, "Only part of the drive was looked at so far.") : null,
+        p.truncated ? restButton() : null,
+        p.unreadable_count ? h("p", { class: "small" }, "What couldn't be looked into is still on the drive.") : null,
         h("p", { class: "small" }, "Eject the drive before unplugging it, so everything is written."),
         h("p", { class: "small" }, NOT_ERASED)));
       go.remove(); confirm.closest("label").remove();
@@ -3159,31 +3173,39 @@ function handoverPlan(p, back, closeAll) {
   });
   const name = p.drive.label || p.drive.mount;
   const partial = p.truncated || p.unreadable_count > 0;       // never "nothing to clean" of what wasn't all seen
+  const cut = p.truncated ? h("div", { class: "warnbox" }, "The drive holds a great many files, or is slow: only part of it was looked at "
+    + "so far, and there may be more to clean. " + (p.groups.length ? "Delete what is listed here first, if it is to go, then go on." : ""),
+    restButton()) : null;
   const group = (g) => h("div", { class: "hgroup" },
     h("div", { class: "orow" }, h("b", {}, g.title), h("span", { class: "small muted" }, `${plural(g.count, "file")}, ${fmtSize(g.bytes)}`)),
     h("div", { class: "small" }, g.text),
     h("details", {}, h("summary", { class: "small" }, "Every file"),
       h("ul", { class: "small files" },
-        g.folders.map(f => h("li", {}, h("code", {}, nameText(f + "/")), h("span", { class: "muted" }, " (the folder, with everything in it)"))),
+        g.folders.map(f => h("li", {}, h("code", {}, nameText(f + "/")), h("span", { class: "muted" }, f === g.part
+          ? " (the folder: what was seen of it so far)" : " (the folder, with everything in it)"))),
         g.files.map(f => h("li", {}, h("code", {}, nameText(f)))),
         g.more ? h("li", { class: "muted" }, `and ${g.more} more`) : null)));
   return [
     h("div", { class: "orow" }, h("button", { class: "small ghost", onclick: back }, "← Drives"), h("b", {}, name),
       h("span", { class: "small muted" }, p.drive.mount)),
     p.groups.length ? h("div", { class: "verdict warn" }, h("div", { class: "vtitle" },
-      `${name} carries ${plural(p.files, "file")} (${fmtSize(p.bytes)}) besides yours`),
+      `${name} carries ${plural(p.files, p.begun ? "more file" : "file")} (${fmtSize(p.bytes)}) besides yours`),
       h("p", { class: "small" }, "Nothing has been deleted yet. Your own files aren't touched: only what is listed below."))
       : partial ? h("div", { class: "verdict warn" }, h("div", { class: "vtitle" }, "Nothing found in what could be looked at"),
         h("p", { class: "small" }, "Some of the drive couldn't be: it may carry more."))
-      : h("div", { class: "verdict ok" }, h("div", { class: "vtitle" }, "Nothing to clean"),
-        h("p", { class: "small" }, "The drive carries none of the leftovers the app knows about.")),
-    p.truncated ? h("div", { class: "warnbox" }, "The drive holds a great many files, or is slow: only part of it was looked at, "
-      + "and there may be more to clean. Clean this, then look again.") : null,
+      : h("div", { class: "verdict ok" }, h("div", { class: "vtitle" }, p.begun ? "Nothing more to clean" : "Nothing to clean"),
+        h("p", { class: "small" }, p.begun ? "The rest of the drive carries none of the leftovers the app knows about."
+          : "The drive carries none of the leftovers the app knows about.")),
+    p.begun ? h("p", { class: "small muted" }, "This look went on from ", h("code", {}, nameText(p.begun)),
+      ". What came before it was listed the time before; what wasn't deleted then is still there.") : null,
+    cut,
     p.unreadable_count ? h("div", { class: "warnbox" }, `${plural(p.unreadable_count, "folder or file", "folders or files")} couldn't be `
       + "looked into (another account's, mostly), so what is in there isn't counted, and stays.",
       h("details", {}, h("summary", { class: "small" }, "Which"), h("ul", { class: "small files" },
         p.unreadable.map(f => h("li", {}, h("code", {}, nameText(f)))),
         p.unreadable_count > p.unreadable.length ? h("li", { class: "muted" }, `and ${p.unreadable_count - p.unreadable.length} more`) : null))) : null,
+    p.lost_found ? h("p", { class: "small muted" }, h("code", {}, "lost+found"), ", where a check of the drive puts what it recovers of "
+      + "damaged files, opens only for the administrator, so it wasn't looked into. It is nearly always empty.") : null,
     p.groups.map(group),
     p.in_use.length ? h("div", { class: "warnbox bad" }, `Close ${p.in_use.join(", ")} first: `
       + `${p.in_use.length === 1 ? "it is" : "they are"} using files that would be deleted.`) : null,

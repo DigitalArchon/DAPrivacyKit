@@ -364,6 +364,7 @@ def screenshots(check, scan, outcome):
     from ..desktop import FOLDER_NOTES, chosen_screenshot_dirs, not_captures, screenshot_dirs
     host = scan.host
     dirs = [d for d in screenshot_dirs(scan) if isdir(d)]
+    chosen = [d for d in chosen_screenshot_dirs(scan) if isdir(d)]
     now = tmpfiles_folders(expire_rule(scan, "screenshots") or "")[0]       # what the rule empties already
     steps = []
     # gnome-screenshot saves into Pictures itself unless told otherwise; a rule can't expire loose
@@ -417,28 +418,49 @@ def screenshots(check, scan, outcome):
             if old:
                 acts.append(DeleteFiles(d, old, f"screenshots and recordings older than {days} days", host.display(d),
                                         prune=False))
-        # one file holds the rule of every folder: those of the others stay as they are
-        rules += [line for path, line in now.items() if Path(path) not in folders]
-        acts += expire_actions(scan, "screenshots", rules, f"Delete everything in {', '.join(host.display(d) for d in folders)} "
+        # one file holds the rule of every folder: those of the others stay as they are, and every line where it is (in another
+        # order it was another rule, offered for good)
+        mine = dict(zip(map(str, folders), rules))
+        lines = [mine.pop(path, line) for path, line in now.items()] + list(mine.values())
+        too = [path for path in now if Path(path) not in folders]
+        acts += expire_actions(scan, "screenshots", lines, f"Delete everything in {', '.join(host.display(d) for d in folders)} "
                                                            f"once it is {days} days old")
-        return option(check, label, acts, recommended=recommended, side_effects=[
+        goes_on = [f"The rule goes on emptying {', '.join(kept(p) for p in too)} too: the step about "
+                   f"{'that folder' if len(too) == 1 else 'each'} has how to stop that."] if too and acts else []
+        return option(check, label, acts, recommended=recommended, side_effects=goes_on + [
             "Checked daily. Age counts from when a file was made or last changed, not when you last looked at it: "
             "move one you want to keep somewhere else.", only,
             "What the rule deletes is deleted for good; reverting stops the rule, it doesn't bring anything back."])
 
+    def kept(path: str) -> str:
+        days = re.search(r":(\d+)d\s*$", now[path])
+        return host.display(Path(path)) + (f" (after {days.group(1)} days)" if days else "")
+
+    def stop(d) -> list:
+        """The option that takes one folder out of the rule, where it is in it: the other ones' lines stay."""
+        if str(d) not in now:
+            return []
+        shown = host.display(d)
+        return [option(check, f"Stop deleting what is in {shown}", expire_actions(
+            scan, "screenshots", [line for path, line in now.items() if path != str(d)], f"Stop deleting what is in {shown}", timer=False),
+            side_effects=[f"What is in {shown} is kept from then on, for as long as you keep it."])]
+
     opts = [keep_for(dirs, days, f"Keep screenshots for {days} days", rec,
                      "Only the screenshots folder, and everything put in it, whatever it is: screenshots saved elsewhere are "
                      "left alone.") for days, rec in ((30, True), (90, False))] if dirs else []
-    for d in chosen_screenshot_dirs(scan):
-        if isdir(d):
-            shown = host.display(d)
-            steps.append(Step(f"The folder Spectacle saves to: {shown}",
-                              "You chose this folder yourself, so the app can't know that only screenshots and recordings "
-                              "are ever put in it. A rule deletes everything in it by age, whatever it is: only use one if "
-                              "nothing else is kept there.",
-                              options=[keep_for([d], days, f"Delete everything in {shown} after {days} days", False,
-                                                f"Everything in {shown} goes, whatever it is, what you put there later too.")
-                                       for days in (30, 90)]))
+    for d in chosen:
+        shown = host.display(d)
+        steps.append(Step(f"The folder Spectacle saves to: {shown}",
+                          "You chose this folder yourself, so the app can't know that only screenshots and recordings "
+                          "are ever put in it. A rule deletes everything in it by age, whatever it is: only use one if "
+                          "nothing else is kept there." + (f" The rule empties it now: {kept(str(d))}." if str(d) in now else ""),
+                          options=[keep_for([d], days, f"Delete everything in {shown} after {days} days", False,
+                                            f"Everything in {shown} goes, whatever it is, what you put there later too.")
+                                   for days in (30, 90)] + stop(d)))
+    for d in (Path(p) for p in now if Path(p) not in (*dirs, *chosen)):
+        steps.append(Step(f"Another folder the rule empties: {host.display(d)}",
+                          f"The app's rule still deletes what is in it: {kept(str(d))}. No program this app knows of saves "
+                          "screenshots there now.", options=stop(d)))
     from .._util import uri_path, xdg_user_dir
     pictures = xdg_user_dir(host, scan.paths, "PICTURES") or host.home / "Pictures"
     loose = [f for f in files_under(pictures)[0] if f.parent == pictures
@@ -455,11 +477,12 @@ def screenshots(check, scan, outcome):
                              f"{host.display(screenshot_dirs(scan)[0])}." if to_pictures else "")))
     return Guide(check.id, "Let screenshots expire",
                  "Screenshots often catch what was on screen by accident: messages, account pages, documents.", steps + [
-                     Step("Choose how long to keep them", options=opts if dirs else [],
-                          text="" if dirs else "Your screenshots aren't saved in a folder of their own, so there is "
-                          "nothing a rule could safely expire.", done=not dirs),
+                     # (a folder of the user's choosing has a step of its own, above)
+                     *([Step("Choose how long to keep them", options=[*opts, *(o for d in dirs for o in stop(d))])] if dirs else [] if chosen else [
+                         Step("Choose how long to keep them", "Your screenshots aren't saved in a folder of their own, so there is "
+                              "nothing a rule could safely expire.", done=True)]),
                      Step("Review them", "Before choosing, look through " +
-                          ", ".join(host.display(d) for d in dirs or screenshot_dirs(scan)) + " for anything to keep."),
+                          ", ".join(host.display(d) for d in [*dirs, *chosen] or screenshot_dirs(scan)) + " for anything to keep."),
                  ])
 
 

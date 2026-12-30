@@ -57,6 +57,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 
+from .. import trees
 from ..host import CANT_RUN, CommandResult, Host, Stopped as HostStopped
 from . import authors
 
@@ -755,7 +756,7 @@ class Chosen:
     """A file to read or clean: chosen on its own (root None) or found in the folder `root`."""
     path: Path
     root: Path | None = None
-    ident: tuple[int, int] | None = None     # its device and inode when it was listed
+    ident: tuple[int, int] | None = None     # its device and inode (trees.number) when it was listed
 
     @property
     def rel(self) -> str:
@@ -807,7 +808,7 @@ def collect(paths: list[Path], hidden: bool = False, limit: int = MAX_FILES, sto
             sel.truncated = True
             return False
         seen.add((st.st_dev, st.st_ino))
-        sel.files.append(Chosen(p, root, (st.st_dev, st.st_ino)))
+        sel.files.append(Chosen(p, root, (st.st_dev, trees.number(st))))
         return True
 
     def walk(d: Path, root: Path, depth: int) -> bool:
@@ -1090,7 +1091,7 @@ def _working_copy(c: Chosen, folder: Path, follow: bool = False, stop=None) -> P
         raise
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or (c.ident is not None and (st.st_dev, st.st_ino) != c.ident):
+        if not stat.S_ISREG(st.st_mode) or (c.ident is not None and (st.st_dev, trees.number(st)) != c.ident):
             raise Replaced()
         copy = folder / c.path.name
         out = os.open(copy, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)

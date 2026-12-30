@@ -2089,7 +2089,7 @@ class DeleteFiles(Action):
 
     def __init__(self, root: Path, files: list[Path], label: str, display_root: str, prune: bool = True,
                  remove_root: bool = False, about: dict[Path, str] | None = None, whole: bool = False,
-                 records_of: Path | None = None, live: bool = False):
+                 records_of: Path | None = None, live: bool = False, looked: dict[Path, os.stat_result] | None = None):
         self.root, self.files, self.label, self.display_root = root, files, label, display_root
         self.live = live
         self.prune = prune              # remove subfolders the deletion leaves empty
@@ -2097,12 +2097,13 @@ class DeleteFiles(Action):
         self.about = about or {}        # what a folder's files are, for the dry run (VS Code's: the file they copy)
         self.whole = whole              # entries deleted whole: files, links and folders
         self.records_of = records_of    # the trash's files folder, for the records in its info folder
-        # each item as it is now, which is what is shown and agreed to (None: it couldn't be looked at)
+        # each item as it was when it was chosen (`looked`: its own stat then) or is now, which is what is shown and agreed to
+        # (None: it couldn't be looked at)
         self.seen: dict[Path, tuple[int, ...] | None] = {}
         self.inside: dict[Path, trees.Survey] = {}              # and what is in the folders deleted whole
         for f in files:
             try:
-                self.seen[f] = trees.stamp(f.lstat())
+                self.seen[f] = trees.stamp(looked[f] if looked and f in looked else trees.lstat(f))
             except OSError:
                 self.seen[f] = None
                 continue
@@ -2127,7 +2128,7 @@ class DeleteFiles(Action):
         changed = 0
         for f in self.files:
             try:
-                changed += not self._same(f, f.lstat(), f)
+                changed += not self._same(f, trees.lstat(f), f)
             except FileNotFoundError:
                 continue                                        # gone since: nothing to delete
             except OSError:
