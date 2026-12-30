@@ -316,21 +316,28 @@ def test_a_tag_at_every_letter_doesnt_keep_stop_waiting(tmp_path, letters):
     "Cellulare: 347 123 4567", "T\u00e9l\u00e9copie : 01 23 45 67 89", "Telnr 089 123456", "Tel: 2019-2020", "Tel 55 12 34", "Cell 555-123-4567", "Mobile no. 0400 123 456", "Ph 02 9999 1234", "Mob. 0400123456",
     "Mobile: 44 (7700) 900123", "Cell 86 (0755) 1234 5678", "Mob: 0 (7911) 123456", "Mobile: 1712-1834 56", "Ph: 1300-1234", "Ph. 23 45 67", "Mobile: 1920-1933",
     # one that an editor made a dash of
-    "jane@long\u2013books.example", "jane.doe@private\u2014press.example.org"])
+    "jane@long\u2013books.example", "jane.doe@private\u2014press.example.org", "jane@long\u2014books.example\u2014Tel: 1",
+    # ... and one that ends there, or is none
+    "jane.doe@longbooks.example\u2014rights and permissions", "jane.doe@longbooks.example\u2013Jane Doe", "jane@longbooks.example\u20140400 123 456", "Write to jane@longbooks.example\u2014or call",
+    "Books@Work\u2014Tel: 555-123-4567", "Follow @longbooks\u2014Tel: 555 123 4567", "Long@Books\u2014+44 20 7946 0123", "@longbooks\u2014mailto:jane", "Books@Tel\u2014020 7946 0123",
+    "Ph: 44 (1923) 123456", "Mobile: 123 456", "Phone\u20140400 123 456", "Room 12\u2014Tel: 555-123-4567"])
 def test_a_long_dash_and_other_words_for_a_telephone(tmp_path, text):
     assert found(tmp_path, published(text)) == ([text], "") and found(tmp_path, page("", f'<div itemprop="publisher" itemscope=""><meta itemprop="sameAs" content="{text}"/></div>')) == ([text], "")
 
 
 @pytest.mark.parametrize("text", ["Cell 2019/2020", "Cell 176 (2019) 1-20", "Cell 181(2020) 1-20", "The Mob 1920-1933", "The Mob 1920\u20131933", "Mob 1920 - 1933", "Handy 2020 / 2021", "Mobile 2019-2020", "pH 7.4 (25)", "Cell 1\u201320",
-                                  "phone\u20142 pages", "Books\u20142019\u20132020", "Volume 12\u20141234567", "Mobile 2019-20", "Mol. Cell. 35 (2009) 523-9"])
+                                  "phone\u20142 pages", "Books\u20142019\u20132020", "Volume 12\u20141234567", "Mobile 2019-20", "Mol. Cell. 35 (2009) 523-9",
+                                  "pH: 7.4 (25)", "pH: 5.5 - 6.5", "Cell: 176 (2019) 1-20", "Cell: 35 (2009), 523\u20139", "Mobile: (    )    -", "Phone: (    )    -", "Books@Work\u2014a novel"])
 def test_a_journal_and_its_years_are_no_telephone(tmp_path, text):
     assert found(tmp_path, published(text)) == ([], "")
 
 
 @pytest.mark.parametrize("point, names", [
-    *(({"@type": "ContactPoint", key: "Jane Doe", "email": THEIRS}, [THEIRS]) for key in ("contactPerson", "addressee", "Vorname", "attention", "name", "description")),
+    *(({"@type": "ContactPoint", key: "Jane Doe", "email": THEIRS}, [THEIRS]) for key in ("contactPerson", "addressee", "Vorname", "attention", "name", "description", "identifier")),
+    ({"@type": ["ContactPoint", "Person"], "email": THEIRS}, [THEIRS]),
+    ({"@type": "ContactPoint", "identifier": "https://orcid.org/0000-0002-1825-0097", "email": THEIRS}, [THEIRS]),
     ({"@type": "ContactPoint", "givenName": "Jane", "email": THEIRS}, ["Jane", THEIRS]),
-    ({"@type": "PostalAddress", "streetAddress": "5 Main St", "addressLocality": "Sydney", "addressRegion": "NSW", "postalCode": "2000", "addressCountry": "AU", "email": OWN, "faxNumber": NUMBER}, []), ({"@type": "ContactPoint", "identifier": "x", "mobile": NUMBER, "potentialAction": {"@type": "Action"}, "email": OWN}, []),
+    ({"@type": "PostalAddress", "streetAddress": "5 Main St", "addressLocality": "Sydney", "addressRegion": "NSW", "postalCode": "2000", "addressCountry": "AU", "email": OWN, "faxNumber": NUMBER}, []), ({"@type": "ContactPoint", "mobile": NUMBER, "potentialAction": {"@type": "Action"}, "email": OWN}, []),
     ({"@type": "ContactPoint", "contactType": "sales", "areaServed": "AU", "availableLanguage": ["en"], "hoursAvailable": {"@type": "OpeningHoursSpecification"}, "url": "https://longbooks.example/", "telephone": NUMBER, "email": OWN}, [])])
 def test_a_companys_contact_point_names_nobody_or_somebody(tmp_path, point, names):
     """`contactPerson` is a name as `name` is, and any key that isn't known may have one."""

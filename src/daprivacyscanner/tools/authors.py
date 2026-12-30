@@ -175,7 +175,7 @@ _OF_IT = re.compile(r"\b(?:co|copy|sub|vice|web)?(?:members?|employees?|founders
 _ITS_OWN = re.compile(r"^(?:contact ?points?|(?:postal ?)?address|location)$", re.I)
 # ... by what is said there and names nobody. Anything else may ("contactPerson", "addressee")
 _SAYS_WHERE = re.compile(r"""^(?:type|id|context|language|value|additional\ type|contact\ (?:type|option)|e-?\ ?mail(?:\ address)?|(?:tele)?phone(?:\ number)?|fax(?:\ ?number)?|url|same\ as|area\ served
-    |available\ language|(?:opening\ )?hours(?:\ available)?|opening\ hours\ specification|product\ supported|potential\ action|identifier|mobile|(?:street|extended)\ address|address(?:\ (?:locality|region|country))?|(?:postal|post|zip)\ ?code
+    |available\ language|(?:opening\ )?hours(?:\ available)?|opening\ hours\ specification|product\ supported|potential\ action|mobile|(?:street|extended)\ address|address(?:\ (?:locality|region|country))?|(?:postal|post|zip)\ ?code
     |post\ office\ box\ number|locality|region|country|city|state|street|geo|latitude|longitude|has\ map|logo|image)$""", re.I | re.X)
 _PHONE = re.compile(r"\b(?:tele)?phone(?: ?number)?$|\bfax(?: ?number)?$|\bmobile$", re.I)
 _TRIPLES = re.compile(r"turtle|yaml|\bn3\b|n-triples|n-quads|\btrig\b|\brdf\b", re.I)     # other ways to write such data, which aren't read
@@ -192,23 +192,24 @@ _CODE = r"(?:css|scss|less|m?js|map|wasm|svgz?|woff2?|[ot]tf|eot)\b"
 _FILES = (r"(?:a?png|jpe?g|jfif|jxl|gif|webp|avif|hei[cf]|bmp|ico|tiff?|psd|eps|tga|json|xml|x?html?|pdf|epub|txt|tgz|mp[34]|m4[av]|og[agv]|wav|webm)\b|" + _CODE)
 _SCHEMES = r"(?:mailto|acct|xmpp|sips?|im|matrix|tel|fax|sms(?:to)?|mms(?:to)?|skype|callto|facetime(?:-audio)?|whatsapp|viber|tg|sgnl):"
 # what comes between a word for a telephone and its number: "Tel. No.: ", "Telefon-Nr. ", "Phone #: ", "Telephone (UK): ", "Tel - ". Not one of a book's 13 digits, "mobile: 978-…"
-_NUMBER = r"""(?:\.?[\s-]?(?:numbers?|nummer|nr|num|no)\b|\b(?:\s?\#|\s?\([^()\d]{1,20}\))?)[\s:.)]{0,4}(?:-\s{1,2})?(?!97[89](?:[\s-]?\d){10}(?!\d))"""
+_NUMBER = r"""(?:\.?[\s-]?(?:numbers?|nummer|nr|num|no)\b|\b(?:\s?\#|\s?\([^()\d]{1,20}\))?)[\s:.)\u2014]{0,4}(?:-\s{1,2})?(?!97[89](?:[\s-]?\d){10}(?!\d))"""
 # one that reaches somebody, by mail, telephone or an account of theirs, and no page about them; not every "@" is in one: logo@2x.min.png is a
 # picture for a sharp screen, site@1.2 a version, "Books@Work" a name. (Looked for in _plain text. After other words a scheme has what it is for
 # right behind it, but for a telephone number. Who a mail address is of is looked for from its @ back: from each letter on, 4,000 of them took 5 ms.)
 _REACHES = re.compile(r"""^\s*""" + _SCHEMES + r"""|(?<![\w./+-])""" + _SCHEMES + r"""(?=\S)
     |(?:(?<![\w./+-])|(?<=\btel/)|(?<=\btel\./)|(?<=\bfax/)|(?<=phone/))
-    (?:(?:tel(?:e(?:ph|f)on[eo]?|efoon|efax|ecopie)?|tlf|phone|fax|movil|fon|celular|cellulare)""" + _NUMBER + r"""
-    # (a journal called Cell, a mob of 1920-1933, an acid's pH: without a colon, a number as long as one's own, and no years, nor a volume and its year)
-    |(?:ph|mob(?:ile?)?|cell|handy)""" + _NUMBER + r"""(?:(?<=:)|(?<=:\s)|(?=(?:[\s()./+-]{0,3}\d){6})
-    (?!(?:1[5-9]|20)\d\d\s?[/-]\s?(?:(?:1[5-9]|20)\d\d|\d\d)\b(?![\s-]{0,2}\d)|\d{1,3}\s?\((?:1[5-9]|20)\d\d\))))\+?[(\d][\d\s()./-]{6,}
-    |(?:^|[\s:("',;/])\+\d{1,3}[\s()./-]{0,3}(?:\d[\s()./-]{0,3}){6,13}(?!\d)
+    (?:(?:tel(?:e(?:ph|f)on[eo]?|efoon|efax|ecopie)?|tlf|phone|fax|movil|fon|celular|cellulare)""" + _NUMBER + r"""(?=(?:[\s()./+-]{0,9}\d){4})
+    # (a journal called Cell, a mob of 1920-1933, an acid's pH: a number as long as one's own, and no volume with its year and pages. Without a colon, no years either)
+    |(?:ph|mob(?:ile?)?|cell|handy)""" + _NUMBER + r"""(?=(?:[\s()./+-]{0,3}\d){6})(?!\d{1,3}\s?\((?:1[5-9]|20)\d\d\)[\s,:]{0,2}\d{1,5}\s?-\s?\d{1,5}\b(?![\s-]{0,2}\d))(?:(?<=:)|(?<=:\s)
+    |(?!(?:1[5-9]|20)\d\d\s?[/-]\s?(?:(?:1[5-9]|20)\d\d|\d\d)\b(?![\s-]{0,2}\d)|\d{1,3}\s?\((?:1[5-9]|20)\d\d\))))\+?[(\d][\d\s()./-]{6,}
+    |(?:^|[\s:("',;/\u2014])\+\d{1,3}[\s()./-]{0,3}(?:\d[\s()./-]{0,3}){6,13}(?!\d)
     |(?:(?<=[\w.+%-])|(?<=[^"\n]"))(?:@|%40|\s?[([{]\s?at\s?[)\]}]\s?)(?!v?\d+\.(?:\d|x\b)|\d(?:\.\d)?x\.(?:ai|mov|zip)\b)
-    (?:localhost\b|\[[\da-f.:]{3,45}\]|(?:[\w-]{1,63}(?:\.|\s?[([{]\s?dot\s?[)\]}]\s?)){1,8}(?!""" + _FILES + r""")
+    (?:localhost\b|\[[\da-f.:]{3,45}\]|(?:[\w\u2014-]{1,63}(?:\.|\s?[([{]\s?dot\s?[)\]}]\s?)){1,8}(?!""" + _FILES + r""")
     (?:xn--[\w-]{1,59}|[^\W\d_]{2,24})(?![^\W_]|-\w|\.[^\W\d_]))""", re.I | re.X)
 _NOT_ASCII = re.compile(r"[^\x00-\x7f]+")
 _DASHES = "\u2010\u2011\u2012\u2212"
-_LONG_DASHES = "\u2013\u2014\u2015"           # between two numbers as those are, and in the address of a mail address, else between words: "Long Books—Tel: 555-123-4567"
+# between two numbers as those are, else between words: "Long Books—Tel: 555-123-4567". Behind an @ it can be either (jane@long—books.example, jane@example.org—Tel: …), and stays
+_LONG_DASHES = "\u2013\u2014\u2015"
 _IN_ADDRESS = re.compile(r"(?:@|%40)[^\s@%]*$")
 _MAY_REACH = re.compile(r"[@:/%\d(\[{]|\.me\b", re.I)               # one of which is in all of these, and in those below: quick to look for
 # an account's page, by the @ before its name (https://mastodon.example/@jane): not a place on a map (/@-33.86,151.2,17z), nor a file of a package's,
@@ -1249,7 +1250,7 @@ class _Reader:
 
 def _plain(text: str) -> str:
     """As the patterns for addresses want it: no accents or other marks on letters, nor what isn't seen (a soft hyphen, a space of no width), and one
-    kind of dash."""
+    kind of dash, but for a long one that may be in a mail address (_LONG_DASHES)."""
     return text if text.isascii() else _NOT_ASCII.sub(_plainer, unicodedata.normalize("NFKD", text))
 
 
@@ -1258,7 +1259,7 @@ def _plainer(letters: re.Match[str]) -> str:
     text, at = letters.string, letters.start()
 
     def long(n: int) -> str:
-        return "-" if text[max(0, n - 1):n].isdigit() and text[n + 1:n + 2].isdigit() or _IN_ADDRESS.search(text, max(0, n - 255), n) else " "
+        return "-" if text[max(0, n - 1):n].isdigit() and text[n + 1:n + 2].isdigit() else "\u2014" if _IN_ADDRESS.search(text, max(0, n - 255), n) else " "
     return "".join("-" if x in _DASHES else long(n) if x in _LONG_DASHES else x for n, x in enumerate(letters[0], at) if unicodedata.category(x) not in ("Mn", "Mc", "Me", "Cf"))
 
 
