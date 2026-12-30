@@ -571,8 +571,9 @@ def test_a_zone_put_together_from_a_folder(firewalld):  # noqa: F811
     web = {f"{MINE}public/web.xml": '<zone><port port="80" protocol="tcp"/></zone>'}
     said, cmds = firewalld(web, KNOWN)
     assert "its zone public is put together from the files in /etc/firewalld/zones/public, which weren't looked at: starting firewalld could cut that connection off. Look first" in said
-    assert "What firewall-offline-cmd lets in there isn't in its zone public, which goes by the files in its folder alone: put it in one of those." in said
+    assert "Where its zone public doesn't let that in, put it in one of the files in /etc/firewalld/zones/public yourself: what firewall-offline-cmd lets in there goes to a file beside" in said
     assert "sudo sh -c 'cat /etc/firewalld/zones/public/*.xml'     # does that zone let in what you are connected by?" in cmds and cmds[-1] == START
+    assert "its zone public is put together from the files" in firewalld(web, KNOWN, env={}, listeners=[], procs=["anydesk"])[0]
     assert firewalld({f"{MINE}public/readme.txt": "x"}, KNOWN) == ("", []) and firewalld(web, {}, env={}, listeners=[SSHD]) == ("", [])
 
 
@@ -639,7 +640,7 @@ def test_and_whether_it_took_them_once_it_runs(root, monkeypatch, answer, why, e
     monkeypatch.setattr(helper, "RUN", s)
     r = request("set_service", unit="firewalld.service", enable=True, start=True)
     assert not r["ok"] and r["error"] == f"firewalld was started, and turned off again: {why}" + (
-        ". It is set to start with this computer, and does the same then: sudo systemctl disable firewalld" if enabled == "enabled" and answer[0] == 251 else "")
+        ". It is set to start with this computer, and does the same then: sudo systemctl disable firewalld" if enabled == "enabled" else "")
     assert s.units["firewalld.service"] == [enabled, "inactive"] and "change_id" not in r
     # it can't be turned off again: that is in History, to be put back
     monkeypatch.setattr(System, "__call__", lambda self, argv: (1, "", "Job failed") if argv[:2] in (["systemctl", "disable"], ["systemctl", "stop"]) else answer if argv[0] == "firewall-cmd"
@@ -689,7 +690,7 @@ def test_what_firewalld_stops_is_started_again(root, monkeypatch):  # noqa: F811
     s, r = there(state=(251, "", "failed\n"))
     assert not r["ok"] and "change_id" not in r and s.units == {FWD: ["disabled", "inactive"], "nftables.service": ["enabled", "active"]}
     s, r = there(state=(251, "", "failed\n"), busy="nftables.service")
-    assert r["error"].startswith("firewalld was started, and turned off again: ") and "nftables.service, which it stops, couldn't be started again: systemctl failed: Job failed (what it had" in r["error"]
+    assert r["error"].startswith("firewalld was started, and turned off again: ") and "nftables.service couldn't be started again (systemctl failed: Job failed), so the rules it loads aren't on" in r["error"]
     s.busy = ""
     assert request("revert", change_id=r["change_id"])["ok"] and s.units["nftables.service"] == ["enabled", "active"]
     s, r = there()
@@ -727,7 +728,7 @@ def test_nftables_is_said_to_be_stopped(cat, tmp_path, monkeypatch):
         host = rooted(make_host(tmp_path / state, files={**FILES, f"{MINE}public.xml": "<zone/>"}, env=SSH, commands=KNOWN),
                       FakeSystem({FWD: ["disabled", "inactive"], "nftables.service": ["enabled", state]}), monkeypatch)
         g = build(cat, host, "net.firewall_off", listeners=[SSHD])
-        assert ("firewalld stops nftables.service as it starts, and the rules that one loaded are gone then" in " ".join(g.steps[0].side_effects)) is (state == "active")
+        assert ("firewalld stops nftables.service as it starts, and nftables.service then clears every rule there is, other programs' too (a VPN's, Docker's)" in " ".join(g.steps[0].side_effects)) is (state == "active")
         assert options(g) and g.steps[0].commands[-1].endswith(network.firewalld_start(("nftables.service",) if state == "active" else ()))
         assert ("systemctl start nftables.service; " in g.steps[0].commands[-1]) is (state == "active")
 

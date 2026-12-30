@@ -1623,7 +1623,22 @@ def _firewalld_runs(was: tuple[str, str]) -> str:
             return ""
         if "failed" in f"{out} {err}".split():
             return "it couldn't load your settings, and used the ones it came with (sudo tail /var/log/firewalld says why)" + _firewalld_at_boot(was)
-    return "it didn't say that it runs with your settings"
+    return "it didn't say that it runs with your settings" + _firewalld_at_boot(was)
+
+
+def _start_again(want: dict[str, bool | None], now: dict[str, tuple[str, str]]) -> tuple[list[str], list[str]]:
+    """What firewalld had stopped, started again (and enabled, where that is wanted), each by itself and after firewalld is off, as systemd stops it for them: (what couldn't
+    be, what can't be as long as it is masked), in words. (One that didn't start left no firewall at all, and "refused" was all that was said: the twelfth look, 1.)"""
+    failed, masked = [], []
+    for u, enable in want.items():
+        try:
+            if now[u][0].startswith("masked") and now[u][1] != "active":
+                masked.append(f"{u} is masked, so it stays off, and the rules it loads (to start it: sudo systemctl unmask {'--runtime ' * now[u][0].endswith('runtime')}{u}): this computer may have no firewall now")
+            else:
+                _set_units({u: (enable, True)}, {u: now[u]})
+        except Refused as e:
+            failed.append(f"{u} couldn't be started again ({e}), so the rules it loads aren't on: this computer may have no firewall now")
+    return failed, masked
 
 
 def _firewalld_off(was: tuple[str, str], now: tuple[str, str], stopped: dict[str, tuple[str, str]], why: str) -> Refused:
@@ -1635,11 +1650,10 @@ def _firewalld_off(was: tuple[str, str], now: tuple[str, str], stopped: dict[str
             raise Refused("something started it again")
     except Refused as e:
         return Refused(f"firewalld is on, and couldn't be turned off again ({e}): {why}. Turn it off yourself: sudo systemctl disable --now firewalld")
-    try:
-        _set_units({x: (None, True) for x in stopped}, {x: (st[0], "inactive") for x, st in stopped.items()})
-    except Refused as e:
-        return Refused(f"firewalld was started, and turned off again: {why}. {' and '.join(stopped)}, which it stops, couldn't be started again: {e}")
-    return Refused(f"firewalld was started, and turned off again: {why}")
+    failed, masked = _start_again(dict.fromkeys(stopped), {x: (st[0], "inactive") for x, st in stopped.items()})
+    # (its ExecStop=: nft flush ruleset)
+    cleared = ["nftables.service, which it stops, cleared every rule there was, other programs' too (a VPN's, Docker's): start those again, or this computer"] if "nftables.service" in stopped else []
+    return Refused(". ".join([f"firewalld was started, and turned off again: {why}", *failed, *masked, *cleared]))
 
 
 class NoState(Refused):
@@ -1765,7 +1779,8 @@ def set_service(args: dict) -> dict:
     if start is True and "firewalld.service" in units:
         _firewalld_loads(before["firewalld.service"])
         if before["firewalld.service"][1] != "active":
-            stopped = {u: _unit_state(u) for u in FIREWALLD_STOPS if RUN(["systemctl", "is-active", u])[1].strip() == "active"}
+            # (without an answer nothing is changed: one that isn't known to run would be left off)
+            stopped = {u: st for u in FIREWALLD_STOPS if (st := _unit_state_or_none(u)) and st[1] == "active"}
     had = _unit_dirs()
     want = "masked" if mask else "enabled" if enable else "disabled"
     change = {"services": [{"unit": u, "before": before[u],
@@ -1797,7 +1812,7 @@ def set_service(args: dict) -> dict:
     except Refused as e:
         # a unit whose state can't be read now had one before: it changed, and is recorded so
         after = {s["unit"]: _state_after(s["unit"], s["after"]) for s in change["services"]}
-        if all(after[u] == before[u] for u in after):
+        if all(after[u] == before[u] or u in stopped and before[u][0].startswith("masked") for u in after):       # (nothing starts one that is masked)
             _journal_close(change, "failed", failed=str(e))
             raise
         made = sorted(_unit_dirs() - had)
@@ -3100,8 +3115,8 @@ def _revert_consent(services: list[dict], now: dict) -> None:
 
 
 def _on_the_way(now: tuple[str, str], svc: dict) -> bool:
-    """Whether a unit is as a revert that ended half-way leaves one: unmasked, and not enabled or started yet."""
-    return now[0] in (svc["before"][0], svc["after"][0], "disabled") and now[1] in (svc["before"][1], svc["after"][1], "inactive")
+    """Whether a unit is as a revert that ended half-way leaves one: unmasked, and not enabled or started yet, or it didn't start."""
+    return now[0] in (svc["before"][0], svc["after"][0], "disabled") and now[1] in (svc["before"][1], svc["after"][1], "inactive", "failed")
 
 
 def revert(args: dict) -> dict:
@@ -3135,7 +3150,8 @@ def revert(args: dict) -> dict:
         if now is None:
             conflicts.append(f"{svc['unit']} isn't installed any more, so it can't be put back")
         elif change.get("state") != "intent" and tuple(now) not in (tuple(svc["after"]), tuple(svc["before"])) and not (
-                change.get("reverting") and _on_the_way(now, svc)):
+                change.get("reverting") and _on_the_way(now, svc)) and not (
+                svc["after"][1] not in ("active", "inactive", "failed") and now[0] == svc["after"][0]):       # (it was on its way as it was journalled)
             conflicts.append(f"{svc['unit']} has been changed since")
     sc = change.get("sysctl")
     if sc:
@@ -3195,9 +3211,13 @@ def revert(args: dict) -> dict:
         if masked:                      # unmasked first: a masked unit can't be enabled or started
             _do(["systemctl", "unmask", *masked])
             states.update((u, _state_after(u, ("disabled", "inactive"))) for u in masked)
-        _set_units({s["unit"]: (s["before"][0] == "enabled" if s["before"][0] in ("enabled", "disabled") else None,
-                                s["before"][1] == "active") for s in services}, states)
-        said += _units_said(services)
+        want = {s["unit"]: (s["before"][0] == "enabled" if s["before"][0] in ("enabled", "disabled") else None, s["before"][1] == "active") for s in services}
+        beside = {u: enable for u, (enable, start) in want.items() if u in FIREWALLD_STOPS and start}
+        _set_units({u: w for u, w in want.items() if u not in beside}, states)
+        didnt, stay = _start_again(beside, states)
+        unfinished += didnt
+        problems += stay
+        said += _units_said([s for s in services if not any(x.startswith(f"{s['unit']} ") for x in [*didnt, *stay])])
     if sc:
         with open(_check_path(_sysctl_path(sc["key"])), "w", encoding="utf-8") as fh:
             fh.write(sc["before"])

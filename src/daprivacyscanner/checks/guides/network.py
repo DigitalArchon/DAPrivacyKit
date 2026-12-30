@@ -472,7 +472,7 @@ def _firewalld_file(scan, kind: str, name: str) -> tuple[bool, str | None]:
     """(could be read, the text) of a zone or service file of firewalld's: /etc/firewalld's copy where there is one,
     else the package's. Not read: /etc/firewalld is root's alone on Fedora (0750), and a copy there would win."""
     from ...host import Unreadable
-    if not re.fullmatch(r"[A-Za-z0-9_.+-]+", name):
+    if not re.fullmatch(r"[\w.+-]+", name):
         return False, None
     for d in FIREWALLD_DIRS:
         try:
@@ -511,7 +511,7 @@ def firewalld_default_zone(scan) -> tuple[str | None, list[str] | None]:
     from ...host import Unreadable
     try:
         conf = scan.host.read_file(scan.host.sys_path(FIREWALLD_CONF))
-    except Unreadable:
+    except (Unreadable, OSError):
         return None, None
     m = re.search(r"^\s*DefaultZone\s*=\s*(\S+)\s*$", conf or "", re.M)
     zone = m.group(1) if m else "public"                  # firewalld's own default
@@ -519,8 +519,10 @@ def firewalld_default_zone(scan) -> tuple[str | None, list[str] | None]:
 
 
 def _firewalld_zone(scan, zone: str) -> list[str] | None:
-    """What a zone lets in (firewalld_default_zone), None where that can't be read."""
+    """What a zone lets in (firewalld_default_zone), None where that can't be read, or is in a folder's files (which its own file has no part in)."""
     import xml.etree.ElementTree as ET
+    if _zone_in_folder(scan, zone):
+        return None
     ok, text = _firewalld_file(scan, "zones", zone)
     if not ok or text is None:
         return None
@@ -691,6 +693,7 @@ def _firewalld_now(scan, default: str, lets: list[str] | None, remote: list[Remo
     policies: dict[str, Any] = {}
     zones: dict[str, Any] = {}
     direct: str | None = ""
+    apart: set[str] = set()                                # (the zones that are a folder)
     services: dict[str, str] = {}                          # (those named, and which zone or policy does)
     gone: dict[str, str] = {}
     broken: list[str] = []
@@ -701,8 +704,13 @@ def _firewalld_now(scan, default: str, lets: list[str] | None, remote: list[Remo
                 name = at.stem
                 if at.suffix != ".xml":
                     # (zones/public/web.xml: all of a folder's are one zone, in place of public.xml and of firewalld's own)
-                    if kind == "zones" and (now or relay) and _zone_in_folder(scan, at.name):
-                        out.append(Elsewhere("folder", at.name, f"its zone {at.name} is put together from the files in /etc/firewalld/zones/{at.name}, which weren't looked at", True))
+                    if kind == "zones" and _zone_in_folder(scan, at.name):
+                        apart.add(at.name)
+                        if now or relay or at.name == default:
+                            out.append(Elsewhere("folder", at.name, f"its zone {at.name} is put together from the files in /etc/firewalld/zones/{at.name}, which weren't looked at", True))
+                    continue
+                if not _named_right(name):
+                    broken.append(f"{at.name} in /etc/firewalld/{kind} ({ITS_NAME})")
                     continue
                 ok, text = (True, "") if _is_no_file(at) else _firewalld_file(scan, kind, name)
                 try:
@@ -720,7 +728,9 @@ def _firewalld_now(scan, default: str, lets: list[str] | None, remote: list[Remo
             if name in looked[:i]:
                 continue
             ok, text = _firewalld_file(scan, "services", name)
-            if name in files and _is_no_file(files[name]):
+            if name in files and not _named_right(name):
+                broken.append(f"{name}.xml in /etc/firewalld/services ({ITS_NAME})")
+            elif name in files and _is_no_file(files[name]):
                 broken.append(f"the file of its service {name}")
             elif text is None:
                 gone.update({name: services[name]} if ok else {})
@@ -731,9 +741,11 @@ def _firewalld_now(scan, default: str, lets: list[str] | None, remote: list[Remo
                         looked.append(inc.get("service") or "")
                 except ET.ParseError:
                     broken.append(f"the file of its service {name}")
-    except Unreadable:
-        out = [Elsewhere("", "", "its settings in /etc/firewalld, which can have more zones and rules, can only be read as administrator")] if now or relay else []
+    except (Unreadable, OSError) as e:
+        out = [Elsewhere("", "", "its settings in /etc/firewalld, which can have more zones and rules, " + ("can only be read as administrator" if isinstance(e, Unreadable) else "couldn't be read"))] \
+            if now or relay else []
         policies, zones, direct = {}, {}, ""
+    zones = {name: root for name, root in zones.items() if name not in apart}
     # (2.0 on, a zone of a network card's can be asked before one of an address)
     by_priority = any((root.get("ingress-priority") or "0") != "0" for root in zones.values())
     ways: dict[RemoteAccess, set[str]] = {}
@@ -791,7 +803,7 @@ def _firewalld_now(scan, default: str, lets: list[str] | None, remote: list[Remo
         out.append(Elsewhere("direct", "", "its direct rules (/etc/firewalld/direct.xml) turn some connections away, or send them on to another place", True))
     if unsure:
         out.append(Elsewhere("", "", "the zone of one of NetworkManager's connections couldn't be read"))
-    for name in dict.fromkeys([default, *zones, *sorted(whom)]):
+    for name in dict.fromkeys(x for x in [default, *zones, *sorted(whom)] if x not in apart):
         on = [r for r in now if name in ways[r]]
         turned, sent, sends = met(zones[name], on) if name in zones else ((), (), "")
         closed = [r for r in on if not all(lets_in(name, r, p) for p in r.ports)] if name != default else []
@@ -815,14 +827,30 @@ def _firewalld_now(scan, default: str, lets: list[str] | None, remote: list[Remo
                       {p: some for p, some in limited.items() if not missing[p]}, gone, broken)
 
 
+ITS_NAME = "its name: firewalld takes letters, digits, - and _ alone"
+
+
+def _named_right(name: str) -> bool:
+    """Whether firewalld takes a file of such a name (its check_name): a copy called "public copy.xml" is one more that it can't load its settings for."""
+    return all(c.isalnum() or c in "_-" for c in name)
+
+
 def _zone_in_folder(scan, name: str) -> bool:
-    """Whether what is in firewalld's folder of zones is one of several files: a folder with some, or one that can't be looked into."""
+    """Whether a zone is a folder of files beside firewalld's (zones/public/web.xml), in place of public.xml: one with some in it, or that can't be looked into."""
+    import errno
     from ...host import Unreadable
     from .._util import sys_children
+    try:
+        if not any(p.name == name for p in sys_children(scan.host, "/etc/firewalld/zones")):
+            return False
+    except (Unreadable, OSError):                           # (none of them can be read: said of them all)
+        return False
     try:
         return any(p.suffix == ".xml" for p in sys_children(scan.host, f"/etc/firewalld/zones/{name}"))
     except Unreadable:
         return True
+    except OSError as e:
+        return e.errno != errno.ELOOP                       # (a link to itself is nothing to firewalld)
 
 
 def _is_no_file(path) -> bool:
@@ -932,6 +960,9 @@ def _firewalld_remote(scan, remote, stops: tuple[str, ...] = ()) -> tuple[list[s
     zone, lets = firewalld_default_zone(scan)
     relays = [r.label for r in _in_use(remote) if r.relay]
     missing, limited, others, left, gone, broken = _firewalld_now(scan, zone or "", lets, remote, bool(relays))
+    # (what firewall-offline-cmd lets in there goes to a file beside the folder, which firewalld doesn't use: the command turned it on, and SSH was cut)
+    if folder := any(o.kind == "folder" and o.name == zone for o in others):
+        missing, limited, left = [], {}, {}
     offline = ["sudo", "firewall-offline-cmd"]
 
     def by(some: list[tuple[str, str]]) -> str:
@@ -950,7 +981,7 @@ def _firewalld_remote(scan, remote, stops: tuple[str, ...] = ()) -> tuple[list[s
     if unknown:
         why = (f"This machine is being used remotely through {' and '.join(unknown)}, and the port it takes connections "
                "on couldn't be found")
-    elif lets is None and keep:
+    elif lets is None and keep and not folder:
         # (its files are root's alone on Fedora; else one is broken, or isn't there)
         there = zone is not None and _firewalld_file(scan, "zones", zone)[0]
         why = f"This machine is being used remotely ({used}), and " + (
@@ -982,7 +1013,7 @@ def _firewalld_remote(scan, remote, stops: tuple[str, ...] = ()) -> tuple[list[s
         + (f"; {' and '.join(for_all)}{whose} {'is' if len(for_all) == 1 else 'are'} let in for everyone" + " but those such a rule turns away" * any(o.turns for o in others) if for_all else "")
         + (". A rule you don't need can be taken out instead (--remove-rich-rule)" if any(o.turns and o.whose for o in others) else "") + ". Start firewalld with the last one, or from the machine itself."
         if before else "Look first with the commands below whether what you are connected by is among what they show, then start firewalld with the last one (or from the machine itself)."
-        if others and not missing and not unknown and not all_in else
+        if others and not missing and (folder or not unknown) and not all_in else
         "Let it in first with the commands below, then start firewalld with them (or from the machine itself).")
         + (f" That doesn't help against {' and '.join('its direct rules, which it asks first' if o.kind == 'direct' else f'its policy {o.name}, for what goes out' for o in helpless)}: look at "
            "those before that with the commands below, and take out what is about yours." if helpless and (before or missing or unknown) else "")
@@ -993,7 +1024,8 @@ def _firewalld_remote(scan, remote, stops: tuple[str, ...] = ()) -> tuple[list[s
         + (" What is let in by --add-port is let in for everyone: where one of your own rules or zones keeps it to some, leave that part out, and see that you are among those."
            if lets is None and [p for p in missing if p not in limited] else "")
         + (" A rule that sends it on to another place has to be taken out first (--remove-rich-rule, and the rule as it is listed)." if any("" in o.sent for o in others) else "")
-        + "".join(f" What firewall-offline-cmd lets in there isn't in its zone {o.name}, which goes by the files in its folder alone: put it in one of those." for o in others if o.kind == "folder")] \
+        + "".join(f" Where its zone {o.name} doesn't let that in, put it in one of the files in /etc/firewalld/zones/{o.name} yourself: what firewall-offline-cmd lets in there goes to a file beside "
+                  "that folder, which firewalld doesn't use." for o in others if o.kind == "folder")] \
         if missing or unknown or others else []
     make = [x for x in gone if re.fullmatch(r"[A-Za-z0-9_-]+", x)]      # (firewalld takes no other name)
     if gone or broken:
@@ -1020,7 +1052,7 @@ def _firewalld_remote(scan, remote, stops: tuple[str, ...] = ()) -> tuple[list[s
     steps[:0] = ["sudo mkdir -p /etc/firewalld/services", "echo '<service/>' | sudo tee " + " ".join(f"/etc/firewalld/services/{x}.xml" for x in make)] if make else []
     if broken:
         cmds.append(shell([*offline, "--check-config"]) + "     # what is wrong with its settings")
-    if unknown:
+    if unknown and not folder:
         steps.append("sudo firewall-offline-cmd --add-port=PORT/tcp")
     for o in others:
         if o.kind in ("zone", "policy"):
@@ -1033,7 +1065,7 @@ def _firewalld_remote(scan, remote, stops: tuple[str, ...] = ()) -> tuple[list[s
             cmds.append("sudo cat /etc/firewalld/direct.xml     # is what you are connected by among those? firewalld asks these first: take out one that is")
         steps += [shell([*offline, f"--{o.kind}={o.name}", x]) for x in o.sent if x]
         steps += [rich(o.kind, o.name, r, p) for r in o.whose if by_address(o, r) for p in r.ports]
-    if unknown:
+    if unknown and not folder:
         cmds.append("# PORT: the port your remote desktop listens on")
     cmds.append(" && ".join([*dict.fromkeys(steps), firewalld_start(stops)]))
     return blockers, cmds, know
@@ -1377,8 +1409,11 @@ def firewall_off(check, scan, outcome):
         beside = tuple(u for u in helper.FIREWALLD_STOPS if systemctl_state(host, "is-active", u) == "active")
         blocked, cmds, know = _firewalld_remote(scan, [*remote, *by_vpn.needs], beside)
         if beside:
-            know.append(f"firewalld stops {' and '.join(beside)} as it starts, and the rules {'that one' if len(beside) == 1 else 'those'} loaded are gone then (some can be for what this computer "
-                        "passes on for others, not only for what comes in). Undoing this here starts what was stopped again.")
+            # (its ExecStop=: nft flush ruleset)
+            know.append(f"firewalld stops {' and '.join(beside)} as it starts, and " + (
+                "nftables.service then clears every rule there is, other programs' too (a VPN's, Docker's): start those programs again afterwards, or this computer." if "nftables.service" in beside else
+                f"the rules {'that one' if len(beside) == 1 else 'those'} loaded are gone then.") + " Some can be for what this computer passes on for others, not only for what comes in. "
+                "Undoing this here starts what was stopped again, with its own rules alone.")
         steps.append(Step("Turn on firewalld", options=[option(check, "Start and enable firewalld", [RootChange(
             "set_service", {"unit": "firewalld.service", "enable": True, "start": True},
             "systemctl enable --now firewalld, and off again if it then says (firewall-cmd --state) that it couldn't load its settings")], recommended=not by_vpn.this_session, blockers=blocked)],
