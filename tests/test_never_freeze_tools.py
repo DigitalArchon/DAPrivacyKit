@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from daprivacyscanner import history
+from daprivacyscanner import history, trees
 from daprivacyscanner.host import CommandResult, FakeRunner, Host, Stopped, SystemRunner, TIMED_OUT
 from daprivacyscanner.tools import kept as K
 from daprivacyscanner.tools import metadata as M
@@ -129,9 +129,8 @@ def test_a_working_copy_stops_between_its_mebibytes_and_leaves_nothing(tmp_path)
     def stop():
         calls["n"] += 1
         return calls["n"] > 1
-    st = src.stat()
     with pytest.raises(M.Stopped):
-        M._working_copy(M.Chosen(src, None, (st.st_dev, st.st_ino)), work, stop=stop)
+        M._working_copy(M.Chosen(src, None, trees.stamp(src.stat())), work, stop=stop)
     assert not list(work.iterdir())
 
 
