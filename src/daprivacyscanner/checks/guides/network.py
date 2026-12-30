@@ -701,7 +701,7 @@ def _firewalld_now(scan, default: str, lets: list[str] | None, remote: list[Remo
                 name = at.stem
                 if at.suffix != ".xml":
                     # (zones/public/web.xml: all of a folder's are one zone, in place of public.xml and of firewalld's own)
-                    if kind == "zones" and at.is_dir() and any(at.glob("*.xml")) and (now or relay):
+                    if kind == "zones" and (now or relay) and _zone_in_folder(scan, at.name):
                         out.append(Elsewhere("folder", at.name, f"its zone {at.name} is put together from the files in /etc/firewalld/zones/{at.name}, which weren't looked at", True))
                     continue
                 ok, text = (True, "") if _is_no_file(at) else _firewalld_file(scan, kind, name)
@@ -813,6 +813,16 @@ def _firewalld_now(scan, default: str, lets: list[str] | None, remote: list[Remo
     limited = {p: some for p in missing if (some := _firewalld_some(scan, default, zones, policies, from_nm, p, p in vpns))}
     return _Firewalld([p for p, used in missing.items() if used or p not in limited], {p: some for p, some in limited.items() if missing[p]}, out,
                       {p: some for p, some in limited.items() if not missing[p]}, gone, broken)
+
+
+def _zone_in_folder(scan, name: str) -> bool:
+    """Whether what is in firewalld's folder of zones is one of several files: a folder with some, or one that can't be looked into."""
+    from ...host import Unreadable
+    from .._util import sys_children
+    try:
+        return any(p.suffix == ".xml" for p in sys_children(scan.host, f"/etc/firewalld/zones/{name}"))
+    except Unreadable:
+        return True
 
 
 def _is_no_file(path) -> bool:

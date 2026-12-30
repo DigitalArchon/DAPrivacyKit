@@ -557,6 +557,10 @@ def test_a_folder_a_file_only_root_reads_and_a_zone_in_place_of_the_packages(cat
     alone = said(lambda at: at("zones/lan.xml").chmod(0))
     assert "lan.xml in /etc/firewalld/zones couldn't be read" in alone and "broken" not in alone
     assert said(lambda at: at("services/mine.xml").chmod(0)) == ""
+    # (nor is a folder of a zone's files that can't be looked into an empty one)
+    folder = {f"{MINE}public/web.xml": "<zone/>"}
+    assert "its zone public is put together from the files in /etc/firewalld/zones/public, which weren't looked at" in said(lambda at: at("zones/public").chmod(0), **folder)
+    next(tmp_path.glob("h*/root/etc/firewalld/zones/public")).chmod(0o700)
     for name in ("mine", "has"):
         alone = said(lambda at: at("services/mine.xml").chmod(0), **{f"{MINE}public.xml": f'<zone><service name="{name}"/></zone>', "/etc/firewalld/services/has.xml": '<service><include service="mine"/></service>'})
         assert "public, lets in couldn't be read (its file, or that of a service it names, is broken, isn't there or is the administrator's alone to read)" in alone
