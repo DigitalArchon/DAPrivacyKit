@@ -207,7 +207,7 @@ def test_the_name_a_volume_is_opened_under(tmp_path):
         assert red.text(f"{n} is open, and swap on cryptswap") == f"{n} is open, and swap on cryptswap"
 
 
-@pytest.mark.parametrize("name", ["sda3_crypt", "nvme0n1p3_crypt", "vda5_crypt", "rl-root", "almalinux-home", "luksroot", "md0_crypt"])
+@pytest.mark.parametrize("name", ["sda3_crypt", "sdab_crypt", "nvme0n1p3_crypt", "vda5_crypt", "rl-root", "almalinux-home", "luksroot", "md0_crypt"])
 def test_an_installers_name_for_a_volume_stays(tmp_path, name):
     red = report.Redactor(make_host(tmp_path, files={"/etc/crypttab": f"{name} UUID=1-2 none luks\n"}))
     assert red.text(f"swap on {name}, /dev/mapper/{name}") == f"swap on {name}, /dev/mapper/{name}"
@@ -222,6 +222,7 @@ def test_a_volume_called_by_a_word_of_the_apps(tmp_path, name):
     for s in ("/dev/mapper/{} is open", "rsync on encrypted {}", "what the swap on {} is on couldn't be read", "btrfs on unencrypted {} (Timeshift doesn't encrypt)", "zram writing back to /dev/dm-0, encrypted ({})", "{}, not encrypted",
               "{} (ext4), encrypted", "{} (TPM2, no PIN)", "{} is mounted at", "{} keyslot 3", "{}", "{}: its key file is on unencrypted storage", "Couldn't read the LUKS header of {}",
               "TRIM is passed through {}, which is the usual, acceptable trade-off.", "TRIM is passed through sda3_crypt, {}, {}, which is", "Weak key derivation on luks-1, {}.",
+              "TRIM stops at {}", "Whether TRIM passes through luks-1, {} couldn't be read from /sys.",
               "sudo cryptsetup --allow-discards refresh {}", "Allow TRIM through {} (LUKS1)", "/etc/cryptsetup-keys.d/{}.key", "luks-header-{}.img"):
         assert red.text(s.replace("{}", name)) == red.value(s.replace("{}", name)) == s.replace("{}", "[redacted]"), s
     assert red.text("Jones and jones") == "[redacted] and [redacted]"                   # (a word of nobody else's, wherever it is)
@@ -267,6 +268,38 @@ def test_every_way_the_checks_name_a_volume_is_known(cat, tmp_path):
     assert [(a, b) for a, b in zip(told["private"], told["Qqzz"], strict=True) if a != b] == []
 
 
+@pytest.mark.parametrize("luks, lvm", [("no-discards", False), ("discards", False), ("no-discards", True)])
+def test_every_way_the_trim_checks_name_a_volume_is_known(cat, tmp_path, luks, lvm):
+    """The same for what they say of the layers under a filesystem."""
+    from daprivacyscanner.storage import Layer, stop_reason
+    from test_trim_guide import CHECK, detect, host_for
+    from test_trimtest import make_storage
+    told = {}
+    for name in ("private", "Qqzz"):
+        r = tmp_path / name
+        (r / "home/alice").mkdir(parents=True)
+        make_storage(r, luks=luks)
+        named = [p for p in r.rglob("dm/name") if not p.parent.parent.is_symlink()]
+        assert named
+        for p in named:
+            p.write_text(name + "\n")
+        h = host_for(r)
+        o = detect(cat, h, fde="full")[2]
+        assert cat[CHECK]
+        raw = [o.summary, *(str(v) for e in o.evidence for v in (e.label, e.value)), *(n.text for n in o.notes),
+               *(f"/: TRIM doesn't reach the drive ({stop_reason(Layer('dm-0', kind, name, 0), [])})" for kind in ("crypt", "lvm", "dm"))]
+        assert any(name in s for s in raw)
+        red = report.Redactor(h)
+        told[name] = [red.value(s) for s in raw]
+    assert told["private"] == told["Qqzz"] and not any("Qqzz" in s for s in told["Qqzz"])
+
+
+@pytest.mark.parametrize("name", ["vdberg", "vdberg_crypt", "vdberg-root", "sdjones", "hdsmith", "sda3jones"])
+def test_somebodys_name_that_begins_as_a_disks_does(tmp_path, name):
+    red = report.Redactor(make_host(tmp_path, files={"/etc/crypttab": f"{name} UUID=1-2 none luks\n"}))
+    assert red.text(f"/dev/mapper/{name} is open") == "/dev/mapper/[redacted] is open"
+
+
 @pytest.mark.parametrize("fmt", ["text", "json"])
 @pytest.mark.parametrize("top, shown", [("/mnt/Backup", "/mnt/[drive]"), ("/mnt/Backup (old)", "/mnt/[drive]"), ("/srv/archive/Jones [2]", "/srv/[drive]"), ("/data", "/[drive]"),
                                         ("/mnt/Backup\\", "/mnt/[drive]"), ("/mnt/The Joneses'", "/mnt/[drive]"), ("/mnt/Backup, 100%", "/mnt/[drive]"), ("/mnt/Backup 2 &", "/mnt/[drive]")])
@@ -289,6 +322,57 @@ def test_a_copy_of_home_in_a_programs_folder(tmp_path):
     # and home itself where a path starts, whatever is before that
     for before in ("", "'", "(", "+", "file://", "--bind=", "x:", "nas:"):
         assert red.text(f"{before}{red.home}/.config/x").startswith(f"{before}~/.config/x"), before
+
+
+@pytest.mark.parametrize("fmt", ["text", "json"])
+@pytest.mark.parametrize("before", ["", "„", "»", "«", "‹", "*", "•", "–", "—", "…", "→", "?", "$", "^", "[1]", "(a)", "{x}", "100%", "（", "：", "“", "’", "\u200b", "+", "@", "=-", "EnvironmentFile=-", "file://",
+                                    "sftp://nas", "/timeshift/snapshots/2026-12-01_10-00-01/localhost", "/opt/backup", "/srv/backup (old)", "/proc/12/root", "nas:", "backup"])
+def test_home_and_every_copy_of_it(cat, tmp_path, fmt, before):
+    """What is below it is as private wherever it is, and by whatever another computer or a backup calls the folders above it: in a note of the user's, a change of History's and evidence."""
+    h = make_host(tmp_path)
+    p = f"{before}{h.home}/Divorce Jones/letter to B, Smith (2).odt"
+    shown = f"Kept: {before}{h.home}/Divorce Jones/letter.odt is needed"
+    evidence = [{"kind": "path", "label": "In", "value": p}] if before[:1] in ("", "/") else []
+    raw = {"started": 1.0, "context": {}, "results": {"enc.root": {"id": "enc.root", "status": "fail", "effective_severity": 5, "base_severity": 5, "severity_reason": "", "is_finding": True, "kind": "finding",
+           "error": "", "summary": f"{p} can be read by every account." if evidence else "x", "evidence": evidence, "notes": []}}}
+    entries = [{"id": "e1", "check_id": "enc.x", "title": "It", "applied": 1.0, "state": "applied", "records": [
+        {"kind": "file", "path": p, "display": p, "backup": None, "mode": None, "after_sha": "x", "text": f"Change {p}"}]}] if evidence else []
+    out = report.export_all(raw, cat, entries, {"enc.root": {"note": shown, "at": 1.0, "severity": 5}}, fmt, h, True)
+    assert not any(w in out for w in ("Jones", "Divorce", "letter", "Smith")), out
+    assert "[redacted] is needed" in out and str(h.home) not in out
+
+
+def test_what_programs_have_in_a_copy_of_home_stays_readable(tmp_path):
+    """As in home itself; and one that begins like home isn't it."""
+    red = report.Redactor(make_host(tmp_path))
+    at = f"/timeshift/localhost{red.home}"
+    told = red.text(f'{at}/.config/app/x.conf and "{at}/.config/My things/a b" and {at}/Letters/Jones.pdf is there')
+    here = told[:told.index("/.config")]
+    assert told == f'{here}/.config/app/x.conf and "{here}/.config/[redacted]" and {here}/[redacted] is there' and here.endswith("/home/[redacted]")
+    assert red.text(f"/usr/share{red.home}smith/x is") == f"/usr/share{red.home}smith/x is"
+
+
+@pytest.mark.parametrize("before", ["", "/timeshift/snapshots/2026-12-01/localhost", "sftp://nas", "/srv/backup", "/proc/12/root", "EnvironmentFile=-", "…"])
+def test_a_login_of_two_letters_goes_from_a_copy_too(tmp_path, before):
+    """It is looked for in no words, being too short, but in the folders that are called by a login."""
+    h = make_host(tmp_path, files={"/etc/passwd": "jo:x:1000:1000::/home/jo:/bin/bash\nbo:x:1001:1001::/home/bo:/bin/bash\n"})
+    h.home, h.environ = Path("/home/jo"), {**h.environ, "HOME": "/home/jo", "USER": "jo", "LOGNAME": "jo"}
+    red = report.Redactor(h)
+    for name in ("jo", "bo"):
+        p = f"{before}/home/{name}/.config/x"
+        for out in (red.text(f"{p} is"), red.value(p), red.evidence({"kind": "path", "label": "In", "value": p})["value"]):
+            assert f"/{name}/" not in out and "/.config/x" in out, out
+
+
+@pytest.mark.parametrize("folder", [".cache", ".config", ".local", ".var/app", ".local/share/Steam"])
+def test_a_programs_folder_on_a_filesystem_of_its_own(tmp_path, folder):
+    """That it isn't encrypted is said of it, as of every filesystem that isn't: it is no vault of the user's for that, and what is in it stays readable."""
+    h = make_host(tmp_path)
+    raw = {"context": {"values": {"fde": {"value": "none", "note": "", "evidence": [{"kind": "path", "label": "Not encrypted", "value": f"{h.home}/{folder}"}]}}},
+           "results": {"desk.x": {"id": "desk.x", "status": "fail", "summary": f"Thumbnails are kept in {h.home}/{folder}/thumbnails", "evidence": [
+               {"kind": "path", "label": "In", "value": f"{h.home}/{folder}/thumbnails/normal"}], "notes": []}}}
+    r = report.Redactor(h).report(raw)["results"]["desk.x"]
+    assert r["summary"] == f"Thumbnails are kept in ~/{folder}/thumbnails" and r["evidence"][0]["value"] == f"~/{folder}/thumbnails/normal"
 
 
 def test_a_drive_that_was_mounted_in_a_hidden_folder(tmp_path):

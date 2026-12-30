@@ -79,8 +79,8 @@ _DRIVES_TRASH = re.compile(r"(/.+?)/\.Trash(?:-\d+|/\d+)(?:/.*)?", re.S)
 _DRIVE_FIRST = re.compile(rf"\A({MOUNT_ROOTS})(?!\[drive\])[^/]+?(?=, /|/|\Z)", re.S)
 # the folder there is named for the account that is logged in (udisks), or for the drive itself where all share it
 _MEDIA_OWNER = re.compile(r"((?<![\w.-])/(?:run/media/(?=[^/\s\[])|media/(?=[^/\s\[]+/)))[^/\s,;:()'\"]+")
-# folders with one for each account, by its login
-_ACCOUNT_FOLDERS = (r"(?<![\w.-])/(?:(?:var/)?home|(?:run/)?media|var/mail|var/spool/(?:mail|cron(?:/crontabs|/tabs)?)|"
+# folders with one for each account, by its login; in a copy of a system too ("/timeshift/snapshots/2026-12-01/localhost/home/jo")
+_ACCOUNT_FOLDERS = (r"/(?:(?:var/)?home|(?:run/)?media|var/mail|var/spool/(?:mail|cron(?:/crontabs|/tabs)?)|"
                     r"var/lib/AccountsService/(?:users|icons)|var/lib/systemd/linger)/")
 # a Firefox-family profile's folder: a random prefix of the install's and the profile's name, in words ("Firefox
 # profile k3j9x2ab.work-acme") and in a path (~/.mozilla/firefox/<it>/prefs.js, its cache ~/.cache/mozilla/firefox/<it>,
@@ -171,8 +171,8 @@ def other_accounts(host: Host) -> list[str]:
 _VOLUMES_WORDS = frozenset("""archive backup backups boot cache cr crypt cryptdata crypthome cryptlvm cryptroot cryptswap data disk dm drive enc encrypted external files
     log luks lv lvm media opt pool pv safe srv storage swap system tmp usb var vault veracrypt vg vgfedora vgkubuntu vgmint vgubuntu volume
     almalinux centos cl cs luksdata lukshome lukslvm luksroot lvdata lvhome lvroot lvswap neon ol opensuse part pop rhel rl rocky suse""".split())
-# a disk's or a partition's own name, which Debian's and Ubuntu's installers call a volume after: sda3_crypt, nvme0n1p3_crypt
-_DISKS_NAME = re.compile(r"(?:(?:sd|hd|vd|xvd)[a-z]+\d*|nvme\d+n\d+(?:p\d+)?|(?:mmcblk|md|dm-?)\d+(?:p\d+)?)(?![^\W_])")
+# a disk's or a partition's own name (sda, sdab: no longer, "vdberg" is somebody), which Debian's and Ubuntu's installers call a volume after: sda3_crypt, nvme0n1p3_crypt
+_DISKS_NAME = re.compile(r"(?:(?:sd|hd|vd|xvd)[a-z]{1,2}\d*|nvme\d+n\d+(?:p\d+)?|(?:mmcblk|md|dm-?)\d+(?:p\d+)?)(?![^\W_])")
 
 
 def volume_names(host: Host) -> list[str]:
@@ -206,9 +206,10 @@ def _where_a_volume_is(names: list[str]) -> re.Pattern:
     """These volumes' names where a volume is what is named: each is a word that the app uses itself ("private", "docker"), and taken out anywhere, it would
     take that with it. All the ways the checks and guides have: "/dev/mapper/private", "on encrypted private", "private (ext4)", "private: its key file is…"."""
     name = "(?:" + "|".join(map(re.escape, sorted(names, key=len, reverse=True))) + r")(?![\w-])"
-    before = "|".join(map(re.escape, ("/dev/mapper/", "on encrypted ", "on unencrypted ", "encrypted (", "swap on ", "LUKS header of ", "TRIM through ", "refresh ",
+    before = "|".join(map(re.escape, ("/dev/mapper/", "on encrypted ", "on unencrypted ", "encrypted (", "swap on ", "LUKS header of ", "TRIM through ", "TRIM stops at ", "refresh ",
+                                      "the encrypted volume ", "the logical volume ", "a layer of the storage (",
                                       "luks-header-", "/etc/cryptsetup-keys.d/", "to the options (the fourth column) of ")))
-    lists = "|".join(("TRIM is passed through ", "Weak key derivation on "))
+    lists = "|".join(("TRIM is passed through ", "Whether TRIM passes through ", "Weak key derivation on "))
     return re.compile(rf"((?:{before})|(?:{lists})(?:[^\s,]+, )*){name}|\A{name}(?=\Z|: | \([^()]*\)(?:\Z|, (?:not )?encrypted)|, (?:not )?encrypted| is mounted at| keyslot )")
 
 
@@ -330,6 +331,8 @@ _GOES_ON = re.compile(r" ?[()\[\]{}<>`|,;:][^/\n\"]{0,80}?(?<![\s~:='‘“])/(?
 _MORE_WORDS = re.compile(r" [^/\n\"]{0,80}?(?<![\s~:='‘“])/(?=[^/\s])")
 # where a name can end that a text gives: "notes" isn't what "notes.txt" names
 _NAME_ENDS = re.compile(r"""(?=/|[\s'"”’()\[\]{}<>|`,;:!?…]|\.(?:\W|\Z)|\Z)""")
+# the quote that what comes next in a text is in, when that is a path (one word up to there)
+_OPEN_QUOTE = re.compile(r"""(?<![^\s=:(\[{,])(["'])[^\s"']*\Z""")
 _IN_WORDS = re.compile(r"[^\W_]+(?:'[a-z]+)?")
 # the paths in a record of History's: a string that is one, what is in quotes, and what stands between spaces
 _NAMED_PATHS = re.compile(r"""(?:"(~?/(?:[^"\\\n]|\\.)*)"|'(~?/(?:[^'\\\n]|\\.)*)')(?![^\W_])|(?<![\w"'/~.-])(~?/[^\s"']+)(?=\s|\Z)""")
@@ -337,8 +340,8 @@ _NAMED_PATHS = re.compile(r"""(?:"(~?/(?:[^"\\\n]|\\.)*)"|'(~?/(?:[^'\\\n]|\\.)*
 _AFTER = r"""(?=[\s'"”’()\[\]{}<>|`,;:.!?…]|\Z)"""
 
 
-# where a path can start: at the start of a text, or after what comes before one, and not after what a folder's name ends in ("/mnt/Jones (old)/home/jo" is on that drive)
-_STARTS = r"""(?<![^\s'"“‘`(\[{<>|=:;,/+@&!#])"""
+# where a path can start: not in the middle of another ("/usr/share/data", "backup~/x"), and after the "-" that systemd's settings have before one ("=-/home/jo/x")
+_STARTS = r"(?:(?<==-)|(?<![\w.~-]))"
 
 
 def _any_of(paths: Iterable[str]) -> re.Pattern:
@@ -482,6 +485,7 @@ class Redactor:
     _known_at: re.Pattern | None = None
     _on_drives_at: re.Pattern | None = None
     _copy: re.Pattern = re.compile(r"(?!)")
+    _no_start: tuple[str, ...] = ("[drive]", "[redacted]", "[profile]")          # what a path goes on after, as the drives do whose names end in what one can start after (_drives_known)
 
     def __init__(self, host: Host, chosen: Iterable[str] = ()):
         """`chosen`: names the user gave things (key files, wallets: evidence marked `named`), replaced wherever
@@ -493,9 +497,9 @@ class Redactor:
         # not /home/user in /home/username; and where it really is, should it be a link (/home -> /var/home)
         self.disk = _Disk(host)
         homes = dict.fromkeys(p.rstrip("/") for p in (self.home, self.disk.real(self.home)[0]) if p.strip("/"))
-        # (where a path starts: a copy of home in another folder, "/mnt/Backup/home/jo/x", is on that drive)
+        # (where a path starts: a copy of home in another folder is _copy's, "/mnt/Backup/home/jo/x", "nas/home/jo/x")
         self._home = re.compile(_STARTS + "(?:" + "|".join(map(re.escape, sorted(homes, key=len, reverse=True))) + r")(?![\w-]|\.\w)")
-        self._copy = re.compile("(?:" + "|".join(map(re.escape, homes)) + r")(?=/|\Z)")        # (of home, in a folder of its own: a backup's)
+        self._copy = re.compile("(?:" + "|".join(map(re.escape, homes)) + r")(?=/|\Z)")        # (a backup's, or home by another computer's name for it)
         self._elsewhere: dict[str, str] = {}        # what stands for a folder of the user's own that is elsewhere, and where that is
         self._away = self._folders_away(host, list(homes))
         short = self.hostname.partition(".")[0]                 # ("jones-pc" of jones-pc.example.org is said by itself too)
@@ -533,10 +537,27 @@ class Redactor:
 
     def _tilde(self, s: str) -> str:
         """A text with home as ~, and the user's folders that are elsewhere as if they were in it."""
-        s = self._home.sub("~", s)
-        for at, name in self._away:
-            s = at.sub(name.replace("\\", r"\\"), s)
+        for at, name in ((self._home, "~"), *self._away):
+            s = at.sub(lambda m, name=name: m.group(0) if m.string.endswith(self._no_start, 0, m.start()) else name, s)     # type: ignore[misc]
         return s
+
+    def _below_copies(self, s: str) -> str:
+        """The names below a copy of home in a text, wherever that is ("/timeshift/snapshots/…/localhost/home/jo/Divorce Jones", "sftp://nas/home/jo/…"), gone as they
+        do under home. What is still home's path once home is ~ is one."""
+        out: list[str] = []
+        i = 0
+        while (m := self._copy.search(s, i)) and m.end() < len(s):
+            if s.startswith(("[redacted]", "[profile]"), m.end() + 1):
+                out, i = [*out, s[i:m.end()]], m.end()
+                continue
+            if self._known_at and (same := self._known_at.match("~" + s[m.end():])) and _all_of_it(same):       # (by a name that the report has whole, of what is in home)
+                end = m.end() + same.end() - 1
+            else:
+                quoted = _OPEN_QUOTE.search(s, i, m.start())
+                end = self._extent(s, m.end() - 1, quoted.group(1) if quoted else "", on_disk=False)
+            out += [s[i:m.end()], self.path("~" + s[m.end():end])[1:]]
+            i = end
+        return "".join(out) + s[i:]
 
     # ------------------------------------------------------------------ where drives are mounted
 
@@ -563,12 +584,12 @@ class Redactor:
     def add_mounted(self, report: dict | None) -> None:
         """Where `report` says that drives are mounted, which they may be no more."""
         results = [*((report or {}).get("results") or {}).values(), *(((report or {}).get("context") or {}).get("values") or {}).values()]
-        said = [e["value"] for r in results for e in r.get("evidence") or [] if e.get("kind") == "path" and isinstance(e.get("value"), str)
+        said = [(str(e.get("label")), e["value"]) for r in results for e in r.get("evidence") or [] if e.get("kind") == "path" and isinstance(e.get("value"), str)
                 and _MOUNTED_AT.fullmatch(str(e.get("label")))]
-        self.add_mounts(said)
+        self.add_mounts(p for _, p in said)
         gone = [m.group(1) for r in results for n in r.get("notes") or [] if (m := _GONE.match(str(n.get("text"))))]
         self.add_mounts(gone)
-        gone += said
+        gone += [p for label, p in said if label != "Not encrypted"]        # (that is said of every filesystem that isn't: ~/.cache can be one)
         self._vaults = {*self._vaults, *(v for p in gone if (v := self._tilde(p)).startswith("~/"))}
         self.add_homes(gone)
 
@@ -578,7 +599,7 @@ class Redactor:
         paths = [p for p in paths if isinstance(p, str)]
         self.add_mounts(m.group(1) for p in paths if (m := _DRIVES_TRASH.fullmatch(p)))
         whole = [(p, d) for p in paths if (d := self._drive_of(p))]
-        if not (found := {p for p, d in whole if p.rstrip("/") != d}) <= self._on_drives:
+        if not (found := {p for p, d in whole if p.rstrip("/") != d} | {p for p in paths if self._in_a_copy(p)}) <= self._on_drives:
             self._on_drives |= found
             self._on_drives_at = _any_of(self._on_drives)
         self._drives_known({d for p, d in whole if not any(p == k or p.startswith(k + "/") for k in self._mounts)})
@@ -588,6 +609,7 @@ class Redactor:
             both = self._drives | found
             # (/media/Backup is one itself, where /media/jo is jo's folder of them: what is in it is no other, unless mounted there)
             self._drives = {d for d in both if d in self._mounts or d.rpartition("/")[0] not in both}
+            self._no_start = (*type(self)._no_start, *(d for d in self._drives if not re.search(r"[\w.~-]\Z", d)))
             self.drives = re.compile("(" + "|".join(map(self._named, sorted(self._drives, key=len, reverse=True))) + r")(?!\w)")
 
     def _named(self, d: str) -> str:
@@ -654,11 +676,17 @@ class Redactor:
             i = end
         return "".join(out) + s[i:]
 
+    def _in_a_copy(self, p: str) -> int:
+        """Where the names in a copy of home start in a path from start to end that is on no drive known here ("/timeshift/snapshots/…/localhost/home/jo/x"); 0 in any other."""
+        m = self._copy.search(p, 1) if p.startswith("/") and not self._drive_of(p) and not any(at.match(p) for at in (self._home, *(a for a, _ in self._away))) else None
+        return m.end() if m and m.end() < len(p) else 0
+
     def _whole_on_a_drive(self, p: str) -> str:
         """A path from start to end, on a drive or not: the drive's label, and the names somebody gave below it, as under home (path)."""
         drive = self._drive_of(p)
         if not drive:
-            return p
+            i = self._in_a_copy(p)
+            return p[:i] + self.path("~" + p[i:])[1:] if i else p
         rest = p[len(drive):]
         return self._hidden_drive(drive) + (self.path("~" + rest)[1:] if rest else "")
 
@@ -760,7 +788,7 @@ class Redactor:
             if j < 0:
                 out.append(s[i:])
                 break
-            if s.startswith(("[redacted]", "[profile]"), j + 2) or (j > 0 and (s[j - 1].isalnum() or s[j - 1] in "_-.~")):
+            if s.startswith(("[redacted]", "[profile]"), j + 2) or (j > 0 and (s[j - 1].isalnum() or s[j - 1] in "_-.~") and s[j - 2:j] != "=-"):
                 out.append(s[i:j + 2])
                 i = j + 2
                 continue
@@ -874,11 +902,11 @@ class Redactor:
         """Prose (a summary, a note, a command line): the paths under home that are known, the drives in it and every other path under home redacted
         (known_in, _drives_in, paths_in), then names, hardware and network addresses, UUIDs and browser profiles. Home is ~ before a drive is looked for:
         it, or ~/Documents, can be on one, and what is there is looked up by its whole name, which nothing on a drive is. But first the paths on drives that
-        are known, whole: a copy of home can be in one, whatever its drive's name ends in."""
+        are known, whole: a copy of home can be in one, whatever its drive's name ends in. Any other copy of home comes last (_below_copies)."""
         if not isinstance(s, str) or not s:
             return s
         s = _SHELL_WORD.sub(lambda m: self._shell_word(m.group(0)), s)
-        return self._rest(self.paths_in(self._profile_names(self._drives_in(self.known_in(self._tilde(self._paths_on_drives(s)))))))
+        return self._rest(self._below_copies(self.paths_in(self._profile_names(self._drives_in(self.known_in(self._tilde(self._paths_on_drives(s))))))))
 
     def _shell_word(self, word: str) -> str:
         """An argument of a command, taken out of its quotes, redacted as what it is, and quoted again; as it was where nothing in it is."""
@@ -889,7 +917,7 @@ class Redactor:
 
     def _whole(self, p: str) -> str:
         """What is one path from start to end."""
-        if self._drive_of(p):
+        if self._drive_of(p) or self._in_a_copy(p):
             return self._whole_on_a_drive(p)
         t = self._profile_names(self._tilde(p))
         return self.path(t) if t.startswith("~/") else self.text(p)
@@ -911,7 +939,7 @@ class Redactor:
         said, rest = m.groups() if label and (m := _IS_IN.fullmatch(s)) else ("", s)
 
         def whole(p: str) -> str:
-            if not self._drive_of(p) and not (said and p.startswith("~/")):
+            if not self._drive_of(p) and not self._in_a_copy(p) and not (said and p.startswith("~/")):
                 return p
             tail = m.start() if (m := _COUNTED.search(p)) else len(p)
             return (self._whole_on_a_drive(p[:tail]) if p.startswith("/") else self.path(self._profile_names(p[:tail]))) + p[tail:]
