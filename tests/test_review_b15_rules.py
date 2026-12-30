@@ -235,7 +235,7 @@ def test_by_hand_stops_at_such_a_rule_too(tmp_path, monkeypatch, rule, stops, ou
 # ------------------------------------------------------------------ firewalld's, by zones
 
 ZONE = '<zone><service name="ssh"/>{}</zone>'
-FILES = {"/usr/lib/firewalld/services/ssh.xml": '<service><port protocol="tcp" port="22"/></service>', "/usr/lib/firewalld/zones/public.xml": ZONE.format(""),
+FILES = {"/usr/lib/firewalld/services/ssh.xml": '<service><port protocol="tcp" port="22"/></service>', "/usr/lib/firewalld/services/cut.xml": "<service", "/usr/lib/firewalld/zones/public.xml": ZONE.format(""),
          "/usr/lib/firewalld/zones/drop.xml": '<zone target="DROP"/>', "/usr/lib/firewalld/zones/home.xml": ZONE.format(""), "/etc/firewalld/firewalld.conf": "DefaultZone=public\n"}
 AWAY = '<rule family="ipv4"><source address="10.0.0.0/8"/><reject/></rule>'
 MINE = "/etc/firewalld/zones/"
@@ -259,7 +259,7 @@ def test_firewalld_can_have_another_zone_or_a_rule_for_the_connection(cat, tmp_p
         g = build(cat, host, "net.firewall_off", listeners=[SSHD])
         blockers = " ".join(offered(g)["Start and enable firewalld"].blockers)
         assert bool(blockers) is bool(why and env) and (why if env else "") in blockers
-        assert bool(g.steps[0].commands) is bool(blockers) and (not blockers or g.steps[0].commands[-1].endswith("sudo systemctl enable --now firewalld"))
+        assert bool(g.steps[0].commands) is bool(blockers) and (not blockers or g.steps[0].commands[-1].endswith("sudo firewall-offline-cmd --check-config && sudo systemctl enable --now firewalld"))
         if env and why.startswith("the zone lan"):
             assert "sudo firewall-offline-cmd --zone=lan '--add-rich-rule=rule priority=" in g.steps[0].commands[-1] and "--add-port" not in g.steps[0].commands[-1]
 

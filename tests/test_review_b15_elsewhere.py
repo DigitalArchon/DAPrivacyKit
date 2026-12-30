@@ -110,7 +110,10 @@ NAMELESS = [Listener("tcp", "0.0.0.0", p) for p in (22, 2222)]          # (as `s
 
 @pytest.mark.parametrize("config, mode, listeners, ports", [
     ("Port 2222\n", 0, NAMELESS, ("22/tcp", "2222/tcp")), ("# Port 22\n", 0o644, NAMELESS, ("22/tcp", "2222/tcp")), ("Port 2222\n", 0o644, NAMELESS, ("22/tcp", "2222/tcp")),
-    ("Port 2222\n", 0, NAMELESS[1:], ("2222/tcp",)), ("Port 2222\n", 0, [NAMELESS[0], Listener("tcp", "0.0.0.0", 2222, "node")], ("22/tcp",)),
+    ("Port 2222\n", 0, NAMELESS[1:], ("2222/tcp",)),
+    # one more that nothing says whose it is: it can be the one
+    ("Port 2222\n", 0, [NAMELESS[1], Listener("tcp", "0.0.0.0", 3333)], ("2222/tcp", "?")), ("Port 3333\n", 0o644, [*NAMELESS, Listener("tcp", "0.0.0.0", 4444)], ("22/tcp", "2222/tcp", "?")),
+    ("Port 2222\n", 0, [NAMELESS[1], Listener("tcp", "0.0.0.0", 3333, "node")], ("2222/tcp",)), ("Port 2222\n", 0, [NAMELESS[0], Listener("tcp", "0.0.0.0", 2222, "node")], ("22/tcp",)),
     ("Port 2222\n", 0, [NAMELESS[0], Listener("tcp", "127.0.0.1", 2222)], ("22/tcp",)), ("Port 2222\n", 0, [NAMELESS[0], Listener("udp", "0.0.0.0", 2222)], ("22/tcp",))])
 def test_the_port_of_that_day_counts_where_ssh_may_still_be_there(tmp_path, config, mode, listeners, ports):
     """sshd at 2222 and a container's at 22, settings that only root reads: 22 was let in, and 2222 shut, by which one is connected."""
@@ -121,7 +124,7 @@ def test_the_port_of_that_day_counts_where_ssh_may_still_be_there(tmp_path, conf
         remote = remote_access(make_scan(host, listeners=[*listeners, VNC]))
     finally:
         path.chmod(0o644)
-    assert [(r.name, r.ports, r.unknown, r.client) for r in remote] == [(name, ports, False, "") for name in ("ssh", "vnc")]
+    assert [(r.name, r.ports, r.unknown, r.client) for r in remote] == [(name, tuple(p for p in ports if p != "?"), "?" in ports, "") for name in ("ssh", "vnc")]
 
 
 @pytest.mark.parametrize("said", ["10.0.0.2 x 10.0.0.1 22", "10.0.0.2 5000 10.0.0.1 y", "10.0.0.2 \u00b2 10.0.0.1 22", "10.0.0.2 5000 10.0.0.1 \u00b2", "10.0.0.2 99999 10.0.0.1 22", "10.0.0.2 5000 10.0.0.1"])
@@ -140,10 +143,13 @@ def test_tailscales_own_ssh_isnt_in_the_kernels_table(tmp_path):
         host = make_host(tmp_path / str(n), files={"/proc/50/comm": "tailscaled\n", "/proc/net/tcp": table(), **files}, env={"SSH_CONNECTION": "100.64.0.2 5000 100.64.0.1 22"}, commands=commands)
         assert network.ufw_used(remote_access(make_scan(host, listeners=[SSHD]))) == [use("22/tcp", "100.64.0.2", "100.64.0.1", "tailscale0") if there else UNTOLD], n
     # in a tmux, where no other server of SSH's is here: it is that one, and there is no port to look for
-    for n, (files, listeners, there) in enumerate((({}, [], True), ({}, [Listener("tcp", "0.0.0.0", 80)], True), ({}, [SSHD], False), ({"/proc/50/comm": "bash\n"}, [], False))):
-        host = make_host(tmp_path / f"t{n}", files={"/proc/50/comm": "tailscaled\n", "/proc/net/tcp": table(), **files}, env={"SSH_CONNECTION": "100.64.0.2 5000 100.64.0.1 22"}, commands=commands)
+    at = [Listener("tcp", "0.0.0.0", p) for p in (80, 2222)]
+    for n, (files, listeners, port, there) in enumerate((({}, [], 22, True), ({}, at[:1], 22, True), ({}, [SSHD], 22, False), ({"/proc/50/comm": "bash\n"}, [], 22, False),
+                                                         # (sshd runs, at a port of its own that isn't known: who is there now can have come by that one)
+                                                         ({"/proc/51/comm": "sshd\n"}, at, 22, False), ({"/proc/51/comm": "sshd\n"}, at[1:], 2222, False), ({}, at[1:], 2222, False))):
+        host = make_host(tmp_path / f"t{n}", files={"/proc/50/comm": "tailscaled\n", "/proc/net/tcp": table(), **files}, env={"SSH_CONNECTION": f"100.64.0.2 5000 100.64.0.1 {port}"}, commands=commands)
         r = remote_access(make_scan(host, listeners=listeners))[0]
-        assert (r.ports, r.unknown, bool(r.client)) == (("22/tcp",), files != {} and not there, there), n
+        assert (r.ports, r.unknown, bool(r.client)) == ((f"{port}/tcp",), not there and port == 22 and listeners != [SSHD], there), n
 
 
 def test_a_connection_there_is_now():
@@ -201,7 +207,7 @@ def test_so_many_a_minute_is_everyone(firewalld, also, rule, limited):  # noqa: 
     assert bool(also()) is limited
 
 
-@pytest.mark.parametrize("rule", ['<source address="10.9.0.0/16"/><destination address="10.0.0.1"/><service name="ssh"/>', '<destination address="10.0.0.1"/><service name="ssh"/>', '<source address="10.9.0.0/16"/><service name="gone"/>',
+@pytest.mark.parametrize("rule", ['<source address="10.9.0.0/16"/><destination address="10.0.0.1"/><service name="ssh"/>', '<destination address="10.0.0.1"/><service name="ssh"/>', '<source address="10.9.0.0/16"/><service name="cut"/>',
                                   '<source address="10.9.0.0/16"/><source-port port="5000" protocol="tcp"/>'])
 def test_a_rule_that_may_let_some_in_is_for_some(firewalld, rule):  # noqa: F811
     """One with a <destination> was passed over, and SSH opened to everyone beside it."""
@@ -210,7 +216,7 @@ def test_a_rule_that_may_let_some_in_is_for_some(firewalld, rule):  # noqa: F811
 
 
 @pytest.mark.parametrize("zone, text, step", [
-    ("home", '<zone><service name="ssh"/></zone>', "--zone=home --add-port=51820/udp"), ("home", '<zone><service name="gone"/></zone>', "--zone=home " + wireguard()), ("drop", '<zone target="DROP"/>', "--zone=drop " + wireguard()), ("mine", None, "--zone=mine " + wireguard())])
+    ("home", '<zone><service name="ssh"/></zone>', "--zone=home --add-port=51820/udp"), ("home", '<zone><service name="cut"/></zone>', "--zone=home " + wireguard()), ("drop", '<zone target="DROP"/>', "--zone=drop " + wireguard()), ("mine", None, "--zone=mine " + wireguard())])
 def test_nor_in_one_of_firewallds_own_zones(firewalld, zone, text, step):  # noqa: F811
     """A network card's zone, as NetworkManager has it, with no file in /etc/firewalld."""
     commands = {**WIRED, **listed({UUID: ("802-3-ethernet", zone)}, {UUID: "eth0"})}
@@ -255,7 +261,7 @@ def test_what_runs_here_isnt_who_is_connected(ufw, root, rule, here):  # noqa: F
 
 
 def routes(*ways):
-    return ROUTES.splitlines()[0] + "\n" + "".join(f"{card}\t{peer._hex4(to)}\t00000000\t0001\t0\t0\t0\t{peer._hex4(mask)}\t0\t0\t0\n" for card, to, mask in ways)
+    return ROUTES.splitlines()[0] + "\n" + "".join(f"{card}\t{peer._hex4(to)}\t{peer._hex4(by[0]) if by else '00000000'}\t0001\t0\t0\t0\t{peer._hex4(mask)}\t0\t0\t0\n" for card, to, mask, *by in ways)
 
 
 DOCKERS = ("docker0", "172.17.0.0", "255.255.0.0")
@@ -266,6 +272,9 @@ DOCKERS = ("docker0", "172.17.0.0", "255.255.0.0")
     ([DOCKERS, ("eth0", "172.17.5.0", "255.255.255.0")], "allow from 172.17.5.0/24", False), ([DOCKERS, ("eth0", "172.17.5.0", "255.255.255.0")], "allow from 172.17.0.0/16", False),
     ([DOCKERS, ("eth0", "172.17.5.0", "255.255.255.0")], "allow from 172.17.6.0/24", True), ([("eth0", "172.17.0.0", "255.255.0.0"), DOCKERS], "allow from 172.17.0.0/16", False),
     ([DOCKERS, ("wg0", "172.17.9.7", "255.255.255.255")], "allow from 172.17.9.7", False), ([DOCKERS, ("wg0", "172.17.9.7", "255.255.255.255")], "allow from 172.17.9.8", True),
+    # a VPN's clients behind its server, which is in a container
+    ([DOCKERS, ("docker0", "10.8.0.0", "255.255.255.0", "172.17.0.3")], "allow from 10.8.0.0/24", False), ([DOCKERS, ("docker0", "172.17.8.0", "255.255.255.0", "172.17.0.3")], "allow from 172.17.8.0/24", False),
+    ([DOCKERS, ("docker0", "10.8.0.0", "255.255.255.0", "172.17.0.3")], "allow from 172.17.0.0/16", True),
     # Docker's in the middle of a company's, and a container's own in Docker's
     ([("eth0", "172.16.0.0", "255.240.0.0"), DOCKERS], "allow from 172.17.0.0/16", True), ([("eth0", "172.16.0.0", "255.240.0.0"), DOCKERS], "allow from 172.18.0.0/16", False),
     ([DOCKERS, ("eth0", "172.17.0.0", "255.255.240.0"), ("br-0123456789ab", "172.17.1.0", "255.255.255.0")], "allow from 172.17.1.0/24", True)])
@@ -396,8 +405,8 @@ SOME = '<source address="10.9.0.0/16"/>'
 
 
 @pytest.mark.parametrize("zone, for_some", [
-    # (a service that isn't there: what else it lets in is known, and what that one does isn't)
-    ('<service name="ssh"/><service name="gone"/>', True), ('<port port="22" protocol="tcp"/><service name="gone"/>', True), ('<service name="gone"/>', True),
+    # (a service whose file is broken: what else it lets in is known, and what that one does isn't)
+    ('<service name="ssh"/><service name="cut"/>', True), ('<port port="22" protocol="tcp"/><service name="cut"/>', True), ('<service name="cut"/>', True),
     ('<protocol value="tcp"/>', True), ('<protocol value="6"/>', True), ('<source-port port="5000" protocol="tcp"/>', True),
     ('<protocol value="udp"/>', False), ('<source-port port="5000" protocol="udp"/>', False), ('<port port="80" protocol="tcp"/>', False)])
 def test_a_zone_that_may_let_some_in(firewalld, zone, for_some):  # noqa: F811
@@ -408,13 +417,13 @@ def test_a_zone_that_may_let_some_in(firewalld, zone, for_some):  # noqa: F811
     if "protocol value" in zone:
         said, cmds = firewalld({f"{MINE}public.xml": NONE.format(f'<rule family="ipv4">{SOME}{zone}<accept/></rule>')}, KNOWN)
         assert ("22/tcp is let in for some alone, by its zone public" in said) is for_some and cmds[-1] == (ALONE if for_some else OFFLINE + "--add-port=22/tcp && " + START)
-    if "gone" in zone:
+    if "cut" in zone:
         assert "for some alone" not in firewalld({f"{MINE}public.xml": f"<zone>{zone}</zone>"}, KNOWN)[0]
 
 
 def test_a_policy_that_may(firewalld):  # noqa: F811
     policy = '<policy target="CONTINUE"><ingress-zone name="lan"/><egress-zone name="HOST"/>{}</policy>'
-    for inside, for_some in (('<protocol value="tcp"/>', True), ('<service name="gone"/>', True), ('<protocol value="udp"/>', False)):
+    for inside, for_some in (('<protocol value="tcp"/>', True), ('<service name="cut"/>', True), ('<protocol value="udp"/>', False)):
         said, cmds = firewalld({**SHUT, "/etc/firewalld/policies/p.xml": policy.format(inside)}, KNOWN)
         assert ("22/tcp is let in for some alone, by its policy p" in said) is for_some and (cmds[-1] == ALONE) is for_some
 
@@ -424,9 +433,96 @@ def test_a_vpns_port_that_nobody_lets_in(firewalld):  # noqa: F811
     wired = {"env": {"SSH_CONNECTION": "10.8.0.2 5000 10.8.0.1 22"}, "listeners": [SSHD, Listener("udp", "0.0.0.0", 51820)]}
     said, cmds = firewalld({**CARDS, f"{MINE}public.xml": NONE.format(FROM_LAN.replace("10.0.0.0/8", "10.9.0.0/16"))}, WIRED, **wired)
     assert "--add-port=51820/udp" in cmds[-1] and "once yours is another one, you aren't let in; 51820/udp, a VPN's own, is let in for everyone." in said
-    # two kinds, and one that can't be read, of which the same is said once
+    # (and what isn't a VPN's)
     said, cmds = firewalld({f"{MINE}public.xml": NONE.format(FROM_LAN.replace("10.0.0.0/8", "10.9.0.0/16"))}, KNOWN, env=SSH, listeners=[SSHD, Listener("tcp", "0.0.0.0", 5900, "x11vnc")], procs=["sshd", "x11vnc"])
     assert "--add-port=5900/tcp" in cmds[-1] and "; 5900/tcp is let in for everyone." in said
+    # (beside a rule that is asked before it)
+    said, cmds = firewalld({f"{MINE}public.xml": NONE.format('<rule family="ipv4"><source address="10.0.0.0/8"/><reject/></rule>')}, KNOWN)
+    assert "--add-port=22/tcp" in cmds[-1] and "let the address you connect from in there; 22/tcp is let in for everyone but those such a rule turns away. " in said
+
+
+def test_a_port_that_isnt_known_is_for_everyone_too(monkeypatch, firewalld):  # noqa: F811
+    from daprivacyscanner.checks import guides
+    real = guides.processes
+    monkeypatch.setattr(guides, "processes", lambda host, own=False: real(host, own=own) - ({"x11vnc"} if own else set()))        # (another account's)
+    some = {f"{MINE}public.xml": NONE.format(FROM_LAN.replace("10.0.0.0/8", "10.9.0.0/16"))}
+    said, cmds = firewalld(some, KNOWN, env=SSH, listeners=[SSHD], procs=["sshd", "x11vnc"])
+    assert "--add-port=PORT/tcp" in cmds[-1] and "you aren't let in; PORT/tcp is let in for everyone." in said
+    said, cmds = firewalld({**CARDS, **some}, WIRED, env={"SSH_CONNECTION": "10.8.0.2 5000 10.8.0.1 22"}, listeners=[SSHD, Listener("udp", "0.0.0.0", 51820)], procs=["sshd", "x11vnc"])
+    assert "; 51820/udp and PORT/tcp are let in for everyone." in said
+
+
+def test_a_zone_lets_a_whole_protocol_in(firewalld):  # noqa: F811
+    """"5900/tcp is let in for some alone, by its zone home; the zone home is for some networks ... and doesn't let that in"."""
+    home = {**SHUT, f"{MINE}home.xml": '<zone><interface name="eth0"/><protocol value="tcp"/></zone>'}
+    said, _ = firewalld(home, KNOWN, env={}, listeners=[Listener("tcp", "0.0.0.0", 5900, "x11vnc")], procs=["x11vnc"])
+    assert "5900/tcp is let in for some alone, by its zone home" in said and "doesn't let that in" not in said
+    home = {**SHUT, f"{MINE}home.xml": '<zone><source address="10.0.0.0/8"/><protocol value="{}"/></zone>'}
+    for value, on in (("tcp", True), ("6", True), ("udp", False), ("17", False)):
+        assert bool(firewalld({k: v.replace("{}", value) for k, v in home.items()}, KNOWN)[0]) is not on
+        rule = f'<rule family="ipv4"><source address="10.0.0.0/8"/><protocol value="{value}"/><{{}}/></rule>'
+        assert bool(firewalld({f"{MINE}public.xml": NONE.format(rule.format("accept"))}, KNOWN)[0]) is not on
+        assert bool(firewalld({f"{MINE}public.xml": ZONE.format(rule.format("drop"))}, KNOWN)[0]) is on
+
+
+# ------------------------------------------------------------------ firewalld: settings it can't load, which it starts without
+
+GONE = '<service name="gone"/>'
+
+
+@pytest.mark.parametrize("files, whose", [
+    ({f"{MINE}lan.xml": f'<zone><source address="10.9.0.0/16"/>{GONE}</zone>'}, "zone lan"), ({f"{MINE}public.xml": ZONE.format(GONE)}, "zone public"),
+    ({f"{MINE}lan.xml": f'<zone><rule family="ipv4"><source address="10.9.0.0/16"/>{GONE}<accept/></rule></zone>'}, "zone lan"),
+    ({"/etc/firewalld/policies/p.xml": f'<policy target="CONTINUE"><ingress-zone name="lan"/><egress-zone name="HOST"/>{GONE}</policy>'}, "policy p")])
+def test_a_service_that_isnt_there(firewalld, files, whose):  # noqa: F811
+    """A zone that names the service of a package that was removed: firewalld started, with none of the user's settings, and SSH's other port was shut (2.5.2, lab/firewalld.py)."""
+    said, cmds = firewalld(files, KNOWN)
+    assert said == (f"firewalld can't load its settings: its {whose} names the service gone, which is not there. Started like this it leaves out all of yours, and uses the ones it came with, "
+                    "which may not let in what this machine is used through (SSH (22/tcp)). The last command makes that service first, with nothing in it (or take it out of the file).")
+    assert cmds[-1] == OFFLINE + "--new-service=gone && " + START
+    assert firewalld({**files, "/etc/firewalld/services/gone.xml": "<service/>"}, KNOWN) == ("", [])
+    assert firewalld(files, {}, env={}, listeners=[SSHD]) == ("", [])                                   # (used by nobody from elsewhere: the helper asks firewalld itself)
+
+
+def test_two_of_them_beside_what_else_there_is(firewalld):  # noqa: F811
+    said, cmds = firewalld({**SHUT, f"{MINE}lan.xml": f'<zone>{GONE}<service name="old"/></zone>'}, KNOWN)
+    assert "public, doesn't let 22/tcp in" in said and "The last command makes those services first, with nothing in them (or take them out of the file)." in said
+    assert cmds[-1] == OFFLINE + "--new-service=gone && " + OFFLINE + "--new-service=old && " + OFFLINE + "--add-port=22/tcp && " + START
+
+
+@pytest.mark.parametrize("files, what", [
+    ({f"{MINE}lan.xml": "<zone"}, "lan.xml in /etc/firewalld/zones"), ({"/etc/firewalld/services/unused.xml": "<service"}, "the file of its service unused"),
+    ({f"{MINE}lan.xml": '<zone><service name="cut"/></zone>'}, "the file of its service cut")])
+def test_a_file_that_is_broken(firewalld, files, what):  # noqa: F811
+    said, cmds = firewalld(files, KNOWN)
+    assert f"firewalld can't load its settings: {what} is broken. Started like this" in said and "Put what is broken right first, or move it away: the last command does nothing before that." in said
+    assert OFFLINE + "--check-config     # what is wrong with its settings" in cmds and cmds[-1].endswith(START)
+
+
+@pytest.mark.parametrize("answer, says", [
+    ((0, "", ""), ""), ((127, "", "no such program"), ""), ((2, "usage: see firewall-offline-cmd man page", "unrecognized arguments: --check-config"), ""), ((124, "", "timed out"), ""),
+    ((101, "", "Configuration error: INVALID_SERVICE: Zone 'lan': 'gone' not among existing services\n"),
+     "firewalld can't load its settings (INVALID_SERVICE: Zone 'lan': 'gone' not among existing services). Started like this it leaves out all of yours, and uses the ones it came with, so "
+     "nothing was changed. Make that service first, with nothing in it: sudo firewall-offline-cmd --new-service=gone (or take it out of the file). Then choose this again"),
+    ((112, "Configuration error: INVALID_ZONE: not a valid zone file: unclosed token: line 2, column 0\n", ""), "Put that right first (sudo firewall-offline-cmd --check-config says nothing once it is).")])
+def test_the_helper_asks_firewalld_first(root, monkeypatch, answer, says):  # noqa: F811
+    from fakes import FakeSystem
+
+    class System(FakeSystem):
+        def __call__(self, argv):
+            if argv[0] == "firewall-offline-cmd":
+                self.calls.append(list(argv))
+                return answer
+            return super().__call__(argv)
+    s = System({"firewalld.service": ["disabled", "inactive"], "fstrim.timer": ["disabled", "inactive"]})
+    monkeypatch.setattr(helper, "RUN", s)
+    r = request("set_service", unit="firewalld.service", enable=True, start=True)
+    assert r["ok"] is not says and s.units["firewalld.service"] == (["disabled", "inactive"] if says else ["enabled", "active"]) and says in r.get("error", "")
+    # (not for another one, nor where it runs already: it has loaded them)
+    s.calls.clear()
+    s.units["firewalld.service"] = ["disabled", "active"]
+    assert request("set_service", unit="firewalld.service", enable=True, start=True)["ok"] and request("set_service", unit="fstrim.timer", enable=True, start=True)["ok"]
+    assert not any(c[0] == "firewall-offline-cmd" for c in s.calls)
 
 
 @pytest.mark.parametrize("zone, said", [

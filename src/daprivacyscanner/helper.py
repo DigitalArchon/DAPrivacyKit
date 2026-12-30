@@ -1588,6 +1588,18 @@ REMOTE_ACCESS = frozenset({"ssh.service", "ssh.socket", "sshd.service", "xrdp.se
                            "rustdesk.service"})
 
 
+def _firewalld_loads() -> None:
+    """Refused where firewalld says it can't load its settings (a zone that names a service whose package is gone, one broken file). It starts all the same (2.5), leaves out
+    every one of them, and uses those it came with: nobody could connect any more but at SSH's usual port, whatever was let in, and that one was open to everyone."""
+    code, out, err = RUN(["firewall-offline-cmd", "--check-config"])
+    if code == 0 or not (said := re.search(r"Configuration error: *(\S.*)", f"{out}\n{err}")):       # (not installed, or one that doesn't know that: nothing is known)
+        return
+    gone = re.search(r"'([\w.+-]+)' not among existing services", said.group(1))
+    raise Refused(f"firewalld can't load its settings ({said.group(1).strip()[:200]}). Started like this it leaves out all of yours, and uses the ones it came with, so nothing "
+                  "was changed. " + (f"Make that service first, with nothing in it: sudo firewall-offline-cmd --new-service={gone.group(1)} (or take it out of the file). " if gone else
+                                     "Put that right first (sudo firewall-offline-cmd --check-config says nothing once it is). ") + "Then choose this again")
+
+
 class NoState(Refused):
     """systemctl didn't say how a unit is: not that there is none, nor that it is off."""
 
@@ -1706,6 +1718,8 @@ def set_service(args: dict) -> dict:
             else None
         if why:
             raise Refused(f"{u} can't be turned on: " + why.format(u=u))
+    if start is True and "firewalld.service" in units and before["firewalld.service"][1] != "active":
+        _firewalld_loads()
     had = _unit_dirs()
     want = "masked" if mask else "enabled" if enable else "disabled"
     change = {"services": [{"unit": u, "before": before[u],
@@ -2024,13 +2038,13 @@ def _ufw_from_here(rule: _UfwRule) -> bool:
             return source.is_loopback
         with open(_p("/proc/net/route"), encoding="ascii") as f:
             ways = [x.split() for x in f.read().splitlines()[1:]]
-        # (its numbers are written as this machine has them in memory. What goes by a gateway is behind it, not on it)
-        nets = [(w[0], ipaddress.IPv4Network((int.from_bytes(int(w[1], 16).to_bytes(4, sys.byteorder), "big"), int(w[7], 16).bit_count()), strict=False)) for w in ways if len(w) > 7]
+        # (its numbers are written as this machine has them in memory. What goes by a gateway is behind it: a VPN's clients, with its server in a container)
+        nets = [(HOST_ONLY.match(w[0]) is not None and not int(w[2], 16), ipaddress.IPv4Network((int.from_bytes(int(w[1], 16).to_bytes(4, sys.byteorder), "big"), int(w[7], 16).bit_count()), strict=False)) for w in ways if len(w) > 7]
     except (OSError, ValueError, OverflowError):
         return False
     # (all of it: 192.168.0.0/16 is a whole company's too, though virbr0 has a part of it. The narrowest way there is taken: an office's Wi-Fi can have a part of docker0's)
-    ours = max((net.prefixlen for card, net in nets if HOST_ONLY.match(card) and source.subnet_of(net)), default=0)
-    return ours > 0 and not any(net.prefixlen >= ours and net.overlaps(source) for card, net in nets if not HOST_ONLY.match(card))
+    ours = max((net.prefixlen for here, net in nets if here and source.subnet_of(net)), default=0)
+    return ours > 0 and not any(net.prefixlen >= ours and net.overlaps(source) for here, net in nets if not here)
 
 
 def _ufw_turns_away(use: dict, added: list[str], kept: dict[int, list[_UfwRule]]) -> _UfwWay | None:

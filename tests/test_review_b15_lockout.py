@@ -215,7 +215,7 @@ CARD = {("ip", "-4", "route", "get", "10.0.0.2"): "10.0.0.2 dev eth0 src 10.0.0.
 OTHER = "22222222-2222-4333-8444-555555555555"
 DIRECT = '<direct><rule priority="0" table="filter" ipv="ipv4" chain="INPUT">-s 10.0.0.0/8 -j {}</rule></direct>'
 OFFLINE = "sudo firewall-offline-cmd "
-START = "sudo systemctl enable --now firewalld"
+START = "sudo firewall-offline-cmd --check-config && sudo systemctl enable --now firewalld"
 RICH = "'--add-rich-rule=rule priority=\"-32768\" family=\"ipv4\" source address=\"{}\" port port=\"22\" protocol=\"tcp\" accept'"
 OUTWARDS = '<policy target="{}"><ingress-zone name="HOST"/><egress-zone name="ANY"/>{}</policy>'
 
@@ -388,7 +388,7 @@ FOR_ALL = RICH.format("10.0.0.2")
 @pytest.mark.parametrize("files, why, steps, says", [
     ({f"{MINE}public.xml": ZONE.format(FORWARD)}, "used remotely (SSH (22/tcp)); and the zone public sends 22/tcp on to another place: starting", ["--zone=public " + TAKEN], KEEP),
     ({f"{MINE}public.xml": ZONE.format(FORWARD + AWAY)}, "the zone public has rules that turn some connections away and sends 22/tcp on to another place", ["--zone=public " + TAKEN, "--zone=public " + FOR_ALL], KEEP),
-    ({f"{MINE}public.xml": f'<zone><service name="dhcpv6-client"/>{FORWARD}</zone>'}, "what firewalld's default zone, public, lets in couldn't be read (its file, or that of a service", ["--add-port=22/tcp", "--zone=public " + TAKEN], KEEP),
+    ({f"{MINE}public.xml": f'<zone><service name="cut"/>{FORWARD}</zone>'}, "what firewalld's default zone, public, lets in couldn't be read (its file, or that of a service", ["--add-port=22/tcp", "--zone=public " + TAKEN], KEEP),
     ({f"{MINE}public.xml": ZONE.format(f'<rule family="ipv4"><source address="10.0.0.0/8"/>{FORWARD}</rule>')}, "the zone public sends 22/tcp on to another place", [], BY_RULE),
     ({f"{MINE}public.xml": ZONE.format(f'<rule family="ipv4"><source address="203.0.113.0/24"/>{FORWARD}</rule>')}, "", [], ""), ({f"{MINE}public.xml": ZONE.format(f'<rule family="ipv6">{FORWARD}</rule>')}, "", [], ""),
     ({f"{MINE}public.xml": ZONE.format('<forward-port port="22" protocol="tcp" to-addr="fd00::9"/>')}, "", [], ""), ({f"{MINE}public.xml": ZONE.format('<forward-port port="22" protocol="udp" to-port="9"/>')}, "", [], ""),
@@ -573,7 +573,7 @@ IN = '<policy target="{}"><ingress-zone name="{}"/><egress-zone name="{}"/>{}</p
     ({f"{MINE}public.xml": ZONE.format(AWAY.replace("10.0.0.0/8", "203.0.113.0/24"))}, False), ({f"{MINE}public.xml": ZONE.format(AWAY.replace("10.0.0.0/8", "203.0.113.0/24").replace("address", 'invert="true" address'))}, True),
     ({f"{MINE}public.xml": ZONE.format(AWAY.replace("10.0.0.0/8", "10.0.0.0/8").replace("address", 'invert="true" address'))}, False), ({f"{MINE}public.xml": ZONE.format(AWAY.replace("ipv4", "ipv6"))}, False),
     ({f"{MINE}public.xml": ZONE.format('<rule><port port="80" protocol="tcp"/><drop/></rule>')}, False), ({f"{MINE}public.xml": ZONE.format('<rule><port port="20-25" protocol="tcp"/><drop/></rule>')}, True),
-    ({f"{MINE}public.xml": ZONE.format('<rule><service name="ssh"/><drop/></rule>')}, True), ({f"{MINE}public.xml": ZONE.format('<rule><service name="nobodys"/><drop/></rule>')}, True),
+    ({f"{MINE}public.xml": ZONE.format('<rule><service name="ssh"/><drop/></rule>')}, True), ({f"{MINE}public.xml": ZONE.format('<rule><service name="cut"/><drop/></rule>')}, True),
     ({f"{MINE}public.xml": ZONE.format('<rule><icmp-type name="echo-request"/><drop/></rule>')}, False), ({f"{MINE}public.xml": ZONE.format('<rule><source address="nonsense"/><drop/></rule>')}, True),
     ({"/etc/firewalld/policies/p.xml": IN.format("DROP", "ANY", "ANY", "")}, False), ({"/etc/firewalld/policies/p.xml": IN.format("DROP", "ANY", "HOST", "")}, True),
     ({"/etc/firewalld/policies/p.xml": IN.format("DROP", "public", "HOST", "")}, True), ({"/etc/firewalld/policies/p.xml": IN.format("DROP", "home", "HOST", "")}, False),

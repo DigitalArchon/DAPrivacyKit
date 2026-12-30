@@ -247,7 +247,7 @@ def test_a_zone_that_is_asked_before_one_for_the_address(firewalld, priority, wh
 
 
 def test_what_isnt_read_is_said_as_it_is(firewalld):  # noqa: F811
-    for text in ("<zone><service name='ssh'>", NONE.format('<service name="gone"/>')):
+    for text in ("<zone><service name='ssh'>", NONE.format('<service name="cut"/>')):
         said, _ = firewalld({f"{MINE}public.xml": text})
         assert "what firewalld's default zone, public, lets in couldn't be read (its file, or that of a service it names, is broken or isn't there)" in said and "administrator" not in said
     said, cmds = firewalld({f"{MINE}public.xml": NONE.format(FROM_LAN)}, closed=True)
@@ -439,7 +439,8 @@ RELAY = {"env": {}, "listeners": [], "procs": ["anydesk"]}
 def test_what_cant_be_read_matters_to_who_is_there(firewalld):  # noqa: F811
     broken = {"/etc/firewalld/policies/p.xml": "<policy>", f"{MINE}lan.xml": "<zone>"}
     unused = {"env": {}, "listeners": tcp((3389, "xrdp")), "procs": ["xrdp"]}
-    assert firewalld({**RDP_IN, **broken}, KNOWN, **unused) == ("", [])             # (nobody is known to be)
+    said, _ = firewalld({**RDP_IN, **broken}, KNOWN, **unused)                      # (nobody is known to be)
+    assert "couldn't be read" not in said and said.startswith("firewalld can't load its settings: p.xml in /etc/firewalld/policies is broken; lan.xml in /etc/firewalld/zones is broken. ")
     said, cmds = firewalld(broken, KNOWN, **RELAY)
     assert "p.xml in /etc/firewalld/policies couldn't be read; lan.xml in /etc/firewalld/zones couldn't be read" in said
     assert [x.split("  ")[0] for x in cmds if "p --list" in x or "lan --list" in x] == [OFFLINE + "--policy=p --list-all", OFFLINE + "--zone=lan --list-all"]

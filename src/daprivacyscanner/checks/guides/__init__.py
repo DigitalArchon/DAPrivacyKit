@@ -365,13 +365,15 @@ def remote_access(scan: Scan) -> list[RemoteAccess]:
         conn, client = ([] if not is_address(next(iter(x), "").partition("%")[0]) else x for x in ((env.get("SSH_CONNECTION") or "").split(), (env.get("SSH_CLIENT") or "").split()))
         port = conn[3] if len(conn) == 4 else client[2] if len(client) == 3 else ""
         port = port if port.isdecimal() else ""                 # (whatever somebody wrote in it)
-        # (Tailscale's own SSH server takes them itself: the kernel has none of them. In a tmux it isn't among those that started this one: told by its
-        # network where nothing else here can be SSH's server)
+        # (Tailscale's own SSH server takes them itself, at port 22 of its network: the kernel has none of them. In a tmux it isn't among those that started
+        # this one: told by that where no other server of SSH's runs here)
         if len(conn) == 4 and conn[1].isdecimal() and port and not _started_by(scan.host, "tailscaled") and connected(
                 (conn[0], int(conn[1])), (conn[2], int(port)), [str(scan.host.sys_path(x)) for x in TABLES]) is False and (
-                ssh or "tailscaled" not in procs or not TAILSCALE.match(_came_by(scan, conn[0], conn[2])[0])):
-            if any(s.proto == "tcp" and str(s.port) == port and _may_be(s, *SSHD) for s in reach):
-                ssh, no_ssh = sorted({*ssh, f"{port}/tcp"}), False
+                ssh or port != "22" or "tailscaled" not in procs or any(p in procs for p in SSHD) or not TAILSCALE.match(_came_by(scan, conn[0], conn[2])[0])):
+            may = {f"{s.port}/tcp" for s in reach if s.proto == "tcp" and _may_be(s, *SSHD)}
+            if f"{port}/tcp" in may:            # (known, then, unless there is another one that nothing says whose it is)
+                ssh = sorted({*ssh, f"{port}/tcp"})
+                no_ssh = no_ssh and not may <= {*ssh}
             conn, client, port = [], [], ""
         ports = [f"{port}/tcp"] if port else ssh or ["22/tcp"]
         other = next(iter(conn or client), "").lower()          # (::ffff:10.0.0.2 is IPv4's)
