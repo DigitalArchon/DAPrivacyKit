@@ -797,6 +797,9 @@ def test_a_tunnels_second_server_that_cant_be_reached_is_no_plain_lookup(cat, tm
     assert o.status is Status.UNKNOWN and "(fd42::1)" in o.summary, o.summary
     assert said(cat, split_tunnel(tmp_path / "b", WIFI_LINK.format("+", "192.168.1.1 fd42::1") + WG_LINK.format("+", "10.2.0.1"), {"fd42::1": ""}))[1].status is Status.FAIL
     assert said(cat, split_tunnel(tmp_path / "c", WIFI_LINK.format("+", "fd42::1"), {"fd42::1": ""}))[1].status is Status.FAIL
+    # (with DNS over TLS it doesn't matter which way)
+    o = said(cat, split_tunnel(tmp_path / "d", links.replace("-DNSOverTLS", "+DNSOverTLS"), {"fd42::1": ""}))[1]
+    assert o.status is Status.PASS and "DNS over TLS" in o.summary, o.summary
 
 
 def test_the_step_counts_on_no_server_of_the_vpns(cat, tmp_path):

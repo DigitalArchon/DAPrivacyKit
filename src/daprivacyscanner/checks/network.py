@@ -2299,6 +2299,8 @@ class DnsUnencrypted(Check):
                               + ".", *ev, notes=notes)
             if not tunnel:                                  # (a program's here, sent on by that, or a tunnel's, on whose link it is asked)
                 ways, vpns = _resolveds_ways(host, [n for n in dest if dot[n] != "yes" or values == {"yes"}]), vpn_links(host)
+                if values == {"yes"}:                       # (encrypted whichever way it goes: only one that is a program here is in question)
+                    ways = [(a, w) for a, w in ways if w is not None]
                 ways += [(a, _asked_by(host, a)) for a in asks.servers]
                 if judged := here(ways, encrypted):
                     return judged
