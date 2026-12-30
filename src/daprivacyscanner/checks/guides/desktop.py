@@ -13,7 +13,7 @@ from .._util import (files_under, isdir, isfile, processes, read_text, recent_fi
                      systemctl_state, user_unit_off)
 from ..fixes import _gnome_family, gset, kset, thumbnail_deletions
 from . import (FLATHUB_ADD, TMPFILES_TIMER, as_known, by_hand, by_links, clean_up_begins, days_of, empties, emptied_by, evidence, expire_actions, expire_rule,
-               go_with, guide, in_place, not_to_empty, option, rule_over, rule_with, tmpfiles_available, tmpfiles_folders, tmpfiles_path, unit_exists)
+               go_with, guide, in_place, not_to_empty, option, rule_over, rule_with, tmpfiles_available, tmpfiles_folders, tmpfiles_path, unit_exists, units_stuck)
 
 
 THUMBNAILS_IN_MEMORY_MB = 200
@@ -51,7 +51,7 @@ def thumbnails(check, scan, outcome):
         steps.append(Step("Drop old thumbnails automatically",
                           "This desktop has no setting for it, so a rule of the app's own does it: systemd's daily "
                           "clean-up of your files deletes thumbnails nobody has looked at for 30 days.",
-                          options=[option(check, "Delete thumbnails not used for 30 days", acts, recommended=True, blockers=why_not(scan.host) if why_not else [],
+                          options=[option(check, "Delete thumbnails not used for 30 days", acts, recommended=True, blockers=[*units_stuck(scan.host, acts), *(why_not(scan.host) if why_not else [])],
                                           side_effects=["Thumbnails you still browse are kept; the rest are made again "
                                                         "if you open their folder.", *say])], done=not acts))
     cache, shown = tm.path, scan.host.display(tm.path)
@@ -457,7 +457,7 @@ def screenshots(check, scan, outcome):
             goes_on.append(f"What is in {', '.join(map(shown_as, inside))}, where Spectacle saves, goes too: it is inside.")
         if stays:
             goes_on.append(f"What is in {', '.join(map(shown_as, stays))} is still left alone.")
-        return option(check, label, acts, recommended=recommended, side_effects=goes_on + [
+        return option(check, label, acts, recommended=recommended, blockers=units_stuck(host, acts), side_effects=goes_on + [
             "Checked daily. Age counts from when a file was made or last changed, not when you last looked at it: "
             "move one you want to keep somewhere else.", only,
             "What the rule deletes is deleted for good; reverting stops the rule, it doesn't bring anything back."])

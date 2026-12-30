@@ -43,11 +43,12 @@ if TYPE_CHECKING:
 
 class FixError(Exception):
     """A step that failed. `record`: the undo record of what it changed before failing (a root change the helper
-    journalled part way), which apply_plan keeps with the attempt and puts back like the steps before it."""
+    journalled part way), which apply_plan keeps with the attempt and puts back like the steps before it. `kept`: what History keeps of why, where the
+    message names what it never holds (the user's files)."""
 
-    def __init__(self, message: str = "", record: dict | None = None, data: dict | None = None):
+    def __init__(self, message: str = "", record: dict | None = None, data: dict | None = None, kept: str = ""):
         super().__init__(message)
-        self.record = record
+        self.record, self.kept = record, kept
         self.data = dict(data or {})
 
 
@@ -256,13 +257,9 @@ class Action:
 
     def provided(self, holds: Callable[[Host], str]) -> "Action":
         """This step, refused with what `holds` says when it says something: asked before the plan's first step, as `outdated`
-        is, and again right before this one."""
+        is (once for all the steps that share it), and again right before this one."""
         self.holds = holds
         return self
-
-    def not_now(self, host: Host) -> str:
-        """`outdated`, and what `provided` gave it."""
-        return self.outdated(host) or (self.holds(host) if self.holds is not None else "")
 
     def precheck(self, pc: Precheck) -> list[str]:
         """Why this step can't be applied now, as the plan would have said it ("Close CopyQ first"), read just before
@@ -1527,41 +1524,54 @@ class UserUnitSet(Action):
 
     def precheck(self, pc: Precheck) -> list[str]:
         try:
-            state = self._state(pc.host, self.unit)[0]
+            why = self.stuck(pc.host)
         except FixError as e:
-            return [*super().precheck(pc), f"{e}."]
-        return [*super().precheck(pc), *([why] if (why := self._stuck(state)) else [])]
+            why = f"{e}."
+        return [*super().precheck(pc), *([why] if why else [])]
 
-    def _stuck(self, state: str) -> str:
-        """Why a unit that is in this state isn't changed: it couldn't be put back in it. ("" for one that isn't there: `apply` says so.)"""
+    def stuck(self, host: Host) -> str:
+        """Why a unit isn't changed, as it is now: it couldn't be put back in that state. ("" for one that isn't there: `apply` says so.) A guide says it as
+        what stands in the way, with how it is done by hand. FixError where the state can't be told."""
+        return self._stuck(self._state(host, self.unit)[0], host)
+
+    def _stuck(self, state: str, host: Host) -> str:
         if state in (*self.PUT_BACK, "not-found"):
             return ""
-        way = shell(["systemctl", "--user", "unmask", *(["--runtime"] if state == "masked-runtime" else []), self.unit])
-        return f"{self.unit} is {state}, " + (f"which keeps it off: `{way}` ends that." if state.startswith("masked") else
-                                              "which the app couldn't put back afterwards, so it leaves it as it is.")
+        base = ["systemctl", "--user"]
+        if state.startswith("masked"):
+            own = Path(host.environ.get("XDG_CONFIG_HOME") or host.home / ".config") / "systemd/user" / self.unit
+            if state == "masked" and not own.is_symlink() and os.path.islink(host.sys_path(f"/etc/systemd/user/{self.unit}")):
+                return f"{self.unit} is masked for every user of this computer, which keeps it off: `{shell(['sudo', 'systemctl', '--global', 'unmask', self.unit])}` ends that."
+            return f"{self.unit} is {state}, which keeps it off: `{shell([*base, 'unmask', *['--runtime'] * (state == 'masked-runtime'), self.unit])}` ends that."
+        # (one that is static, say, has nothing to enable)
+        by_hand = [*base, "enable" if self.enable else "disable", "--now"] if state in ("linked", "linked-runtime") else [*base, "start" if self.enable else "stop"]
+        return (f"{self.unit} is {state}, which the app couldn't put back afterwards, so it leaves it as it is. By hand: `{shell([*by_hand, self.unit])}`"
+                + (", until you log out." if by_hand[-1] == "start" else "."))
 
     @staticmethod
     def _was(record: dict, which: str) -> tuple[str, str]:
         """(enabled?, running?) as recorded `before` or `after`: by an earlier version, the first alone, which `--now` made the second go with."""
         enabled = record.get(which) or ("disabled" if record.get("before") == "enabled" else "enabled")
-        return enabled, record.get(f"{which}_active") or ("active" if enabled == "enabled" else "inactive")
+        return enabled, record.get(f"{which}_active") or ("active" if enabled in ("enabled", "enabled-runtime") else "inactive")
 
     @staticmethod
     def _to(unit: str, now: tuple[str, str], want: tuple[str, str]) -> list[list[str]]:
         """The commands that take a unit from how it is to how it was, as few as it takes. (One that is static, say, can't be enabled or disabled.) One that was
-        enabled until the logout alone (`enable --runtime`) is that again once it is disabled: only the lasting link goes (systemctl 255, tried)."""
+        enabled until the logout alone (`enable --runtime`) is that again once it is disabled: only the lasting link goes, and `disable --runtime` has the
+        other one go (systemctl 255, tried)."""
         enable, run = want[0] == "enabled", want[1] == "active"
         flip = want[0] in UserUnitSet.PUT_BACK and want[0] != now[0] and not (want[0] == "enabled-runtime" and now[0] == "disabled")
         turn = run is not (now[1] == "active")
-        verb, base = "enable" if enable else "disable", ["systemctl", "--user"]
+        base = ["systemctl", "--user"]
+        verb = ["enable"] if enable else ["disable", *["--runtime"] * (now[0] == "enabled-runtime")]
         if flip and turn and enable is run:
-            return [[*base, verb, "--now", unit]]
-        return [[*base, verb, unit]] * flip + [[*base, "start" if run else "stop", unit]] * turn
+            return [[*base, *verb, "--now", unit]]
+        return [[*base, *verb, unit]] * flip + [[*base, "start" if run else "stop", unit]] * turn
 
     @staticmethod
     def _words(state: tuple[str, str]) -> str:
         enabled, active = state
-        if (active == "active") is (enabled == "enabled") and active in ("active", "inactive"):
+        if enabled != "enabled-runtime" and (active == "active") is (enabled == "enabled") and active in ("active", "inactive"):
             return enabled
         return f"{enabled}, {'and running' if active == 'active' else 'and not running'}" + (f" ({active})" if active not in ("active", "inactive") else "")
 
@@ -1605,7 +1615,7 @@ class UserUnitSet(Action):
         before = self._state(ctx.host, self.unit)
         if before[0] == "not-found":
             raise FixError(f"There is no {self.unit} here, so it couldn't be turned {'on' if self.enable else 'off'}")
-        if why := self._stuck(before[0]):
+        if why := self._stuck(before[0], ctx.host):
             raise FixError(why)
         had, failed, after = self._unit_dirs(ctx.host), "", None
         try:
@@ -1663,8 +1673,10 @@ class UserUnitSet(Action):
         if as_before(now):
             return RevertResult(True, _with_notes(f"{unit} was already {UserUnitSet._words(before)}" if now != after else f"{unit} back to {UserUnitSet._words(before)}", notes))
         if (now[0] not in (after[0], before[0]) or (now[1] == "active") not in (after[1] == "active", before[1] == "active")) and not force:
+            comes = unit == "systemd-tmpfiles-clean.timer" and (before[1] == "active" or before[0].startswith("enabled"))
+            again = " It then goes by every rule there is, and deletes what those name." if comes else ""
             return RevertResult(False, f"{unit} has been changed since (now {UserUnitSet._words(now)})", True,
-                                force_does=_over(unit, UserUnitSet._words(before), UserUnitSet._words(now)))
+                                force_does=_over(unit, UserUnitSet._words(before), UserUnitSet._words(now)) + again)
         for command in UserUnitSet._to(unit, now, before):
             _change(ctx.host, *command)
         try:
@@ -1991,7 +2003,8 @@ class WriteFile(Action):
                                                   remove_made_dirs(record.get("dirs") or [])))
         ours = _sha(now) == record["after_sha"]
         merged = WriteFile._merged(record, data, now) if not ours and not force else None
-        if not force and (again := WriteFile._rule_again(p, data if ours else merged, now, ctx.host)):
+        again = "" if force else WriteFile._rule_again(p, data if ours or merged is None else merged, now, ctx.host)
+        if again and (ours or merged is not None):
             return RevertResult(False, f"{record['display']} wasn't put back: {again}", True, force_does=(
                 "Puts the rule back all the same" + ("" if ours else ", the whole of it as it was before this fix") + ": what it names is deleted by age, whatever it is."))
         if not ours and not force:
@@ -2000,10 +2013,9 @@ class WriteFile(Action):
             does = (f"Puts back the whole of {record['display']} as it was before this fix: what was changed in it "
                     "since, by you or a program, is lost." if record["backup"] else
                     f"Deletes {record['display']}, which this fix made, with what was added to it since.")
-            if now is None:
-                return RevertResult(False, f"{record['display']} was deleted since", True, force_does=does)
-            return RevertResult(False, f"{record['display']} has been edited since, where this fix changed it too", True,
-                                force_does=does)
+            does += " What the rule in it names is then deleted by age, whatever it is." if again else ""
+            why = f"{record['display']} " + ("was deleted since" if now is None else "has been edited since, where this fix changed it too")
+            return RevertResult(False, why + (f". {again}" if again else ""), True, force_does=does)
         if data is not None:                    # the backup, read above (a missing one has returned)
             # the file's own mode, also when it was removed since (a backup is 0600 and a new file gets the umask's)
             _write_atomic(p, data, None if p.exists() or record.get("mode") is None else record["mode"])
@@ -2634,12 +2646,15 @@ def prechecks(plan: FixPlan, host: Host) -> list[str]:
 
 
 def outdated(plan: FixPlan, host: Host) -> list[str]:
-    """What the plan was made on that has changed since it was shown, from each step (Action.not_now), read once, before
+    """What the plan was made on that has changed since it was shown, from each step (Action.outdated, and what `provided` gave it), read once, before
     anything is changed. A step that can't be asked says so: unsure is a reason not to go on."""
-    why = []
+    why, asked = [], set[Callable[[Host], str]]()
     for a in plan.actions:
         try:
-            why.append(a.not_now(host))
+            why.append(a.outdated(host))
+            if a.holds is not None and a.holds not in asked:
+                asked.add(a.holds)
+                why.append(a.holds(host))
         except Exception as e:  # noqa: BLE001
             why.append(f"Whether “{a.describe()}” is still what was shown couldn't be checked ({type(e).__name__}).")
     return [w for w in dict.fromkeys(why) if w]
@@ -2685,7 +2700,7 @@ def apply_plan(plan: FixPlan, host: Host, log: "UndoLog", confirmed_irreversible
         for a in plan.actions:
             failed_at = a
             if a.holds is not None and (why_not := a.holds(host)):
-                raise FixError(f"{why_not} {OPEN_AGAIN}")
+                raise FixError(f"{why_not} {OPEN_AGAIN}", kept="What it was planned on had changed by then")
             record(records + [a.under_way()])
             rec, ran = _doing(lambda a=a: a.apply(ctx))
             if ran and not rec.get("ran"):
@@ -2702,7 +2717,7 @@ def apply_plan(plan: FixPlan, host: Host, log: "UndoLog", confirmed_irreversible
             if records:
                 # the attempt changed something: History keeps it, as failed, with what each step did and what
                 # putting it back did, so the user can see what happened (and revert a step that couldn't be)
-                log.finish(entry_id, "failed", records, {"error": error,
+                log.finish(entry_id, "failed", records, {"error": isinstance(e, FixError) and e.kept or error,
                                                          "failed_step": failed_at.describe_kept() if failed_at else ""})
             else:
                 log.discard(entry_id)                   # an attempt that changed nothing leaves no entry

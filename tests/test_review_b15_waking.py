@@ -4,13 +4,17 @@ taken back, isn't deleted by it; and screenshots filed by date are found."""
 from __future__ import annotations
 
 import functools
+import json
 import os
+import threading
+import time
 
 import pytest
 from conftest import make_host, make_scan, skip_if_root
+from daprivacyscanner import remote
 from daprivacyscanner.checks import _util, desktop, load_all
-from daprivacyscanner.checks.guides import TMPFILES_TIMER
-from daprivacyscanner.fix import OPEN_AGAIN, FixPlan, WriteFile, apply_plan, revert_entry
+from daprivacyscanner.checks.guides import TMPFILES_TIMER, rule_put_back
+from daprivacyscanner.fix import OPEN_AGAIN, FixPlan, WriteFile, apply_plan, outdated, revert_entry
 from daprivacyscanner.model import Status
 from fakes import FakeUserSystemctl
 from test_review_b15_shown import RULE, go, log_for, looked, shots
@@ -40,7 +44,7 @@ def option(cat, h, label):
 def test_what_else_the_clean_up_begins_with_is_said_or_stops_it(tmp_path, cat, label, timer):
     h = computer(tmp_path, timer=timer)
     plan = option(cat, h, label)
-    assert not plan.blockers and any("this turns it on" in s and "~/Music/Recordings (after 30 days)" in s for s in plan.side_effects), plan.side_effects
+    assert not plan.blockers and [s.count("daily clean-up on for good") for s in plan.side_effects if "~/Music/Recordings (after 30 days)" in s] == [1], plan.side_effects
     # a file that is no recording is put there after the plan was shown: nothing is done
     (h.home / "Music/Recordings/original.wav").write_text("x")
     res = go(h, plan)
@@ -54,7 +58,7 @@ def test_one_that_runs_already_isnt_turned_on(tmp_path, cat):
     """What it does is said by the check, and the rule for thumbnails is none of it."""
     h = computer(tmp_path, {"Music/Recordings/original.wav": "x"}, ({TMPFILES_TIMER: "enabled"}, None))
     plan = option(cat, h, DROP)
-    assert not plan.blockers and not any("turns it on" in s for s in plan.side_effects) and go(h, plan).ok
+    assert not plan.blockers and not any("clean-up on" in s for s in plan.side_effects) and go(h, plan).ok
 
 
 def test_the_rule_for_thumbnails_comes_into_force_with_the_other(tmp_path, cat):
@@ -71,7 +75,11 @@ def test_the_rule_for_thumbnails_comes_into_force_with_the_other(tmp_path, cat):
 
 def test_a_line_nobody_can_judge_stops_it(tmp_path, cat):
     h = computer(tmp_path, rule="e ~/Music/* - - - cmM:30d\n", saves="")
-    assert any("which has a line that the app can't judge" in b for b in option(cat, h, DROP).blockers)
+    [b] = option(cat, h, DROP).blockers
+    assert "names a folder in a way that reaches others beside it" in b and "in the guide about screenshots, or change ~/.config/user-tmpfiles.d/60-" in b, b
+    (h.home / RULE).write_text(f"x {h.home}/Music/keep-*\n")
+    [b] = option(cat, h, DROP).blockers
+    assert "which has a line that the app can't judge" in b, b
 
 
 def test_rules_of_others_are_named(tmp_path, cat):
@@ -95,6 +103,88 @@ def test_a_file_put_there_between_two_steps(tmp_path):
     res = apply_plan(FixPlan("x", "t", [first, second]), h, log_for(h))
     assert not res.ok and "Something was put there." in res.error and OPEN_AGAIN in res.error, res
     assert not (h.home / "one").exists() and not (h.home / "two").exists()              # the first was put back
+
+
+def test_a_rule_of_others_is_found_wherever_systemd_reads_one(tmp_path, cat):
+    """The folders `systemd-tmpfiles --user --cat-config` reads (systemd 255), each name once."""
+    h = computer(tmp_path, saves="", rule="")
+    h.environ |= {"XDG_RUNTIME_DIR": "/run/user/1000", "XDG_DATA_DIRS": f"{h.home}/.local/share/flatpak/exports/share:/usr/share"}
+    for i, d in enumerate(("etc/xdg", "run/user/1000", "usr/share", "usr/local/share", "home")):
+        d = h.home / ".local/share/flatpak/exports/share" if d == "home" else h.root / d
+        (d / "user-tmpfiles.d").mkdir(parents=True)
+        (d / "user-tmpfiles.d" / f"r{i}.conf").write_text("e %h/Downloads - - - 7d\n")
+        (d / "user-tmpfiles.d" / "same.conf").write_text("" if i == 0 else "e %h/Downloads - - - 7d\n")         # (turned off by the first)
+    [said] = [s for s in option(cat, h, DROP).side_effects if "clean-up" in s]
+    assert said.endswith("other programs apply as well: /etc/xdg/user-tmpfiles.d/r0.conf, /run/user/1000/user-tmpfiles.d/r1.conf, "
+                         "~/.local/share/flatpak/exports/share/user-tmpfiles.d/r4.conf, /usr/share/user-tmpfiles.d/r2.conf."), said
+
+
+def test_what_stops_a_plan_is_looked_for_once_and_its_names_arent_kept(tmp_path, cat, monkeypatch):
+    h = computer(tmp_path)
+    plan = option(cat, h, DROP)
+    assert len(plan.actions) == 2
+    looks, real, write = [], desktop.not_captures, WriteFile.apply
+    monkeypatch.setattr(desktop, "not_captures", lambda d: (looks.append(d), real(d))[1])
+    assert not outdated(plan, h) and len(looks) == 1
+
+    def apply(self, ctx):               # a file is put there between the two steps
+        (h.home / "Music/Recordings/Therapy with Dr Marker.wav").write_text("x")
+        return write(self, ctx)
+    monkeypatch.setattr(WriteFile, "apply", apply)
+    res = go(h, plan)
+    assert not res.ok and "Dr Marker" in res.error
+    e = log_for(h).get(res.entry_id)
+    assert e["state"] == "failed" and "What it was planned on had changed by then" in e["error"] and "Marker" not in json.dumps(e), e
+
+
+@pytest.fixture
+def gone(monkeypatch):
+    """Folders that, from when they are added on, are on a network share that has gone: any look at one waits, and the app's own question isn't answered."""
+    end, away = threading.Event(), []
+
+    def at(p):
+        return isinstance(p, (str, os.PathLike)) and any(os.fspath(p).startswith(a) for a in away)
+
+    def waits(real):
+        def look(path=".", *a, **k):
+            if at(path):
+                end.wait(30)
+                raise OSError(5, "gone")
+            return real(path, *a, **k)
+        return look
+    for n in ("lstat", "stat", "scandir", "readlink"):
+        monkeypatch.setattr(os, n, waits(getattr(os, n)))
+    is_remote = remote.is_remote
+    monkeypatch.setattr(remote, "is_remote", lambda p, m=None: at(p) or is_remote(p, m))
+    monkeypatch.setattr(remote, "answers", lambda p, t=0: not at(p))
+    monkeypatch.setattr(remote, "SHARE_WAIT", 0.3)
+    yield away
+    end.set()
+
+
+@pytest.mark.parametrize("what", ["guide", "apply", "undo"])
+def test_a_rule_for_a_folder_on_a_share_that_is_gone_holds_nothing_up(tmp_path, cat, gone, what):
+    h = computer(tmp_path, {"NAS/media/Recordings/take.webm": "x"}, saves="", rule="e ~/NAS/media/Recordings - - - cmM:30d\n",
+                 timer=({TMPFILES_TIMER: "enabled"}, None) if what == "undo" else OFF)
+    if what == "undo":
+        res = go(h, option(cat, h, KEEP))
+        (h.home / RULE).write_text((h.home / RULE).read_text().replace("NAS/media/Recordings - - - cmM:30d", "NAS/media/Recordings - - - cmM:90d"))
+    else:
+        plan = option(cat, h, DROP)
+    gone.append(str(h.home / "NAS/media"))
+    begun = time.monotonic()
+    if what == "guide":
+        said = " ".join(option(cat, h, DROP).blockers)
+    elif what == "apply":
+        res = go(h, plan)
+        said = res.error
+        assert not res.ok
+    else:
+        [r] = revert_entry(log_for(h).get(res.entry_id), h, log_for(h))
+        said = r.message
+        assert not r.ok and r.conflict
+    assert "~/NAS/media/Recordings didn't answer within 0.3 seconds (a network share that has gone away?)" in said, said
+    assert time.monotonic() - begun < 10
 
 
 # ------------------------------------------------------------------ a rule put back
@@ -125,6 +215,41 @@ def test_undo_of_a_rule_for_a_folder_of_screenshots_alone_just_puts_it_back(tmp_
     assert r.ok and (h.home / RULE).read_text() == before
 
 
+def test_undo_asks_for_a_folder_inside_that_loses_the_line_that_kept_it(tmp_path, cat):
+    """~/Pictures/Screenshots is emptied all along; the change undone had a folder in it left alone."""
+    h = computer(tmp_path, {"Pictures/Screenshots/WorkRecordings/a.png": "x"}, ({TMPFILES_TIMER: "enabled"}, None), saves="Pictures/Screenshots/WorkRecordings", rule="e ~/Pictures/Screenshots - - - cmM:30d\n")
+    before = (h.home / RULE).read_text()
+    res = go(h, option(cat, h, "Stop deleting what is in ~/Pictures/Screenshots/WorkRecordings"))
+    assert res.ok and "x " in (h.home / RULE).read_text()
+    log = log_for(h)
+    (h.home / "Pictures/Screenshots/notes.txt").write_text("x")          # (goes by the rule as it is too: nothing to ask about)
+    (h.home / "Pictures/Screenshots/WorkRecordings/contract.odt").write_text("x")
+    [r] = revert_entry(log.get(res.entry_id), h, log)
+    assert not r.ok and r.conflict and "1 file that isn't" in r.message and "WorkRecordings/contract.odt" in r.message and "notes" not in r.message, r
+    (h.home / "Pictures/Screenshots/WorkRecordings/contract.odt").unlink()
+    [r] = revert_entry(log.get(res.entry_id), h, log)
+    assert r.ok and (h.home / RULE).read_text() == before, r
+
+
+@pytest.mark.parametrize("since", ["edited", "deleted"])
+def test_revert_anyway_says_what_the_rule_then_deletes(tmp_path, cat, since):
+    h = computer(tmp_path, timer=({TMPFILES_TIMER: "enabled"}, None))
+    res = go(h, option(cat, h, "Stop deleting what is in ~/Music/Recordings"))
+    rule, log = h.home / RULE, log_for(h)
+    rule.unlink() if since == "deleted" else rule.write_text(f"e {h.home}/Pictures/Screenshots - - - cmM:7d\n")
+    (h.home / "Music/Recordings/original.wav").write_text("x")
+    [r] = revert_entry(log.get(res.entry_id), h, log)
+    assert not r.ok and r.conflict and since in r.message and "original.wav" in r.message and "is then deleted by age" in r.force_does, r
+
+
+def test_undo_asks_where_a_line_of_the_rule_cant_be_judged(tmp_path):
+    h = computer(tmp_path, timer=NEXT_LOGIN)
+    now = f"e {h.home}/a - - - cmM:30d\n"
+    for line in (f"e {h.home}/b/* - - - cmM:30d", f"x {h.home}/b/keep-*"):
+        assert line.split()[1] in rule_put_back(h, h.home / RULE, now + line + "\n", now)
+        assert not rule_put_back(h, h.home / RULE, now + line + "\n", line + "\n" + now)
+
+
 # ------------------------------------------------------------------ what the check says
 
 def test_a_rule_that_waits_for_the_next_login_is_warned_of(tmp_path, cat):
@@ -132,6 +257,11 @@ def test_a_rule_that_waits_for_the_next_login_is_warned_of(tmp_path, cat):
     o = looked(cat, h)[0]
     assert o.status is Status.WARN and "is again from your next login on" in o.summary and "1 file that isn't" in o.summary
     assert [e.value for e in o.evidence if e.label == "In a folder it names"] == ["~/Music/Recordings/original.wav"]
+    # one that runs without being enabled deletes them now
+    h.runner.handlers["systemctl"] = FakeUserSystemctl({TMPFILES_TIMER: "disabled"}, {TMPFILES_TIMER: "active"})
+    o = looked(cat, h)[0]
+    assert o.status is Status.WARN and "is applied until you log out, and also deletes 1 file that isn't" in o.summary, o
+    assert [e.value for e in o.evidence if e.label.startswith("This app's rule")] == ["is applied only until you log out"]
     # not where it stays off
     h.runner.handlers["systemctl"] = FakeUserSystemctl(*OFF)
     assert "next login" not in looked(cat, h)[0].summary
@@ -142,6 +272,16 @@ def test_screenshots_filed_by_date_are_found(tmp_path, cat, depth):
     h = shots(tmp_path, {"Pictures/Screenshots/" + "2026/" * depth + f"{i}.png": "x" for i in range(3)})
     o = looked(cat, h)[0]
     assert o.status is Status.WARN and o.summary.startswith("3 screenshots"), o
+
+
+def test_a_folder_of_any_name_that_holds_other_things_isnt_counted_far_down(tmp_path, cat):
+    """Spectacle can save in ~/Documents, among projects with pictures of their own."""
+    h = shots(tmp_path, {"Documents/a.png": "x", "Documents/2026/b.png": "x", "Documents/2026/12/30/c.png": "x", "Documents/site/src/assets/icons/d.png": "x"})
+    (h.home / ".config").mkdir(exist_ok=True)
+    (h.home / ".config/spectaclerc").write_text(f"[ImageSave]\nimageSaveLocation={(h.home / 'Documents').as_uri()}\n")
+    assert looked(cat, h)[0].summary.startswith("4 screenshots")                      # nothing else there: filed by date
+    (h.home / "Documents/letter.odt").write_text("x")
+    assert looked(cat, h)[0].summary.startswith("2 screenshots")
 
 
 @skip_if_root

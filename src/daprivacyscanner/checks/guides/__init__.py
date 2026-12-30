@@ -776,19 +776,50 @@ def go_with(folder: Path, files: Iterable[Path], rule: dict[str, str]) -> list[P
     return [f for f in files if goes[f.parent] and (f.name not in names or emptied_by(rule, f))]
 
 
-def not_to_empty(folder: Path, rule: dict[str, str], shown: str) -> str:
-    """Why the rule mustn't empty a folder: it goes by age alone, and takes whatever else is in there. "" where only screenshots and recordings are."""
-    from ...remote import SHARE_WAIT, reachable
+def not_to_empty(folder: Path, rule: dict[str, str], shown: str, goes_now: Callable[[Path], bool] = lambda f: False) -> str:
+    """Why the rule mustn't empty a folder: it goes by age alone, and takes whatever else is in there. "" where only screenshots and recordings are, or
+    what goes already (`goes_now`)."""
+    from ...host import NoAnswer
+    from ...remote import SHARE_WAIT, in_time, reachable
     from ..desktop import not_captures
     if not reachable(folder):
         return f"{shown} didn't answer within {SHARE_WAIT:g} seconds (a network share that has gone away?), so what is in it isn't known."
-    others, unseen = not_captures(folder)
-    if others := go_with(folder, others, rule):
+    try:
+        others, unseen = in_time(not_captures, folder, timeout=LOOK_WAIT)
+    except NoAnswer:
+        return f"{shown} couldn't be looked through within {LOOK_WAIT:g} seconds, so what is in it isn't known."
+    if others := [f for f in go_with(folder, others, rule) if not goes_now(f)]:
         n = len(others)
         named = ", ".join(str(f.relative_to(folder)) for f in others[:3]) + (f" and {n - 3} more" if n > 3 else "")
         return (f"{shown} also holds {n} file{'s' if n != 1 else ''} that {'aren' if n != 1 else 'isn'}'t screenshots or recordings ({named}), and the "
                 f"rule would delete {'them' if n != 1 else 'it'} too. Move {'them' if n != 1 else 'it'} somewhere else first.")
     return f"Some of {shown} can't be looked through, and the rule would delete what is in there too." if unseen else ""
+
+
+LOOK_WAIT = 60.0                            # seconds a folder that answers is looked through for at most, before a rule empties it
+
+
+def _emptied(rule: dict[str, str], unlike: dict[str, str] | None = None) -> dict[Path, str]:
+    """The folders a rule empties by a line of their own (in_place), each with its name in the rule: `unlike` another rule, those alone that a line has a
+    say in, or in what is inside, that isn't the same in both. Raises NoAnswer where a folder is on a network share that has gone away: following the
+    links above it waits for that share."""
+    from ...remote import SHARE_WAIT, in_time
+
+    def look() -> dict[Path, str]:
+        out = {d: c for d in dict.fromkeys(map(in_place, rule)) if (c := rule_over(rule, d)) and empties(rule[c]) and in_place(c) == d}
+        if unlike is None:
+            return out
+        other = [in_place(c) for c in {**unlike, **rule} if unlike.get(c) != rule.get(c)]
+        return {d: c for d, c in out.items() if any(at.is_relative_to(d) or d.is_relative_to(at) for at in other)}
+    return in_time(look, timeout=SHARE_WAIT)
+
+
+def _no_answer(host: Host, rule: dict[str, str]) -> str:
+    """What is said where _emptied got no answer: which folders are on a share, by the mount table alone."""
+    from ...remote import SHARE_WAIT, is_remote
+    away = [host.display(Path(c)) for c in rule if is_remote(c)]
+    return (f"{', '.join(away) or 'A folder that it names'} didn't answer within {SHARE_WAIT:g} seconds (a network share that has gone away?), so what is in "
+            f"{'them' if len(away) > 1 else 'it'} isn't known.")
 
 
 def _rule_file(scan: Scan, name: str) -> Path:
@@ -800,69 +831,96 @@ def clean_up_begins(scan: Scan, name: str, rule: dict[str, str] | None = None, a
     on (asked again as it is), and what to say of it beforehand. `name`: the rule the change is for; `rule`: the one for screenshots as that change leaves
     it, else the one that is there; `asked`: the folders the change is about. A rule from before named a folder that recordings of the user's were kept in
     since the clean-up was off: "Delete thumbnails not used for 30 days" had them deleted (the review of 9a60707)."""
+    from ...host import NoAnswer
     known, screenshots, thumbnails = _known_folders(scan), _rule_file(scan, "screenshots"), _rule_file(scan, "thumbnails")
-    home, off = scan.host.home, "The daily clean-up is off now. Turned on, it would go by the app's rule for old"
+    home, on = scan.host.home, "This turns systemd's daily clean-up on for good, and that goes by the app's rule for old"
 
     def shown(host: Host, path: Path) -> str:
         return host.display(path if path.is_relative_to(home) else next(iter(by_links(path, known)), path))
 
-    def lines(host: Host) -> tuple[dict[str, str], list[str]]:
-        if rule is not None:
-            return rule, []
-        text = read_text(host, screenshots) or ""
-        folders, patterns = tmpfiles_folders(text)
-        return folders, patterns + by_hand(text)
-
-    def others(folders: dict[str, str]) -> list[Path]:
-        return [d for d in dict.fromkeys(map(in_place, folders)) if d not in asked and emptied_by(folders, d) == d]
+    def lines(host: Host) -> tuple[dict[str, str], list[str], list[str]]:
+        text = "" if rule is not None else read_text(host, screenshots) or ""
+        return (rule or {}, [], []) if rule is not None else (*tmpfiles_folders(text), by_hand(text))
 
     def why_not(host: Host) -> list[str]:
-        folders, unknown = lines(host)
-        out = [f"{off} screenshots too, which has a line that the app can't judge ({ln}): change {host.display(screenshots)} by hand first." for ln in unknown[:1]]
-        out += [f"{off} screenshots too. {why} Or take the folder out of that rule first: “Stop deleting what is in {shown(host, d)}”, in the guide about screenshots."
-                for d in others(folders) if (why := not_to_empty(d, folders, shown(host, d)))]
+        (folders, patterns, unknown), conf = lines(host), host.display(screenshots)
+        out = [f"{on} screenshots too, which has a line that the app can't judge ({ln}): change {conf} by hand first." for ln in unknown[:1]]
+        out += [f"{on} screenshots too, which names a folder in a way that reaches others beside it ({p}): set it again in the guide about screenshots, or "
+                f"change {conf} by hand, first." for p in patterns[:1]]
+        try:
+            out += [f"{on} screenshots too. {why} Or take the folder out of that rule first: “Stop deleting what is in {shown(host, d)}” in the guide about "
+                    f"screenshots, or its line in {conf}."
+                    for d in _emptied(folders) if d not in asked and (why := not_to_empty(d, folders, shown(host, d)))]
+        except NoAnswer:
+            out.append(f"{on} screenshots too. {_no_answer(host, folders)}")
         odd = [ln.strip() for ln in _tmpfiles_lines(read_text(host, thumbnails) or "") if not _THUMBNAILS_LINE.fullmatch(ln.strip())] if name != "thumbnails" else []
-        return out + [f"{off} thumbnails too, which has a line that the app didn't write ({ln}): change {host.display(thumbnails)} by hand first." for ln in odd[:1]]
+        return out + [f"{on} thumbnails too, which has a line that the app didn't write ({ln}): change {host.display(thumbnails)} by hand first." for ln in odd[:1]]
     host, too = scan.host, []
     folders = lines(host)[0]
-    if places := others(folders):
-        too.append("empties " + ", ".join(f"{shown(host, d)} (after {days_of(folders[rule_over(folders, d) or ''])} days)" for d in places))
+    try:
+        if places := {d: c for d, c in _emptied(folders).items() if d not in asked}:
+            too.append("empties " + ", ".join(f"{shown(host, d)} (after {days_of(folders[c])} days)" for d, c in places.items()))
+    except NoAnswer:
+        pass                                    # (why_not says so)
     if name != "thumbnails" and expire_rule(scan, "thumbnails"):
         too.append("deletes thumbnails not used for 30 days")
-    say = [f"The daily clean-up is off now, and this turns it on. By the app's rules, it then {' and '.join(too)} too."] if too else []
-    if theirs := _others_rules(scan):
-        say.append(f"The daily clean-up is off now, and this turns it on: it goes by the rules of yours or of other programs as well ({', '.join(theirs[:4])}"
-                   + (f" and {len(theirs) - 4} more" if len(theirs) > 4 else "") + ").")
-    return why_not, say
+    theirs = _others_rules(scan)
+    say = [f"By the app's own, it then {' and '.join(too)} too."] * bool(too) + [
+        f"Those of yours or of other programs apply as well: {', '.join(theirs[:4])}" + (f" and {len(theirs) - 4} more." if len(theirs) > 4 else ".")] * bool(theirs)
+    return why_not, [" ".join(["This turns systemd's daily clean-up on for good, and that goes by every rule there is.", *say])] if say else []
 
 
-def clean_up_comes(host: Host) -> bool:
-    """Whether systemd's daily clean-up runs, or does from the next login on: enabled, and stopped for now. Also where that can't be told."""
+def clean_up_state(host: Host) -> str:
+    """How systemd's daily clean-up of the user's files is: "on", "until logout" (it runs, and isn't enabled), "next login" (enabled, and doesn't run now),
+    "off", or "" where that can't be told."""
     from ...host import NoAnswer
     try:
-        return "enabled" == systemctl_state(host, "is-enabled", TMPFILES_TIMER, user=True) or systemctl_state(host, "is-active", TMPFILES_TIMER, user=True) == "active"
+        stays, runs = systemctl_state(host, "is-enabled", TMPFILES_TIMER, user=True) == "enabled", systemctl_state(host, "is-active", TMPFILES_TIMER, user=True) == "active"
     except NoAnswer:
-        return True
+        return ""
+    return ("on" if stays else "until logout") if runs else "next login" if stays else "off"
 
 
 def rule_put_back(host: Host, path: Path, back: str, now: str) -> str:
-    """Why the rule for old screenshots isn't put back without being asked again, for the undo of a change to it: it would empty a folder it doesn't now
-    and that holds something else ("" for any other file). What was put there since relied on the rule being gone."""
-    if path.name != "60-daprivacyscanner-screenshots.conf" or not clean_up_comes(host):
+    """Why the rule for old screenshots isn't put back without being asked again, for the undo of a change to it: it would delete something that isn't a
+    screenshot or a recording, and that the rule as it is now doesn't ("" for any other file). What was put there since relied on that."""
+    from ...host import NoAnswer
+    if path.name != "60-daprivacyscanner-screenshots.conf" or clean_up_state(host) == "off":
         return ""
-    folders, was = tmpfiles_folders(back)[0], tmpfiles_folders(now)[0]
-    return " ".join(why for d in dict.fromkeys(map(in_place, folders)) if emptied_by(folders, d) == d and emptied_by(was, d) is None
-                    and (why := not_to_empty(d, folders, host.display(d))))
+    (folders, patterns), (was, _) = tmpfiles_folders(back), tmpfiles_folders(now)
+    if unknown := [ln for ln in [*patterns, *by_hand(back)] if ln not in now]:
+        return f"It has a line that the app can't judge ({unknown[0]}), so what it would delete isn't known."
+
+    def goes_now(f: Path) -> bool:
+        return emptied_by(was, f if any(Path(c).name == f.name for c in was) else f.parent) is not None
+
+    try:
+        places = _emptied(folders, was)
+    except NoAnswer:
+        return _no_answer(host, {**was, **folders})
+    return " ".join(why for d, c in places.items() if (why := not_to_empty(d, folders, host.display(Path(c)), goes_now)))
 
 
 _THUMBNAILS_LINE = re.compile(r'e\s+("?)/.*/thumbnails\1 - - - 30d')
 
 
 def _others_rules(scan: Scan) -> list[str]:
-    """The files of rules for the user's clean-up that aren't the app's own (tmpfiles.d(5): the folders they are read from), as shown."""
-    host, own = scan.host, [scan.paths.config_home / "user-tmpfiles.d", scan.paths.data_home / "user-tmpfiles.d"]
-    found = [host.display(f) for d in own for f in children(d) if f.name.endswith(".conf") and not f.name.startswith("60-daprivacyscanner-")]
-    return found + [f"{d}/{f.name}" for d in ("/usr/local/share/user-tmpfiles.d", "/usr/share/user-tmpfiles.d") for f in listed(host, d, ".conf") or []]
+    """The files of rules for the user's clean-up that aren't the app's own, as shown: from every folder that `systemd-tmpfiles --user` reads (tried with
+    `--cat-config`), those of one name once, as it does."""
+    host, env, found = scan.host, scan.host.environ, dict[str, str]()
+    runtime = env.get("XDG_RUNTIME_DIR") or f"/run/user/{host.uid}"
+    for d in (str(scan.paths.config_home), *(env.get("XDG_CONFIG_DIRS") or "/etc/xdg").split(":"), runtime, str(scan.paths.data_home),
+              *(env.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":")):
+        mine = d.startswith(f"{host.home}/")
+        folder = Path(d) / "user-tmpfiles.d"
+        for f in (children(folder) if mine else listed(host, str(folder), ".conf") or []) if folder.is_absolute() else []:
+            if f.name.endswith(".conf") and not f.name.startswith("60-daprivacyscanner-"):
+                try:
+                    there = f.stat().st_size > 0        # (an empty one, or a link to /dev/null, turns another of its name off)
+                except OSError:
+                    there = True
+                found.setdefault(f.name, "" if not there else host.display(f) if mine else f"{folder}/{f.name}")
+    return [shown for shown in found.values() if shown]
 
 
 def rule_with(folders: dict[str, str], folder: Path, days: int | None, also=()) -> dict[str, str]:
@@ -918,7 +976,23 @@ def expire_actions(scan: Scan, name: str, lines: list[str], text: str, timer: bo
         acts.append(WriteFile(path, lambda old: content, text, scan.host.display(path)))
     if timer and user_unit_off(scan.host, TMPFILES_TIMER):
         acts.append(UserUnitSet(TMPFILES_TIMER, True, "systemd's daily clean-up of your files, which applies the rule"))
-    return [a.provided(lambda host: " ".join(unless(host))) for a in acts] if unless else acts
+
+    def holds(host: Host) -> str:               # (one for all steps: the folders are looked through once for the plan)
+        return " ".join(unless(host)) if unless else ""
+    return [a.provided(holds) for a in acts] if unless else acts
+
+
+def units_stuck(host: Host, acts: list) -> list[str]:
+    """Why a unit that these steps turn on can't be (UserUnitSet.stuck: masked, say), for the option to say beforehand."""
+    from ...fix import FixError, UserUnitSet
+    out = []
+    for a in acts:
+        if isinstance(a, UserUnitSet):
+            try:
+                out.append(a.stuck(host))
+            except FixError as e:
+                out.append(f"{e}.")
+    return [why for why in out if why]
 
 
 def expire_rule(scan: Scan, name: str) -> str | None:

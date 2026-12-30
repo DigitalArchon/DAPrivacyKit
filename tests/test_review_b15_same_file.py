@@ -125,6 +125,14 @@ def test_a_photo_written_to_while_it_is_copied_isnt_cleaned(tmp_path, monkeypatc
     assert M._working_copy(M.Chosen(pic), folder).read_bytes() == pic.read_bytes()
 
 
+def test_a_photo_whose_size_isnt_told_is_copied_whole(tmp_path, monkeypatch):
+    """Some filesystems of a program's (FUSE) say 0 bytes of a file whose size they don't know, and then give what is in it."""
+    h = make_host(tmp_path, home_files={"pic.jpg": "x" * 5000})
+    real = os.fstat
+    monkeypatch.setattr(M.os, "fstat", lambda fd: os.stat_result([*real(fd)[:6], 0, *real(fd)[7:]]))
+    assert M._working_copy(M.Chosen(h.home / "pic.jpg"), tmp_path).stat().st_size == 5000
+
+
 def test_reading_a_photo_changes_nothing_of_that(tmp_path, monkeypatch):
     """When it was last read isn't what it is."""
     h, pic = card(tmp_path, monkeypatch)

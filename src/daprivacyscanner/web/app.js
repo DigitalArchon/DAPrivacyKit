@@ -2128,7 +2128,7 @@ function historyEntry(en, rerender) {
       // change of the same thing is reverted first, or this is left as it is
       const blocked = (r.blocked_by || []).length > 0;
       setStatus(r.ok ? `Reverted: ${en.title}.` : blocked ? `Not reverted: a later change of the same thing comes first.`
-        : r.conflict ? `Not reverted: ${en.title} has been changed since it was applied.`
+        : r.conflict ? `Not reverted: ${en.title}. The reason is beside it.`
         : `Not everything could be reverted: ${en.title}.`, r.ok ? "done" : r.conflict || blocked ? "warned" : "failed");
       takeRecheck(r);
       msg.className = `small ${r.ok ? "okmsg" : "errmsg"}`;
@@ -4345,7 +4345,7 @@ function browserOutbox(b, data, reload, showBtn, ui = BROWSER_UI) {
   });
   const turning = ui.pending.has(`outbox:${b.id}`);
   const stopped = o.permanent !== "stopped" ? null : h("div", { class: "warnbox small", key: "outbox-stopped" },
-    "Your permanent Outbox (~/Outbox) is set up but doesn't run now: what you put in it isn't cleaned. Tools → An Outbox that removes metadata turns it on again.");
+    "Your permanent Outbox (~/Outbox) is set up, but it doesn't clean what you put in it now. Tools → An Outbox that removes metadata says why, and how to put that right.");
   if (!o.on && o.permanent === "on") {
     return h("div", { class: "notebox info small", key: "outbox-permanent" }, h("b", {}, "Your Outbox. "),
       "You have the Outbox set up (~/Outbox): put a file in it, and copy the clean one from ~/Outbox/Cleaned into "

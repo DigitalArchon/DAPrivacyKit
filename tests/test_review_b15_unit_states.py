@@ -8,12 +8,13 @@ import os
 import pytest
 from conftest import make_host, make_scan, skip_if_root
 from daprivacyscanner.checks import load_all
+from daprivacyscanner.checks.guides import TMPFILES_TIMER
 from daprivacyscanner.fix import FixPlan, UserUnitSet, apply_plan, revert_entry
 from daprivacyscanner.model import Status
 from daprivacyscanner.tools import metadata as M
 from fakes import FakeUserSystemctl
 from test_metadata_tools import fake_mat2
-from test_review_b15_shown import go, log_for
+from test_review_b15_shown import go, log_for, shots
 from test_review_b15_verified import UNIT, outbox
 
 
@@ -46,15 +47,65 @@ def test_one_that_couldnt_be_put_back_isnt_changed(tmp_path, state, enable):
     h, sc, res = changed(tmp_path, (state, "inactive"), enable)
     assert not res.ok and f"{UNIT} is {state}" in res.error and (sc.units[UNIT], sc.active[UNIT]) == (state, "inactive"), res
     assert not any(v in c for c in sc.calls for v in ("enable", "disable", "start", "stop", "--now"))
-    if state.startswith("masked"):
-        assert f"`systemctl --user unmask {'--runtime ' if state.endswith('runtime') else ''}{UNIT}`" in res.error
+    way = {"masked": "unmask", "masked-runtime": "unmask --runtime", "linked": "enable --now" if enable else "disable --now"}.get(state, "start" if enable else "stop")
+    assert f"`systemctl --user {way} {UNIT}`" in res.error
+
+
+def test_one_masked_for_every_user_is_unmasked_for_every_user(tmp_path):
+    h = make_host(tmp_path)
+    h.runner.handlers["systemctl"] = FakeUserSystemctl({UNIT: "masked"}, {UNIT: "inactive"})
+    (h.root / "etc/systemd/user").mkdir(parents=True)
+    (h.root / "etc/systemd/user" / UNIT).symlink_to("/dev/null")
+    assert f"`sudo systemctl --global unmask {UNIT}`" in UserUnitSet(UNIT, True).stuck(h)
+
+
+def test_one_that_has_been_on_until_the_logout_since_is_off_again(tmp_path):
+    h, sc, res = changed(tmp_path, ("disabled", "inactive"), True)
+    sc.units[UNIT] = "enabled-runtime"
+    sc.until_logout.add(UNIT)
+    [r] = revert_entry(log_for(h).get(res.entry_id), h, log_for(h))
+    assert not r.ok and r.conflict and "now enabled-runtime, and running" in r.message, r
+    [r] = revert_entry(log_for(h).get(res.entry_id), h, log_for(h), force=True)
+    assert r.ok and (sc.units[UNIT], sc.active[UNIT]) == ("disabled", "inactive"), r
+
+
+@pytest.mark.parametrize("state, words", [("enabled-runtime", "enabled-runtime, and not running"), ("disabled", "disabled"), ("enabled", "enabled, and not running")])
+def test_how_one_is_is_said_in_full(state, words):
+    assert UserUnitSet._words((state, "inactive")) == words
+
+
+def test_an_entry_of_an_earlier_version_had_it_run(tmp_path):
+    """What `--now` made go together is all it recorded: enabled, until the logout or for good, and running."""
+    assert UserUnitSet._was({"before": "enabled-runtime", "after": "enabled"}, "before") == ("enabled-runtime", "active")
+
+
+def test_undoing_the_clean_ups_timer_by_force_says_what_it_goes_by(tmp_path):
+    h = make_host(tmp_path)
+    h.runner.handlers["systemctl"] = sc = FakeUserSystemctl({TMPFILES_TIMER: "enabled"}, {TMPFILES_TIMER: "inactive"})
+    res = go(h, FixPlan("x", "t", [UserUnitSet(TMPFILES_TIMER, True)]))
+    sc.units[TMPFILES_TIMER], sc.active[TMPFILES_TIMER] = "disabled", "inactive"
+    [r] = revert_entry(log_for(h).get(res.entry_id), h, log_for(h))
+    assert r.conflict and "goes by every rule there is" in r.force_does, r
 
 
 def test_nor_what_comes_before_it_in_the_plan(tmp_path, cat, monkeypatch):
     h, sc = outbox(tmp_path, cat, monkeypatch, "masked", "inactive")
     (h.home / "Outbox").rmdir()
-    res = apply_plan(plan_of(cat, h), h, log_for(h))
+    plan = plan_of(cat, h)
+    assert any(f"`systemctl --user unmask {UNIT}`" in b for b in plan.blockers)           # said before it is tried
+    plan.blockers.clear()
+    res = apply_plan(plan, h, log_for(h))
     assert not res.ok and "is masked" in res.error and not (h.home / "Outbox").exists(), res
+
+
+@pytest.mark.parametrize("key, label", [("desk.screenshots", "Keep screenshots for 30 days"), ("desk.thumbnails", "Delete thumbnails not used for 30 days")])
+def test_a_clean_up_that_is_masked_is_said_beforehand(tmp_path, cat, key, label):
+    h = shots(tmp_path, {"Pictures/Screenshots/a.png": "x", ".cache/thumbnails/normal/a.png": "x"})
+    h.runner.handlers["systemctl"] = FakeUserSystemctl({TMPFILES_TIMER: "masked"}, {TMPFILES_TIMER: "inactive"})
+    scan = make_scan(h, desktop=("kde",), plasma_major=6)
+    c = load_all()[key](cat[key])
+    plan = next(o.plan for s in c.plan_guide(scan, c.detect(scan)).steps for o in s.options if o.label == label)
+    assert any(f"`systemctl --user unmask {TMPFILES_TIMER}`" in b for b in plan.blockers), plan.blockers
 
 
 # ------------------------------------------------------------------ the Outbox
@@ -105,6 +156,26 @@ def test_the_outbox_is_set_up_only_where_it_cleans(tmp_path, cat, monkeypatch, i
     assert [c for s in g.steps for c in s.commands] == [command] and not any(s.done for s in g.steps if s.title == "Set up ~/Outbox")
     if state == "link":
         assert box.is_symlink() and (into == "dangling" or (h.home / "Elsewhere").is_dir())
+
+
+@skip_if_root
+def test_another_accounts_outbox_is_given_another_name(tmp_path, cat, monkeypatch):
+    """Nobody but its owner can change what may be done with it."""
+    h, _ = outbox(tmp_path, cat, monkeypatch, "enabled", "active")
+    box = h.home / "Outbox"
+    os.chmod(box, 0o500)
+    monkeypatch.setattr(M.os, "geteuid", lambda: box.stat().st_uid + 1)
+    assert M.outbox_not_ready(box) == "theirs"
+    r = check(cat).detect(make_scan(h))
+    assert r.status is Status.WARN and "belongs to another account" in r.summary, r
+    assert [c for s in guide(cat, h).steps for c in s.commands] == ["mv -i ~/Outbox ~/Outbox-old"]
+
+
+def test_one_that_watches_nothing_is_said_first(tmp_path, cat, monkeypatch):
+    """Whether its unit runs matters only where it could clean."""
+    h, _ = outbox(tmp_path, cat, monkeypatch, "disabled", "inactive")
+    turn(h.home / "Outbox", "link")
+    assert "~/Outbox is a link" in check(cat).detect(make_scan(h)).summary
 
 
 def test_a_link_put_there_after_the_plan_was_shown(tmp_path, cat, monkeypatch):

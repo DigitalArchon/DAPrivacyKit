@@ -1101,7 +1101,8 @@ def _working_copy(c: Chosen, folder: Path, follow: bool = False, stop=None) -> P
                     if stop is not None and stop():
                         raise Stopped()
                     dst.write(chunk)
-                    if dst.tell() > st.st_size:             # (one that something goes on writing to would never end)
+                    # (one that something goes on writing to would never end; some filesystems say 0 bytes of a file they don't know the size of)
+                    if dst.tell() > st.st_size and os.fstat(fd).st_size != st.st_size:
                         raise Replaced()
                 now = os.fstat(fd)
                 if (now.st_size, now.st_mtime_ns) != (st.st_size, st.st_mtime_ns) or dst.tell() < st.st_size:
@@ -1517,13 +1518,15 @@ def outbox_dir(home: Path) -> Path:
 
 def outbox_not_ready(folder: Path) -> str:
     """Why nothing put in the Outbox would be cleaned, for what is there: "missing", "link" (nothing is read or moved through one), "file", "shut" (its
-    owner can't open it, or put anything in it); "" where it is a folder of its own. The worker goes by it, and so do the check and the guide: with a link
-    there, files were said to be cleaned that weren't (the review of 9a60707)."""
+    owner can't open it, or put anything in it), "theirs" (another account's, that can't be used); "" where it is a folder of its own. The worker goes by
+    it, and so do the check and the guide: with a link there, files were said to be cleaned that weren't (the review of 9a60707)."""
     if folder.is_symlink():
         return "link"
     if not folder.is_dir():
         return "file" if folder.exists() else "missing"
-    return "" if os.access(folder, os.R_OK | os.W_OK | os.X_OK) else "shut"
+    if os.access(folder, os.R_OK | os.W_OK | os.X_OK):
+        return ""
+    return "shut" if folder.stat().st_uid == os.geteuid() else "theirs"
 
 
 def _free_name(folder: Path, name: str) -> Path:

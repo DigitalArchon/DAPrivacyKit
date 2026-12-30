@@ -495,7 +495,7 @@ def test_the_outbox_watches_only_where_its_unit_runs(tmp_path, cat, monkeypatch,
     assert (r.status.value == "pass") is watched, r
     if watched:
         return
-    assert "what you put in it isn't cleaned" in r.summary
+    assert ("only until you log out: what you put in it after that isn't cleaned" if active == "active" else "what you put in it isn't cleaned") in r.summary
     g = build(cat, h, "app.metadata_outbox")
     plan = next(p for p in g.plans if any(isinstance(a, UserUnitSet) for a in p.actions))
     log = log_for(h)

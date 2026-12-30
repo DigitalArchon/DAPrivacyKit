@@ -964,7 +964,7 @@ delete routes["POST /api/undo/forget"];
   check(text("#status-text") === "Administrator access was declined, so nothing was reverted." && $("#status").className === "failed",
         "a declined prompt while reverting says so in the status bar: " + text("#status-text"));
   revertBtn().click(); await tick(); await tick();
-  check(text("#status-text") === "Not reverted: Restrict SysRq has been changed since it was applied." && $("#status").className === "warned"
+  check(text("#status-text") === "Not reverted: Restrict SysRq. The reason is beside it." && $("#status").className === "warned"
         && text(".modal .history .entry").includes("has changed since"),
         "a revert that met a change made since doesn't say Reverted: " + text("#status-text"));
   $$(".modal .buttons button").at(-1).click(); await tick();

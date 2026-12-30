@@ -378,7 +378,10 @@ class FakeUserSystemctl:
             return CommandResult(argv, 0 if self.units[unit] == "enabled" else 1, self.units[unit] + "\n")
         if verb == "is-active":
             return CommandResult(argv, 0 if self.active[unit] == "active" else 3, self.active[unit] + "\n")
-        if verb == "disable" and unit in self.until_logout:
+        if "--runtime" in a:                        # (`disable --runtime`: that link goes, and the lasting one stays)
+            self.until_logout.discard(unit)
+            self.units[unit] = "disabled" if self.units[unit] == "enabled-runtime" else self.units[unit]
+        elif verb == "disable" and unit in self.until_logout:
             self.units[unit] = "enabled-runtime"
         elif verb in ("enable", "disable"):
             self.units[unit] = verb + "d"

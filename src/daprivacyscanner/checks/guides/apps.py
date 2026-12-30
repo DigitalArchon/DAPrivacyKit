@@ -10,7 +10,7 @@ from ...host import FormatChanged
 from .. import Scan
 from .._util import children, files_under, installed, isdir, isfile, read_jsonc, read_text
 from ..fixes import gset, in_use
-from . import evidence, guide, option, install, ff_prefs
+from . import evidence, guide, option, install, ff_prefs, units_stuck
 
 
 def _libreoffice(profile: Path) -> InUse:
@@ -387,7 +387,9 @@ def metadata_outbox(check, scan, outcome):
     in_the_way = {"link": ("~/Outbox is a link to another place, and the Outbox works only in a folder of its own.", "Remove the link: the folder it leads to stays, with "
                            "what is in it. Then set the Outbox up again, which makes a folder, and copy what is still to be cleaned into that.", "unlink ~/Outbox"),
                   "file": ("~/Outbox is a file, not a folder.", "Give the file another name. Then set the Outbox up again, which makes a folder.", "mv -i ~/Outbox ~/Outbox-old"),
-                  "shut": ("~/Outbox can't be opened, or nothing can be put in it.", "Give yourself the right to use it again.", "chmod u+rwx ~/Outbox")}
+                  "shut": ("~/Outbox can't be opened, or nothing can be put in it.", "Give yourself the right to use it again.", "chmod u+rwx ~/Outbox"),
+                  "theirs": ("~/Outbox belongs to another account of this computer, and it can't be opened, or nothing can be put in it.", "Give it another name. Then "
+                             "set the Outbox up again, which makes a folder of your own.", "mv -i ~/Outbox ~/Outbox-old")}
 
     def blocks(host) -> str:
         return in_the_way.get(outbox_not_ready(outbox_dir(host.home)), ("",))[0]
@@ -403,6 +405,7 @@ def metadata_outbox(check, scan, outcome):
     for a in acts:
         a.provided(blocks)
     blockers = [f"{why} {in_the_way[state][1]}"] if (why := blocks(host)) else []
+    blockers += units_stuck(host, acts)
     why = I.command_problem(command, "the Outbox")      # not there, or where another account could replace it
     if why:
         blockers.append(why)

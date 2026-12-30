@@ -986,7 +986,12 @@ def test_no_tempoutbox_with_the_permanent_outbox_or_a_closed_disk(host):
     asked = len(sc.calls)
     assert T.permanent_outbox(host) == "stopped" and len(sc.calls) == asked      # the page asks every two seconds, systemctl isn't
     sc.active["daprivacyscanner-outbox.path"] = "active"
-    assert T.permanent_outbox(host, within=0) == "on" and not B.default_outbox(host, B.BROWSERS["tor"])
+    assert T.permanent_outbox(host, within=0) == "stopped"      # there is no ~/Outbox to put anything in
+    (host.home / "Outbox").symlink_to("Elsewhere")
+    assert T.permanent_outbox(host) == "stopped"                # nor is anything put through a link cleaned
+    (host.home / "Outbox").unlink()
+    (host.home / "Outbox").mkdir(mode=0o700)
+    assert T.permanent_outbox(host) == "on" and not B.default_outbox(host, B.BROWSERS["tor"])
     assert T.outbox_view(host, "tor-browser", "Tor Browser")["permanent"] == "on"
     # with the RAM disk closed, nothing is looked at
     box = T.make_outbox(host, "Tor Browser")

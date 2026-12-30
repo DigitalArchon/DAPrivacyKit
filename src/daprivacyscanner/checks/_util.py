@@ -790,13 +790,19 @@ def systemctl_state(host: Host, verb: str, unit: str, user: bool = False) -> str
 
 def user_unit_off(host: Host, unit: str) -> str:
     """Why a unit of the user's session that is to watch or clean up doesn't: "" where it is enabled and runs. An enabled one that failed, or was stopped, does nothing until
-    the next login, and passed for one that does (the review of 43020bf, group 3)."""
+    the next login, and passed for one that does (the review of 43020bf, group 3); one that runs and isn't enabled does what it is to until the logout
+    (user_unit_runs)."""
     enabled, active = systemctl_state(host, "is-enabled", unit, user=True), systemctl_state(host, "is-active", unit, user=True)
-    if enabled == "enabled-runtime":
-        return f"{unit} is on only until you log out"
-    if enabled != "enabled":
-        return f"{unit} is {enabled or 'in an unknown state'}"
-    return "" if active == "active" else f"{unit} doesn't run now ({active or 'in an unknown state'})"
+    if active == "active":
+        return "" if enabled == "enabled" else f"{unit} runs only until you log out"
+    if enabled in ("enabled", "enabled-runtime"):
+        return f"{unit} doesn't run now ({active or 'in an unknown state'})"
+    return f"{unit} is {enabled or 'in an unknown state'}"
+
+
+def user_unit_runs(host: Host, unit: str) -> bool:
+    """Whether a unit of the user's session runs now, for however long."""
+    return systemctl_state(host, "is-active", unit, user=True) == "active"
 
 
 def installed(host: Host, *programs: str) -> bool:

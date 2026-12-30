@@ -610,9 +610,10 @@ _WATCHES: dict[Path, tuple[float, bool]] = {}       # the unit's file -> when it
 
 
 def permanent_outbox(host: Host, within: float = 5) -> str:
-    """The permanent Outbox (app.metadata_outbox): "on" where its path unit is there, enabled (linked from default.target.wants) and running, so that ~/Outbox is watched;
-    "stopped" where it is set up and doesn't run, or that can't be told; "" where it isn't set up. The page asks often: systemctl is asked again after `within` seconds."""
-    from . import integration
+    """The permanent Outbox (app.metadata_outbox): "on" where its path unit is there, enabled (linked from default.target.wants) and running, so that ~/Outbox is watched,
+    and that is a folder it works in; "stopped" where it is set up and doesn't clean, or that can't be told; "" where it isn't set up. The page asks often: systemctl is
+    asked again after `within` seconds."""
+    from . import integration, metadata
     d = Path(host.environ.get("XDG_CONFIG_HOME") or host.home / ".config") / "systemd" / "user"
     unit = f"{integration.OUTBOX_UNIT}.path"
     if not (d / unit).is_file() or not os.path.lexists(d / "default.target.wants" / unit):
@@ -622,7 +623,7 @@ def permanent_outbox(host: Host, within: float = 5) -> str:
         r = host.run("systemctl", "--user", "is-active", unit, timeout=3)
         runs = r.ok and r.stdout.strip() == "active"
         _WATCHES[d / unit] = time.monotonic(), runs
-    return "on" if runs else "stopped"
+    return "on" if runs and not metadata.outbox_not_ready(metadata.outbox_dir(host.home)) else "stopped"
 
 
 def make_outbox(host: Host, name: str) -> Path:

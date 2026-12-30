@@ -963,7 +963,7 @@ class MetadataOutbox(Check):
     def detect(self, scan: Scan) -> Outcome:
         from ..tools import integration as I
         from ..tools.metadata import outbox_dir, outbox_not_ready
-        from ._util import user_unit_off
+        from ._util import user_unit_off, user_unit_runs
         units = I.outbox_units(scan.paths.config_home, I.program(scan.host.environ))
         present = {p: read_text(scan.host, p) for p in units}
         mat2 = installed(scan.host, "mat2")
@@ -972,15 +972,19 @@ class MetadataOutbox(Check):
             return warned("Not set up: an optional folder, ~/Outbox, that makes clean copies of the files you put in it.",
                           *ev)
         off = user_unit_off(scan.host, f"{I.OUTBOX_UNIT}.path")
-        ev += [Evidence.path("Units", scan.host.display(next(iter(units)).parent)), Evidence.val("Watching ~/Outbox", f"no: {off}" if off else "yes")]
+        runs = not off or user_unit_runs(scan.host, f"{I.OUTBOX_UNIT}.path")
+        ev += [Evidence.path("Units", scan.host.display(next(iter(units)).parent)),
+               Evidence.val("Watching ~/Outbox", "yes" if not off else "only until you log out" if runs else f"no: {off}")]
         if any(present[p] != text for p, text in units.items()):
             return warned("The Outbox was set up by another copy or version of the app: Set up… writes it again for "
                           "this one.", *ev)
-        if off:
-            return warned(f"The Outbox is set up but isn't watching ~/Outbox ({off}): what you put in it isn't cleaned. Set up… turns it on again.", *ev)
         if why := {"missing": "~/Outbox isn't there", "file": "~/Outbox is a file, not a folder", "shut": "~/Outbox can't be opened, or nothing can be put in it",
+                   "theirs": "~/Outbox belongs to another account, and can't be used",
                    "link": "~/Outbox is a link to another place, and it works only in a folder of its own"}.get(outbox_not_ready(outbox_dir(scan.host.home))):
             return warned(f"The Outbox is set up, but {why}, so nothing is cleaned. Set up… says how to put that right.", *ev)
+        if off:
+            return warned(("The Outbox watches ~/Outbox only until you log out: what you put in it after that isn't cleaned." if runs else
+                           f"The Outbox is set up but isn't watching ~/Outbox ({off}): what you put in it isn't cleaned.") + " Set up… puts that right, or says how.", *ev)
         if not mat2:
             return warned("The Outbox is set up, but mat2 isn't installed, so it can't clean anything.", *ev)
         return passed("Files put in ~/Outbox are cleaned of metadata into ~/Outbox/Cleaned.", *ev)

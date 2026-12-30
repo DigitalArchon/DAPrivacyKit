@@ -174,10 +174,11 @@ def _expiry(scan: Scan, name: str) -> str | None:
 
 
 def _not_applied(scan: Scan, name: str) -> str:
-    """Why the app's rule of that name, which is there, isn't applied: "" where it is, or there is none."""
-    from ._util import user_unit_off
+    """That the app's rule of that name, which is there, isn't applied, or is until the logout alone, and why: "" where it is, or there is none."""
+    from ._util import user_unit_off, user_unit_runs
     from .guides import TMPFILES_TIMER, expire_rule
-    return user_unit_off(scan.host, TMPFILES_TIMER) if expire_rule(scan, name) else ""
+    off = user_unit_off(scan.host, TMPFILES_TIMER) if expire_rule(scan, name) else ""
+    return "" if not off else "is applied only until you log out" if user_unit_runs(scan.host, TMPFILES_TIMER) else f"isn't applied ({off})"
 
 
 @register
@@ -237,7 +238,7 @@ class Thumbnails(Check):
             else:
                 expire = None                 # couldn't read the setting: not assumed either way
         if off := _not_applied(scan, "thumbnails"):
-            ev.append(Evidence.val("This app's rule that deletes unused ones", f"isn't applied: {off}"))
+            ev.append(Evidence.val("This app's rule that deletes unused ones", off))
         if _expiry(scan, "thumbnails"):
             ev.append(Evidence.val("Deleted when unused for", "30 days (a rule of this app's, daily)"))
             expire = True
@@ -864,7 +865,7 @@ class Screenshots(Check):
     id = "desk.screenshots"
 
     def detect(self, scan: Scan) -> Outcome:
-        from .guides import as_known, by_hand, clean_up_comes, days_of, empties, expire_rule, go_with, in_place, rule_over, tmpfiles_folders
+        from .guides import as_known, by_hand, clean_up_state, days_of, empties, expire_rule, go_with, in_place, rule_over, tmpfiles_folders
         host = scan.host
 
         def shown(path) -> str:
@@ -877,7 +878,8 @@ class Screenshots(Check):
         # named like one: the rule may empty only those), but never Pictures, Videos or the home itself, where they sit among
         # photos and everything else (a Spectacle saving to Pictures made every photo count): what is there is judged
         # by name, below. Each by where it really is: by two paths, or through a link beside it, its files counted twice
-        dirs = {real(d) for d in (*screenshot_dirs(scan), *chosen_screenshot_dirs(scan))}
+        named = {real(d) for d in (*screenshot_dirs(scan), *chosen_screenshot_dirs(scan))}
+        dirs = set(named)
         videos = xdg_user_dir(host, scan.paths, "VIDEOS") or host.home / "Videos"
         spectacle = (scan.kde.get("spectaclerc", "ImageSave", "imageSaveLocation")           # Plasma 6 (VERIFY)
                      or scan.kde.get("spectaclerc", "General", "defaultSaveLocation"))      # Plasma 5
@@ -909,15 +911,17 @@ class Screenshots(Check):
             at = {c: in_place(c) for c in sorted(folders) if empties(folders[c]) and rule_over(folders, c) == c}
             return {c: found for c, d in at.items() if (found := go_with(d, not_captures(d)[0], folders))}
         written = expire_rule(scan, "screenshots") or ""
-        # (one that isn't applied now is again once the clean-up is on: at the next login, where it is enabled and was only stopped)
-        waits = not rule and bool(written) and clean_up_comes(host)
-        beside = beside_them(tmpfiles_folders(written)[0] if waits else folders)
+        # (one that the clean-up doesn't go by for good may all the same: until the logout, where it runs without being enabled, and from the next login on,
+        # where it is enabled and was only stopped)
+        when = {"until logout": "is applied until you log out, and also deletes", "next login": "isn't applied now, and is again from your next login on: it then also deletes"
+                }.get(clean_up_state(host)) if written and not rule else None
+        beside = beside_them(tmpfiles_folders(written)[0] if when else folders)
         others = [f for found in beside.values() for f in found]
-        if others and waits:
-            return warned(f"The rule that deletes old screenshots isn't applied now, and is again from your next login on: it then also deletes {len(others)} "
+        if others and when:
+            return warned(f"The rule that deletes old screenshots {when} {len(others)} "
                           f"file{'s' if len(others) > 1 else ''} that {'aren' if len(others) > 1 else 'isn'}'t screenshots or recordings. Move "
                           f"{'them' if len(others) > 1 else 'it'} somewhere else, or have the rule leave the folder alone (Guide…).",
-                          Evidence.val("This app's rule that deletes old ones", f"isn't applied: {_not_applied(scan, 'screenshots')}"),
+                          Evidence.val("This app's rule that deletes old ones", _not_applied(scan, "screenshots")),
                           *[Evidence.path("The rule names", shown(c)) for c in beside], *[Evidence.path("In a folder it names", shown(f)) for f in others[:5]])
         if others:
             return warned(f"The rule that deletes old screenshots also deletes {len(others)} "
@@ -928,10 +932,14 @@ class Screenshots(Check):
         kept, loose = Tally(), Tally()          # in a folder the rule empties; anywhere else, kept for good
         # (each file is counted once, and by the line that reaches it: a folder can be inside another. A single one that a line keeps, written by
         # hand, isn't: it is kept on purpose, and named; and a drive mounted in one is no part of what the rule reaches)
+        # Counted as deep as the rule goes: programs file them by year, month and day. But a folder of any name that Spectacle saves in can be ~/Documents:
+        # in one that holds other things too, what is further down is no screenshot
+        mixed = {d for d in dirs - named if over(d) not in covered and any(not_captures(d))}
         apart = dirs | {p for p in map(in_place, folders) if any(p.is_relative_to(d) for d in dirs)}
-        apart |= {m for d in apart for m in _mounted_in(d)}
-        for d in apart:                 # (as deep as the rule goes: programs file them by year, month and day)
-            t = tally(d, pattern=IMAGE, but=apart)
+        drives = {m: d in mixed for d in sorted(apart) for m in _mounted_in(d) if d not in mixed or len(m.relative_to(d).parts) <= 3}
+        apart |= set(drives)
+        for d in apart:
+            t = tally(d, pattern=IMAGE, but=apart, max_depth=2 if d in mixed or drives.get(d) else 64)
             if over(d) in covered:
                 kept += t
             else:
@@ -955,7 +963,7 @@ class Screenshots(Check):
         emptying, patterns = tmpfiles_folders(written)
         off = _not_applied(scan, "screenshots") if patterns or by_hand(written) or any(map(empties, emptying.values())) else ""
         if off:
-            ev.append(Evidence.val("This app's rule that deletes old ones", f"isn't applied: {off}"))
+            ev.append(Evidence.val("This app's rule that deletes old ones", off))
         ev += alone + (emptied(list(ages)) if ages else [])
         if own:
             return unknown("Couldn't tell how long screenshots and recordings are kept: the rule that deletes old ones has "
@@ -973,7 +981,7 @@ class Screenshots(Check):
                           f"(such as straight in Pictures){'' if all(map(empties, folders.values())) else ' or left alone by it'}; the oldest is {age} day{'' if age == 1 else 's'} old.",
                           *ev, Evidence.val("Oldest", f"{age} days"))
         return warned(f"{what} kept; the oldest is {age} day{'' if age == 1 else 's'} old."
-                      + (f" The rule that deletes old ones isn't applied ({off}): Guide… turns it on again." if off else ""), *ev,
+                      + (f" The rule that deletes old ones {off}: Guide… puts that right, or says how." if off else ""), *ev,
                       Evidence.val("Oldest", f"{age} days"))
 
 

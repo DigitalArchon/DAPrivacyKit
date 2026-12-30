@@ -545,7 +545,7 @@ once it is put back, and compared as values, not as text (`300` is read as `uint
 (locked by the administrator, or put back by a program) fails the step with what it is now; one that didn't go back
 isn't "reverted" and can be tried again. `UserUnitSet` records whether a unit was enabled and whether it ran, two
 things (`--now` made them one: Undo started an Outbox that had been stopped), changes nothing where systemctl doesn't say,
-and puts each back by itself, one that was on until the logout alone (`enable --runtime`) too. One it couldn't put back (static, linked, masked…) is refused before the plan's first step. The checks of what a unit does (the Outbox, the daily clean-up) want it enabled *and*
+and puts each back by itself, one that was on until the logout alone (`enable --runtime`) too. One it couldn't put back (static, linked, masked…) is refused before the plan's first step, and the option says so beforehand, with the command that does it by hand (`UserUnitSet.stuck`). The checks of what a unit does (the Outbox, the daily clean-up) want it enabled *and*
 running (`_util.user_unit_off`), and their guides start one that stopped. A `WriteFile` may name a command run after writing and again after reverting (`then`):
 `bus_reload` has the session bus read its service files again, which dbus-broker needs before it sees a user
 service file (an override starting `/bin/false`) in a folder made since it started. KDE settings are compared
@@ -3053,7 +3053,7 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
   look (`OutboxLooks`); a stalled copy was cleaned half-written before. The working copy goes in the runtime folder
   when it has room for it and the cleaned copy (`_outbox_work`), else in a hidden folder inside `~/Outbox`, on the
   disk the original is on, never `/tmp`. A run that stops anyway says so in a notification. Nothing is deleted.
-  `~/Outbox` has to be a folder of its own: the worker reads and moves nothing through a link, so where it is a link, a file, shut or gone the check doesn't pass, and the guide says what
+  `~/Outbox` has to be a folder of its own: the worker reads and moves nothing through a link, so where it is a link, a file, another account's, shut or gone the check doesn't pass, the browser tool doesn't point to it, and the guide says what
   to do (`metadata.outbox_not_ready`, which all three go by). What a link leads to isn't changed.
 - **File chooser** (`tools/pick.py`): pywebview's dialog in the window, zenity or kdialog in a browser, else a
   typed path. In the window, what GTK's chooser adds to the recent-files list (every file chosen, and a rewrite of
@@ -3471,10 +3471,13 @@ is no lapse (`presentationBusy`), and isn't shown by What it changed… either (
   a mode, a path escaped as in a shell, `My\ Shots`, which systemd refuses, or an age that counts when a file was looked at) makes the check unknown, and the guide changes nothing while there is one, and says which. Files are counted by where they really are, once, and paths shown as the user knows them (`as_known`: by `~/Pictures`, not by
   what it is a link to). A folder of the rule that has become a link since is one it does nothing with, and can be taken out. The check says what a rule in place takes besides, one that reaches other folders, and one that isn't applied since its timer doesn't run.
   The clean-up goes by every rule there is, so a fix that turns it on is asked what else that begins (`guides.clean_up_begins`): it isn't turned on while another rule of the app's would
-  delete something else than screenshots, and says otherwise which folders are emptied, and whose other rules there are. The same is asked again right before each step (`Action.provided`), for a
-  file put there since the plan was shown. Taking a change back that would have the rule empty a folder again asks first where something else is in it by now (`guides.rule_put_back`), and a
-  rule that waits for the next login (its timer enabled and stopped) is warned of as one in force is. Screenshots are looked for as deep as the rule goes (`2026/12/30/`); where not all of
-  the folder was seen, that is said, and none found is no pass.
+  delete something else than screenshots, and says otherwise which folders are emptied, and whose other rules there are (in every folder that `systemd-tmpfiles --user` reads). The same is
+  asked again right before each step (`Action.provided`), for a file put there since the plan was shown; what is said then can name the user's files, so History keeps a sentence without them
+  (`FixError.kept`). Taking a change back that would have the rule delete what it doesn't now and that is no screenshot asks first (`guides.rule_put_back`), also where it takes the line away
+  that kept a folder inside another; "Revert anyway" says it too. Following the folders of a rule waits 10 seconds at most: one can be on a share that has gone. A rule is warned of as one
+  in force is while it waits for the next login (its timer enabled and stopped), and while it runs until the logout alone (`guides.clean_up_state`). Screenshots are looked for as deep as the
+  rule goes (`2026/12/30/`), but no further than two folders down in one of any name that Spectacle saves in and that holds other things too; where not all of the folder was seen, that is
+  said, and none found is no pass.
 - **Before you travel** (`tools/travel.py`): the scan's own checks that matter on a trip, with their last
   results and buttons. No detection of its own.
 - **Folders kept in memory** (`mount_tmpfs`: `~/.cache/thumbnails`, `~/.local/share/gvfs-metadata`, and
