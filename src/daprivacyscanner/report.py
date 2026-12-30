@@ -286,6 +286,8 @@ _SYSTEMS = frozenset("bin boot dev etc home lib lib64 media mnt opt proc root ru
 def _goes_on(s: str, i: int, words: bool = False) -> int:
     """Where the "/" is that shows that a path goes on though a separator comes at s[i] (`words`: or only more words); -1 where it ends there."""
     m = _GOES_ON.match(s, i) or (_MORE_WORDS.match(s, i) if words else None)
+    if m and m.group(0).lstrip()[0] == "(" and ")" not in m.group(0):         # ("~/Documents (read/write)")
+        return -1
     return -1 if m is None or (_STOP_WORDS | _LINKING if words else _STOP_WORDS).intersection(_IN_WORDS.findall(m.group(0))) else m.end() - 1
 
 
@@ -566,8 +568,8 @@ class Redactor:
         """How far the path at s[i] ("~/") goes by what is there on the disk (_Disk.along): i + 2 where nothing is."""
         end = self.disk.along(self.home, s, i + 2)
         first = s[i + 2:].partition("/")[0]
-        if end == i + 2 and first in self._elsewhere:
-            end = self.disk.along(self._elsewhere[first], s, i + 3 + len(first))
+        if first in self._elsewhere:            # (there can be one of that name under home as well)
+            end = max(end, self.disk.along(self._elsewhere[first], s, at) if s[(at := i + 3 + len(first)) - 1:at] == "/" else end)
         return end
 
     def _extent(self, s: str, i: int, before: str, on_disk: bool = True) -> int:

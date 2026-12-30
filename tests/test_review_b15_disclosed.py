@@ -529,6 +529,22 @@ def test_an_export_asks_nothing_of_a_share(cat, tmp_path, monkeypatch):
     assert report._Disk(at_home).there(f"{at_home.home}/a/b")
 
 
+def test_a_folder_elsewhere_and_one_of_its_name_at_home(tmp_path):
+    """Pictures set to /data/Pictures, and an old ~/Pictures still there: "~/[redacted], John holiday.png is readable"."""
+    host = make_host(tmp_path, home_files={"Pictures/old.png": "x", ".config/user-dirs.dirs": f'XDG_PICTURES_DIR="{tmp_path}/data/Pictures"\n'})
+    (tmp_path / "data/Pictures").mkdir(parents=True)
+    (tmp_path / "data/Pictures/Smith, John holiday.png").write_text("x")
+    red = report.Redactor(host)
+    assert red.text(f"{tmp_path}/data/Pictures/Smith, John holiday.png is readable by others.") == "~/[redacted] is readable by others."
+    assert red.text("~/Pictures/old.png and ~/Pictures are readable") == "~/[redacted] and ~/[redacted] are readable"
+
+
+def test_what_is_in_brackets_after_a_folder_that_is_there_stays(tmp_path):
+    red = report.Redactor(make_host(tmp_path, home_files={"Work/x": "x"}))
+    assert red.text("~/Work (read/write) isn't private.") == "~/[redacted] (read/write) isn't private."
+    assert red.text("~/Work (Jones)/Zed is open.") == "~/[redacted] is open."
+
+
 def test_a_computers_name_as_a_volume_group_has_it(tmp_path):
     """An installer names the volume group after the computer: "jones--pc--vg-root" is /dev/mapper's way to write jones-pc-vg, root."""
     red = report.Redactor(make_host(tmp_path, files={"/proc/sys/kernel/hostname": "jones-pc.acme.example\n"}))

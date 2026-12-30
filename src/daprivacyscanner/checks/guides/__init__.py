@@ -650,7 +650,7 @@ def _tmpfiles_line(line: str) -> tuple[str, str]:
     """What a line of a rule of the app's own is: ("folder", its path, as systemd has it: no "/" at its end, nor two in a row), ("pattern", what
     it is) for one that empties whatever fits it (written before the names were escaped), or ("other", "") for all else: of another kind
     ("X", "e!"), with more in it than the app writes (after `x PATH`, "# my recordings" is a mode and a user, and systemd passes the whole line over),
-    or that keeps what fits a pattern."""
+    that keeps what fits a pattern, or whose path is escaped as in a shell (`My\\ Shots`, which systemd refuses) or has a ".." in it."""
     import shlex
     try:
         kind, field, *rest = shlex.split(line)
@@ -660,7 +660,11 @@ def _tmpfiles_line(line: str) -> tuple[str, str]:
             or kind == "e" and rest[:3] == ["-"] * 3 and rest[4:] in ([], ["-"]) and days_of(line) is not None):
         return "other", ""
     path = re.sub(r"%%|\\(.)", lambda m: m[1] or "%", field)
-    if field == shlex.split(tmpfiles_path(path) or "''")[0]:
+    own = tmpfiles_path(path) or "''"
+    # (systemd's escapes aren't a shell's: a field with one is read only if it is as the app writes it)
+    if "\\" in line and line.split(None, 1)[1][:len(own)] != own or ".." in path.split("/"):
+        return "other", ""
+    if field == shlex.split(own)[0]:
         return "folder", "/" + "/".join(p for p in path.split("/") if p not in ("", "."))
     return ("pattern", field) if kind == "e" else ("other", "")
 

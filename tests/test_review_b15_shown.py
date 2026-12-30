@@ -987,6 +987,22 @@ def test_a_folder_that_is_a_link_by_now_is_said_to_keep_only_what_isnt_emptied_w
     assert looked(cat, h)[1][STOP_OUTER].side_effects[0].endswith("except what is in ~/drive (after 7 days), which the rule goes on emptying.")
 
 
+@pytest.mark.parametrize("line", [f"x {OUT}/My\\ keep", f'x "{OUT}/Keep \\[a\\]"', f"x {OUT}/../Screenshots/Keep", f"x {OUT}/My\\x20keep", "e ~/Pictures/My\\ Shots - - - cmM:30d"])
+def test_a_path_escaped_as_in_a_shell_isnt_read_as_systemd_doesnt(tmp_path, cat, line):
+    """`My\\ keep` was "still left alone", and systemd passes such a line over ("Failed to parse line") and deletes what is in it; `\\x20` it reads, and the app didn't."""
+    h = shots(tmp_path, NESTED | {"Pictures/Screenshots/My keep/b.png": "x"}, rule=f"{OUTER_30}\n{line}\n")
+    o, opts = looked(cat, h)
+    assert o.status is Status.UNKNOWN and "can't judge" in o.summary, o.summary
+    assert all(p.blockers and not p.actions for p in opts.values())
+
+
+@pytest.mark.parametrize("line", ['x "%s/My keep"', "x '%s/My keep'", "x %s/Keep/"])
+def test_a_plain_path_somebody_wrote_is_read(tmp_path, cat, line):
+    h = shots(tmp_path, NESTED | {"Pictures/Screenshots/My keep/b.png": "x", "Pictures/Screenshots/Keep/c.png": "x"}, rule=f"{OUTER_30}\n{line % OUT}\n")
+    o, opts = looked(cat, h)
+    assert o.status is not Status.UNKNOWN and any("is still left alone" in t for t in opts["Keep screenshots for 90 days"].side_effects)
+
+
 def test_a_folder_of_an_earlier_links_is_named_when_one_is_taken_out(tmp_path, cat):
     """~/Pictures was a link when the rule was made, and is a folder again: the line by where it led stays, and would delete what is kept from now on if it ever led there again."""
     h = shots(tmp_path, {OUT.removeprefix("~/") + "/a.png": "x"}, rule=f"{OUTER_30}\ne {tmp_path}/drive/Pictures/Screenshots - - - cmM:30d\ne ~/Videos/Screencasts - - - cmM:30d\n")
