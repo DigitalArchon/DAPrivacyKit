@@ -546,6 +546,30 @@ def test_a_share_on_a_folder_that_a_fix_made(tmp_path, dead, monkeypatch, how): 
     assert d.is_dir()
 
 
+@pytest.mark.parametrize("owned", [(), ("runs.json", "Exchange/")])
+def test_reverting_waits_for_a_silent_share_once(tmp_path, dead, monkeypatch, owned):  # noqa: F811
+    """Not ten seconds for the app's own files in the folder, and then ten more for the folder."""
+    d = tmp_path / "made"
+    record = MakeDir(d, "made", owned=owned).apply(None)
+    waited = []
+    monkeypatch.setattr(remote, "mounts", lambda mountinfo=None: [("/", "ext4"), (str(d), "nfs4")])
+    monkeypatch.setattr(remote, "answers", lambda *a, **k: bool(waited.append("answers")))
+    real = remote.in_time
+
+    def in_time(fn, *a, **k):
+        try:
+            return real(fn, *a, **k)
+        except remote.NoAnswer:
+            waited.append(fn)
+            raise
+    monkeypatch.setattr(remote, "in_time", in_time)
+    dead(d, "silent")
+    r = MakeDir.revert(record, None)
+    dead(d, None)
+    assert r.ok and "was left" in r.message and "doesn't answer" in r.message
+    assert len(waited) == 1 and d.is_dir()
+
+
 def test_whether_a_folder_that_a_fix_made_is_there(tmp_path):
     h, d, entry = made(tmp_path)
     record = entry["records"][0]

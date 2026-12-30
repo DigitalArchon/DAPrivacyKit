@@ -3161,7 +3161,10 @@ class MakeDir(Action):
         from .remote import reachable
         if not record.get("created"):
             return RevertResult(True, "Nothing to undo")
-        for name, folder in MakeDir._owned(record) if reachable(record["path"]) else []:
+        owned = MakeDir._owned(record)
+        if owned and not reachable(record["path"]):         # said now: the folder itself would be waited for once more
+            return RevertResult(True, f"{_shown(record['path'])} was left: the drive or network share there doesn't answer")
+        for name, folder in owned:
             p = os.path.join(record["path"], name)
             try:
                 st = os.lstat(p)
