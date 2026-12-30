@@ -646,33 +646,48 @@ def tmpfiles_path(path) -> str | None:
     return p
 
 
-def tmpfiles_folders(rule: str) -> tuple[dict[str, str], list[str]]:
-    """What the lines of a rule of the app's own clean: each folder one names (as systemd has the path: no "/" at its end, nor two in a row), with its
-    line, and the patterns that empty whatever fits them (written before the names were escaped; one that keeps it: kept_by_hand)."""
+def _tmpfiles_line(line: str) -> tuple[str, str]:
+    """What a line of a rule of the app's own is: ("folder", its path, as systemd has it: no "/" at its end, nor two in a row), ("pattern", what
+    it is) for one that empties whatever fits it (written before the names were escaped), or ("other", "") for all else: of another kind
+    ("X", "e!"), with more in it than the app writes (after `x PATH`, "# my recordings" is a mode and a user, and systemd passes the whole line over),
+    or that keeps what fits a pattern."""
     import shlex
+    try:
+        kind, field, *rest = shlex.split(line)
+    except ValueError:
+        return "other", ""
+    if not (kind == "x" and all(f == "-" for f in rest[:5]) and not rest[5:]
+            or kind == "e" and rest[:3] == ["-"] * 3 and rest[4:] in ([], ["-"]) and days_of(line) is not None):
+        return "other", ""
+    path = re.sub(r"%%|\\(.)", lambda m: m[1] or "%", field)
+    if field == shlex.split(tmpfiles_path(path) or "''")[0]:
+        return "folder", "/" + "/".join(p for p in path.split("/") if p not in ("", "."))
+    return ("pattern", field) if kind == "e" else ("other", "")
+
+
+def _tmpfiles_lines(rule: str) -> list[str]:
+    # (as systemd's: not at the other marks Python ends a line at)
+    return [ln for ln in rule.split("\n") if ln.strip() and ln.lstrip()[0] not in "#;"]
+
+
+def tmpfiles_folders(rule: str) -> tuple[dict[str, str], list[str]]:
+    """What the lines of a rule of the app's own clean: each folder one names, with its line, and the patterns that empty whatever fits them. The lines
+    it can't judge are by_hand's."""
     folders: dict[str, str] = {}
     patterns: list[str] = []
-    for line in rule.split("\n"):                       # (as systemd's: not at the other marks Python ends a line at)
-        if not line.strip() or line.lstrip()[0] in "#;":
-            continue
-        try:
-            field = shlex.split(line)[1]
-        except (ValueError, IndexError):
-            continue
-        path = re.sub(r"%%|\\(.)", lambda m: m[1] or "%", field)
-        if field == shlex.split(tmpfiles_path(path) or "''")[0]:
-            path = "/" + "/".join(p for p in path.split("/") if p not in ("", "."))
-            if path not in folders or empties(line) and not empties(folders[path]):     # (the first counts; one that keeps it keeps it from an outer one's)
-                folders[path] = line
-        elif empties(line):
-            patterns.append(field)
+    for line in _tmpfiles_lines(rule):
+        what, path = _tmpfiles_line(line)
+        if what == "pattern":
+            patterns.append(path)
+        elif what == "folder" and (path not in folders or empties(line) and not empties(folders[path])):
+            folders[path] = line                        # (the first counts; one that keeps it keeps it from an outer one's)
     return folders, patterns
 
 
-def kept_by_hand(rule: str) -> list[str]:
-    """The lines of a rule of the app's own that keep whatever fits a pattern ("x ~/Pictures/Screenshots/keep-*.png"): the app writes none, and
-    left them out of what it wrote next, and of what it said is kept."""
-    return [ln.strip() for ln in rule.split("\n") if ln.strip() and not empties(ln) and not tmpfiles_folders(ln)[0]]
+def by_hand(rule: str) -> list[str]:
+    """The lines of a rule of the app's own that somebody wrote and the app can't judge ("x ~/Pictures/Screenshots/keep-*.png"): what they keep or
+    delete isn't known, so nothing is claimed of a rule with one, and it isn't changed."""
+    return [ln.strip() for ln in _tmpfiles_lines(rule) if _tmpfiles_line(ln)[0] == "other"]
 
 
 def empties(line: str) -> bool:
@@ -680,10 +695,15 @@ def empties(line: str) -> bool:
     return not line.lstrip().startswith("x")
 
 
+_AGE = re.compile(r"(\d+)(w|d|h|min|m|s|)")
+_AGE_SECONDS = {"w": 604800, "d": 86400, "h": 3600, "min": 60, "m": 60, "s": 1, "": 1}
+
+
 def days_of(line: str) -> int | None:
-    """After how many days a line of a rule of the app's own empties its folder; None for another's writing, or one that keeps it."""
-    m = re.search(r":(\d+)d\s*$", line)
-    return int(m.group(1)) if m and empties(line) else None
+    """After how many days a line of a rule of the app's own empties its folder, one begun counted whole; None for one that keeps it, or whose age isn't
+    of the kind the app writes (by when a file was made or changed: one that counts when it was looked at too can keep a file for good)."""
+    m = re.search(r"\scmM:((?:\d+(?:w|d|h|min|m|s|))+)(?:\s+-)?\s*$", line)
+    return -(-sum(int(n) * _AGE_SECONDS[u] for n, u in _AGE.findall(m.group(1))) // 86400) if m and empties(line) else None
 
 
 def in_place(folder) -> Path:
@@ -696,23 +716,33 @@ def in_place(folder) -> Path:
 def as_known(scan: Scan, path) -> Path:
     """A path of in_place as its user knows it: by ~/Pictures, or by home, where that is a link to where it is. It is shown so, and what it is
     called is then left out of a shared report as everything under home is."""
+    p = Path(path)
+    return next(iter(by_links(p, _known_folders(scan))), p) if not p.is_relative_to(scan.host.home) else p
+
+
+def _known_folders(scan: Scan) -> list[Path]:
     from .._util import xdg_user_dir
-    p, home = Path(path), scan.host.home
-    if not p.is_relative_to(home):
-        for base in (*(d for n in ("PICTURES", "VIDEOS") if (d := xdg_user_dir(scan.host, scan.paths, n) or home / n.capitalize())), home):
-            real = os.path.realpath(base)
-            if str(base) != real and p.is_relative_to(real):
-                return base / p.relative_to(real)
-    return p
+    home = scan.host.home
+    return [*(xdg_user_dir(scan.host, scan.paths, n) or home / n.capitalize() for n in ("PICTURES", "VIDEOS")), home]
 
 
-def rule_over(folders: dict[str, str], folder) -> str | None:
-    """The folder of tmpfiles_folders whose line decides what becomes of the files in `folder`: the nearest at or above it,
-    as systemd-tmpfiles has it (tried with it: a folder with a line of its own, `e` or `x`, is left out of the outer one's,
+def by_links(path, folders) -> list[Path]:
+    """The other paths a file or folder has through those of `folders` that are links, or have one above them."""
+    p, out = Path(path), list[Path]()
+    for base in folders:
+        real = os.path.realpath(base)
+        if str(base) != real and p.is_relative_to(real) and (q := base / p.relative_to(real)) not in (p, *out):
+            out.append(q)
+    return out
+
+
+def rule_over(folders: dict[str, str], path) -> str | None:
+    """The folder of tmpfiles_folders whose line decides what becomes of the files in a folder (or of a file): the nearest at or above it,
+    as systemd-tmpfiles has it (tried with it: what has a line of its own, `e` or `x`, is left out of the outer one's,
     in whatever order they are). None where no line reaches: it goes through no link, nor into another filesystem.
-    It knows the folders inside by their paths' words: one named by another path (`in_place`) isn't left out, and both lines reach it. Then the one that
+    It knows what is inside by its path's words: one named by another path (`in_place`) isn't left out, and both lines reach it. Then the one that
     empties it soonest decides."""
-    real, reach = in_place(folder), []
+    real, reach = in_place(path), []
     for c, line in folders.items():
         top = in_place(c)
         if os.path.islink(top) or not real.is_relative_to(top):
@@ -727,18 +757,33 @@ def rule_over(folders: dict[str, str], folder) -> str | None:
     return min(reach)[2] if reach else None
 
 
-def rule_in_place(folders: dict[str, str]) -> dict[str, str]:
-    """The lines of a rule, each by its folder's one path (in_place): systemd-tmpfiles then leaves out of a folder those inside it that have their own. Of
-    two for one folder, the one that decides now."""
-    out: dict[str, str] = {}
-    for c, line in folders.items():
-        p = in_place(c)
-        path, days = tmpfiles_path(p), days_of(line)
-        if str(p) != c and path is not None:
-            line = f"x {path}" if not empties(line) else expiry_line(path, days) if days is not None else line
-        have = out.get(str(p))
-        if have is None or (not empties(line), days or 0) < (not empties(have), days_of(have) or 0):
-            out[str(p)] = line
+def rule_with(folders: dict[str, str], folder: Path, days: int | None, also=()) -> dict[str, str]:
+    """The lines of a rule with one folder (in_place) emptied after so many days, or kept (None). Every line keeps the words it was written with: a
+    link on the way can be a folder again, or the other way round, and systemd goes by the words (written anew by where they led just then, what was to be
+    kept went once ~/Pictures/Screenshots was no link any more). All lines that are for this folder now are changed; one that keeps it is
+    written by every path it is known by (`also`), and stays where no line around it is for now. And what is inside a folder that a line empties, with a gentler line of its own, has
+    that one by the outer line's words too: by its own alone, both would reach it, and the sooner one decide."""
+    out = dict(folders)
+    names = [c for c in out if in_place(c) == folder]
+    if not names or days is None:
+        names += [n for n in dict.fromkeys(map(str, (folder, *also))) if n not in names]
+    for n in names:
+        if (field := tmpfiles_path(n)) is not None:
+            out[n] = f"x {field}" if days is None else expiry_line(field, days)
+    more = True
+    while more:                             # (it ends: what is added is always gentler than the line it is added for)
+        more = False
+        for c, line in [*out.items()]:
+            if not empties(line):
+                continue
+            top = os.path.realpath(c)
+            for inner, own in [*out.items()]:
+                place = in_place(inner)
+                if str(place) == top or not place.is_relative_to(top) or empties(own) and (days_of(own) or 0) <= (days_of(line) or 0):
+                    continue
+                name = str(Path(c) / place.relative_to(top))
+                if name not in out and (field := tmpfiles_path(name)) is not None:
+                    out[name], more = f"x {field}" if not empties(own) else expiry_line(field, days_of(own) or 0), True
     return out
 
 

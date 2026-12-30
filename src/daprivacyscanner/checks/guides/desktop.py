@@ -12,8 +12,8 @@ from ...guide import Guide, Input, Step
 from .._util import (files_under, isdir, isfile, processes, read_text, recent_files, recent_hrefs,
                      systemctl_state)
 from ..fixes import _gnome_family, gset, kset, thumbnail_deletions
-from . import (FLATHUB_ADD, as_known, days_of, empties, evidence, expire_actions, expire_rule, expiry_line, guide, in_place, kept_by_hand, option,
-               rule_in_place, rule_over, tmpfiles_available, tmpfiles_folders, tmpfiles_path, unit_exists)
+from . import (FLATHUB_ADD, as_known, by_hand, by_links, days_of, empties, evidence, expire_actions, expire_rule, guide, in_place, option,
+               rule_over, rule_with, tmpfiles_available, tmpfiles_folders, tmpfiles_path, unit_exists)
 
 
 THUMBNAILS_IN_MEMORY_MB = 200
@@ -362,18 +362,38 @@ GNOME_SCREENSHOT = "org.gnome.gnome-screenshot"          # Cinnamon's and older 
 def screenshots(check, scan, outcome):
     import time
     from ...fix import MakeDir
+    from .._util import uri_path, xdg_user_dir
     from ..desktop import FOLDER_NOTES, chosen_screenshot_dirs, not_captures, screenshot_dirs
     host = scan.host
 
     def shown_as(path) -> str:
         return host.display(as_known(scan, path))
-    # (each folder by its one path, in the rule too: Pictures can be a link, and Spectacle save by the path it leads to)
+    # (each folder by its one path: Pictures can be a link, and Spectacle save by the path it leads to. The rule's lines stay by the words they have)
     dirs = [*dict.fromkeys(in_place(d) for d in screenshot_dirs(scan) if isdir(d))]
     chosen = [d for d in dict.fromkeys(in_place(d) for d in chosen_screenshot_dirs(scan) if isdir(d)) if d not in dirs]
     written = expire_rule(scan, "screenshots") or ""
-    now = rule_in_place(tmpfiles_folders(written)[0])       # what the rule empties already, and leaves alone
-    by_hand = [f"The rule has a line of your own that the app can't keep in it ({ln}): change ~/.config/user-tmpfiles.d/60-daprivacyscanner-screenshots.conf by hand."
-               for ln in kept_by_hand(written)[:1]]
+    now = tmpfiles_folders(written)[0]       # what the rule empties already, and leaves alone
+    own = [f"The rule has a line that the app didn't write and can't judge ({ln}): change ~/.config/user-tmpfiles.d/60-daprivacyscanner-screenshots.conf by hand."
+           for ln in by_hand(written)[:1]]
+    places = [*dict.fromkeys(map(in_place, now))]
+    links = [*screenshot_dirs(scan), *chosen_screenshot_dirs(scan), xdg_user_dir(host, scan.paths, "PICTURES") or host.home / "Pictures",
+             xdg_user_dir(host, scan.paths, "VIDEOS") or host.home / "Videos", host.home]
+
+    def lines_for(d, rule: dict) -> list[str]:
+        return [rule[c] for c in rule if in_place(c) == d]
+
+    def empties_it(d, rule: dict) -> Path | None:
+        """The folder whose line has the rule empty this one: itself, or one it is in (None where none does)."""
+        over = rule_over(rule, d)
+        return in_place(over) if over and empties(rule[over]) else None
+
+    def alone(d, rule: dict) -> bool:
+        """Whether the rule has a line that keeps this one, and none that empties it."""
+        return bool(lines_for(d, rule)) and not any(map(empties, lines_for(d, rule)))
+
+    def days(d, rule: dict) -> str:
+        n = days_of(rule[over]) if (over := rule_over(rule, d)) else None
+        return shown_as(d) + (f" (after {n} days)" if n is not None else "")
     steps = []
     # gnome-screenshot saves into Pictures itself unless told otherwise; a rule can't expire loose
     # files there, so it gets a folder of its own first
@@ -390,25 +410,28 @@ def screenshots(check, scan, outcome):
                                               "want gone into the new folder, or delete them."])]))
         dirs = [target]
 
-    def keep_for(folders: list, days: int, label: str, recommended: bool, only: str):
+    def keep_for(folders: list, after: int, label: str, recommended: bool, only: str):
         """The option that has these folders emptied of what is older. The rule goes by age alone, and takes whatever else
         is in them, now or later: a folder that holds something else, or couldn't be looked through, isn't offered."""
         blockers, acts = [], []
-        cutoff = time.time() - days * 86400
+        cutoff = time.time() - after * 86400
         # one file holds the rule of every folder: those of the others stay as they are, and every line where it is (in another
         # order it was another rule, offered for good)
-        rule = now | {str(d): expiry_line(line, days) for d in folders if (line := tmpfiles_path(d))}
+        rule = now
+        for d in folders:
+            rule = rule_with(rule, d, after)
+        names = {Path(c).name for c in rule}
 
         def taken(d, files) -> list:
             """Those of the files in d that go by its line: a folder inside with a line of its own is left to that one (a recording
             the rule kept for 90 days went at once with the screenshots around it that were over 30 days old)."""
-            by = {folder: rule_over(rule, folder) == str(d) for folder in {f.parent for f in files}}
-            return [f for f in files if by[f.parent] and str(f) not in rule]            # (nor a file a line keeps, written by hand)
+            goes = {folder: empties_it(folder, rule) == d for folder in {f.parent for f in files}}
+            return [f for f in files if goes[f.parent] and (f.name not in names or empties_it(f, rule))]            # (nor a file a line keeps, written by hand)
         for d in folders:
-            shown, line = shown_as(d), tmpfiles_path(d)
+            shown = shown_as(d)
             others, unseen = not_captures(d)
             others = taken(d, others)
-            if line is None:
+            if tmpfiles_path(d) is None:
                 blockers.append(f"{shown} has a name that can't be written in a rule safely.")
             elif d.is_symlink():
                 blockers.append(f"{shown} is a link, and systemd's clean-up doesn't go through one.")
@@ -420,8 +443,8 @@ def screenshots(check, scan, outcome):
                                 f"too. Move {'them' if n != 1 else 'it'} somewhere else first.")
             elif unseen:
                 blockers.append(f"Some of {shown} can't be looked through, and the rule would delete what is in there too.")
-        if blockers or by_hand:
-            return option(check, label, [], blockers=by_hand + blockers, recommended=recommended)
+        if blockers or own:
+            return option(check, label, [], blockers=own + blockers, recommended=recommended)
         for d in folders:
             old = []
             for f in taken(d, files_under(d)[0]):
@@ -432,92 +455,90 @@ def screenshots(check, scan, outcome):
                 if max(st.st_mtime, st.st_ctime) < cutoff and f.name not in FOLDER_NOTES:
                     old.append(f)
             if old:
-                acts.append(DeleteFiles(d, old, f"screenshots and recordings older than {days} days", shown_as(d),
+                acts.append(DeleteFiles(d, old, f"screenshots and recordings older than {after} days", shown_as(d),
                                         prune=False))
-        too = [path for path in now if Path(path) not in folders and by(path) == path]
+        too = [p for p in places if p not in folders and empties_it(p, rule) == p]
         acts += expire_actions(scan, "screenshots", list(rule.values()), f"Delete everything in {', '.join(shown_as(d) for d in folders)} "
-                                                           f"once it is {days} days old")
-        goes_on = [f"The rule goes on emptying {', '.join(kept(p) for p in too)} too: the step about "
+                                                           f"once it is {after} days old")
+        goes_on = [f"The rule goes on emptying {', '.join(days(p, rule) for p in too)} too: the step about "
                    f"{'that folder' if len(too) == 1 else 'each'} has how to stop that."] if too and acts else []
-        inside = [d for d in chosen if d not in folders and str(d) not in now and rule_over(rule, d) in {str(f) for f in folders}]
-        alone = [Path(p) for p in now if not empties(now[p]) and Path(p) not in folders and any(Path(p).is_relative_to(d) for d in folders)]
+        inside = [d for d in chosen if d not in folders and not lines_for(d, now) and empties_it(d, rule) in folders]
+        stays = [p for p in places if p not in folders and alone(p, rule) and any(p.is_relative_to(d) for d in folders)]
         if inside:
             goes_on.append(f"What is in {', '.join(map(shown_as, inside))}, where Spectacle saves, goes too: it is inside.")
-        if alone:
-            goes_on.append(f"What is in {', '.join(map(shown_as, alone))} is still left alone.")
+        if stays:
+            goes_on.append(f"What is in {', '.join(map(shown_as, stays))} is still left alone.")
         return option(check, label, acts, recommended=recommended, side_effects=goes_on + [
             "Checked daily. Age counts from when a file was made or last changed, not when you last looked at it: "
             "move one you want to keep somewhere else.", only,
             "What the rule deletes is deleted for good; reverting stops the rule, it doesn't bring anything back."])
 
-    def kept(path: str) -> str:
-        days = days_of(now[path])
-        return shown_as(path) + (f" (after {days} days)" if days is not None else "")
-
-    def by(d) -> str:
-        """The folder whose line has the rule empty this one: itself, or one it is in ("" where none does)."""
-        over = rule_over(now, d)
-        return over if over and empties(now[over]) else ""
-
     def stop(d) -> list:
-        """The option that takes one folder out of the rule, where the rule empties it: the other ones' lines stay. Inside
-        another folder that is in the rule, or that the app offers to have emptied, it gets a line that keeps it: without one the outer
-        folder's took it on (what was to be kept from then on went after 30 days instead of 90), or did once that was in the rule again. By the
-        paths' words, not by what reaches it now: a link can be a folder again, and a drive mounted there be gone."""
-        line = tmpfiles_path(d)
-        if line is None or not (by(d) or str(d) in now and empties(now[str(d)])):       # (one that is a link by now has a line that does nothing)
+        """The option that takes one folder out of the rule, where the rule empties it: the other ones' lines stay. Inside another folder that is in the
+        rule, or that the app offers to have emptied, it gets a line that keeps it: without one the outer folder's took it on (what was to be kept from then on
+        went after 30 days instead of 90), or did once that was in the rule again; and so does one of the desktop's own beside another, which was put back in
+        the rule with that one."""
+        if tmpfiles_path(d) is None or empties_it(d, now) is None and not any(map(empties, lines_for(d, now))):       # (one that is a link by now has a line that does nothing)
             return []
-        shown, rule = shown_as(d), {p: v for p, v in now.items() if p != str(d)}
-        if any(q != d and d.is_relative_to(q) for q in (*dirs, *chosen, *map(Path, now))):
-            rule = now | {str(d): f"x {line}"}
-        # (a line that keeps a folder inside this one stays: it does nothing now, and what was to be kept from then on went once this one was emptied again)
-        lines = [*rule.values()]
-        still = [p for p in now if p != str(d) and by(p) == p and Path(p).is_relative_to(d)]
-        if by_hand:
-            return [option(check, f"Stop deleting what is in {shown}", [], blockers=by_hand)]
+        shown = shown_as(d)
+        if own:
+            return [option(check, f"Stop deleting what is in {shown}", [], blockers=own)]
+        inside = any(q != d and (d.is_relative_to(q) or d.is_relative_to(os.path.realpath(q))) for q in (*dirs, *chosen, *places))
+        rule = rule_with(now, d, None, by_links(d, links)) if inside or d in dirs and len(dirs) > 1 else {c: now[c] for c in now if in_place(c) != d}
+        # what goes all the same: a folder inside with a line of its own, and, of one that is a link, where it leads
+        leads = Path(os.path.realpath(d))
+        still = [p for p in dict.fromkeys(map(in_place, rule)) if p != d and p != leads and p.is_relative_to(leads) and empties_it(p, rule) == p]
+        if leads != d and (at := empties_it(leads, rule)):
+            still.insert(0, at)
+        # (a folder of an earlier link's: ~/Pictures led there when the line was written, and may again)
+        away = [p for p in dict.fromkeys(map(in_place, rule)) if p != d and p.name == d.name and empties_it(p, rule) == p and not os.path.lexists(p)]
         return [option(check, f"Stop deleting what is in {shown}", expire_actions(
-            scan, "screenshots", lines, f"Stop deleting what is in {shown}", timer=False),
+            scan, "screenshots", [*rule.values()], f"Stop deleting what is in {shown}", timer=False),
             side_effects=[f"What is in {shown} is kept from then on, for as long as you keep it"
-                          + (f", except what is in {', '.join(map(kept, still))}, which the rule goes on emptying." if still else ".")])]
+                          + (f", except what is in {', '.join(days(p, rule) for p in still)}, which the rule goes on emptying." if still else "."),
+                          *([f"The rule still names {', '.join(days(p, rule) for p in away)}, which {'isn' if len(away) == 1 else 'aren'}'t there now: should "
+                             f"{shown} ever lead there, what is in it is emptied. {'It has a step' if len(away) == 1 else 'Each has a step'} here to stop that."]
+                            if away else [])])]
 
     def says(d) -> str:
         """What the rule does with a folder now, as a sentence."""
-        over = by(d)
+        over = empties_it(d, now)
         if over:
-            return f" The rule empties it now: {kept(over)}" + ("." if over == str(d) else ", which it is in.")
-        return " The rule leaves it alone now." if str(d) in now else ""
+            return f" The rule empties it now: {days(over, now)}" + ("." if over == d else ", which it is in.")
+        return " The rule leaves it alone now." if alone(d, now) else ""
 
-    opts = [keep_for(dirs, days, f"Keep screenshots for {days} days", rec,
-                     "Only the screenshots folder, and everything put in it, whatever it is: screenshots saved elsewhere are "
-                     "left alone.") for days, rec in ((30, True), (90, False))] if dirs else []
+    # (one that was taken out of the rule isn't put back in with the others: it has a step of its own, below)
+    back = [d for d in dirs if not alone(d, now)] or dirs
+    opts = [keep_for(back, n, f"Keep screenshots for {n} days", rec,
+                     f"Only {' and '.join(map(shown_as, back))}, and everything put in {'it' if len(back) == 1 else 'them'}, whatever it is: screenshots "
+                     "saved elsewhere are left alone.") for n, rec in ((30, True), (90, False))] if dirs else []
     for d in chosen:
         shown = shown_as(d)
         steps.append(Step(f"The folder Spectacle saves to: {shown}",
                           "You chose this folder yourself, so the app can't know that only screenshots and recordings "
                           "are ever put in it. A rule deletes everything in it by age, whatever it is: only use one if "
                           "nothing else is kept there." + says(d),
-                          options=[keep_for([d], days, f"Delete everything in {shown} after {days} days", False,
+                          options=[keep_for([d], n, f"Delete everything in {shown} after {n} days", False,
                                             f"Everything in {shown} goes, whatever it is, what you put there later too.")
-                                   for days in (30, 90)] + stop(d)))
-    for d in (Path(p) for p in now if Path(p) not in (*dirs, *chosen)):
-        if not empties(now[str(d)]):
+                                   for n in (30, 90)] + stop(d)))
+    for d in (p for p in places if p not in (*back, *chosen)):
+        if alone(d, now):
             if not os.path.lexists(d):          # (one that is gone: its line does nothing, and there is nothing to choose)
                 continue
             steps.append(Step(f"A {'folder' if isdir(d) else 'file'} the rule leaves alone: {shown_as(d)}",
                               "You took it out of the rule: what is in it is kept, also where the rule empties the folder it is in." if isdir(d) else
                               "A line of the rule keeps it, also where the rule empties the folder it is in.",
-                              options=[keep_for([d], days, f"Delete everything in {shown_as(d)} after {days} days", False,
+                              options=[keep_for([d], n, f"Delete everything in {shown_as(d)} after {n} days", False,
                                                 f"Everything in {shown_as(d)} goes, whatever it is, what you put there later too.")
-                                       for days in (30, 90)] if isdir(d) else []))
+                                       for n in (30, 90)] if isdir(d) else []))
             continue
         if d.is_symlink():
             steps.append(Step(f"A link the rule names: {shown_as(d)}", "It was a folder when the rule was made. systemd's clean-up goes through no link, so this line "
                               "deletes nothing now. Taken out of the rule, it isn't emptied either should it be a folder again.", options=stop(d)))
             continue
         steps.append(Step(f"Another folder the rule empties: {shown_as(d)}",
-                          f"The app's rule still deletes what is in it: {kept(str(d))}. No program this app knows of saves "
+                          f"The app's rule still deletes what is in it: {days(d, now)}. No program this app knows of saves "
                           "screenshots there now.", options=stop(d)))
-    from .._util import uri_path, xdg_user_dir
     pictures = xdg_user_dir(host, scan.paths, "PICTURES") or host.home / "Pictures"
     loose = [f for f in files_under(pictures)[0] if f.parent == pictures
              and re.match(r"^(Screenshot|Screen ?shot|Bildschirmfoto|Capture).*\.(png|jpe?g)$", f.name, re.I)]
