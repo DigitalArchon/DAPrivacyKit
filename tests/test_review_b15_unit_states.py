@@ -162,6 +162,40 @@ def test_the_outbox_is_set_up_only_where_it_cleans(tmp_path, cat, monkeypatch, i
         assert box.is_symlink() and (into == "dangling" or (h.home / "Elsewhere").is_dir())
 
 
+@pytest.mark.parametrize("name", ["Cleaned", "Originals"])
+@pytest.mark.parametrize("into, words, command", [("dangling", "isn't a folder", "mv -i ~/Outbox/{0} ~/Outbox-{0}-old"),
+                                                  pytest.param("shut", "Nothing can be put in", "chmod u+rwx ~/Outbox/{0}", marks=skip_if_root)])
+def test_an_outbox_that_cant_put_anything_away(tmp_path, cat, monkeypatch, name, into, words, command):
+    """The worker needs both folders for each file; what it can't clean it says."""
+    h, _ = outbox(tmp_path, cat, monkeypatch, "enabled", "active")
+    h.runner.handlers["mat2"] = fake_mat2()
+    box = h.home / "Outbox"
+    assert check(cat).detect(make_scan(h)).status is Status.PASS                         # (it makes them itself)
+    (box / name).mkdir(exist_ok=True)
+    assert check(cat).detect(make_scan(h)).status is Status.PASS
+    turn(box / name, into)
+    assert M.outbox_not_ready(box) == "inside"
+    r = check(cat).detect(make_scan(h))
+    assert r.status is Status.WARN and "Cleaned or Originals can't be used, so nothing is cleaned" in r.summary, r
+    g, plan = guide(cat, h), plan_of(cat, h)
+    assert any(words in b and f"~/Outbox/{name}" in b for b in plan.blockers) and [c for s in g.steps for c in s.commands] == [command.format(name)], plan.blockers
+    (box / "pic.jpg").write_text("x")
+    run = M.run_outbox(h, settle=0)
+    assert not run.cleaned and [n for n, _ in run.not_cleaned] == ["pic.jpg"]
+
+
+@pytest.mark.parametrize("name", ["Cleaned", "Originals"])
+def test_a_file_called_as_one_of_its_folders_is_moved_out_of_the_way(tmp_path, cat, monkeypatch, name):
+    h, _ = outbox(tmp_path, cat, monkeypatch, "enabled", "active")
+    h.runner.handlers["mat2"] = fake_mat2()
+    box = h.home / "Outbox"
+    for n in (name, "A.jpg", "pic.jpg"):
+        (box / n).write_text("x")
+    assert check(cat).detect(make_scan(h)).status is Status.PASS
+    run = M.run_outbox(h, settle=0)
+    assert sorted(run.cleaned) == ["A.jpg", "pic.jpg"] and [n for n, _ in run.not_cleaned] == [name] and (box / "Not cleaned" / name).read_text() == "x"
+
+
 @skip_if_root
 def test_another_accounts_outbox_is_given_another_name(tmp_path, cat, monkeypatch):
     """Nobody but its owner can change what may be done with it."""

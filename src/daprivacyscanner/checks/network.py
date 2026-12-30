@@ -2337,11 +2337,13 @@ class DnsUnencrypted(Check):
                 ways = asked_here + [(a, _asked_by(host, a)) for a in asks.servers]
                 if judged := here(ways, encrypted, [*dict.fromkeys(a for a, w, _ in found if (a, w) not in asked_here)], may_be):
                     return judged
-                if ways and values != {"yes"} and not carrying_vpn_links(host, vpns) and all(w in vpns for _, w in ways):
-                    to = ", ".join([*dict.fromkeys(a for a, _ in ways)][:2])
-                    return encrypted(f"DNS lookups go inside the VPN tunnel ({', '.join(dict.fromkeys(w for _, w in ways if w))}), encrypted on their way, to {to}", others=f"goes to {to}")
                 # (a section whose servers are all here or a VPN's says nothing of how the ones elsewhere are asked)
                 apart_from_these = {dot[n] for n in dest if any(w not in ("lo", *vpns) for _, w, m in found if m == n) or not any(m == n for _, _, m in found)}
+                if ways and values != {"yes"} and (apart_from_these == {"yes"} or not carrying_vpn_links(host, vpns)) and all(w in vpns for _, w in ways):
+                    to = ", ".join([*dict.fromkeys(a for a, _ in ways)][:2])
+                    tls = ", ".join([*dict.fromkeys(a for a, w, _ in found if (a, w) not in asked_here)][:2])
+                    return encrypted(f"DNS lookups go inside the VPN tunnel ({', '.join(dict.fromkeys(w for _, w in ways if w))}), encrypted on their way, to {to}"
+                                     + (f", or with DNS over TLS to {tls}" if tls else ""), others=f"goes to {to}" + (f" or {tls}" if tls else ""))
                 values = apart_from_these if apart_from_these - {"yes"} else values
             if values == {"yes"}:
                 return encrypted("DNS is encrypted (DNS over TLS) on every link lookups go to")

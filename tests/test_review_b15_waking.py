@@ -189,6 +189,20 @@ def test_a_rule_for_a_folder_on_a_share_that_is_gone_holds_nothing_up(tmp_path, 
     assert time.monotonic() - begun < 10 and len(asked) == 1            # (what to say beforehand and what stops it: waited for once)
 
 
+def test_nor_does_one_beside_the_folder_that_is_looked_through(tmp_path, cat, gone):
+    """Whose a file is that was put into a folder of screenshots since is told by following every folder of the rule."""
+    h = computer(tmp_path, {"NAS/media/Recordings/take.webm": "x"}, saves="", rule="e ~/NAS/media/Recordings - - - cmM:30d\n")
+    plan = option(cat, h, KEEP)
+    assert not plan.blockers
+    gone.append(str(h.home / "NAS/media"))
+    (h.home / "Pictures/Screenshots/notes.txt").write_text("x")
+    begun = time.monotonic()
+    res = go(h, plan)
+    assert not res.ok and time.monotonic() - begun < 10, res
+    assert "~/Pictures/Screenshots also holds files that aren't screenshots or recordings, and which of them the rule would delete couldn't be told" in res.error, res
+    assert (h.home / RULE).read_text() == f"e {h.home}/NAS/media/Recordings - - - cmM:30d\n"
+
+
 # ------------------------------------------------------------------ a rule put back
 
 @pytest.mark.parametrize("timer, asks", [(({TMPFILES_TIMER: "enabled"}, None), True), (NEXT_LOGIN, True), (OFF, False)])
@@ -207,6 +221,26 @@ def test_undo_asks_before_it_empties_a_folder_that_holds_something_else_by_now(t
         assert (h.home / RULE).read_text() != before
         [r] = revert_entry(log.get(res.entry_id), h, log, force=True)
     assert r.ok and (h.home / RULE).read_text() == before
+
+
+@pytest.mark.parametrize("was, then, asks", [(30, 90, True), (90, 30, False)])
+def test_undo_to_an_earlier_day_asks(tmp_path, cat, was, then, asks):
+    """What goes after 90 days now, and went after 30 before: at the next clean-up instead of in two months."""
+    h = shots(tmp_path, {"Pictures/Screenshots/a.png": "x"}, "", f"e ~/Pictures/Screenshots - - - cmM:{was}d\n")
+    res = go(h, option(cat, h, f"Keep screenshots for {then} days"))
+    assert res.ok, res
+    (h.home / "Pictures/Screenshots/letter.odt").write_text("x")
+    [r] = revert_entry(log_for(h).get(res.entry_id), h, log_for(h))
+    assert r.ok is not asks and ("letter.odt" in r.message) is asks, r
+
+
+def test_undo_asks_for_a_line_that_was_made_a_remark(tmp_path):
+    h = shots(tmp_path, {"Music/Recordings/x.wav": "x"})
+    line = f"e {h.home}/Music/* - - - cmM:30d"
+    assert "can't judge" in rule_put_back(h, h.home / RULE, line + "\n", f"# {line}\n")
+    assert not rule_put_back(h, h.home / RULE, line + "\n", f"# mine\n{line}\n")
+    odd = f"q {h.home}/Music"
+    assert "can't judge" in rule_put_back(h, h.home / RULE, odd + "\n", f"# {odd}\n") and not rule_put_back(h, h.home / RULE, odd + "\n", odd + "\n")
 
 
 def test_undo_of_a_rule_for_a_folder_of_screenshots_alone_just_puts_it_back(tmp_path, cat):
@@ -283,7 +317,39 @@ def test_a_folder_of_any_name_that_holds_other_things_isnt_counted_far_down(tmp_
     (h.home / ".config/spectaclerc").write_text(f"[ImageSave]\nimageSaveLocation={(h.home / 'Documents').as_uri()}\n")
     assert looked(cat, h)[0].summary.startswith("4 screenshots")                      # nothing else there: filed by date
     (h.home / "Documents/letter.odt").write_text("x")
-    assert looked(cat, h)[0].summary.startswith("2 screenshots")
+    o = looked(cat, h)[0]
+    assert o.summary.startswith("At least 3 screenshots"), o                            # (the ones filed by date are, however deep)
+    assert [e.value for e in o.evidence if e.label == "1 more picture or recording further down in"] == ["~/Documents"], o
+
+
+@pytest.mark.parametrize("deep, words", [({}, None), ({"site/src/assets/d.png": "x"}, "1 picture or recording is further down"),
+                                         ({f"site/src/assets/{i}.png": "x" for i in range(3)}, "3 pictures or recordings are further down")])
+def test_pictures_further_down_are_no_pass(tmp_path, cat, deep, words):
+    """Whether they are screenshots can't be told: "none are piling up" was said beside fifty of them."""
+    h = shots(tmp_path, {f"Shots/{k}": v for k, v in {"notes.txt": "x", **deep}.items()})
+    (h.home / ".config").mkdir(exist_ok=True)
+    (h.home / ".config/spectaclerc").write_text(f"[ImageSave]\nimageSaveLocation={(h.home / 'Shots').as_uri()}\n")
+    o = looked(cat, h)[0]
+    assert o.status is (Status.UNKNOWN if words else Status.PASS) and (words or "No screenshots") in o.summary, o
+    # and beside ones that a rule deletes, that all of them go isn't said
+    folder = h.home / "Pictures/Screenshots"
+    folder.mkdir(parents=True)
+    (folder / "a.png").write_text("x")
+    (h.home / RULE).parent.mkdir(parents=True, exist_ok=True)
+    (h.home / RULE).write_text(f"e {folder} - - - cmM:30d\n")
+    o = looked(cat, h)[0]
+    assert o.status is (Status.UNKNOWN if words else Status.PASS) and (words or "each for at most 30 days") in o.summary, o
+
+
+def test_a_share_mounted_far_down_isnt_gone_into_for_that(tmp_path, cat, monkeypatch):
+    seen = []
+    tally = _util.tally
+    monkeypatch.setattr(desktop, "tally", lambda *a, **k: (seen.append(k), tally(*a, **k))[1])
+    h = shots(tmp_path, {"Shots/notes.txt": "x", "Shots/a/b/c/d.png": "x"})
+    (h.home / ".config").mkdir(exist_ok=True)
+    (h.home / ".config/spectaclerc").write_text(f"[ImageSave]\nimageSaveLocation={(h.home / 'Shots').as_uri()}\n")
+    looked(cat, h)
+    assert [k["one_fs"] for k in seen if k.get("max_depth") is None and k.get("one_fs")] == [True]
 
 
 @skip_if_root

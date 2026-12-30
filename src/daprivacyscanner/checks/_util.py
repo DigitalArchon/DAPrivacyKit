@@ -118,10 +118,11 @@ class Tally:
 
 
 def tally(path: Path, limit: int = WALK_LIMIT, pattern: re.Pattern | None = None, max_depth: int = 64,
-          one_fs: bool = False, but: Collection[Path] = ()) -> Tally:
+          one_fs: bool = False, but: Collection[Path] = (), beyond: re.Pattern | None = None) -> Tally:
     """Regular files under `path` (not following symlinks), optionally only names matching
     `pattern`. Stops after `limit` entries and says so. `one_fs`: never into another filesystem mounted inside (a
-    drive's walk went on into a network share mounted in it). `but`: folders inside that aren't gone into, and files that aren't counted."""
+    drive's walk went on into a network share mounted in it). `but`: folders inside that aren't gone into, and files that aren't counted.
+    `beyond`: further down than `max_depth`, only into the folders whose path from `path` on is of this kind."""
     t = Tally()
     seen = 0
     try:
@@ -153,7 +154,7 @@ def tally(path: Path, limit: int = WALK_LIMIT, pattern: re.Pattern | None = None
                     return t
                 try:
                     if e.is_dir(follow_symlinks=False):
-                        if depth < max_depth and Path(e.path) not in but \
+                        if (depth < max_depth or beyond and beyond.fullmatch(os.path.relpath(e.path, path))) and Path(e.path) not in but \
                                 and (dev is None or e.stat(follow_symlinks=False).st_dev == dev):
                             stack.append((Path(e.path), depth + 1))
                     elif e.is_file(follow_symlinks=False) and (pattern is None or pattern.search(e.name)) and not (but and Path(e.path) in but):

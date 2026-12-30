@@ -376,7 +376,7 @@ def shared_file_metadata(check, scan, outcome):
 def metadata_outbox(check, scan, outcome):
     from ...fix import MakeDir, UserUnitSet
     from ...tools import integration as I
-    from ...tools.metadata import outbox_dir, outbox_not_ready
+    from ...tools.metadata import outbox_dir, outbox_folder_in_the_way, outbox_not_ready
     host = scan.host
     mat2 = installed(host, "mat2")
     command = I.program(host.environ)
@@ -389,7 +389,12 @@ def metadata_outbox(check, scan, outcome):
                   "file": ("~/Outbox is a file, not a folder.", "Give the file another name. Then set the Outbox up again, which makes a folder.", "mv -i ~/Outbox ~/Outbox-old"),
                   "shut": ("~/Outbox can't be opened, or nothing can be put in it.", "Give yourself the right to use it again.", "chmod u+rwx ~/Outbox"),
                   "theirs": ("~/Outbox belongs to another account of this computer, and it can't be opened, or nothing can be put in it.", "Give it another name. Then "
-                             "set the Outbox up again, which makes a folder of your own.", "mv -i ~/Outbox ~/Outbox-old")}
+                             "set the Outbox up again, which makes a folder of your own.", "mv -i ~/Outbox ~/Outbox-old"),
+                  "inside": ("The Outbox can't use one of its folders.", "", "")}
+    if inside := outbox_folder_in_the_way(outbox) if outbox_not_ready(outbox) == "inside" else None:
+        name = inside.name
+        in_the_way["inside"] = (f"Nothing can be put in ~/Outbox/{name}.", "Give yourself the right to use it again.", f"chmod u+rwx ~/Outbox/{name}") if inside.is_dir() else (
+            f"~/Outbox/{name} isn't a folder.", "Move it somewhere else: the Outbox makes the folder by itself.", f"mv -i ~/Outbox/{name} ~/Outbox-{name}-old")
 
     def blocks(host) -> str:
         return in_the_way.get(outbox_not_ready(outbox_dir(host.home)), ("",))[0]
@@ -413,7 +418,7 @@ def metadata_outbox(check, scan, outcome):
                   commands=[] if mat2 else
                   [c for c in [install(scan, debian="mat2", fedora="mat2", arch="mat2", suse="mat2")] if c],
                   done=mat2),
-             *([Step("Make ~/Outbox a folder of its own", " ".join(in_the_way[state][:2]), commands=[in_the_way[state][2]])] if blocks(host) else []),
+             *([Step("Make ~/Outbox a folder of its own" if state != "inside" else f"Put ~/Outbox/{inside.name if inside else ''} right", " ".join(in_the_way[state][:2]), commands=[in_the_way[state][2]])] if blocks(host) else []),
              Step("Set up ~/Outbox", "A folder in your home: put a copy of a photo or document in it, and within a few "
                   "seconds a copy without its hidden details appears in ~/Outbox/Cleaned.",
                   options=[option(check, "Set it up", acts, blockers=blockers, recommended=True, side_effects=[

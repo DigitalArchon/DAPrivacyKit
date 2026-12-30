@@ -793,6 +793,8 @@ def gvfs_entries(path: Path) -> int | None:
 # screenshots and screen recordings, in the formats the desktops' tools save them in
 IMAGE = re.compile(r"\.(png|jpe?g|webp|avif|jxl|heif|bmp|tiff?|gif|webm|mp4|mkv)$", re.I)
 SCREENSHOT_DIR = re.compile(r"screen ?shots?|screencasts?|recordings?", re.I)
+# folders by date, as a program files its pictures: "2026/12/30", "2026-12"
+_DATED = re.compile(r"\d{1,4}(?:[-_. /]\d{1,2})*")
 # what a file manager leaves in any folder it shows: nobody's own file
 FOLDER_NOTES = frozenset({".directory", ".DS_Store", "Thumbs.db", "desktop.ini"})
 
@@ -933,13 +935,20 @@ class Screenshots(Check):
         # (each file is counted once, and by the line that reaches it: a folder can be inside another. A single one that a line keeps, written by
         # hand, isn't: it is kept on purpose, and named; and a drive mounted in one is no part of what the rule reaches)
         # Counted as deep as the rule goes: programs file them by year, month and day. But a folder of any name that Spectacle saves in can be ~/Documents:
-        # in one that holds other things too, what is further down is no screenshot
+        # in one that holds other things too, what is further down (but in folders by date) can be anything, and is said apart
         mixed = {d for d in dirs - named if over(d) not in covered and any(not_captures(d))}
         apart = dirs | {p for p in map(in_place, folders) if any(p.is_relative_to(d) for d in dirs)}
         drives = {m: d in mixed for d in sorted(apart) for m in _mounted_in(d) if d not in mixed or len(m.relative_to(d).parts) <= 3}
         apart |= set(drives)
+        further = dict[Path, int]()
         for d in apart:
-            t = tally(d, pattern=IMAGE, but=apart, max_depth=2 if d in mixed or drives.get(d) else 64)
+            partly = d in mixed or bool(drives.get(d))
+            t = whole = tally(d, pattern=IMAGE, but=apart, one_fs=partly)
+            if partly:
+                t = tally(d, pattern=IMAGE, but=apart, max_depth=2, beyond=_DATED)
+                t.truncated, t.unseen = whole.truncated, whole.unseen
+                if whole.files > t.files:
+                    further[d] = whole.files - t.files
             if over(d) in covered:
                 kept += t
             else:
@@ -956,6 +965,12 @@ class Screenshots(Check):
         if not t.files and (t.truncated or t.unseen):
             return unknown("Couldn't tell whether screenshots are piling up: " + ("their folder holds more than the app looks through." if t.truncated else
                            "some of what is in their folder couldn't be looked into."), *alone)
+        n_further = sum(further.values())
+        more = [Evidence.path(f"{n} more picture{'s or recordings' if n > 1 else ' or recording'} further down in", shown(d)) for d, n in sorted(further.items())]
+        if n_further and not loose.files:
+            return unknown(f"Couldn't tell whether screenshots are piling up: {n_further} picture{'s or recordings are' if n_further > 1 else ' or recording is'} further down in "
+                           "the folder that Spectacle saves in, which holds other things too.", *([Evidence.val("Screenshots and recordings", t.describe())] if t.files else []),
+                           *more, *alone, *(emptied(list(ages)) if ages else []))
         if not t.files:
             return passed("No screenshots or screen recordings are piling up.", *alone)
         ev = [Evidence.val("Screenshots and recordings", t.describe())]
@@ -964,7 +979,7 @@ class Screenshots(Check):
         off = _not_applied(scan, "screenshots") if patterns or by_hand(written) or any(map(empties, emptying.values())) else ""
         if off:
             ev.append(Evidence.val("This app's rule that deletes old ones", off))
-        ev += alone + (emptied(list(ages)) if ages else [])
+        ev += more + alone + (emptied(list(ages)) if ages else [])
         if own:
             return unknown("Couldn't tell how long screenshots and recordings are kept: the rule that deletes old ones has "
                            f"{'lines' if len(own) > 1 else 'a line'} that the app didn't write and can't judge.", *ev)
@@ -974,7 +989,7 @@ class Screenshots(Check):
                 return passed(f"{what} kept, each for at most {max(ages.values())} days.", *ev)
         age = int((time.time() - (loose.oldest or time.time())) / 86400)
         n = loose.files
-        what = f"{'At least ' if loose.truncated or loose.unseen else ''}{n} screenshot{'s and screen recordings are' if n > 1 else ' or screen recording is'}"
+        what = f"{'At least ' if loose.truncated or loose.unseen or n_further else ''}{n} screenshot{'s and screen recordings are' if n > 1 else ' or screen recording is'}"
         if ages:
             ev.append(Evidence.val("Outside those folders", loose.describe()))
             return warned(f"{what} kept for good outside the folder{'s' if len(covered) > 1 else ''} the rule empties "

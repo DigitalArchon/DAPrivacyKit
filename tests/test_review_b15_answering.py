@@ -12,6 +12,7 @@ from daprivacyscanner.network import parse_ss
 from daprivacyscanner.online import FakeNet
 from test_review_b15_asked_first import OWN, ROUTER, WG_LINK, WIFI_LINK, globally, running, split_tunnel
 from test_review_b15_lookups import STUB, said
+from test_vpn_dns import tunnel_host
 
 TLS = OWN.replace("-DNSOverTLS", "+DNSOverTLS")
 
@@ -118,6 +119,19 @@ def test_a_containers_link_is_this_computer(cat, tmp_path):
     links = WIFI_LINK.format("-", ROUTER) + WG_LINK.replace("wg0", "docker0").format("+", "172.17.0.2")
     o = said(cat, split_tunnel(tmp_path, links, {"172.17.0.2": "docker0"}))[1]
     assert o.status is Status.UNKNOWN and "it is in a container" in o.summary, o.summary
+
+
+@pytest.mark.parametrize("wifi, status, words", [("yes", Status.PASS, "inside the VPN tunnel (wg0), encrypted on their way, to 10.2.0.1, or with DNS over TLS to 192.168.1.1."),
+                                                 ("no", Status.FAIL, "sent unencrypted"), ("opportunistic", Status.WARN, "opportunistic")])
+@pytest.mark.parametrize("all_of_it", [True, False])
+def test_a_vpns_servers_beside_ones_asked_over_tls(cat, tmp_path, wifi, status, words, all_of_it):
+    """The VPN's own settings say no DNS over TLS, for there is no need of it in its tunnel: "sent unencrypted", where the VPN carries everything."""
+    mode = {"yes": "+DNSOverTLS", "no": "-DNSOverTLS", "opportunistic": "DNSOverTLS=opportunistic"}[wifi]
+    links = WIFI_LINK.format("+", ROUTER).replace("-DNSOverTLS", mode) + WG_LINK.format("+", "10.2.0.1")
+    h = tunnel_host(tmp_path, f"Global\n         Protocols: {OWN}\n  resolv.conf mode: stub\n" + links, files={"/etc/resolv.conf": f"nameserver {STUB}\n", "/etc/nsswitch.conf": "hosts: files dns\n"},
+                    commands={"ip route get 192.168.1.1": "192.168.1.1 dev wlp0s20f3\n", "systemctl --version": "systemd 259 (259.1)\n"}) if all_of_it else split_tunnel(tmp_path, links)
+    o = said(cat, h)[1]
+    assert o.status is status and words in o.summary, o.summary
 
 
 @pytest.mark.parametrize("servers, words", [("fd42::1", "a DNS server is reached that lookups go to (fd42::1)"), ("fd42::1 fd42::2", "some DNS servers are reached that lookups go to (fd42::1, fd42::2)")])

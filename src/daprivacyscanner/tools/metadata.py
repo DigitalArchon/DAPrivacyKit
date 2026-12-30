@@ -1516,16 +1516,24 @@ def outbox_dir(home: Path) -> Path:
     return Path(home) / OUTBOX
 
 
+def outbox_folder_in_the_way(folder: Path) -> Path | None:
+    """What the worker can't put anything in, of the two folders it makes in the Outbox and needs for every file: one that is shut, or a link that leads to
+    none. (A file by its name was put in to be cleaned, and is moved out of the way first.)"""
+    return next((d for d in (folder / CLEANED, folder / ORIGINALS) if os.path.lexists(d) and not (d.is_dir() and os.access(d, os.W_OK | os.X_OK))
+                 and (d.is_symlink() or not d.is_file())), None)
+
+
 def outbox_not_ready(folder: Path) -> str:
     """Why nothing put in the Outbox would be cleaned, for what is there: "missing", "link" (nothing is read or moved through one), "file", "shut" (its
-    owner can't open it, or put anything in it), "theirs" (another account's, that can't be used); "" where it is a folder of its own. The worker goes by
+    owner can't open it, or put anything in it), "theirs" (another account's, that can't be used), "inside" (outbox_folder_in_the_way); "" where it is a folder of
+    its own. The worker goes by
     it, and so do the check and the guide: with a link there, files were said to be cleaned that weren't (the review of 9a60707)."""
     if folder.is_symlink():
         return "link"
     if not folder.is_dir():
         return "file" if folder.exists() else "missing"
     if os.access(folder, os.R_OK | os.W_OK | os.X_OK):
-        return ""
+        return "inside" if outbox_folder_in_the_way(folder) else ""
     return "shut" if folder.stat().st_uid == os.geteuid() else "theirs"
 
 
@@ -1656,11 +1664,11 @@ def run_outbox(host: Host, folder: Path | None = None, settle: float = 2.0,
     from .transfer import open_for_writing
     folder = Path(folder) if folder else outbox_dir(host.home)
     run = OutboxRun()
-    if outbox_not_ready(folder) not in ("", "shut"):    # (one that is shut: said, by notify_outbox_failed)
+    if outbox_not_ready(folder) not in ("", "shut", "inside"):  # (one that is shut: said, by notify_outbox_failed; with "inside", each file is, as not cleaned)
         return run
     ready: dict[Path, os.stat_result] = {}
     seen: dict[str, tuple[int, int, int]] = {}
-    for entry in sorted(folder.iterdir()):
+    for entry in sorted(folder.iterdir(), key=lambda e: (e.name not in (CLEANED, ORIGINALS), e.name)):       # (what is in its own folders' way first)
         if entry.is_symlink() or not entry.is_file() or SKIP_NAMES.search(entry.name):
             continue
         try:

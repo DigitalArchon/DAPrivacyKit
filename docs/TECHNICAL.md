@@ -1126,7 +1126,7 @@ systemd-resolved has that address, as a global server or its link's, and where a
 that is on this computer judged by the program that answers there, whether resolv.conf names it or systemd-resolved asks it (`DNS=127.0.0.1:5353`): an encrypting one that is known (`local_dns_answerer`: the program at
 that address and port, or at a loopback address the only one that answers DNS here) is a pass, any other unknown, and one in a container or a virtual machine always unknown, for no process seen here is it. Each address and port has to be known: a program seen at one
 of them says nothing of who answers at another. One of these beside servers elsewhere that are asked with DNS over TLS is judged all the same, for what it sends on isn't what systemd-resolved sends. "Sent unencrypted" is said only of a
-server elsewhere, by the settings of the sections that have one. Where none of a VPN's own servers can be reached, or which way one that could be in a container here is asked can't be told, that
+server elsewhere, by the settings of the sections that have one. Where none of a VPN's own servers can be reached, or which way one asked over TLS that could be in a container here is asked can't be told, that
 is unknown. A VPN that carries some networks only and whose server systemd-resolved asks for every name has them in its tunnel, as where resolv.conf names it. Each section's servers count by themselves
 (`_resolveds_ways`): 1.1.1.1 on the Wi-Fi and in a WireGuard file is asked through both, and a Wi-Fi's own server through the Wi-Fi, though a tunnel carries its address (since 248; measured with
 259 and 262). Servers that systemd-resolved
@@ -3058,7 +3058,7 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
   look (`OutboxLooks`); a stalled copy was cleaned half-written before. The working copy goes in the runtime folder
   when it has room for it and the cleaned copy (`_outbox_work`), else in a hidden folder inside `~/Outbox`, on the
   disk the original is on, never `/tmp`. A run that stops anyway says so in a notification. Nothing is deleted.
-  `~/Outbox` has to be a folder of its own: the worker reads and moves nothing through a link, so where it is a link, a file, another account's, shut or gone the check doesn't pass, the browser tool doesn't point to it, and the guide says what
+  `~/Outbox` has to be a folder of its own: the worker reads and moves nothing through a link, so where it is a link, a file, another account's, shut or gone, or nothing can be put in the folders in it that the worker needs, the check doesn't pass, the browser tool doesn't point to it, and the guide says what
   to do (`metadata.outbox_not_ready`, which all three go by). What a link leads to isn't changed.
 - **File chooser** (`tools/pick.py`): pywebview's dialog in the window, zenity or kdialog in a browser, else a
   typed path. In the window, what GTK's chooser adds to the recent-files list (every file chosen, and a rewrite of
@@ -3479,9 +3479,9 @@ is no lapse (`presentationBusy`), and isn't shown by What it changed… either (
   delete something else than screenshots, and says otherwise which folders are emptied, and whose other rules there are (in every folder that `systemd-tmpfiles --user` reads). The same is
   asked again right before each step (`Action.provided`), for a file put there since the plan was shown; what is said then can name the user's files, so History keeps a sentence without them
   (`FixError.kept`). Taking a change back that would have the rule delete what it doesn't now and that is no screenshot asks first (`guides.rule_put_back`), also where it takes the line away
-  that kept a folder inside another; "Revert anyway" says it too. Following the folders of a rule waits 10 seconds at most: one can be on a share that has gone. A rule is warned of as one
+  that kept a folder inside another, or has it go sooner; "Revert anyway" says it too. Following the folders of a rule waits 10 seconds at most: one can be on a share that has gone. A rule is warned of as one
   in force is while it waits for the next login (its timer enabled and stopped), and while it runs until the logout alone (`guides.clean_up_state`). Screenshots are looked for as deep as the
-  rule goes (`2026/12/30/`), but no further than two folders down in one of any name that Spectacle saves in and that holds other things too; where not all of the folder was seen, that is
+  rule goes (`2026/12/30/`), but in one of any name that Spectacle saves in and that holds other things too only two folders down, and in folders by date: whether pictures further down are screenshots can't be told, which is said, and is no pass by itself; where not all of the folder was seen, that is
   said, and none found is no pass.
 - **Before you travel** (`tools/travel.py`): the scan's own checks that matter on a trip, with their last
   results and buttons. No detection of its own.

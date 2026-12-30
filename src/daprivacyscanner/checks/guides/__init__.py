@@ -10,6 +10,7 @@ blocked until it is ("Close Firefox first")."""
 
 from __future__ import annotations
 
+import functools
 import math
 import os
 import re
@@ -790,7 +791,12 @@ def not_to_empty(folder: Path, rule: dict[str, str], shown: str, goes_now: Calla
         others, unseen = in_time(not_captures, folder, timeout=LOOK_WAIT)
     except NoAnswer:
         return f"{shown} couldn't be looked through within {LOOK_WAIT:g} seconds, so what is in it isn't known."
-    if others := [f for f in go_with(folder, others, rule) if not goes_now(f)]:
+    try:                                    # (another folder of the rule can be on a share that has gone: its links are followed to tell whose each file is)
+        others = in_time(lambda: [f for f in go_with(folder, others, rule) if not goes_now(f)], timeout=SHARE_WAIT) if others else []
+    except NoAnswer:
+        return (f"{shown} also holds files that aren't screenshots or recordings, and which of them the rule would delete couldn't be told within {SHARE_WAIT:g} "
+                "seconds: another folder that it names didn't answer (a network share that has gone away?).")
+    if others:
         n = len(others)
         named = ", ".join(str(f.relative_to(folder)) for f in others[:3]) + (f" and {n - 3} more" if n > 3 else "")
         return (f"{shown} also holds {n} file{'s' if n != 1 else ''} that {'aren' if n != 1 else 'isn'}'t screenshots or recordings ({named}), and the "
@@ -901,11 +907,16 @@ def rule_put_back(host: Host, path: Path, back: str, now: str) -> str:
     if path.name != "60-daprivacyscanner-screenshots.conf" or clean_up_state(host) == "off":
         return ""
     (folders, patterns), (was, _) = tmpfiles_folders(back), tmpfiles_folders(now)
-    if unknown := [ln for ln in [*patterns, *by_hand(back)] if ln not in now]:
+    if unknown := [p for p in patterns if p not in tmpfiles_folders(now)[1]] + [ln for ln in by_hand(back) if ln not in by_hand(now)]:
         return f"The rule as it was has a line that the app can't judge ({unknown[0]}), so what it would delete isn't known."
 
-    def goes_now(f: Path) -> bool:
-        return emptied_by(was, f if any(Path(c).name == f.name for c in was) else f.parent) is not None
+    @functools.cache
+    def sooner(at: Path) -> bool:
+        old, new = rule_over(was, at), rule_over(folders, at)
+        return not old or not empties(was[old]) or new is not None and (days_of(was[old]) or 0) > (days_of(folders[new]) or 0)
+
+    def goes_now(f: Path) -> bool:              # (and no later than it would then)
+        return not sooner(f if any(Path(c).name == f.name for c in was) else f.parent)
 
     try:
         places = _emptied(folders, was)
