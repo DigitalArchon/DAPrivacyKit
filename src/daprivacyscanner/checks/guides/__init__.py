@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
 from ... import network as net
@@ -256,17 +257,18 @@ def _may_be(s, *names: str) -> bool:
 
 def _reloaded(host, pid: str, units: tuple[str, ...]) -> float:
     """When the server `pid`, the main process of one of these units, was last told to read its settings again, by systemd: it stays the same process then (OpenSSH's; tried on
-    systemd 259 and 262). 0 where that isn't known."""
+    systemd 259 and 262). 0 where that isn't known, or it didn't work (Debian's asks `sshd -t` first: with a mistake in the file the server is never told, and keeps
+    what it had)."""
     from datetime import datetime, timezone
     from .._util import output
     if not units:
         return 0
-    said = output(host.run("systemctl", "show", "--property=ActiveState,MainPID,StateChangeTimestamp", "--timestamp=us+utc", *units)) or ""
+    said = output(host.run("systemctl", "show", "--property=ActiveState,MainPID,ReloadResult,StateChangeTimestamp", "--timestamp=us+utc", *units)) or ""
     when = [0.0]
     for unit in said.split("\n\n"):
         have = dict(ln.partition("=")[::2] for ln in unit.splitlines())
         m = re.fullmatch(r"\w+ (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{6}) UTC", have.get("StateChangeTimestamp", ""))
-        if m and have.get("ActiveState") == "active" and have.get("MainPID") == pid:
+        if m and have.get("ActiveState") == "active" and have.get("ReloadResult") == "success" and have.get("MainPID") == pid:
             when.append(datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S.%f").replace(tzinfo=timezone.utc).timestamp())
     return max(when)
 
@@ -663,6 +665,26 @@ def tmpfiles_folders(rule: str) -> tuple[dict[str, str], list[str]]:
         else:
             patterns.append(field)
     return folders, patterns
+
+
+def empties(line: str) -> bool:
+    """Whether a line of a rule of the app's own empties its folder (`e`), or keeps an outer one's from it (`x`)."""
+    return not line.lstrip().startswith("x")
+
+
+def rule_over(folders: dict[str, str], folder) -> str | None:
+    """The folder of tmpfiles_folders whose line decides what becomes of the files in `folder`: the nearest at or above it,
+    as systemd-tmpfiles has it (tried with it: a folder with a line of its own, `e` or `x`, is left out of the outer one's,
+    in whatever order they are). None where no line reaches: it goes through no link, nor into another filesystem."""
+    p = Path(folder)
+    for d in (p, *p.parents):
+        if os.path.islink(d):
+            return None
+        if str(d) in folders:
+            return str(d)
+        if os.path.ismount(d):
+            return None
+    return None
 
 
 def tmpfiles_available(scan: Scan) -> bool | No:

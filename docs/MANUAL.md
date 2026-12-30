@@ -767,7 +767,7 @@ besides your files (trash, thumbnails, files other systems leave, lock files wit
 every file before anything is deleted, and only those are: one that changed since stays. (On a stick or a card with FAT or
 exFAT, a file replaced by another of the same name, size and time can't be told from it.) Folders and files the app
 couldn't look into are listed, so you know what it can't say anything about. On a drive with a great many files, the app stops after a
-while and says so: **Look at the rest of the drive** goes on from there. Deleting doesn't erase; to erase, see *Retire a drive*.
+while and says so: **Look at the rest of the drive** goes on from there, on that same drive. Deleting doesn't erase; to erase, see *Retire a drive*.
 
 ### Retire a drive
 

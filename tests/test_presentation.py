@@ -259,3 +259,42 @@ def test_endpoints_and_quit_turns_it_off(cat, tmp_path):
     assert gs.values[NOTIF] == "false" and P.is_on(host)
     c.post("/api/quit", headers=H)
     assert gs.values[NOTIF] == "true" and not P.is_on(host)
+
+
+def test_copyq_that_isnt_read_just_as_it_is_turned_off_stays_on(tmp_path):
+    """What it was before is what turning Presentation mode off puts back: one answer that failed to come, and CopyQ stayed off for
+    good ("can't be put back to not set")."""
+    copyq = {"on": True, "asked": 0, "fails": {2}}
+
+    def cq(argv):
+        if argv[1] == "monitoring":
+            copyq["asked"] += 1
+            return fail("timed out") if copyq["asked"] in copyq["fails"] else CommandResult(argv, 0, "true\n" if copyq["on"] else "false\n")
+        copyq["on"] = argv[1] == "enable"
+        return OK
+
+    host, gs = gnome_host(tmp_path, extra={"copyq": cq})
+    with pytest.raises(P.FixError, match="couldn't be read just then, so it wasn't changed"):
+        P.turn_on(host)
+    assert copyq["on"] is True and gs.values[NOTIF] == "true" and not P.is_on(host)
+    P.turn_on(host)
+    assert copyq["on"] is False and P.turn_off(host)["failed"] == [] and copyq["on"] is True
+
+
+def test_what_was_turned_off_but_for_a_part_says_that_it_is_ending(tmp_path):
+    copyq = {"running": True, "on": True}
+
+    def cq(argv):
+        if not copyq["running"]:
+            return fail("Cannot connect to server!")
+        if argv[1] == "monitoring":
+            return CommandResult(argv, 0, "true\n" if copyq["on"] else "false\n")
+        copyq["on"] = argv[1] == "enable"
+        return OK
+
+    host, _gs = gnome_host(tmp_path, extra={"copyq": cq})
+    assert "ending" not in P.turn_on(host)
+    copyq["running"] = False
+    assert P.turn_off(host)["ending"] is True
+    again = P.renew(host)                                   # nothing is turned on again, and the page is told so
+    assert again["on"] and again["ending"] is True and "couldn't be put back" in again["notes"][0]

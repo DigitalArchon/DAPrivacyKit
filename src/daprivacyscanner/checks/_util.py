@@ -13,7 +13,7 @@ import stat
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Iterable
+from typing import Callable, Collection, Iterable
 
 from .. import trees
 from ..host import CANT_RUN, TIMED_OUT, FormatChanged, Host, NoAnswer, Unreadable, unescape_mount
@@ -115,10 +115,10 @@ class Tally:
 
 
 def tally(path: Path, limit: int = WALK_LIMIT, pattern: re.Pattern | None = None, max_depth: int = 64,
-          one_fs: bool = False) -> Tally:
+          one_fs: bool = False, but: Collection[Path] = ()) -> Tally:
     """Regular files under `path` (not following symlinks), optionally only names matching
     `pattern`. Stops after `limit` entries and says so. `one_fs`: never into another filesystem mounted inside (a
-    drive's walk went on into a network share mounted in it)."""
+    drive's walk went on into a network share mounted in it). `but`: folders inside that aren't gone into."""
     t = Tally()
     seen = 0
     try:
@@ -144,7 +144,8 @@ def tally(path: Path, limit: int = WALK_LIMIT, pattern: re.Pattern | None = None
                     return t
                 try:
                     if e.is_dir(follow_symlinks=False):
-                        if depth < max_depth and (dev is None or e.stat(follow_symlinks=False).st_dev == dev):
+                        if depth < max_depth and Path(e.path) not in but \
+                                and (dev is None or e.stat(follow_symlinks=False).st_dev == dev):
                             stack.append((Path(e.path), depth + 1))
                     elif e.is_file(follow_symlinks=False) and (pattern is None or pattern.search(e.name)):
                         t.add(e.stat(follow_symlinks=False))

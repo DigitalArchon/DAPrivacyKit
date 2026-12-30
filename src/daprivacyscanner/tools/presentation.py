@@ -84,7 +84,10 @@ class CommandSetting(Action):
         return now
 
     def apply(self, ctx: FixContext) -> dict:
-        before = self._read(ctx.host, self.get)
+        r = ctx.host.run(*self.get)
+        before = r.stdout.strip().lower() if r.ok else ""
+        if self.unread and before not in self.set:      # turned off all the same, it couldn't be put back: nobody knew to what
+            raise FixError(f"{self.label} couldn't be read just then, so it wasn't changed: try again")
         r = ctx.host.run(*self.set[self.value])
         if not r.ok:
             raise FixError(f"{shell(self.set[self.value])} failed: {(r.stderr or r.stdout).strip()[:200]}")
@@ -406,7 +409,8 @@ def _shown(data: dict) -> dict:
 
 def status(host: Host) -> dict:
     """{"on", "since", "changed": what it changed (while on), "plan": what it would change (when
-    off), "undo": how to put each back by hand, "notes", "lapsed": what shows or records now, though it is on (_back)}."""
+    off), "undo": how to put each back by hand, "notes", "lapsed": what shows or records now, though it is on (_back)}; and
+    "ending" where it was turned off and part of it couldn't be put back."""
     for _ in range(3):
         data = _load(host)
         said = _status(host, data)
@@ -420,7 +424,7 @@ def _status(host: Host, data: dict | None) -> dict:
         recs = data["records"]
         if data.get("ending"):                              # (turned off, and not all of it could be put back: nothing is to be hidden any more)
             left = "; ".join(r.get("what", r.get("text", "")) for r in recs)
-            return {**_shown(data), "notes": [f"It was turned off, but this couldn't be put back: {left}. Turn it off again to retry."], "lapsed": []}
+            return {**_shown(data), "notes": [f"It was turned off, but this couldn't be put back: {left}. Turn it off again to retry."], "lapsed": [], "ending": True}
         lapsed = [back_text(what, a, recs) for what, a in _back(host, data, plan(host))]
         notes = [f"{'; '.join(lapsed)}, although Presentation mode is on. Turn it on again before you share your screen."] if lapsed else []
         if unread := _unread(host, recs):

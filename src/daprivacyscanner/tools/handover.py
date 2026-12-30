@@ -30,10 +30,11 @@ from typing import Iterator
 
 from .. import blockdev, trees
 from ..fix import DeleteFiles, FixContext
-from ..host import Host, unescape_mount
+from ..host import Host, Unreadable, unescape_mount
 
 WALK_LIMIT = 200_000
 WALK_TIME = 45.0                # seconds a drive is looked through, before what was found so far is shown
+WALK_LEAST = 5.0                # and those the first of it has at the least, however long listing its folder took
 LIST_LIMIT = 5_000              # paths listed per group (the rest are counted)
 LIST_UNREAD = 50                # and of what couldn't be looked into
 APPLEDOUBLE_MAGIC = b"\x00\x05\x16\x07"
@@ -139,6 +140,7 @@ class Group:
     id: str
     folders: list[str] = field(default_factory=list)      # folders removed whole (relative to the drive)
     part: str = ""                                        # the one of them this look didn't see all of
+    since: str = ""                                       # the one an earlier look had begun with: what that saw isn't listed
     files: list[Path] = field(default_factory=list)       # every file to delete
     actions: list[DeleteFiles] = field(default_factory=list)
     bytes: int = 0
@@ -147,7 +149,7 @@ class Group:
         title, text = GROUPS[self.id]
         rel = [str(f.relative_to(top)) for f in self.files[:LIST_LIMIT]]
         return {"id": self.id, "title": title, "text": text, "count": len(self.files), "bytes": self.bytes,
-                "folders": self.folders, "part": self.part, "files": rel, "more": max(0, len(self.files) - LIST_LIMIT)}
+                "folders": self.folders, "part": self.part, "since": self.since, "files": rel, "more": max(0, len(self.files) - LIST_LIMIT)}
 
 
 @dataclass
@@ -157,6 +159,7 @@ class Rest:
     folder: list[str]                   # the way from the drive's top to the folder that was being looked at
     name: str                           # the first name in it that wasn't, or
     within: Rest | None = None          # the folder deleted whole that was being gone through, and where in that
+    drive: tuple = ()                   # which drive it was of (_which)
 
 
 @dataclass
@@ -172,6 +175,7 @@ class Plan:
     unread: list[str] = field(default_factory=list)         # folders and files that couldn't be looked into
     in_use: list[str] = field(default_factory=list)         # programs holding a file this would delete
     ids: dict[str, tuple[int, int]] = field(default_factory=dict)   # each folder deleted from: (device, inode)
+    which: tuple = ()                                       # the drive itself (_which)
 
     @property
     def truncated(self) -> bool:
@@ -209,6 +213,13 @@ def _identity(folder: Path) -> tuple[int, int]:
     return st.st_dev, trees.number(st)
 
 
+def _which(host: Host, d: Drive, top: Path) -> tuple:
+    """What tells one drive from another mounted at the same place: a stick taken out and another put in gets the same device
+    number again, and the top of a FAT one has no number of its own (0). So its UUID too (FAT has a short one), and its size."""
+    r = host.run("lsblk", "-ndo", "UUID", d.device)
+    return (*_identity(top), r.stdout.strip() if r.ok else "", d.fstype, d.label, os.statvfs(top).f_blocks)
+
+
 def _same_folders(p: Plan) -> bool:
     for folder, ident in p.ids.items():
         try:
@@ -243,10 +254,12 @@ def plan(host: Host, mount: str, on: Rest | None = None) -> Plan:
     top = host.sys_path(drive.mount)
     try:
         dev = os.stat(top, follow_symlinks=False).st_dev
-        p = Plan(drive, top, begun="/".join([*on.folder, on.name]) if on else "")
+        p = Plan(drive, top, begun="/".join([*on.folder, on.name]) if on else "", which=_which(host, drive, top))
         p.ids[str(top)] = _identity(top)
     except OSError as e:
         raise Refused(f"{drive.mount} can't be read: {e.strerror or e}") from None
+    if on is not None and on.drive != p.which:                  # "Nothing more to clean" was said of a stick never looked at
+        raise Refused(f"Another drive is at {drive.mount} than the one looked at before: look at the drive again.")
     groups: dict[str, Group] = {}
     looked, until = 0, time.monotonic() + WALK_TIME
     uid = str(host.uid)
@@ -272,7 +285,7 @@ def plan(host: Host, mount: str, on: Rest | None = None) -> Plan:
     def entries(fd: int, way: list[str], at: Rest | None) -> Iterator[tuple[str, os.stat_result]]:
         """What is in the folder open as `fd`, `way` there from the drive's top, with each one's own stat, one at a time: gathered
         first, all that was seen of the folder a look ended in was lost."""
-        nonlocal looked
+        nonlocal looked, until
         try:
             names = sorted(os.listdir(fd))
         except OSError:
@@ -282,7 +295,9 @@ def plan(host: Host, mount: str, on: Rest | None = None) -> Plan:
             if seen_before(way, n, at):
                 continue
             looked += at is None or n != at.name or way != at.folder    # the one gone on with isn't counted: there is always one more
-            if looked > WALK_LIMIT or time.monotonic() > until:
+            if looked == 1:                                     # nor is there none for time: a folder that takes longer to list than
+                until = max(until, time.monotonic() + WALK_LEAST)       # a look has ended every look at the same place
+            if looked > WALK_LIMIT or (looked and time.monotonic() > until):
                 p.rest = Rest(way, n)
                 raise _Enough
             try:
@@ -324,13 +339,17 @@ def plan(host: Host, mount: str, on: Rest | None = None) -> Plan:
             p.unread.append("/".join(way))
             return
         p.unread += ["/".join([*way, m]) for m in missed]
-        g = groups.setdefault(gid, Group(gid))
-        g.folders.append("/".join(way))
-        g.part = g.folders[-1] if full else g.part
-        g.files += files
-        g.bytes += size
-        g.actions.append(DeleteFiles(folder, files, GROUPS[gid][0].lower(), f"{drive.mount}/{'/'.join(way)}",
-                                     prune=True, remove_root=True, looked=stats))
+        if files or not full:                                   # (ended before its first file: nothing of it to show yet)
+            g = groups.setdefault(gid, Group(gid))
+            g.folders.append("/".join(way))
+            g.part = g.folders[-1] if full else g.part
+            g.since = g.folders[-1] if at is not None else g.since
+            g.files += files
+            g.bytes += size
+            # the folder itself, and the links and empty folders in it, once all of it was seen: what is past this look's end
+            # wasn't, and went with the part that was
+            g.actions.append(DeleteFiles(folder, files, GROUPS[gid][0].lower(), f"{drive.mount}/{'/'.join(way)}",
+                                         prune=True, remove_root=not full, looked=stats))
         if full:
             raise _Enough
 
@@ -401,6 +420,8 @@ def plan(host: Host, mount: str, on: Rest | None = None) -> Plan:
         groups[gid].actions.append(DeleteFiles(top, files, GROUPS[gid][0].lower(), drive.mount, prune=False,
                                                looked=stats))
     p.groups = [groups[g] for g in GROUPS if g in groups]          # in GROUPS' order
+    if p.rest is not None:
+        p.rest.drive = p.which
     p.in_use = _in_use(host, p)
     return p
 
@@ -426,10 +447,23 @@ class Done:
         return {"deleted": self.deleted, "skipped": self.skipped, "lines": self.lines}
 
 
+def _holds_more(a: DeleteFiles) -> bool:
+    """Whether there are files in the folder that aren't in the list."""
+    from ..checks._util import files_under
+    try:
+        return bool({*files_under(a.root, len(a.files) + 1)[0]} - {*a.files})
+    except Unreadable:
+        return True
+
+
 def clean(host: Host, p: Plan) -> Done:
     """Deletes what the plan lists (each file checked again by DeleteFiles), then syncs."""
-    find(host, p.drive.mount)                       # still the same, still mounted, still allowed
-    if not _same_folders(p):                        # another drive mounted there, or a folder replaced by a link
+    drive = find(host, p.drive.mount)               # still the same, still mounted, still allowed
+    try:
+        same = _which(host, drive, p.top) == p.which and _same_folders(p)
+    except OSError:
+        same = False
+    if not same:                                    # another drive mounted there, or a folder replaced by a link
         raise Refused("The drive or its folders changed since the list was made: look at the drive again.")
     changed = [w for a in p.actions if (w := a.outdated(host))]
     if changed:                                     # a file of the user's own by now, where macOS's was
@@ -440,7 +474,11 @@ def clean(host: Host, p: Plan) -> Done:
                       "that would be deleted.")
     ctx = FixContext(host, Path(os.devnull))        # DeleteFiles keeps no backups
     out = Done()
+    begun = {p.top / g.since for g in p.groups if g.since}
     for a in p.actions:
+        if a.root in begun and a.remove_root and _holds_more(a):       # what an earlier list had of it wasn't deleted
+            a.remove_root = False
+            out.lines.append(f"{a.display_root} stays: what was listed of it before is still in it")
         rec = a.apply(ctx)
         out.deleted += rec["deleted"]
         out.skipped += rec["skipped"]

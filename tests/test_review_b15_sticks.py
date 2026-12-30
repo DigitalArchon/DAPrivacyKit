@@ -359,3 +359,117 @@ def test_an_ext4_drives_own_folder_isnt_a_drive_seen_in_part(host, monkeypatch):
         (top / "sub/lost+found").chmod(0o700)
     d = handover.plan(host, STICK).to_dict()
     assert not d["lost_found"] and not d["unreadable"]
+
+
+# ------------------------------------------------------------------ a folder deleted whole, seen in more than one look
+
+def cut_trash(host, monkeypatch, limit: int = 20):  # noqa: F811
+    """A drive whose trash is more than one look takes, with a link and empty folders at both ends of it."""
+    top = host.root / STICK.lstrip("/")
+    trash = [f".Trash-1000/files/{i:03}" for i in range(30)]
+    fill(top, dict.fromkeys(trash, "x"))
+    for n in ("000-link", "zz-link"):
+        (top / ".Trash-1000/files" / n).symlink_to("/etc/passwd")
+    (top / ".Trash-1000/files/zz-empty/sub").mkdir(parents=True)
+    monkeypatch.setattr(handover, "WALK_LIMIT", limit)
+    return top, trash
+
+
+def test_what_a_look_didnt_come_to_isnt_deleted_with_what_it_did(host, monkeypatch):  # noqa: F811
+    """The links and empty folders past its end went, and the folder was said to be deleted whole."""
+    top, trash = cut_trash(host, monkeypatch)
+    first = handover.plan(host, STICK)
+    handover.clean(host, first)
+    assert {"zz-link", "zz-empty", "000-link"} <= {*os.listdir(top / ".Trash-1000/files")} and (top / ".Trash-1000/files/zz-empty/sub").is_dir()
+    second = handover.plan(host, STICK, first.rest)
+    d = second.to_dict()["groups"][0]
+    assert d["since"] == ".Trash-1000" and d["part"] == "" and first.to_dict()["groups"][0]["since"] == ""
+    done = handover.clean(host, second)
+    assert not (top / ".Trash-1000").exists() and done.skipped == 0 and not any("stays" in ln for ln in done.lines)
+
+
+def test_gone_on_without_deleting_the_folder_stays_with_what_was_listed_before(host, monkeypatch):  # noqa: F811
+    top, trash = cut_trash(host, monkeypatch)
+    first = handover.plan(host, STICK)
+    second = handover.plan(host, STICK, first.rest)
+    done = handover.clean(host, second)
+    assert done.lines[0] == f"{STICK}/.Trash-1000 stays: what was listed of it before is still in it"
+    assert not any("couldn't be deleted" in ln for ln in done.lines) and done.deleted == len(names(second)) and done.skipped == 0
+    assert {*os.listdir(top / ".Trash-1000/files")} == {f[-3:] for f in names(first)} | {"000-link", "zz-link", "zz-empty"}
+
+
+def test_a_look_that_ends_before_a_folders_first_file_says_nothing_of_it(host, monkeypatch):  # noqa: F811
+    """"Remove .Trash-1000, which holds no files": with thirty in it."""
+    top, _trash = cut_trash(host, monkeypatch, limit=2)
+    p = handover.plan(host, STICK)
+    assert p.truncated and p.groups == [] and p.to_dict()["steps"] == [] and p.rest.within is not None
+    assert handover.clean(host, p).lines == [] and len(os.listdir(top / ".Trash-1000/files")) == 33
+    (top / ".Trash-1001/files").mkdir(parents=True)         # one that does hold none, all of it seen
+    shutil.rmtree(top / ".Trash-1000")
+    monkeypatch.setattr(handover, "WALK_LIMIT", 100)
+    p = handover.plan(host, STICK)
+    assert p.groups[0].folders == [".Trash-1001"] and "holds no files" in p.to_dict()["steps"][0]
+    handover.clean(host, p)
+    assert os.listdir(top) == []
+
+
+def test_a_folder_that_takes_longer_to_list_than_a_look_is_still_gone_through(host, monkeypatch):  # noqa: F811
+    """Every look ended at the same place, for good."""
+    top = host.root / STICK.lstrip("/")
+    fill(top, {f"Big/{i:03}": "x" for i in range(30)} | {"Work/.DS_Store": "ds", ".Trash-1000/files/a": "x"})
+    now = [0.0]
+    real = os.listdir
+
+    def slow(fd):
+        now[0] += 100.0                                         # any listing at all takes longer than WALK_TIME
+        return real(fd)
+    monkeypatch.setattr(handover.os, "listdir", slow)
+    monkeypatch.setattr(handover.time, "monotonic", lambda: now.__setitem__(0, now[0] + 1.0) or now[0])
+    seen, places, on = [], [], None
+    for _ in range(40):
+        p = handover.plan(host, STICK, on)
+        seen += names(p)
+        if p.rest is None:
+            break
+        on = p.rest
+        assert p.begun not in places[1:]
+        places.append(p.begun)
+    assert p.rest is None and seen == [".Trash-1000/files/a", "Work/.DS_Store"]
+
+
+# ------------------------------------------------------------------ another drive at the same place
+
+def lsblk_says(host, uuid: str) -> None:  # noqa: F811
+    from daprivacyscanner.host import CommandResult
+    argv = ("lsblk", "-ndo", "UUID", "/dev/sdb1")
+    host.runner.outputs[argv] = CommandResult(argv, 0, uuid + "\n")
+
+
+@pytest.mark.parametrize("other", ["uuid", "folder", "size", "none"])
+def test_another_drive_put_in_meanwhile_isnt_gone_on_with_or_cleaned(host, tmp_path, monkeypatch, other):  # noqa: F811
+    """A stick put in where another was taken out has the same mount point and device number, and a FAT one's top has no number: the
+    look went on in it from where the first one's ended, and said "Nothing more to clean" of files it never looked at."""
+    top = host.root / STICK.lstrip("/")
+    if other != "folder":
+        filesystem(monkeypatch, tmp_path, "vfat")
+    lsblk_says(host, "1234-ABCD")
+    fill(top, {".Trash-1000/files/a": "x"} | {f"Backup/{i:03}/file": "x" for i in range(30)})
+    monkeypatch.setattr(handover, "WALK_LIMIT", 40)
+    p = handover.plan(host, STICK)
+    assert p.truncated and names(p) == [".Trash-1000/files/a"]
+    if other == "uuid":
+        lsblk_says(host, "5678-ABCD")
+    elif other == "folder":
+        os.rename(top, top.with_name("was"))
+        shutil.copytree(top.with_name("was"), top)
+    elif other == "size":
+        real = os.statvfs
+        monkeypatch.setattr(handover.os, "statvfs", lambda t: os.statvfs_result([*real(t)[:2], 1, *real(t)[3:]]))
+    if other == "none":
+        assert not handover.plan(host, STICK, p.rest).truncated and handover.clean(host, p).deleted == 1
+        return
+    with pytest.raises(handover.Refused, match="Another drive is at /media/alice/STICK"):
+        handover.plan(host, STICK, p.rest)
+    with pytest.raises(handover.Refused, match="changed since the list was made"):
+        handover.clean(host, p)
+    assert (top / ".Trash-1000/files/a").exists()

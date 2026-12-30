@@ -1804,6 +1804,21 @@ const partSeen = await seenOf({ unreadable: [".Trash-1001", "<i>x</i>"], unreada
 check(!partSeen.includes("Nothing to clean") && partSeen.includes("60 folders or files couldn't be looked into")
       && partSeen.includes("<i>x</i>") && partSeen.includes("and 58 more"),
       "what couldn't be looked into is counted and named, and the drive isn't called clean");
+{ // a folder deleted whole that more than one look took: what of it is in this list
+  const g = (more) => [{ id: "own_trash", title: "Your trash", text: "x", count: 1, bytes: 10, folders: [".Trash-1000"], files: [".Trash-1000/files/b"], more: 0, ...more }];
+  const says = async (more) => seenOf({ files: 1, bytes: 10, begun: "x", groups: g(more) });
+  check((await says({ part: ".Trash-1000", since: "" })).includes("(the folder: what was seen of it so far)"), "seen in part: said so");
+  const rest = await says({ part: "", since: ".Trash-1000" });
+  check(rest.includes("(the folder: the rest of it, without what was listed before)") && !rest.includes("with everything in it"),
+    "gone on with: what was listed before isn't in this list");
+  check((await says({ part: ".Trash-1000", since: ".Trash-1000" })).includes("(the folder: more of it, without what was listed before)"), "and not all of it yet");
+  $(".modal .handover label.confirm input").click(); await tick();
+  $$(".modal .handover button").find(b => b.textContent === "Delete 1 file").click(); await tick(); await tick();
+  check(text(".modal .handover").includes("What was listed before and not deleted then is still on the drive."), "nor deleted with it");
+  const none = await seenOf({ groups: g({ count: 0, bytes: 0, files: [], part: "", since: "" }) });
+  check(none.includes("STICK carries folders besides yours that hold no files any more") && none.includes("Remove the empty folders")
+    && !none.includes("Delete 0"), "a trash folder with nothing in it: " + none.slice(0, 200));
+}
 const cutShort = await seenOf({ truncated: true });
 check(!cutShort.includes("Nothing to clean") && cutShort.includes("only part of it was looked at"), "nor one that was looked at in part");
 { // a drive with more on it than one look takes is gone on with, from the list that is shown
@@ -1967,6 +1982,28 @@ check(presCalls.at(-1) === "renew" && $("#presentation-chip").textContent.includ
   await looking; await tick();
   check($("#presentation-chip").classList.contains("hidden") && !says().includes("although Presentation mode is on."),
     "an answer from before it was turned off isn't what is so now");
+  // the same, where turning it off or on again failed: its answer isn't used, and it is asked again all the same (nothing else asks)
+  const later = window.setTimeout, waits = [];
+  window.setTimeout = (f, ms) => { if (ms === 20000) { waits.push(f); return 0; } return later(f, ms); };
+  for (const what of ["off", "renew"]) {
+    const works = routes[`POST /api/tools/presentation/${what}`];
+    routes[`POST /api/tools/presentation/${what}`] = () => { throw new Error("it didn't take"); };
+    window.presentationIs({ on: true, since: 1790000000, lapsed: [], notes: [] });
+    const under = window.presentationLook(); await tick();
+    const clicked = what === "off" ? window.presentationOff() : window.presentationRenew();
+    waits.length = 0;
+    answer({ on: true, since: 1790000000, lapsed: [], notes: [] });
+    await under; await clicked; await tick();
+    check(waits.length === 1, `a look under way as "${what}" fails is followed by the next: ${waits.length}`);
+    routes[`POST /api/tools/presentation/${what}`] = works;
+  }
+  window.setTimeout = later;
+  // turned off in another window, but for a part that couldn't be put back: nothing is off again
+  routes["POST /api/tools/presentation/renew"] = () => ({ on: true, ending: true, since: 1790000000, lapsed: [], notes: ["It was turned off, but this couldn't be put back: x."] });
+  $$("#toasts .toast").forEach(x => x.remove());
+  await window.presentationRenew(); await tick(); await tick();
+  check(!says().includes("is on again") && says().includes("this couldn't be put back: x"), "one that is ending isn't said to be on again: " + says());
+  routes["POST /api/tools/presentation/renew"] = was;
   routes["GET /api/tools/presentation"] = look;
 }
 window.presentationIs({ on: false, since: null, lapsed: [], notes: [] });

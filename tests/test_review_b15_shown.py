@@ -18,6 +18,7 @@ from daprivacyscanner.checks import load_all
 from daprivacyscanner.checks.desktop import chosen_screenshot_dirs, not_captures, screenshot_dirs
 from daprivacyscanner.checks.guides import TMPFILES_TIMER, tmpfiles_folders, tmpfiles_path
 from daprivacyscanner.fix import DeleteFiles, FixPlan, WriteFile, apply_plan
+from daprivacyscanner.model import Status
 from daprivacyscanner.server import create_app
 from daprivacyscanner.tools import handover
 from daprivacyscanner.undo import UndoLog
@@ -406,6 +407,7 @@ def test_what_couldnt_be_looked_into_is_listed(host, shut, said):  # noqa: F811
 @pytest.mark.parametrize("what", ["WALK_LIMIT", "WALK_TIME"])
 def test_a_drive_too_big_or_slow_to_go_through_is_shown_in_part(host, monkeypatch, what):  # noqa: F811
     monkeypatch.setattr(handover, what, 5 if what == "WALK_LIMIT" else -1)
+    monkeypatch.setattr(handover, "WALK_LEAST", -1)
     p = handover.plan(host, STICK)
     assert p.truncated and p.to_dict()["files"] < 16
     left = {f for g in p.groups for f in g.files}
@@ -559,3 +561,110 @@ def test_a_folder_of_the_users_choosing_is_a_folder_of_their_own(tmp_path, cat):
     h = shots(tmp_path / "none", {"Pictures/me.jpg": "x"})
     steps = guided(cat, h)
     assert "aren't saved in a folder" in " ".join(s.text for s in steps) and "~/Pictures/Screenshots" in steps[-1].text
+
+
+@pytest.mark.parametrize("text, there", [("", False), ("# DA Privacy Kit\n\n; e /home/a/x - - - 30d\n  # no\n", False), ("# DA\n  e /home/a/x - - - 30d\n", True)])
+def test_a_rule_file_with_no_line_left_is_no_rule(tmp_path, text, there):
+    from daprivacyscanner.checks.guides import expire_rule
+    h = make_host(tmp_path, home_files={RULE: text})
+    assert (expire_rule(make_scan(h), "screenshots") == text) is there and expire_rule(make_scan(h), "thumbnails") is None
+
+
+# ------------------------------------------------------------------ a folder of the rule inside another
+# (each line and what it leaves, tried with systemd-tmpfiles 255: the nearest folder's decides, in whatever order they are)
+
+INNER = "Pictures/Screenshots/Screencasts"
+OUTER_30, INNER_90, KEPT = "e ~/Pictures/Screenshots - - - cmM:30d", f"e ~/{INNER} - - - cmM:90d", f"x ~/{INNER}"
+NESTED = {"Pictures/Screenshots/a.png": "x", INNER + "/take.webm": "x", INNER + "/more/b.webm": "x"}
+
+
+@pytest.mark.skipif(not shutil.which("systemd-tmpfiles"), reason="needs systemd-tmpfiles")
+@pytest.mark.parametrize("lines, gone", [
+    (["e ~/a - - - 0"], ["a/1", "a/b/2", "a/b/c/3"]), (["e ~/a - - - 0", "e ~/a/b - - - 90d"], ["a/1"]), (["x ~/a/b", "e ~/a - - - 0"], ["a/1"]),
+    (["e ~/a/b/c - - - 0", "x ~/a/b", "e ~/a - - - 0"], ["a/1", "a/b/c/3"]), (["x ~/a/b"], [])])
+def test_the_real_clean_up_goes_by_the_nearest_folders_line(tmp_path, lines, gone):
+    from daprivacyscanner.checks.guides import empties, rule_over
+    files = ["a/1", "a/b/2", "a/b/c/3"]
+    (tmp_path / "a/b/c").mkdir(parents=True)
+    for f in files:
+        (tmp_path / f).write_text("x")
+    text = "".join(ln.replace("~", str(tmp_path)) + "\n" for ln in lines)
+    (tmp_path / "rules.conf").write_text(text)
+    folders = tmpfiles_folders(text)[0]
+    over = {f: rule_over(folders, (tmp_path / f).parent) for f in files}
+    assert [f for f in files if over[f] and empties(folders[over[f]]) and "90d" not in folders[over[f]]] == gone
+    subprocess.run(["systemd-tmpfiles", "--user", "--clean", str(tmp_path / "rules.conf")], capture_output=True, timeout=60)
+    assert [f for f in files if not (tmp_path / f).exists()] == gone
+
+
+def test_a_folder_reached_through_a_link_or_a_mount_is_reached_by_no_line(tmp_path, monkeypatch):
+    from daprivacyscanner.checks.guides import rule_over
+    (tmp_path / "a/b/c").mkdir(parents=True)
+    (tmp_path / "a/link").symlink_to("b")
+    folders = {str(tmp_path / "a"): "e", str(tmp_path / "a/link/c"): "e"}
+    assert rule_over(folders, tmp_path / "a/b/c") == str(tmp_path / "a") and rule_over(folders, tmp_path / "a/link") is None
+    assert rule_over(folders, tmp_path / "a/link/c") == str(tmp_path / "a/link/c") and rule_over(folders, tmp_path) is None
+    monkeypatch.setattr(os.path, "ismount", lambda p: str(p) == str(tmp_path / "a/b"))
+    assert rule_over(folders, tmp_path / "a/b/c") is None and rule_over({str(tmp_path / "a/b"): "e"}, tmp_path / "a/b/c")
+
+
+def test_what_is_taken_out_of_the_rule_is_kept_though_the_folder_around_it_is_emptied(tmp_path, cat):
+    """Its line was dropped, and the outer folder's took it on: "kept from then on" went after 30 days instead of 90."""
+    h = shots(tmp_path, NESTED, INNER, rule=f"{OUTER_30}\n{INNER_90}\n")
+    o, opts = looked(cat, h)
+    assert "3 screenshots" in o.summary and "at most 90 days" in o.summary       # (each file counted once)
+    stop = opts[f"Stop deleting what is in ~/{INNER}"]
+    assert "kept from then on" in stop.side_effects[0] and go(h, stop).ok
+    assert rule(h).splitlines()[1:] == [OUTER_30, KEPT]
+    o, opts = looked(cat, h)
+    assert o.summary.startswith("2 screenshots and screen recordings are kept for good")
+    assert ("The rule leaves alone", "~/" + INNER) in [(e.label, e.value) for e in o.evidence]
+    assert f"Stop deleting what is in ~/{INNER}" not in opts
+    step = next(s for s in guided(cat, h) if s.title.startswith("The folder Spectacle saves to"))
+    assert step.text.endswith("The rule leaves it alone now.")
+    keep = opts["Keep screenshots for 90 days"]
+    assert f"What is in ~/{INNER} is still left alone." in keep.side_effects
+    assert go(h, keep).ok and rule(h).splitlines()[1:] == [OUTER_30.replace("30", "90"), KEPT]
+    assert go(h, looked(cat, h)[1][f"Delete everything in ~/{INNER} after 30 days"]).ok
+    assert rule(h).splitlines()[1:] == [OUTER_30.replace("30", "90"), INNER_90.replace("90", "30")]
+
+
+def test_one_the_rule_reaches_through_the_folder_around_it_is_said_and_can_be_taken_out(tmp_path, cat):
+    """With no line of its own it was said to be "kept for good outside the folder the rule empties"."""
+    h = shots(tmp_path, NESTED, INNER)
+    keep = looked(cat, h)[1]["Keep screenshots for 30 days"]
+    assert keep.side_effects[0] == f"What is in ~/{INNER}, where Spectacle saves, goes too: it is inside."
+    assert go(h, keep).ok
+    o, opts = looked(cat, h)
+    assert o.status is Status.PASS and o.summary.startswith("3 screenshots") and "at most 30 days" in o.summary
+    step = next(s for s in guided(cat, h) if s.title.startswith("The folder Spectacle saves to"))
+    assert step.text.endswith("The rule empties it now: ~/Pictures/Screenshots (after 30 days), which it is in.")
+    assert go(h, opts[f"Stop deleting what is in ~/{INNER}"]).ok and rule(h).splitlines()[1:] == [OUTER_30, KEPT]
+    # and the outer one taken out as well: a line that keeps a folder has nothing to keep it from
+    assert go(h, looked(cat, h)[1]["Stop deleting what is in ~/Pictures/Screenshots"]).ok
+    assert rule(h).splitlines()[1:] == [] and looked(cat, h)[0].summary.startswith("3 screenshots")
+
+
+def test_a_folder_with_a_time_of_its_own_isnt_emptied_now_by_the_one_around_it(tmp_path, cat, monkeypatch):
+    """"Keep screenshots for 30 days" deleted the 60-day-old recordings at once that the rule keeps for 90."""
+    import time
+    h = shots(tmp_path, NESTED | {INNER + "/notes.txt": "x"}, INNER, rule=INNER_90 + "\n")
+    real = time.time
+    monkeypatch.setattr(time, "time", lambda: real() + 60 * 86400)
+    _, opts = looked(cat, h)
+    keep = opts["Keep screenshots for 30 days"]             # (nor is it held up by what only the inner line takes)
+    assert keep.side_effects[0].startswith(f"The rule goes on emptying ~/{INNER} (after 90 days) too")
+    log = go(h, keep)
+    assert log.ok and not (h.home / "Pictures/Screenshots/a.png").exists() and (h.home / INNER / "take.webm").exists()
+    assert (h.home / INNER / "more/b.webm").exists() and rule(h).splitlines()[1:] == [INNER_90, OUTER_30]
+    stop = looked(cat, h)[1]["Stop deleting what is in ~/Pictures/Screenshots"]
+    assert stop.side_effects == [f"What is in ~/Pictures/Screenshots is kept from then on, for as long as you keep it, except what is in "
+                                 f"~/{INNER} (after 90 days), which the rule goes on emptying."]
+    assert go(h, stop).ok and rule(h).splitlines()[1:] == [INNER_90]
+
+
+def test_a_folder_left_alone_that_no_program_saves_to_has_a_step(tmp_path, cat):
+    h = shots(tmp_path, NESTED, rule=f"{OUTER_30}\n{KEPT}\n")
+    step = next(s for s in guided(cat, h) if s.title == f"A folder the rule leaves alone: ~/{INNER}")
+    assert [o.label for o in step.options] == [f"Delete everything in ~/{INNER} after {n} days" for n in (30, 90)]
+    assert not any("Another folder" in s.title for s in guided(cat, h))

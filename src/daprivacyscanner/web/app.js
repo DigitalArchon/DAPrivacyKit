@@ -3156,7 +3156,8 @@ function handoverPlan(p, back, goOn) {
     return h("div", { class: "orow" }, b);
   };
   const confirm = h("input", { type: "checkbox" });
-  const go = h("button", { class: "danger", disabled: true }, `Delete ${plural(p.files, "file")}`);
+  const deletes = p.files ? `Delete ${plural(p.files, "file")}` : "Remove the empty folders";
+  const go = h("button", { class: "danger", disabled: true }, deletes);
   const out = h("div", {});
   confirm.addEventListener("change", () => { go.disabled = !confirm.checked; });
   go.addEventListener("click", async () => {
@@ -3165,13 +3166,14 @@ function handoverPlan(p, back, goOn) {
       const r = await api("POST", "/api/tools/handover/clean", { plan_id: p.plan_id, confirm: true });
       fill(out, h("div", { class: "verdict ok" }, h("div", { class: "vtitle" }, `Deleted ${plural(r.deleted, "file")}`
         + (r.skipped ? `; ${r.skipped} couldn't be (another account's, or gone already)` : "")),
+        p.groups.some(g => g.since) ? h("p", { class: "small" }, "What was listed before and not deleted then is still on the drive.") : null,
         p.truncated ? h("p", { class: "small" }, "Only part of the drive was looked at so far.") : null,
         p.truncated ? restButton() : null,
         p.unreadable_count ? h("p", { class: "small" }, "What couldn't be looked into is still on the drive.") : null,
         h("p", { class: "small" }, "Eject the drive before unplugging it, so everything is written."),
         h("p", { class: "small" }, NOT_ERASED)));
       go.remove(); confirm.closest("label").remove();
-    } catch (e) { toast(e.message, "error", 10000); go.disabled = false; go.textContent = `Delete ${plural(p.files, "file")}`; }
+    } catch (e) { toast(e.message, "error", 10000); go.disabled = false; go.textContent = deletes; }
   });
   const name = p.drive.label || p.drive.mount;
   const partial = p.truncated || p.unreadable_count > 0;       // never "nothing to clean" of what wasn't all seen
@@ -3183,15 +3185,17 @@ function handoverPlan(p, back, goOn) {
     h("div", { class: "small" }, g.text),
     h("details", {}, h("summary", { class: "small" }, "Every file"),
       h("ul", { class: "small files" },
-        g.folders.map(f => h("li", {}, h("code", {}, nameText(f + "/")), h("span", { class: "muted" }, f === g.part
-          ? " (the folder: what was seen of it so far)" : " (the folder, with everything in it)"))),
+        g.folders.map(f => h("li", {}, h("code", {}, nameText(f + "/")), h("span", { class: "muted" }, f === g.since
+          ? ` (the folder: ${f === g.part ? "more" : "the rest"} of it, without what was listed before)`
+          : f === g.part ? " (the folder: what was seen of it so far)" : " (the folder, with everything in it)"))),
         g.files.map(f => h("li", {}, h("code", {}, nameText(f)))),
         g.more ? h("li", { class: "muted" }, `and ${g.more} more`) : null)));
   return [
     h("div", { class: "orow" }, h("button", { class: "small ghost", onclick: back }, "← Drives"), h("b", {}, name),
       h("span", { class: "small muted" }, p.drive.mount)),
     p.groups.length ? h("div", { class: "verdict warn" }, h("div", { class: "vtitle" },
-      `${name} carries ${plural(p.files, p.begun ? "more file" : "file")} (${fmtSize(p.bytes)}) besides yours`),
+      p.files ? `${name} carries ${plural(p.files, p.begun ? "more file" : "file")} (${fmtSize(p.bytes)}) besides yours`
+        : `${name} carries folders besides yours that hold no files any more`),
       h("p", { class: "small" }, "Nothing has been deleted yet. Your own files aren't touched: only what is listed below."))
       : partial ? h("div", { class: "verdict warn" }, h("div", { class: "vtitle" }, "Nothing found in what could be looked at"),
         h("p", { class: "small" }, "Some of the drive couldn't be: it may carry more."))
@@ -3454,8 +3458,11 @@ let presentationTimer = null, presentationAsked = 0;
 async function presentationLook() {
   const n = presentationAsked;
   // (an answer from before it was turned on or off here says nothing of now)
-  try { const d = await api("GET", "/api/tools/presentation"); if (n === presentationAsked) presentationIs(d); }
-  catch { presentationTimer = setTimeout(presentationLook, 20000); }      // (the banner says when the app is gone)
+  try { const d = await api("GET", "/api/tools/presentation"); if (n === presentationAsked) { presentationIs(d); return; } }
+  catch { /* the banner says when the app is gone */ }
+  // asked again whatever became of this one: turning it off, or on again, may have failed meanwhile, and then nothing else asks
+  clearTimeout(presentationTimer);
+  if (S.presentation?.on) presentationTimer = setTimeout(presentationLook, 20000);
 }
 
 // what Presentation mode changed, the commands that did it, and how each goes back by hand (it isn't a fix:
@@ -3484,7 +3491,8 @@ async function presentationRenew(reload) {
       await openPresentation(reload);
       return;
     }
-    if (!presentationLapsed()) toast("Presentation mode is on again: notification banners and clipboard history are off.", "ok");
+    if (r.ending) toast(r.notes.join(" "), "error", 12000);       // (turned off meanwhile, all but what couldn't be put back)
+    else if (!presentationLapsed()) toast("Presentation mode is on again: notification banners and clipboard history are off.", "ok");
     reload?.();
   } catch (e) { toast(e.message, "error", 10000); }
 }

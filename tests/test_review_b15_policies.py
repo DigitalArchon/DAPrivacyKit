@@ -483,12 +483,12 @@ def test_xrdps_settings_that_cant_be_read_give_no_port(options, monkeypatch, mod
         assert step.options[0].plan.actions[0].args["allow"] == ["3390/tcp"]
 
 
-SHOW = ("systemctl", "show", "--property=ActiveState,MainPID,StateChangeTimestamp", "--timestamp=us+utc", "ssh.service", "sshd.service")
-NONE = "ActiveState=inactive\nStateChangeTimestamp=\nMainPID=0\n"
+SHOW = ("systemctl", "show", "--property=ActiveState,MainPID,ReloadResult,StateChangeTimestamp", "--timestamp=us+utc", "ssh.service", "sshd.service")
+NONE = "ActiveState=inactive\nStateChangeTimestamp=\nMainPID=0\nReloadResult=success\n"
 
 
-def unit(pid=90, state="active", when="Fri 2100-01-01 00:00:00.000001 UTC"):
-    return f"ActiveState={state}\nStateChangeTimestamp={when}\nMainPID={pid}\n"
+def unit(pid=90, state="active", when="Fri 2100-01-01 00:00:00.000001 UTC", went="success"):
+    return f"ActiveState={state}\nStateChangeTimestamp={when}\nMainPID={pid}\nReloadResult={went}\n"
 
 
 @pytest.mark.parametrize("others, after, says, unknown", [
@@ -497,7 +497,7 @@ def unit(pid=90, state="active", when="Fri 2100-01-01 00:00:00.000001 UTC"):
     # reloaded since, as the app does when it turns password logins off: the same process, with the settings as they are
     ([8080], False, unit() + "\n" + NONE, False), ([8080], False, NONE + "\n" + unit(), False), ([8080], False, unit() + "\n" + unit(), False),
     ([8080], False, unit(when="Mon 2001-01-01 00:00:00.000001 UTC"), True),         # but not since these were written
-    ([8080], False, unit(pid=91), True), ([8080], False, unit(state="failed"), True), ([8080], False, NONE + "\n" + NONE, True),
+    ([8080], False, unit(pid=91), True), ([8080], False, unit(state="failed"), True), ([8080], False, unit(went="exit-code"), True), ([8080], False, NONE + "\n" + NONE, True),
     ([8080], False, unit(when=""), True), ([8080], False, unit(when="nonsense"), True), ([8080], False, "nonsense\n\n=\n", True)])
 @pytest.mark.parametrize("what", ["vnc", "xrdp"])
 def test_ssh_that_was_told_to_read_its_settings_again_has_them(options, others, after, says, unknown, what):
@@ -510,3 +510,13 @@ def test_ssh_that_was_told_to_read_its_settings_again_has_them(options, others, 
                               commands={SHOW: says} if says else {})
     assert ("couldn't be found" in why) is unknown is bool(why), why
     assert step.options[0].plan.actions[0].args["allow"] == ["22/tcp"]
+
+
+@pytest.mark.parametrize("port, listens, ports, unknown", [
+    ("2222", [2222], ["2222/tcp"], False), ("22", [22, 8080], ["22/tcp"], False),
+    ("2222", [22, 2222], ["22/tcp", "2222/tcp"], True), ("2222", [22], ["22/tcp"], True), ("2222", [8080], ["22/tcp"], True)])
+def test_ssh_set_to_another_port_while_22_listens_too_isnt_known(options, port, listens, ports, unknown):
+    """Its settings read, and older than its start: 22 can be the port it was on before they were last read, or another program's."""
+    step, said, why = options(policies(), [Listener("tcp", "127.0.0.1", 5901, "Xtigervnc"), *(Listener("tcp", "0.0.0.0", p, "") for p in listens)], procs=["Xtigervnc", "sshd"],
+                              more={"/etc/ssh/sshd_config": f"Port {port}\n", **started("sshd")})
+    assert ("couldn't be found" in why) is unknown is bool(why) and step.options[0].plan.actions[0].args["allow"] == ports, why

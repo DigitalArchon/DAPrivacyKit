@@ -747,7 +747,7 @@ port can't be told refuses both firewalls. What `ss` says is another program's s
 again since that was changed, so the port isn't known (but for a second remote desktop, which has 3389 by right); SSH's is the
 named one's, else those of sshd_config, 22 without one (`_ssh_ports`). Such a file says where a server listens only where that server was
 started since the file, or a folder of it, was last changed (`_read_as_it_is`: the process's start against the file's ctime); else the port isn't known (an SSH server told to read its settings again
-has them from then: `systemctl reload` leaves the process and moves the unit's last change, `_reloaded`; and xrdp's settings, where only root may read them, give no port, not 3389): xrdp was on 3390, its file
+has them from then, where that worked: `systemctl reload` leaves the process and moves the unit's last change, `_reloaded`; and xrdp's settings, where only root may read them, give no port, not 3389): xrdp was on 3390, its file
 said 3391, which another program had, and that one was let in. All of this is asked again before the plan's first step and right before the start: who is connected and
 through what, what firewalld's files and ufw's rules do with it, what listens. A plan lasts 15 minutes, and a zone changed meanwhile shut out the session it was made for.
 Where that would cut it off by now, or can't be told, the step isn't done, and the guide opened again says what it would do. A service of firewalld's counts only for the
@@ -2736,7 +2736,9 @@ deletion needs confirmation and is refused while a program holds one, and only w
 be looked into, a folder closed to this user or a file that can't be read, is listed too (`Plan.unread`), never passed over, and a list of
 drives that failed is said, not "no removable drive". The walk is bounded (`WALK_LIMIT` entries, `WALK_TIME` seconds): then it says that
 there is more, and **Look at the rest of the drive** goes on from the folder and the name it had come to (`Rest`; the server keeps where, by the plan's id), whether or not
-what was found is deleted first. An ext4 drive's `lost+found`, which only root may look into, is said for what it is. The walk runs, with what is made of it for the page, off the server's loop, as every look of a tool at a user's folder does
+what was found is deleted first. A folder deleted whole that one look didn't see to its end is said to be (`part`; `since`, what an earlier look had of it), and only the files
+listed go: the folder, with its links and empty folders, goes with the last part, and stays while files listed before are in it. Going on, and cleaning, are of the same drive
+(`_which`: the device number, the top's own number, the UUID and the size, for a stick put in where another was gets the same mount point and device number). An ext4 drive's `lost+found`, which only root may look into, is said for what it is. The walk runs, with what is made of it for the page, off the server's loop, as every look of a tool at a user's folder does
 (`server.looked_at`).
 
 **Retire a drive** (`tools/retire.py`; helper `erase_facts`): every whole drive with its kind, transport,
@@ -3418,7 +3420,8 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
   shows: the status is what the desktop says now (`lapsed`: what turning it on would change again, `_back`), asked again every 20 seconds while
   it is on, with what couldn't be read, and **Turn it on again** turns those off (`renew`), keeping what was there first. A Do Not Disturb that the desktop has
   forgotten (plasmashell was restarted: the app's hold is there, and the notification server says it isn't inhibited; seen on Plasma 6.7) is one of those (`Inhibitor.forgotten`).
-  Commands that turn a clipboard program or Xfce's banners off are read back, for up to two seconds (`READ_BACK`). One that was turned off and
+  Commands that turn a clipboard program or Xfce's banners off are read back, for up to two seconds (`READ_BACK`), and CopyQ isn't turned off
+  unless it says just before what it was. One that was turned off and
   couldn't put everything back says so (`ending`) until it has. plasmashell saves its settings a while after a change, so Klipper's isn't judged
   in the first 30 seconds.
 - **Screenshots that expire** (desk.screenshots, and the thumbnails' rule): a user tmpfiles.d rule of the app's own
@@ -3426,7 +3429,9 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
   name is written so that it can mean no other (`guides.tmpfiles_path`; tried with systemd-tmpfiles itself): `~/Project[12]/Screenshots` cleaned
   `~/Project1/Screenshots`. The rule goes by age and takes whatever is in the folder, so it is offered only for one that holds nothing but screenshots and
   recordings (`desktop.not_captures`), and a folder the user chose in Spectacle, which can hold anything, has a step of its own that says that everything in it
-  goes. Each folder in the rule keeps its own number of days and its place, and one can be taken out of it by itself. The check says what a rule in place takes besides, one that reaches other folders, and one that isn't applied since its timer doesn't run.
+  goes. Each folder in the rule keeps its own number of days and its place, and one can be taken out of it by itself. Where one folder of the rule is inside
+  another, the nearest one's line decides what becomes of a file (`guides.rule_over`; tried with systemd-tmpfiles): so one taken out of the rule inside another that stays gets a
+  line that keeps it (`x`), for without any the outer one's took it on. The check says what a rule in place takes besides, one that reaches other folders, and one that isn't applied since its timer doesn't run.
 - **Before you travel** (`tools/travel.py`): the scan's own checks that matter on a trip, with their last
   results and buttons. No detection of its own.
 - **Folders kept in memory** (`mount_tmpfs`: `~/.cache/thumbnails`, `~/.local/share/gvfs-metadata`, and
