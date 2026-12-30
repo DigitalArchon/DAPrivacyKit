@@ -71,6 +71,17 @@ def mount_of(path: str | os.PathLike, mountinfo: str | None = None) -> tuple[str
     return best, kind
 
 
+def mount_point(path: str | os.PathLike) -> bool:
+    """Whether something is mounted on `path` itself, by the table alone: that has each place by where it really is, and home, or a folder above it, can be a link. (What is
+    mounted there isn't asked; the folders above are, for SHARE_WAIT at most.)"""
+    above, name = os.path.split(os.path.abspath(str(path)))
+    try:
+        above = in_time(os.path.realpath, above, timeout=SHARE_WAIT, name="mount-point")
+    except (NoAnswer, OSError):
+        pass
+    return os.path.join(above, name) in (at for at, _ in mounts())
+
+
 def is_remote(path: str | os.PathLike, mountinfo: str | None = None) -> bool:
     """Whether `path` is on a network share (or a FUSE filesystem), by the mount table: never waits on the share."""
     return network_fs(mount_of(path, mountinfo)[1])

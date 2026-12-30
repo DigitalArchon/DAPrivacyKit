@@ -3061,7 +3061,11 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
   when it has room for it and the cleaned copy (`_outbox_work`), else in a hidden folder inside `~/Outbox`, on the
   disk the original is on, never `/tmp`. A run that stops anyway says so in a notification. Nothing is deleted.
   `~/Outbox` has to be a folder of its own: the worker reads and moves nothing through a link, so where it is a link, a file, another account's, shut or gone, or nothing can be put in the folders in it that the worker needs, the check doesn't pass, the browser tool doesn't point to it, and the guide says what
-  to do (`metadata.outbox_not_ready`, which all three go by). What a link leads to isn't changed.
+  to do (`metadata.outbox_not_ready`, which all three go by). What a link leads to isn't changed. What each thing in it is (a link, a folder, a file that waits to be cleaned) is
+  read from the Outbox's own list alone (`_outboxes_own`, `_files_in`: the kind that a directory entry carries), which nothing mounted on one, or at the end of a link, has to answer
+  for; those are asked only in a thread that can be let go of (`_no_use`: `stat`, then `statvfs`, which the kernel has no old answer for). A command is given only for what is known to
+  be there: `unlink` for a link that the list says is one, `umount` for what the mount table has (`remote.mount_point`, by where the folder really is); where neither is known, the
+  guide says to connect the share again, and nothing else, for it can be somebody's only copy of a file.
 - **File chooser** (`tools/pick.py`): pywebview's dialog in the window, zenity or kdialog in a browser, else a
   typed path. In the window, what GTK's chooser adds to the recent-files list (every file chosen, and a rewrite of
   the whole list that drops entries older than 30 days, then again as the app quits) is put back as it was, byte for

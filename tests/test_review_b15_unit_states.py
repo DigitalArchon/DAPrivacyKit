@@ -278,7 +278,7 @@ def test_a_share_that_just_went_looks_alive(tmp_path, cat, monkeypatch, how):
     monkeypatch.setattr(os, "statvfs", statvfs)
     monkeypatch.setattr(remote, "SHARE_WAIT", 0.2)
     try:
-        assert M.outbox_folder_in_the_way(h.home / "Outbox") == (d, "gone")
+        assert M.outbox_folder_in_the_way(h.home / "Outbox") == (d, "gone", "folder")
     finally:
         release.set()
 
@@ -295,7 +295,7 @@ def test_a_share_mounted_on_a_folder_of_the_outbox(tmp_path, cat, monkeypatch, g
     monkeypatch.setattr(remote, "mounts", lambda mountinfo=None: [("/", "ext4"), (str(box / name), "nfs4")])
     assert M.outbox_not_ready(box) == "inside"
     [step] = [s for s in guide(cat, h).steps if s.commands]
-    assert "is on a network share that doesn't answer" in step.text and step.commands == [f"sudo umount -l ~/Outbox/{name}"]
+    assert "is on a drive or network share that doesn't answer" in step.text and step.commands == [f"sudo umount -l ~/Outbox/{name}"]
     run = M.run_outbox(h, settle=0)
     assert not run.cleaned and [n for n, _ in run.not_cleaned] == ["pic.jpg"]
 
