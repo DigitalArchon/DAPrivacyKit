@@ -524,7 +524,8 @@ class DnssecValidation(OnlineCheck):
         # calls either a temporary failure. So the resolver itself is asked: for its reason, or for the name without looking at signatures
         from .network import is_stub, lookups, nameservers
         asks, named = lookups(scan.host), nameservers(scan.host) or [""]
-        server = named[0] if asks.resolved is False or asks.resolved and is_stub(named[0]) else "127.0.0.53" if asks.resolved else ""
+        server = (asks.servers[0] if asks.servers else "") if asks.resolved is False else "" if asks.resolved is None else (
+            named[0] if is_stub(named[0]) else "127.0.0.53")
         if server:
             whole = scan.net.dns_ask(server, bad, check=False)              # (first: one that doesn't validate has the answer then)
             checked = scan.net.dns_ask(server, bad)
@@ -790,7 +791,7 @@ class VpnExit(OnlineCheck):
 
     def hosts(self, settings):
         return [host_of(settings[k]) for k in ("ip_echo_v4", "ip_echo_v6", "ip_echo_v4b", "ip_echo_v6b", "ip_owner")] + [
-            "am.i.mullvad.net, only if Mullvad is your VPN", "api.ivpn.net, only if IVPN is your VPN"]
+            "ipv4.am.i.mullvad.net and ipv6.am.i.mullvad.net, only if Mullvad is your VPN", "api.ivpn.net, only if IVPN is your VPN"]
 
     def exit(self, scan: OnlineScan, data, family: int, check: str | None) -> Exit | str:
         """One IP version's exit, or why it couldn't be told."""

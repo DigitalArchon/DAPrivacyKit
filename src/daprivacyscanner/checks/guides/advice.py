@@ -792,9 +792,10 @@ def vpn_leaks(check, scan, outcome):
 
 def order_steps(host) -> list[Step]:
     """What to do where programs ask another server before or after systemd-resolved (network.lookups), whatever that one is set to."""
-    from ..network import lookups
+    from ..network import _resolved_runs, lookups
     asks = lookups(host)
-    if not asks.servers or asks.resolved is None or not (asks.resolved or asks.after):
+    # (only where it is known to run: a computer whose resolv.conf names it alone, and that doesn't have it, looks up nothing)
+    if not asks.servers or asks.resolved is None or not (asks.resolved or asks.after) or not _resolved_runs(host):
         return []
     one = len(asks.servers) == 1
     return [Step("Have programs ask systemd-resolved alone",

@@ -4,6 +4,7 @@ online tests contact is what the page named; and "validated" and "encrypted" are
 from __future__ import annotations
 
 import json
+import re
 import socket
 import struct
 import threading
@@ -20,10 +21,11 @@ from daprivacyscanner.model import Status
 from daprivacyscanner.online import DEFAULTS, DnsReply, FakeNet, RealNet, Resolved, dns_question, dns_reply
 from daprivacyscanner.server import create_app
 from fastapi.testclient import TestClient
-from test_checks_network import RESOLVECTL_ROUTED
+from test_checks_network import RESOLVECTL_LEAK, RESOLVECTL_ROUTED
 from test_review_b15_lookups import GONE, STUB, said, steps
 from test_review_b15_lookups import online as leak_test
 from test_review_b15_online import resolving
+from test_vpn_dns import mullvad
 
 FOREIGN = RESOLVECTL_ROUTED.replace("mode: stub", "mode: foreign")
 ROUTER, TUNNEL = "192.168.1.1", "10.2.0.1"
@@ -113,11 +115,62 @@ def test_and_where_only_the_tunnel_is_they_do(cat, tmp_path, conf, hosts):
     assert [o.status for o in [*said(cat, host), leak_test(cat, host)]] == [Status.PASS] * 3, [o.summary for o in said(cat, host)]
 
 
-def test_what_the_tunnels_server_doesnt_answer_may_go_elsewhere(cat, tmp_path):
-    """The VPN's own first, then systemd-resolved: whom that one asks for the rest is its own affair."""
-    host = asking(tmp_path, f"{TUNNEL} {STUB}")
-    assert N.dns_ways(host)[0] == [] and N.dns_outside_tunnel(host) is None
-    assert said(cat, host)[0].status is Status.UNKNOWN
+LEAKS = RESOLVECTL_LEAK.replace("mode: stub", "mode: foreign")         # systemd-resolved asks the Wi-Fi's router as well
+
+
+@pytest.mark.parametrize("conf, hosts", [(f"{TUNNEL} {STUB}", "files dns"), (TUNNEL, "files dns resolve")])
+def test_what_the_tunnels_server_doesnt_answer_goes_where_systemd_resolved_sends_it(cat, tmp_path, conf, hosts):
+    """The VPN's own first, then systemd-resolved (Ubuntu's, with the resolvconf package): judged by its settings, which are read. It couldn't be told,
+    and "DNS queries are sent unencrypted" was said of lookups that go into the tunnel."""
+    host = asking(tmp_path, conf, hosts)
+    assert N.dns_ways(host)[0] == ["wg0"] and N.dns_outside_tunnel(host) == []
+    assert [o.status for o in [*said(cat, host), leak_test(cat, host)]] == [Status.PASS] * 3, [o.summary for o in said(cat, host)]
+    host = asking(tmp_path / "leaks", conf, hosts, LEAKS)
+    leaks, plain = said(cat, host)
+    assert leaks.status is Status.FAIL and "wlp0s20f3" in leaks.summary and N.dns_ways(host)[0] == [] and N.dns_outside_tunnel(host) == ["wlp0s20f3"]
+    assert plain.status is Status.WARN and "inside the VPN tunnel first (wg0)" in plain.summary and "outside the tunnel, unencrypted" in plain.summary
+    assert "Have programs ask systemd-resolved alone" in [s.title for s in steps(cat, host)]
+    assert said(cat, asking(tmp_path / "dot", conf, hosts, LEAKS.replace("-DNSOverTLS", "+DNSOverTLS")))[1].status is Status.PASS
+    # it has no server to ask: it adds nothing
+    none = re.sub(r"(Current )?DNS Servers?: .*\n", "", LEAKS)
+    assert said(cat, asking(tmp_path / "none", conf, hosts, none))[0].status is Status.PASS
+    # what it is set to can't be read
+    host = asking(tmp_path / "late", conf, hosts, CommandResult((), 124, "", ""))
+    assert [o.status for o in said(cat, host)] == [Status.UNKNOWN] * 2 and N.dns_ways(host)[0] == [] and N.dns_outside_tunnel(host) is None
+    assert "Have programs ask systemd-resolved alone" not in [s.title for s in steps(cat, host)]
+
+
+def test_an_app_that_rejects_other_lookups_does_so_for_the_rest_too(cat, tmp_path):
+    """Mullvad VPN's own server first, then systemd-resolved, which would ask the Wi-Fi's: its app rejects that. A server of the user's own on the
+    local network, named first, is let out to."""
+    leaks = LEAKS.replace("Link 5 (wg0)", "Link 5 (wg0-mullvad)")
+    ways = {"ip route get 10.64.0.1": "10.64.0.1 dev wg0-mullvad\n", "ip route get 192.168.1.1": "192.168.1.1 dev wlp0s20f3 src 192.168.1.5\n"}
+    for i, (first, status, out) in enumerate([("10.64.0.1", Status.PASS, []), (ROUTER, Status.WARN, [f"{ROUTER} (through wlp0s20f3)"])]):
+        host = mullvad(tmp_path / str(i), leaks, files={"/etc/resolv.conf": f"nameserver {first}\nnameserver {STUB}\n", "/etc/nsswitch.conf": "hosts: files dns\n"}, commands=ways)
+        o = said(cat, host)[0]
+        assert o.status is status and N.dns_outside_tunnel(host) == out and bool(N.dns_ways(host)[0]) == (not out), o.summary
+        assert ("wlp0s20f3" in o.summary) == bool(out) and f"its DNS server is on your local network ({ROUTER} (through wlp0s20f3))" in o.summary or not out
+        assert any("wlp0s20f3" in n.text and "rejects lookups" in n.title for n in o.notes)
+
+
+def test_a_stub_that_nothing_answers_at_counts_for_nothing(cat, tmp_path):
+    """Named in resolv.conf, and systemd-resolved doesn't run: the C library goes on to the next, and "ask systemd-resolved alone" would leave none."""
+    for i, (conf, servers, status) in enumerate([(f"{ROUTER} {STUB}", (ROUTER,), Status.FAIL), (f"{STUB} {ROUTER}", (ROUTER,), Status.FAIL),
+                                                 (f"{TUNNEL} {STUB}", (TUNNEL,), Status.PASS), (f"{STUB} {TUNNEL}", (TUNNEL,), Status.PASS)]):
+        host = asking(tmp_path / str(i), conf, status=GONE)
+        assert N.lookups(host) == (False, servers, False) and [o.status for o in said(cat, host)] == [status] * 2
+        assert "Have programs ask systemd-resolved alone" not in [s.title for s in [*steps(cat, host), *steps(cat, host, "net.dns_unencrypted")]]
+        _, net = validating(cat, tmp_path / f"v{i}", REFUSED, FOUND, conf=conf, status=GONE)
+        assert {c.split(":")[1] for c in net.contacted if c.startswith("ask:")} == {servers[0]}
+    assert N.lookups(asking(tmp_path / "alone", STUB, status=GONE)) == (True, (), False)
+
+
+def test_no_more_than_three_servers_are_asked(cat, tmp_path):
+    """The C library takes the first three (MAXNS): a fourth, on the Wi-Fi, was said to get this computer's lookups."""
+    host = asking(tmp_path, f"nameserver 10.2.0.300\nnameserver {TUNNEL}\nnameserver 10.2.0.2\nnameserver 10.2.0.3\nnameserver {ROUTER}\n", status=GONE)
+    for a in ("10.2.0.2", "10.2.0.3"):
+        host.runner.outputs["ip", "route", "get", a] = CommandResult((), 0, f"{a} dev wg0 src 10.2.0.2\n", "")
+    assert N.lookups(host).servers == (TUNNEL, "10.2.0.2", "10.2.0.3") and [o.status for o in said(cat, host)] == [Status.PASS] * 2
 
 
 # ------------------------------------------------------------------ encrypted, and whatever else is asked
@@ -291,6 +344,12 @@ def test_a_real_question_is_answered_by_the_server_alone(monkeypatch):
 OTHERS = {"ip_echo_v4": "https://echo.example.org", "ip_echo_v6": "https://echo.example.org", "ip_echo_v4b": "https://echo.example.org",
           "ip_echo_v6b": "https://echo.example.org", "ip_owner": "https://owner.example.org", "dns_leak": "https://leak.example.org", "dnssec_failed": "bad.example.org",
           "dnssec_valid": "good.example.org", "dot_probe": "probe.example.org", "tls_sites": ["new.example.org"], "port_probe": "https://ports.example.org"}
+
+
+def test_a_vpns_own_service_is_named_by_the_names_it_is_asked_at():
+    """The page named am.i.mullvad.net, and ipv4.am.i.mullvad.net was contacted."""
+    named = " ".join(load_all()["net.vpn_exit"](None).hosts(DEFAULTS)).replace(",", " ").split()
+    assert {online.host_of(url) for urls in O.PROVIDER_CHECKS.values() for url in urls if url} <= {*named}
 
 
 def test_every_setting_but_how_long_to_watch_names_somebody():
