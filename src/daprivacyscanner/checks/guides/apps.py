@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 from ...fix import DeleteFiles, InUse, RootChange, WriteFile, guarded, shell
@@ -375,8 +376,9 @@ def shared_file_metadata(check, scan, outcome):
 @guide("app.metadata_outbox")
 def metadata_outbox(check, scan, outcome):
     from ...fix import MakeDir, UserUnitSet
+    from ...remote import SHARE_WAIT
     from ...tools import integration as I
-    from ...tools.metadata import outbox_dir, outbox_folder_in_the_way, outbox_not_ready
+    from ...tools.metadata import outbox_dir, outbox_folder_in_the_way, outbox_itself
     host = scan.host
     mat2 = installed(host, "mat2")
     command = I.program(host.environ)
@@ -389,16 +391,33 @@ def metadata_outbox(check, scan, outcome):
                   "file": ("~/Outbox is a file, not a folder.", "Give the file another name. Then set the Outbox up again, which makes a folder.", "mv -i ~/Outbox ~/Outbox-old"),
                   "shut": ("~/Outbox can't be opened, or nothing can be put in it.", "Give yourself the right to use it again.", "chmod u+rwx ~/Outbox"),
                   "theirs": ("~/Outbox belongs to another account of this computer, and it can't be opened, or nothing can be put in it.", "Give it another name. Then "
-                             "set the Outbox up again, which makes a folder of your own.", "mv -i ~/Outbox ~/Outbox-old"),
-                  "inside": ("The Outbox can't use one of its folders.", "", "")}
-    if inside := outbox_folder_in_the_way(outbox) if outbox_not_ready(outbox) == "inside" else None:
-        name = inside.name
-        in_the_way["inside"] = (f"Nothing can be put in ~/Outbox/{name}.", "Give yourself the right to use it again.", f"chmod u+rwx ~/Outbox/{name}") if inside.is_dir() else (
-            f"~/Outbox/{name} isn't a folder.", "Move it somewhere else: the Outbox makes the folder by itself.", f"mv -i ~/Outbox/{name} ~/Outbox-{name}-old")
+                             "set the Outbox up again, which makes a folder of your own.", "mv -i ~/Outbox ~/Outbox-old")}
+    gone: list[tuple[float, str, str]] = []         # a share that didn't answer isn't waited for again right away
+
+    def look() -> tuple[str, str]:
+        """(what is in the way, in which of the Outbox's own folders)."""
+        if gone and time.monotonic() - gone[0][0] < SHARE_WAIT:
+            return gone[0][1:]
+        state, inside = outbox_itself(outbox), None
+        if not state:
+            inside = outbox_folder_in_the_way(outbox)
+        gone[:] = [(time.monotonic(), "gone", inside[0].name)] if inside and inside[1] == "gone" else []
+        return (inside[1], inside[0].name) if inside else (state, "")
+
+    def way(state: str, name: str) -> tuple[str, str, str]:
+        if not name:
+            return in_the_way.get(state, ("", "", ""))
+        return {"shut": (f"Nothing can be put in ~/Outbox/{name}.", "Give yourself the right to use it again.", f"chmod u+rwx ~/Outbox/{name}"),
+                # (in the same folder: moving another account's somewhere else takes the right to write in it)
+                "theirs": (f"~/Outbox/{name} belongs to another account of this computer, and nothing can be put in it.", "Give it another name: the Outbox makes the folder "
+                           "by itself.", f"mv -i ~/Outbox/{name} ~/Outbox/{name}-old"),
+                "gone": (f"~/Outbox/{name} is a link to a network share that doesn't answer.", "Connect the share again. Or take the link away: the Outbox then makes a "
+                         "folder by itself.", f"unlink ~/Outbox/{name}"),
+                "none": (f"~/Outbox/{name} isn't a folder.", "Move it somewhere else: the Outbox makes the folder by itself.", f"mv -i ~/Outbox/{name} ~/Outbox-{name}-old")}[state]
 
     def blocks(host) -> str:
-        return in_the_way.get(outbox_not_ready(outbox_dir(host.home)), ("",))[0]
-    state = outbox_not_ready(outbox)
+        return way(*look())[0]
+    state, inside = look()
     if state == "missing":
         acts.append(MakeDir(outbox, "~/Outbox", 0o700))
     for path, text in units.items():
@@ -409,7 +428,9 @@ def metadata_outbox(check, scan, outcome):
         acts.append(UserUnitSet(f"{I.OUTBOX_UNIT}.path", True, "watch ~/Outbox from now on, and at every login"))
     for a in acts:
         a.provided(blocks)
-    blockers = [f"{why} {in_the_way[state][1]}"] if (why := blocks(host)) else []
+    why, how, command_for_it = way(state, inside)
+    put_right = [Step(f"Put ~/Outbox/{inside} right" if inside else "Make ~/Outbox a folder of its own", f"{why} {how}", commands=[command_for_it])] if why else []
+    blockers = [f"{why} {how}"] if why else []
     blockers += units_stuck(host, acts)
     why = I.command_problem(command, "the Outbox")      # not there, or where another account could replace it
     if why:
@@ -418,7 +439,7 @@ def metadata_outbox(check, scan, outcome):
                   commands=[] if mat2 else
                   [c for c in [install(scan, debian="mat2", fedora="mat2", arch="mat2", suse="mat2")] if c],
                   done=mat2),
-             *([Step("Make ~/Outbox a folder of its own" if state != "inside" else f"Put ~/Outbox/{inside.name if inside else ''} right", " ".join(in_the_way[state][:2]), commands=[in_the_way[state][2]])] if blocks(host) else []),
+             *put_right,
              Step("Set up ~/Outbox", "A folder in your home: put a copy of a photo or document in it, and within a few "
                   "seconds a copy without its hidden details appears in ~/Outbox/Cleaned.",
                   options=[option(check, "Set it up", acts, blockers=blockers, recommended=True, side_effects=[

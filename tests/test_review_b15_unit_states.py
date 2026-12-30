@@ -3,7 +3,10 @@ the Outbox is said to work only where what is put in it is cleaned."""
 
 from __future__ import annotations
 
+import errno
 import os
+import threading
+import time
 
 import pytest
 from conftest import make_host, make_scan, skip_if_root
@@ -11,7 +14,9 @@ from daprivacyscanner.checks import load_all
 from daprivacyscanner.checks.guides import TMPFILES_TIMER
 from daprivacyscanner.fix import FixPlan, UserUnitSet, apply_plan, revert_entry
 from daprivacyscanner.model import Status
+from daprivacyscanner import remote
 from daprivacyscanner.tools import metadata as M
+from daprivacyscanner.tools import transfer
 from fakes import FakeUserSystemctl
 from test_metadata_tools import fake_mat2
 from test_review_b15_shown import go, log_for, shots
@@ -182,6 +187,86 @@ def test_an_outbox_that_cant_put_anything_away(tmp_path, cat, monkeypatch, name,
     (box / "pic.jpg").write_text("x")
     run = M.run_outbox(h, settle=0)
     assert not run.cleaned and [n for n, _ in run.not_cleaned] == ["pic.jpg"]
+
+
+@pytest.fixture
+def gone(monkeypatch):
+    """gone(path, how): what `path` leads to is on a share that never answers, or that says so itself."""
+    release, real, where, waited = threading.Event(), os.stat, {}, []
+
+    def stat(p, *a, **k):
+        if isinstance(p, (str, os.PathLike)) and k.get("follow_symlinks", True) and (how := where.get(os.fspath(p))):
+            if how == "silent":
+                waited.append(p)
+                release.wait(30)
+            raise OSError(errno.EIO if how == "silent" else how, "gone")
+        return real(p, *a, **k)
+    monkeypatch.setattr(os, "stat", stat)
+    monkeypatch.setattr(remote, "SHARE_WAIT", 0.2)
+    yield lambda path, how: where.update({str(path): how}) or waited
+    release.set()
+
+
+@pytest.mark.parametrize("name", ["Cleaned", "Originals"])
+@pytest.mark.parametrize("how, words, command", [("silent", "share that doesn't answer", "unlink ~/Outbox/{0}"), (errno.ESTALE, "share that doesn't answer", "unlink ~/Outbox/{0}"),
+                                                 (errno.EACCES, "isn't a folder", "mv -i ~/Outbox/{0} ~/Outbox-{0}-old")])
+def test_a_folder_of_the_outbox_that_leads_to_a_share_that_is_gone(tmp_path, cat, monkeypatch, gone, name, how, words, command):
+    """It isn't waited for without end, by the page, the scan or the worker, and what is put in the Outbox is said not to be cleaned."""
+    h, sc = outbox(tmp_path, cat, monkeypatch, "enabled", "active")
+    h.runner.handlers["mat2"] = fake_mat2()
+    box = h.home / "Outbox"
+    (box / name).symlink_to(tmp_path / "nas")
+    waited = gone(box / name, how)
+    r = check(cat).detect(make_scan(h))
+    assert r.status is Status.WARN and "Cleaned or Originals can't be used" in r.summary, r
+    waited.clear()
+    g = guide(cat, h)
+    assert len(waited) == 2 * (how == "silent")                         # (by the scan, and by the guide: not once for each step of the fix)
+    plan = plan_of(cat, h)
+    assert any(words in b and f"~/Outbox/{name}" in b for b in plan.blockers) and [c for s in g.steps for c in s.commands] == [command.format(name)], plan.blockers
+    (box / "pic.jpg").write_text("x")
+    if how != errno.EACCES:
+        run = M.run_outbox(h, settle=0)
+        assert not run.cleaned and [n for n, _ in run.not_cleaned] == ["pic.jpg"] and "share that doesn't answer" in run.not_cleaned[0][1], run
+
+
+def test_the_page_asks_a_share_that_is_gone_once_a_minute(tmp_path, cat, monkeypatch, gone):
+    """It asks every two seconds, and each time waited for as long as the share takes."""
+    h, sc = outbox(tmp_path, cat, monkeypatch, "enabled", "active")
+    wants = h.home / ".config/systemd/user/default.target.wants"
+    wants.mkdir(parents=True, exist_ok=True)
+    if not os.path.lexists(wants / UNIT):
+        (wants / UNIT).symlink_to(f"../{UNIT}")
+    monkeypatch.setattr(transfer, "_WATCHES", {})
+    monkeypatch.setattr(transfer, "_GONE", {})
+    assert transfer.permanent_outbox(h) == "on"
+    link = h.home / "Outbox/Cleaned"
+    link.symlink_to(tmp_path / "nas")
+    assert transfer.permanent_outbox(h) == "stopped" and not transfer._GONE                 # (leads nowhere: seen in no time, and asked again)
+    gone(link, "silent")
+    at = time.monotonic()
+    assert transfer.permanent_outbox(h) == "stopped" and time.monotonic() - at < 5
+    asked = M.outbox_not_ready
+    monkeypatch.setattr(M, "outbox_not_ready", lambda *a, **k: pytest.fail("asked again"))
+    assert transfer.permanent_outbox(h) == "stopped"
+    transfer._GONE.update({f: time.monotonic() - 1 for f in transfer._GONE})                # a minute on, and the link is gone
+    monkeypatch.setattr(M, "outbox_not_ready", asked)
+    gone(link, None)
+    link.unlink()
+    assert transfer.permanent_outbox(h) == "on"
+
+
+@skip_if_root
+@pytest.mark.parametrize("name", ["Cleaned", "Originals"])
+def test_a_folder_of_the_outbox_that_is_another_accounts(tmp_path, cat, monkeypatch, name):
+    """Its owner alone can change what may be done with it, and it can be renamed where it is, but not moved anywhere else."""
+    h, _ = outbox(tmp_path, cat, monkeypatch, "enabled", "active")
+    box = h.home / "Outbox"
+    (box / name).mkdir(mode=0o500)
+    owner = box.stat().st_uid
+    monkeypatch.setattr(M.os, "geteuid", lambda: owner + 1)
+    [step] = [s for s in guide(cat, h).steps if s.commands]
+    assert "belongs to another account" in step.text and step.commands == [f"mv -i ~/Outbox/{name} ~/Outbox/{name}-old"]
 
 
 @pytest.mark.parametrize("name", ["Cleaned", "Originals"])

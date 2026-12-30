@@ -1516,25 +1516,45 @@ def outbox_dir(home: Path) -> Path:
     return Path(home) / OUTBOX
 
 
-def outbox_folder_in_the_way(folder: Path) -> Path | None:
-    """What the worker can't put anything in, of the two folders it makes in the Outbox and needs for every file: one that is shut, or a link that leads to
-    none. (A file by its name was put in to be cleaned, and is moved out of the way first.)"""
-    return next((d for d in (folder / CLEANED, folder / ORIGINALS) if os.path.lexists(d) and not (d.is_dir() and os.access(d, os.W_OK | os.X_OK))
-                 and (d.is_symlink() or not d.is_file())), None)
+def _in_the_way(d: Path) -> str:
+    if d.is_dir():
+        return "" if os.access(d, os.W_OK | os.X_OK) else "shut" if d.stat().st_uid == os.geteuid() else "theirs"
+    return "" if not os.path.lexists(d) or d.is_file() and not d.is_symlink() else "none"
 
 
-def outbox_not_ready(folder: Path) -> str:
-    """Why nothing put in the Outbox would be cleaned, for what is there: "missing", "link" (nothing is read or moved through one), "file", "shut" (its
-    owner can't open it, or put anything in it), "theirs" (another account's, that can't be used), "inside" (outbox_folder_in_the_way); "" where it is a folder of
-    its own. The worker goes by
-    it, and so do the check and the guide: with a link there, files were said to be cleaned that weren't (the review of 9a60707)."""
+def outbox_folder_in_the_way(folder: Path, wait: float | None = None) -> tuple[Path, str] | None:
+    """The one that the worker can't put anything in, of the two folders it makes in the Outbox and needs for every file, and why: "shut", "theirs" (another account's,
+    that is shut), "none" (no folder, or a link that leads to none), "gone" (a link to a share that doesn't answer in `wait` seconds, SHARE_WAIT if none is given). (A file by its
+    name was put in to be cleaned, and is moved out of the way first.)"""
+    from .. import remote
+    for d in (folder / CLEANED, folder / ORIGINALS):
+        try:
+            why = remote.in_time(_in_the_way, d, timeout=remote.SHARE_WAIT if wait is None else wait, name="outbox") if d.is_symlink() else _in_the_way(d)
+        except PermissionError:
+            why = "none"
+        except (remote.NoAnswer, OSError):              # (one mounted "soft" says so itself)
+            why = "gone"
+        if why:
+            return d, why
+    return None
+
+
+def outbox_itself(folder: Path) -> str:
+    """Why the Outbox isn't a folder of its own that can be used: "missing", "link" (nothing is read or moved through one), "file", "shut" (its owner can't open it,
+    or put anything in it), "theirs" (another account's, that can't be used); "" where it is one."""
     if folder.is_symlink():
         return "link"
     if not folder.is_dir():
         return "file" if folder.exists() else "missing"
     if os.access(folder, os.R_OK | os.W_OK | os.X_OK):
-        return "inside" if outbox_folder_in_the_way(folder) else ""
+        return ""
     return "shut" if folder.stat().st_uid == os.geteuid() else "theirs"
+
+
+def outbox_not_ready(folder: Path, wait: float | None = None) -> str:
+    """Why nothing put in the Outbox would be cleaned, for what is there: outbox_itself, or "inside" (outbox_folder_in_the_way); "" where nothing is in the way. The
+    worker goes by the same, and so do the check and the guide: with a link there, files were said to be cleaned that weren't (the review of 9a60707)."""
+    return outbox_itself(folder) or ("inside" if outbox_folder_in_the_way(folder, wait) else "")
 
 
 def _free_name(folder: Path, name: str) -> Path:
@@ -1664,8 +1684,10 @@ def run_outbox(host: Host, folder: Path | None = None, settle: float = 2.0,
     from .transfer import open_for_writing
     folder = Path(folder) if folder else outbox_dir(host.home)
     run = OutboxRun()
-    if outbox_not_ready(folder) not in ("", "shut", "inside"):  # (one that is shut: said, by notify_outbox_failed; with "inside", each file is, as not cleaned)
+    if (state := outbox_itself(folder)) not in ("", "shut"):    # (one that is shut: said, by notify_outbox_failed)
         return run
+    inside = outbox_folder_in_the_way(folder) if not state else None        # (each file is said not to be cleaned, then)
+    gone = inside is not None and inside[1] == "gone"                       # (putting anything there would take for good)
     ready: dict[Path, os.stat_result] = {}
     seen: dict[str, tuple[int, int, int]] = {}
     for entry in sorted(folder.iterdir(), key=lambda e: (e.name not in (CLEANED, ORIGINALS), e.name)):       # (what is in its own folders' way first)
@@ -1696,7 +1718,7 @@ def run_outbox(host: Host, folder: Path | None = None, settle: float = 2.0,
             run.skipped.append(entry.name)
             continue
         try:
-            outcome, why = _outbox_one(host, folder, entry, st)
+            outcome, why = ("not_cleaned", "A folder of the Outbox is on a network share that doesn't answer.") if gone else _outbox_one(host, folder, entry, st)
         except Exception as e:  # noqa: BLE001 - one file's trouble (a full disk, a file moved away) never stops the rest
             outcome, why = "not_cleaned", f"It couldn't be cleaned ({_problem(e)})."
         if outcome == "settling":
