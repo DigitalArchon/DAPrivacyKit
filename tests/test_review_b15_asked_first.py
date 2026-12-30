@@ -11,13 +11,14 @@ import threading
 
 import pytest
 import test_online as T
-from conftest import make_host, make_scan
+from conftest import detect, make_host, make_scan
 from daprivacyscanner import online
 from daprivacyscanner.checks import load_all
 from daprivacyscanner.checks import network as N
 from daprivacyscanner.checks import online as O
 from daprivacyscanner.host import CommandResult
 from daprivacyscanner.model import Status
+from daprivacyscanner.network import parse_ss
 from daprivacyscanner.online import DEFAULTS, DnsReply, FakeNet, RealNet, Resolved, dns_question, dns_reply
 from daprivacyscanner.runner import Runner
 from daprivacyscanner.server import create_app
@@ -491,30 +492,30 @@ def test_a_resolvectl_that_isnt_there_says_nothing_of_systemd_resolved(cat, tmp_
         N.resolved_links(host)
 
 
-@pytest.mark.parametrize("conf, status, asks", [(f"{ROUTER} {STUB}", Status.FAIL, True), (f"127.0.0.1 {STUB}", Status.UNKNOWN, False), (f"192.168.7.7 {STUB}", Status.UNKNOWN, False),
-                                                (STUB, Status.UNKNOWN, False), (f"{TUNNEL} {STUB}", Status.PASS, False)])
-def test_one_that_has_no_server_adds_nothing(cat, tmp_path, conf, status, asks):
+@pytest.mark.parametrize("conf, status", [(f"{ROUTER} {STUB}", Status.FAIL), (f"127.0.0.1 {STUB}", Status.UNKNOWN), (f"192.168.7.7 {STUB}", Status.UNKNOWN),
+                                          (STUB, Status.UNKNOWN), (f"{TUNNEL} {STUB}", Status.PASS)])
+def test_one_that_has_no_server_adds_nothing(cat, tmp_path, monkeypatch, conf, status):
     host = asking(tmp_path, conf, status=NONE)
     assert said(cat, host)[0].status is status
     if status is Status.PASS:
         assert N.dns_ways(host) == (["wg0"], [])
         text = NONE.rstrip("\n") + "\n\nLink 7 (tailscale0)\n    Current Scopes: none\n         Protocols: -DefaultRoute -LLMNR -mDNS -DNSOverTLS\n"
         assert N.dns_ways(asking(tmp_path / "two", conf, status=text)) == (["wg0"], [])       # (another tunnel, which is asked nothing)
-    # to have it asked alone would leave no server at all, but where NetworkManager gives it one
-    assert ALONE not in [s.title for s in [*steps(cat, host), *steps(cat, host, "net.dns_unencrypted")]]
-    host.runner.outputs["nmcli", "-g", "NAME", "connection", "show"] = CommandResult((), 0, "Home\n")
-    monkey = N.nm_connections
-    try:
-        N.nm_connections = lambda _host: []
-        found = [s for s in steps(cat, host) if s.title == ALONE]
-    finally:
-        N.nm_connections = monkey
-    assert bool(found) == (conf != STUB) and all("sudo systemctl restart NetworkManager" in s.commands and "NetworkManager then hands it" in s.text for s in found)
+    # to have it asked alone would leave no server at all: with NetworkManager too, which has given it none (systemd-resolved=false in its settings, or
+    # the card is ifupdown's: DNS stopped working)
+    for manager in (None, []):
+        monkeypatch.setattr(N, "nm_connections", lambda _host, m=manager: m)
+        assert ALONE not in [s.title for s in [*steps(cat, host), *steps(cat, host, "net.dns_unencrypted")]]
 
 
-def test_asked_alone_where_it_has_servers_of_its_own(cat, tmp_path):
-    step, = [s for s in steps(cat, asking(tmp_path / "1", f"{ROUTER} {STUB}", status=LEAKS)) if s.title == ALONE]
+def test_asked_alone_where_it_has_servers_of_its_own(cat, tmp_path, monkeypatch):
+    host = asking(tmp_path / "1", f"{ROUTER} {STUB}", status=LEAKS)
+    step, = [s for s in steps(cat, host) if s.title == ALONE]
     assert "NetworkManager" not in step.text + " ".join(step.commands) and len(step.commands) == 2             # (there is none here to restart)
+    with monkeypatch.context() as m:
+        m.setattr(N, "nm_connections", lambda _host: [])
+        step, = [s for s in steps(cat, host) if s.title == ALONE]
+        assert "sudo systemctl restart NetworkManager" in step.commands and "NetworkManager goes on handing it" in step.text
     for i, (conf, hosts) in enumerate([(STUB, "files dns"), (ROUTER, "files dns"), (ROUTER, "files # resolve [!UNAVAIL=return] dns")]):
         assert ALONE not in [s.title for s in steps(cat, asking(tmp_path / f"n{i}", conf, hosts, LEAKS))]
 
@@ -665,3 +666,93 @@ def test_the_files_own_servers_are_known_however_they_are_written(cat, tmp_path,
     head = f"Global\n         Protocols: {OWN}\n  resolv.conf mode: foreign\n       DNS Servers: {servers}\n"
     host = asking(tmp_path, conf if STUB in conf else f"{conf} {STUB}", status=f"{head}\nLink 2 (eth0)\n    Current Scopes: DNS\n         Protocols: +DefaultRoute {OWN}\n")
     assert ALONE not in [s.title for s in steps(cat, host)]
+
+
+# ------------------------------------------------------------------ a server that is a program on this computer
+
+HOME_LINK = f"\nLink 2 (wlp0s20f3)\n    Current Scopes: DNS\n         Protocols: +DefaultRoute {OWN}\n       DNS Servers: 192.168.1.1\n"
+
+
+def running(tmp_path, status, conf=STUB, program="dnscrypt-proxy", commands=None):
+    """No VPN; `program` runs."""
+    return make_host(tmp_path, files={"/etc/resolv.conf": f"nameserver {conf}\n", "/etc/nsswitch.conf": "hosts: files dns\n", "/sys/class/net/wlp0s20f3/uevent": "DEVTYPE=wlan\n",
+                                      "/proc/900/comm": program + "\n", "/proc/900/cmdline": program + "\0"},
+                     commands={"resolvectl status": status,  "ip route get 192.168.1.1": "192.168.1.1 dev wlp0s20f3 src 192.168.1.20\n",
+                               "ip route get 192.168.1.20": "local 192.168.1.20 dev lo src 192.168.1.20\n", "ip route get 172.17.0.2": "172.17.0.2 dev docker0 src 172.17.0.1\n", **(commands or {})})
+
+
+def globally(server: str, own: str = OWN) -> str:
+    return f"Global\n         Protocols: {own}\n  resolv.conf mode: stub\nCurrent DNS Server: {server}\n       DNS Servers: {server}\n        DNS Domain: ~.\n" + HOME_LINK
+
+
+@pytest.mark.parametrize("own", [OWN, OWN.replace("-DNSOverTLS", "DNSOverTLS=opportunistic"), OWN.replace("-DNSOverTLS", "+DNSOverTLS")])
+@pytest.mark.parametrize("server", ["127.0.0.1", "127.0.0.1:5353", "[::1]:5353", "192.168.1.20"])
+def test_systemd_resolved_can_ask_a_program_on_this_computer(cat, tmp_path, server, own):
+    """dnscrypt-proxy as its server: "DNS queries are sent unencrypted", though they never leave the computer so. As with resolv.conf naming it, what sends them on is what counts."""
+    good = said(cat, running(tmp_path / "a", globally(server, own)))[1]
+    assert good.status is Status.PASS and "a local encrypting resolver (dnscrypt-proxy" in good.summary, good.summary
+    for i, other in enumerate(("unbound", "pihole-FTL", "dnsmasq")):
+        o = said(cat, running(tmp_path / str(i), globally(server, own), program=other))[1]
+        assert o.status is Status.UNKNOWN and f"a local resolver at {server}" in o.summary, o.summary
+    link = f"Global\n         Protocols: {own}\n  resolv.conf mode: stub\n" + HOME_LINK.replace("192.168.1.1", server).replace(OWN, own)
+    assert said(cat, running(tmp_path / "link", link))[1].status is Status.PASS
+
+
+def test_which_program_answers_is_told_by_the_port_that_is_asked(cat, tmp_path):
+    """dnsmasq at port 53, and systemd-resolved asks 5353."""
+    def answers(name, server, *sockets):
+        """`sockets`: "127.0.0.1:53", which unbound has, or "0.0.0.0:5353 chrome"."""
+        ss = "".join(f'udp UNCONN 0 0 {at} 0.0.0.0:* users:(("{who or "unbound"}",pid=900,fd=5))\n' for at, _, who in (s.partition(" ") for s in sockets))
+        o = detect(cat, "net.dns_unencrypted", make_scan(running(tmp_path / name, globally(server), program="unbound"), listeners=parse_ss(ss)))
+        return {e.label: e.value for e in o.evidence}[f"Answering at {server}"]
+    assert answers("a", "127.0.0.1:5353", "127.0.0.1:5353") == "unbound"
+    assert answers("b", "[::1]:5353", "[::1]:5353") == "unbound"
+    assert answers("c", "127.0.0.1:5335", "0.0.0.0:5335") == "unbound"
+    # a browser listens at 5353 too, for the names of the local network
+    assert answers("mdns", "127.0.0.1:5353", "0.0.0.0:5353 chrome") == "couldn't be told"
+    assert answers("both", "127.0.0.1:5353", "0.0.0.0:5353 chrome", "127.0.0.1:5353") == "unbound"
+    assert answers("d", "127.0.0.1:5353", "127.0.0.1:53") == "couldn't be told" == answers("e", "127.0.0.1", "127.0.0.1:5353")
+
+
+def test_a_resolver_in_a_container_or_at_this_computers_own_address(cat, tmp_path):
+    """Pi-hole in Docker, or unbound at the card's address, in /etc/resolv.conf or as systemd-resolved's server: "sent unencrypted". dnscrypt-proxy, that runs too, isn't who answers in a container."""
+    for i, status in enumerate((globally("172.17.0.2"), GONE)):
+        o = said(cat, running(tmp_path / f"c{i}", status, conf="172.17.0.2" if status is GONE else STUB))[1]
+        assert o.status is Status.UNKNOWN and "172.17.0.2: it is in a container or a virtual machine of this computer" in o.summary, o.summary
+    assert said(cat, running(tmp_path / "own", GONE, conf="192.168.1.20"))[1].status is Status.PASS
+    assert said(cat, running(tmp_path / "unbound", GONE, conf="192.168.1.20", program="unbound"))[1].status is Status.UNKNOWN
+    # a server elsewhere beside it, or alone, is as plain as before
+    for i, (status, conf) in enumerate(((globally("127.0.0.1 192.168.1.1"), STUB), (GONE, "127.0.0.1\nnameserver 192.168.1.1"), (globally("192.168.1.1"), STUB), (GONE, "192.168.1.1"))):
+        assert said(cat, running(tmp_path / f"r{i}", status, conf=conf))[1].status is Status.FAIL
+
+
+@pytest.mark.parametrize("conf, hosts", [(STUB, "files dns"), (TUNNEL, "files dns")])
+def test_a_split_tunnels_own_server_is_asked_inside_it(cat, tmp_path, conf, hosts):
+    """A WireGuard connection to the network at home, whose DNS server takes every name: "sent unencrypted" through systemd-resolved, and "inside the VPN tunnel" by resolv.conf."""
+    split = {"/proc/net/route": "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\nwlp0s20f3\t00000000\t0101A8C0\t0003\t0\t0\t0\t00000000\n"}
+    routes = {"ip -4 route get 1.1.1.1": "1.1.1.1 dev wlp0s20f3 src 192.168.1.5\n", "ip -6 route get 2606:4700:4700::1111": "", "ip route get 192.168.1.1": "192.168.1.1 dev wlp0s20f3\n",
+              "systemctl --version": "systemd 255 (255.4)\n"}
+
+    def at(name, status, server=conf):
+        return said(cat, tunnel_host(tmp_path / name, status, files=split | {"/etc/resolv.conf": f"nameserver {server}\n", "/etc/nsswitch.conf": f"hosts: {hosts}\n"}, commands=routes))[1]
+    wg = f"\nLink 5 (wg0)\n    Current Scopes: DNS\n         Protocols: -DefaultRoute {OWN}\n       DNS Servers: {TUNNEL}\n        DNS Domain: ~.\n"
+    top = f"Global\n         Protocols: {OWN}\n  resolv.conf mode: stub\n"
+    o = at("in", top + HOME_LINK + wg if conf == STUB else GONE)
+    assert o.status is Status.PASS and "inside the VPN tunnel (wg0)" in o.summary and TUNNEL in o.summary, o.summary
+    if conf == STUB:
+        # only its own names go there: the rest are the router's; and a router's domain of its own is said beside it
+        assert at("some", top + HOME_LINK + wg.replace("~.", "~home.example")).status is Status.FAIL
+        o = at("lan", top + HOME_LINK + "        DNS Domain: ~corp.example\n" + wg)
+        assert o.status is Status.WARN and "corp.example" in o.summary and "sent unencrypted" in o.summary, o.summary
+        o = at("both", top.replace("stub\n", "stub\n       DNS Servers: 127.0.0.1\n        DNS Domain: ~.\n") + HOME_LINK + wg)
+        assert o.status is Status.UNKNOWN and f"to a VPN's server ({TUNNEL})" in o.summary, o.summary
+
+
+def test_tailscales_dns_beside_a_split_tunnels_server(cat, tmp_path):
+    host = magic(tmp_path, "", f"{MAGIC}\nnameserver {TUNNEL}", full=False)
+    host.runner.outputs["resolvectl", "status"] = GONE
+    plain = said(cat, host)[1]
+    assert plain.status is Status.UNKNOWN and f"a program on this computer ({MAGIC}), Tailscale's, and to a VPN's server ({TUNNEL})" in plain.summary, plain.summary
+    for i, (everywhere, conf) in enumerate((("", MAGIC), ("global", f"{MAGIC}"))):               # ("resolve", then "dns", which asks it too)
+        plain = said(cat, magic(tmp_path / str(i), everywhere or "link", conf, "files resolve dns", full=False))[1]
+        assert plain.status is Status.UNKNOWN and "Tailscale's program on this computer" in plain.summary, plain.summary
