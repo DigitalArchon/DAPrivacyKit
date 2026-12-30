@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 from conftest import make_host
@@ -157,3 +158,112 @@ def test_the_same_redactor_afterwards(h):
     with pytest.raises(KeyError):
         red.result({"evidence": [{"value": "x"}]})
     assert red.text(f"In {h.home}/[redacted]/Jones is a file") == "In ~/[redacted] is a file"
+
+
+# ------------------------------------------------------------------ what the second look at this found
+
+TOPS = ("{home}/Documents", "/mnt/usb", "/mnt/usb/.config/x", "/timeshift/localhost{home}/Documents")
+LONG = "Letters, a rather long name that goes on and on for more than eighty characters, by Jones"
+
+
+@pytest.mark.parametrize("after", ["copied, 3/4 done", "copied once (/mnt/usb/b)", "once `/mnt/usb/b`", "read/write", "kept 24/7", "and/or not"])
+@pytest.mark.parametrize("name", ["What is Jones", 'The "Jones" papers', "Letters, names Jones", "Jones, who may ask", LONG])
+@pytest.mark.parametrize("top", TOPS)
+def test_a_path_that_the_report_names_goes_whole_whatever_comes_next(h, top, name, after):
+    """A "/" further on made it a longer one that nothing knew the end of, and the half of it was shared."""
+    p = f"{top.format(home=h.home)}/{name}"
+    out = report.Redactor(h)
+    out.add_paths({"results": {"x": {"evidence": [{"kind": "path", "label": "In", "value": p}]}}})
+    said = out.text(f"The folder {p} {after}")
+    assert "Jones" not in said and "Letters" not in said and "ask" not in said, said
+    assert said.endswith(f"[redacted] {after}" if "usb" not in after else "[redacted]" + after[-1]) and ("once" in said) == ("once" in after), said
+
+
+@pytest.mark.parametrize("before", ["'", "DEST='", "dest='", "--to='", "Then '", "&& cp '", "; cp '"])
+@pytest.mark.parametrize("first", ["/timeshift/localhost{home}/Documents/Work", "sftp://nas{home}/Gone", "/timeshift/localhost{home}/Gone"])
+@pytest.mark.parametrize("second", ["/timeshift/localhost{home}", "sftp://nas{home}", "~"])
+def test_the_next_path_isnt_the_end_of_this_one(h, first, before, second):
+    """With the quote that opens before it, which then closed nothing."""
+    out = told(h, f"rsync -a {first} {before}{second}/Letters, Jones and Co'".replace("{home}", str(h.home)))
+    assert all("Jones" not in o and "Co" not in o and o.count("[redacted]") >= 2 and o.endswith("[redacted]'") for o in out), out
+
+
+@pytest.mark.parametrize("quote", ["'", '"'])
+@pytest.mark.parametrize("before", ["The ‘90s are in ", "The 5“ disk “A is in ", "He wrote “see ", "He said ‘see ", "The 5' board, “see ", "It's 'bout "])
+def test_the_quote_that_is_really_open(h, before, quote):
+    out = report.Redactor(h).text(f"{before}{quote}/timeshift/localhost{h.home}/Letters, Jones and Co{quote} now")
+    assert "Jones" not in out and "Co" not in out and out.startswith(before + quote) and out.endswith(f"[redacted]{quote} now"), out
+
+
+@pytest.mark.parametrize("top", ["{home}/Documents", "/mnt/usb", "sftp://nas{home}"])
+@pytest.mark.parametrize("name", ["The Smiths’ Jones", "The Boys’ Letters to Jones", "Jones’s things", "Smith’ Jones"])
+def test_an_apostrophe_isnt_the_end_of_a_quote(h, top, name):
+    if name == "Smith’ Jones" and top.endswith("Documents"):
+        (h.home / "Documents" / name).mkdir()               # (as one that is there it goes whole too)
+    elif name == "Smith’ Jones":
+        name = "The Joneses’ Jones"
+    out = report.Redactor(h).text(f"Copy in ‘{top.format(home=h.home)}/{name}’ now. See ‘this’ too")
+    assert "Jones" not in out and out.endswith("[redacted]’ now. See ‘this’ too"), out
+
+
+@pytest.mark.parametrize("name", ["Work.old Jones.pdf", ".work Jones.pdf", "Work.old Smith Jones.pdf", "Letters to Jones.pdf", "Letters from Jones.pdf", "Letters Smith to Jones.pdf",
+                                  "Letters or Jones.pdf", "Letters as Jones.pdf", "Work in Jones.pdf", "Work to the Joneses.pdf"])
+def test_what_comes_before_the_files_ending_is_its_name(h, name):
+    for known in ("Work.old", ".work"):
+        (h.home / "Documents" / known).mkdir()
+    for out in told(h, f"In {h.home}/Documents/{name} is"):
+        assert out == "In ~/[redacted] is", out
+
+
+@pytest.mark.parametrize("says", ["to Trash", "from Firefox", "read/write", "Firefox and Thunderbird", "copied to Backup"])
+def test_what_the_sentence_says_of_a_file_stays(h, says):
+    (h.home / "Documents/Work.old").mkdir()
+    assert report.Redactor(h).text(f"In {h.home}/Documents/Work.old {says}") == f"In ~/[redacted] {says}"
+
+
+@pytest.mark.parametrize("line", ["“a ", "‘a ", "‘a’s ", "'a ", "“a ‘b 'c \"d "])
+def test_a_line_full_of_quotes_takes_no_time(h, line):
+    red = report.Redactor(h)
+    s = line * (48_000 // len(line)) + f"\n/timeshift/localhost{h.home}/Other/Jones"
+    at = time.process_time()
+    assert red.text(s).endswith("/[redacted]") and time.process_time() - at < 1
+
+
+def test_one_very_long_word_takes_no_time(h):
+    red = report.Redactor(h)
+    at = time.process_time()
+    red.text(f"In {h.home}/Documents/Work ." + "a" * 32_000 + "_ is")
+    red.text(f"In {h.home}/Documents/Gone." + "a" * 32_000 + "_ is")
+    assert time.process_time() - at < 1
+
+
+@pytest.mark.parametrize("quotes", ["«»", "‹›", "„“", "„”", "‚‘", "“”", "‘’", "[]", "()", " —", " –", " ›"])
+@pytest.mark.parametrize("name", ["What is Jones", "Work and Jones", "Letters, names Jones", "Smith - Jones.pdf"])
+@pytest.mark.parametrize("top", ["{home}/Documents", "/mnt/usb", "/mnt/usb/.Trash-1000/files", "sftp://nas{home}"])
+def test_in_any_kind_of_quotes(h, top, name, quotes):
+    """«…» weren't known to end a path that the report itself names, and the half of it was shared."""
+    p = f"{top.format(home=h.home)}/{name}"
+    for out in told(h, f"In {quotes[0]}{p}{quotes[1]} now", [p]):
+        assert "ones" not in out and (out.endswith(f"[redacted]{quotes[1]} now") or quotes[0] == " " and "sftp" in top), out
+    if quotes[1] in "»›“”‘’" and quotes[0] != " ":          # (and one that it doesn't name goes up to its quote)
+        for out in told(h, f"In {quotes[0]}{p}{quotes[1]} now"):
+            assert "ones" not in out and out.endswith(f"[redacted]{quotes[1]} now"), out
+
+
+APOSTROPHE = "'s"
+
+
+@pytest.mark.parametrize("more", ["/will.pdf", "/Smith, Zed/will.pdf", "-old", ".bak", APOSTROPHE, "_2", " 2024.pdf"])
+@pytest.mark.parametrize("name", ['The "Jones" papers', "Letters, names Jones", "Will: Jones", "Old [Jones]", "Taxes; Jones", "Jones, who may ask"])
+@pytest.mark.parametrize("top", ["{home}/Documents", "/mnt/usb", "sftp://nas{home}", "/timeshift/localhost{home}/Documents", "/mnt/usb{home}"])
+def test_what_is_in_a_folder_that_the_report_names(h, top, name, more):
+    """Or is called as it is, and more: that the report names the folder said nothing of where its name ends, once something else came right after it."""
+    p = f"{top.format(home=h.home)}/{name}"
+    for out in told(h, f"In {p}{more} is all", [p]):
+        said = out.rpartition("/")[2]
+        assert "ones" not in out and said == f"[redacted]{more if more == APOSTROPHE else ''} is all", out
+
+
+def test_a_name_that_only_begins_as_one_that_the_report_names(h):
+    for out in told(h, "In /mnt/usb/Workshop of Jones is all, and /mnt/usb/Work.", ["/mnt/usb/Work"]):
+        assert out == "In /mnt/[drive]/[redacted] is all, and /mnt/[drive]/[redacted].", out

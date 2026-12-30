@@ -102,7 +102,8 @@ carried out.
    (`/mnt/Backup/home/jo/…`) it is that drive's, and in any other place (`/timeshift/…/localhost/home/jo/…`, `sftp://nas/home/jo/…`) what is below it goes as it does below home
    (`_below_copies`), the login with it; what is there in home shows how far a name goes at least in one, never that it ends there, for a copy can be older. Nor does a path that the
    report names, or that is there, end a longer name in a sentence: "Work Jones.pdf" goes whole where there is a "Work" (`_longer`: up to a word with an extension, or as long as the
-   words start with a capital letter; not past the quote or the "NAME=" that the next path has before it, nor past a name that has an extension). The marks put for what is taken out ("[redacted]", "[drive]", "[profile]") are told from the same words in what the Redactor is given
+   words start with a capital letter; not past the quote or the "NAME=" that the next path has before it, and past a name that has an extension only up to another one). A path that the report names goes at least as far as
+   it names it, whatever comes right after it ("/will.pdf", "-old", "»"), at home, on a drive and in a copy (`_named_to`). The marks put for what is taken out ("[redacted]", "[drive]", "[profile]") are told from the same words in what the Redactor is given
    (`_marks_apart`), for a folder can be called that.
    Not where the system mounts its own (`_SYSTEM_MOUNT`), and a folder like `/srv/data` that nothing says is a drive stays readable. A vault opened in a program's folder under
    the home (Cryptomator's) loses the name it was given alone, another drive's whose name begins the same (`Backup 2024 Jones`, where `Backup` is known) goes to its end, and what
