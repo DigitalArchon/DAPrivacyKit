@@ -1519,6 +1519,7 @@ def outbox_dir(home: Path) -> Path:
 def _in_the_way(d: Path) -> str:
     try:
         st = os.stat(d)
+        os.statvfs(d)           # (never answered from the kernel's cache, as what a share said last is once it is gone: remote.answers)
     except OSError as e:
         if e.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.EACCES):
             return "none" if os.path.lexists(d) else ""

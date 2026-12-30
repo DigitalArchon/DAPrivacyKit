@@ -262,6 +262,27 @@ def test_the_page_asks_a_share_that_is_gone_once_a_minute(tmp_path, cat, monkeyp
     assert transfer.permanent_outbox(h) == "on"
 
 
+@pytest.mark.parametrize("how", ["silent", errno.EIO])
+def test_a_share_that_just_went_looks_alive(tmp_path, cat, monkeypatch, how):
+    """The kernel says of its top what it said last; only the room on it is asked of the share itself (seen with a real one that hung)."""
+    h, _ = outbox(tmp_path, cat, monkeypatch, "enabled", "active")
+    d, release, real = h.home / "Outbox/Cleaned", threading.Event(), os.statvfs
+    d.mkdir()
+
+    def statvfs(p):
+        if isinstance(p, (str, os.PathLike)) and os.fspath(p) == str(d):
+            if how == "silent":
+                release.wait(30)
+            raise OSError(errno.EIO, "gone")
+        return real(p)
+    monkeypatch.setattr(os, "statvfs", statvfs)
+    monkeypatch.setattr(remote, "SHARE_WAIT", 0.2)
+    try:
+        assert M.outbox_folder_in_the_way(h.home / "Outbox") == (d, "gone")
+    finally:
+        release.set()
+
+
 @pytest.mark.parametrize("name", ["Cleaned", "Originals"])
 def test_a_share_mounted_on_a_folder_of_the_outbox(tmp_path, cat, monkeypatch, gone, name):
     """No link says so: only the table of mounts does."""
