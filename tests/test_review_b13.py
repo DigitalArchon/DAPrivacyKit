@@ -380,7 +380,7 @@ def test_the_open_ports_check_asks_podman_nothing_and_never_says_its_ports_are_b
         ls = [Listener("tcp", "0.0.0.0", 8080), Listener("tcp", "0.0.0.0", 4000, "node")]
         o = detect(cat, "net.exposed_services", make_scan(host, listeners=ls, exposed_services=exposed()))
         assert o.findings == {"firewall_blocks_exposed": None if root else True}
-        assert "4000" in ev(o)["Blocked by ufw"] and ("8080" in ev(o)["Blocked by ufw"]) is not root
+        assert "4000" in ev(o)["Blocked by ufw"] and ("8080" in ev(o)["Blocked by ufw"]) is (not root)
         assert asked_containers(host) in ([], [("docker", "--version")])
 
 

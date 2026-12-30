@@ -369,7 +369,7 @@ def test_it_is_asked_once_where_that_isnt_why(tmp_path, answer):
 def test_a_workplaces_domain_no_site_has_is_left_out_as_well(cat, tmp_path, domain, whose):
     host = resolving(tmp_path, STUB, domains("~" + domain))
     done = Runner(cat, host).scan(only=[*CHECKS]).to_dict()
-    assert domain in report.export(done, cat, "text", host, redact=False) and (domain in report.export(done, cat, "text", host, redact=True)) is not whose
+    assert domain in report.export(done, cat, "text", host, redact=False) and (domain in report.export(done, cat, "text", host, redact=True)) is (not whose)
 
 
 @pytest.mark.parametrize("takes", ["~.", "~corp.example"])

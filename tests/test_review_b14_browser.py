@@ -145,7 +145,7 @@ def test_an_unpacked_extension_counts(cat, tmp_path, settings, counted):
     host = make_host(tmp_path)
     folder = extension(host, host.home / "Downloads/bypass", {"host_permissions": ["*://*/*"]}, **settings)
     out = look(cat, "br.extensions_broad", host)
-    assert (out.status is Status.PASS) is not counted
+    assert (out.status is Status.PASS) is (not counted)
     (folder / "manifest.json").unlink()                         # still listed; it doesn't run
     assert look(cat, "br.extensions_broad", host).status is Status.PASS
 

@@ -191,8 +191,8 @@ def test_a_mark_is_another_copys_only_while_that_runs(host, other, ended):  # no
         other.end()
     fd = os.open(disk, os.O_RDONLY)
     try:
-        assert owner.others(host, "TempBrowser", fd) is not ended
-        assert owner.claim(host, "TempBrowser", disk) is ended and owner.others(host, "TempBrowser", fd) is not ended
+        assert owner.others(host, "TempBrowser", fd) is (not ended)
+        assert owner.claim(host, "TempBrowser", disk) is ended and owner.others(host, "TempBrowser", fd) is (not ended)
     finally:
         os.close(fd)
 

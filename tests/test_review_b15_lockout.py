@@ -45,7 +45,7 @@ def test_what_is_left_of_a_rule_isnt_the_whole_of_it(ufw, root, four, six, alone
     kept(root, *four)
     kept(root, *six, name="user6.rules")
     r = request("ufw_enable", allow=["22/tcp"], used=used)
-    assert r["ok"] is s.ufw_active is not alone and s.rules == ["ufw allow 22/tcp"]
+    assert r["ok"] is s.ufw_active is (not alone) and s.rules == ["ufw allow 22/tcp"]
     if alone:
         assert f"for 22/tcp is for {alone} alone, so a connection over {'IPv4' if alone == 'IPv6' else 'IPv6'} would be cut" in r["error"]
         assert r["error"].endswith("make it again first: sudo ufw allow 22/tcp")
@@ -56,7 +56,7 @@ def test_nor_by_hand(tmp_path, four, six, said):
     (tmp_path / "user.rules").write_text("".join(f"### tuple ### {t}\n" for t in four))
     (tmp_path / "user6.rules").write_text("".join(f"### tuple ### {t}\n" for t in six))
     rules, on, out = by_hand(tmp_path, ["ufw allow 22/tcp"], FEW, ipv6="yes")
-    assert on is not said and said in out and (rules == ["ufw allow 22/tcp"]) is bool(said)
+    assert on is (not said) and said in out and (rules == ["ufw allow 22/tcp"]) is bool(said)
 
 
 def test_a_connection_nothing_lets_in_is_cut(ufw):  # noqa: F811
@@ -183,13 +183,13 @@ def test_a_rule_written_into_ufws_own_files_is_asked_first(tmp_path, monkeypatch
     write(root, "/etc/ufw/before6.rules", STOCK6)
     s = ufw(rules=["allow 22/tcp"])
     r = request("ufw_enable", allow=["22/tcp"], used=[used])
-    assert r["ok"] is s.ufw_active is not stops and (not stops or f"nothing was changed: {line.strip()} (in /etc/ufw/before.rules). If it doesn't, turn ufw on yourself: sudo ufw enable" in r["error"])
+    assert r["ok"] is s.ufw_active is (not stops) and (not stops or f"nothing was changed: {line.strip()} (in /etc/ufw/before.rules). If it doesn't, turn ufw on yourself: sudo ufw enable" in r["error"])
     assert request("ufw_enable", allow=["22/tcp"], used=[])["ok"]                           # (nobody to cut off)
     monkeypatch.setattr(test_review_b15_ufw, "ufw_by_hand", lambda ports, unit=None: network.ufw_by_hand(ports, unit, [used]))
     for name, text in (("before.rules", STOCK + line + "\n"), ("before6.rules", STOCK6)):
         (tmp_path / name).write_text(text)
     rules, on, said = by_hand(tmp_path, [], FEW)
-    assert on is not stops and (line.strip() in said and "turn some away before any other is asked" in said) is stops
+    assert on is (not stops) and (line.strip() in said and "turn some away before any other is asked" in said) is stops
 
 
 def test_a_session_that_comes_over_no_network(tmp_path):
@@ -325,7 +325,7 @@ def test_every_rule_in_the_way_is_named_before_it_says_to_turn_ufw_on(ufw, rules
     ufw(rules=rules)
     said = request("ufw_enable", allow=allow, used=used)["error"]
     assert "nothing was changed: " + "; ".join(named) + ". If you need" in said and said.count("turn ufw on yourself") == said.count("sudo ufw enable") == 1
-    assert ("If you can do without it, or nothing is in its way any more, " in said) is sure and ("If none of those is in its way, or none is any more, " in said) is not sure
+    assert ("If you can do without it, or nothing is in its way any more, " in said) is sure and ("If none of those is in its way, or none is any more, " in said) is (not sure)
     assert "take the rules out: " + " && ".join(f"sudo ufw delete {r}" for r in named) + ". " in said
 
 
@@ -364,7 +364,7 @@ def test_a_kernel_without_ipv6_needs_no_rule_for_it(ufw, root):  # noqa: F811
         s = ufw(rules=["allow 22/tcp"])
         kept(root, FOUR)
         kept(root, name="user6.rules")
-        assert request("ufw_enable", allow=["22/tcp"], used=[HERE])["ok"] is s.ufw_active is not there
+        assert request("ufw_enable", allow=["22/tcp"], used=[HERE])["ok"] is s.ufw_active is (not there)
         if there:
             (root / "proc/sys/net/ipv6").rmdir()
 
@@ -440,13 +440,13 @@ def test_a_port_that_ufws_own_files_send_on(tmp_path, monkeypatch, ufw, root, li
     write(root, "/etc/ufw/before6.rules", STOCK6)
     s = ufw(rules=["allow 22/tcp"])
     r = request("ufw_enable", allow=["22/tcp"], used=[used])
-    assert r["ok"] is s.ufw_active is not stops
+    assert r["ok"] is s.ufw_active is (not stops)
     assert not stops or f"and it may send on to another place what this computer is used through now, so nothing was changed: {line} (in /etc/ufw/before.rules). If it doesn't, turn" in r["error"]
     monkeypatch.setattr(test_review_b15_ufw, "ufw_by_hand", lambda ports, unit=None: network.ufw_by_hand(ports, unit, [used]))
     (tmp_path / "before.rules").write_text(text)
     (tmp_path / "before6.rules").write_text(STOCK6)
     _, on, said = by_hand(tmp_path, [], FEW)
-    assert on is not stops and (line in said and "send some of it on to another place" in said) is stops
+    assert on is (not stops) and (line in said and "send some of it on to another place" in said) is stops
 
 
 def test_one_that_is_sent_on_and_one_that_is_turned_away(ufw, root):  # noqa: F811
@@ -508,7 +508,7 @@ def test_only_what_can_be_the_connections_is_in_its_way(ufw, root, lines, used, 
     write(root, "/etc/ufw/before6.rules", STOCK6)
     s = ufw(rules=["allow 22/tcp", "allow 51820/udp"])
     r = request("ufw_enable", allow=["22/tcp"], used=[used])
-    assert r["ok"] is s.ufw_active is not named
+    assert r["ok"] is s.ufw_active is (not named)
     if named:
         assert "nothing was changed: " + "; ".join(f"{lines[n]} (in /etc/ufw/before.rules)" for n in named) + ". If it doesn't, turn ufw on yourself: sudo ufw enable" in r["error"]
 
@@ -524,7 +524,7 @@ def test_the_files_of_the_other_version_and_ufws_own_lines(ufw, root):  # noqa: 
         for u, stops in ((used, True), (others, False), (UNTOLD, True)):
             s = ufw(rules=["allow 22/tcp"])
             r = request("ufw_enable", allow=["22/tcp"], used=[u])
-            assert r["ok"] is s.ufw_active is not stops and (not stops or r["error"].count("before-input") == 1)
+            assert r["ok"] is s.ufw_active is (not stops) and (not stops or r["error"].count("before-input") == 1)
     # with ufw's own rules in the way as well, both are said, and turning it on once
     ufw(rules=["deny from 10.0.0.0/8"])
     said = request("ufw_enable", allow=["22/tcp"], used=[HERE])["error"]
@@ -544,7 +544,7 @@ def test_nor_is_it_by_hand(tmp_path, monkeypatch, line, used, stops):
         (tmp_path / str(n) / "before.rules").write_text(four)
         (tmp_path / str(n) / "before6.rules").write_text(six)
         _, on, said = by_hand(tmp_path / str(n), [], FEW)
-        assert on is not (stops and (not n or used == OUT)) and (on or line in said and "If none is for that, or none is any more, let the ports in" in said)
+        assert on is (not (stops and (not n or used == OUT))) and (on or line in said and "If none is for that, or none is any more, let the ports in" in said)
 
 
 def test_every_port_is_in_the_advice_by_hand():

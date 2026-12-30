@@ -329,8 +329,8 @@ def test_a_wireguard_files_server_on_the_lan_is_asked_in_the_tunnel_by_todays_sy
     systemd-resolved asked it through wg0 (measured with 259)."""
     host = resolving(tmp_path, "127.0.0.53", ROUTED.replace("10.2.0.1", "192.168.1.1"), **systemd(version))
     out = detect(cat, "net.vpn_leaks", make_scan(host))
-    assert out.status is (Status.PASS if inside else Status.FAIL) and ("192.168.1.1 (through wlp0s20f3)" in out.summary) is not inside
-    assert ("The VPN's own DNS servers, reached outside it" in ev(out)) is not inside
+    assert out.status is (Status.PASS if inside else Status.FAIL) and ("192.168.1.1 (through wlp0s20f3)" in out.summary) is (not inside)
+    assert ("The VPN's own DNS servers, reached outside it" in ev(out)) is (not inside)
     assert N.dns_in_tunnel(host) == (["wg0"] if inside else []) and N.dns_outside_tunnel(host) == ([] if inside else ["192.168.1.1 (through wlp0s20f3)"])
     assert detect(cat, "net.dns_unencrypted", make_scan(host)).status is (Status.PASS if inside else Status.FAIL)
 

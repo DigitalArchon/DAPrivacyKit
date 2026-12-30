@@ -65,10 +65,10 @@ def test_a_session_over_ipv6_alone_isnt_cut(options, env, address, port, name, i
 def test_one_that_may_be_over_ipv6_is_promised_nothing(options, env, listeners, sure):
     """Told by the other end's address, else by what listens; where it could be either, that is said."""
     _, said, why = options(policies(ipv6="no"), [Listener("tcp", a, p, n) for a, p, n in listeners], env)
-    assert not why and ("so the connection isn't cut" in said) is sure and ("If you are connected over IPv6" in said) is not sure
+    assert not why and ("so the connection isn't cut" in said) is sure and ("If you are connected over IPv6" in said) is (not sure)
     _, said, why = options(policies(), [Listener("tcp", a, p, n) for a, p, n in listeners], env)
     itself = env.get("SSH_CLIENT", "").startswith(("::1 ", "127."))
-    assert not why and ("so the connection isn't cut" in said) is not itself and ("by way of another program" in said) is itself
+    assert not why and ("so the connection isn't cut" in said) is (not itself) and ("by way of another program" in said) is itself
 
 
 def test_a_remote_desktop_over_ipv6_alone(options):
@@ -115,7 +115,7 @@ def test_what_goes_out(options, value, blocks, ipv6):
     assert ("are unaffected" in said) is (blocks is False) and ("outgoing policy blocks here" in said) is (blocks is True)
     assert ("are blocked too couldn't be told" in said) is (blocks is None) and ("sudo ufw default allow outgoing" in said) is (blocks is not False)
     starts = value.strip('"') in ("DROP", "ACCEPT")
-    assert ("ufw doesn't start here: DEFAULT_OUTPUT_POLICY" in why) is not starts and bool(why) is not starts and (
+    assert ("ufw doesn't start here: DEFAULT_OUTPUT_POLICY" in why) is (not starts) and bool(why) is (not starts) and (
         "so the connection isn't cut" in said) is (blocks is False and starts) and ("comes through a VPN" in said) is (blocks is not False and starts)
 
 
@@ -166,7 +166,7 @@ def test_a_setting_is_what_a_shell_makes_of_it(tmp_path, text):
 def test_by_hand_reads_it_as_ufw_does(tmp_path, ipv6, both):
     user6(tmp_path, [])
     rules, on, said = by_hand(tmp_path, ["ufw allow 22/tcp"], ["22/tcp", "80/tcp"], ipv6=ipv6)
-    assert ("is for IPv4 alone" in said) is both is not on
+    assert ("is for IPv4 alone" in said) is both is (not on)
 
 
 def test_the_packages_own_settings_are_plain():
@@ -230,7 +230,7 @@ def test_a_session_through_a_vpn_to_this_computer_needs_the_vpns_port(options, e
     step, said, why = options(policies(), [SSH4, *([WG] if wg else [])], {"SSH_CONNECTION": env}, addresses=ADDRESSES, tunnel=tunnel, commands=ways)
     allow = step.options[0].plan.actions[0].args["allow"]
     assert not why and allow == ["22/tcp", *(["51820/udp"] if port else [])] and ("so the connection isn't cut" in said) is sure
-    assert ("let its port in too" in said) is not sure and ("These stop being reachable: 51820/udp (WireGuard)." in said) is (wg and not port)
+    assert ("let its port in too" in said) is (not sure) and ("These stop being reachable: 51820/udp (WireGuard)." in said) is (wg and not port)
 
 
 def test_the_vpn_this_computers_own_traffic_goes_out_by_can_be_a_way_in(options):
@@ -287,7 +287,7 @@ def test_firewalld_lets_in_what_the_vpn_needs(cat, tmp_path, monkeypatch, lets, 
     plan = step.options[0].plan
     assert ("doesn't let 51820/udp in" in " ".join(plan.blockers)) is blocked is ("sudo firewall-offline-cmd --add-port=51820/udp && sudo firewall-offline-cmd --check-config && sudo systemctl enable --now firewalld" in step.commands) is bool(plan.blockers)
     unsure = WG not in listens
-    assert ("One that comes through a VPN (wg0) can be cut off" in " ".join(step.side_effects)) is unsure is not step.options[0].recommended
+    assert ("One that comes through a VPN (wg0) can be cut off" in " ".join(step.side_effects)) is unsure is (not step.options[0].recommended)
 
 
 @pytest.mark.parametrize("ini, listens, procs, ports, unknown, through", [
@@ -329,7 +329,7 @@ def test_gnomes_two_servers(options, monkeypatch, running, listens, ports, unkno
     """The desktop's own and the system's Remote Login are one name in /proc, each on a port of its own: the second one's was closed."""
     proc = {f"/proc/{n}/{k}": v for n, how in enumerate(running, 700) for k, v in (("comm", OWN + "\n"), ("cmdline", f"/usr/libexec/gnome-remote-desktop-daemon\0{how}\0"))}
     step, said, why = options(policies(), [Listener("tcp", a, p, n) for a, p, n in listens], more=proc)
-    assert step.options[0].plan.actions[0].args["allow"] == ports and ("couldn't be found" in why) is unknown is bool(why) and ("isn't cut" in said) is not unknown
+    assert step.options[0].plan.actions[0].args["allow"] == ports and ("couldn't be found" in why) is unknown is bool(why) and ("isn't cut" in said) is (not unknown)
 
 
 def test_what_only_keeps_gnomes_settings_is_no_way_in(options, monkeypatch):

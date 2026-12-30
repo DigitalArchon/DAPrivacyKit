@@ -250,7 +250,7 @@ def test_by_hand_it_asks_before_the_first_change(tmp_path, on, enabled, answer):
     rules, now, said = by_hand(tmp_path, MINE, FEW, on=on, enabled=enabled, answer=answer)
     assert rules == MINE and now is on and as_it_was(tmp_path, enabled) and changes(tmp_path) == []
     assert "Nothing was changed" in said and "Let in 8000/tcp 8001/tcp" in said and " 22/tcp" not in said.split("Let in")[1]
-    assert ("and turn ufw on?" in said) is not on
+    assert ("and turn ufw on?" in said) is (not on)
 
 
 @STATES
@@ -500,7 +500,7 @@ def test_a_port_let_in_for_ipv4_alone(tmp_path, ufw, root, rule, both, ipv6):  #
     user6(tmp_path / "hand", kept)
     rules, on, said = by_hand(tmp_path / "hand", [f"ufw {rule}"], FEW, ipv6=ipv6)
     assert on is ok and rules == [f"ufw {rule}", *(f"ufw allow {p}" for p in FEW[1:] if ok)]
-    assert (f"for IPv4 alone: nothing would get in there over IPv6. {end} sudo ufw {rule}\n" in said) is not ok
+    assert (f"for IPv4 alone: nothing would get in there over IPv6. {end} sudo ufw {rule}\n" in said) is (not ok)
     user6(root / "etc/ufw", kept)
     write(root, "/etc/default/ufw", f"IPV6={ipv6}\n")
     s = ufw(rules=[rule])
@@ -539,7 +539,7 @@ def test_a_connection_over_ipv6_that_ufw_leaves_out(cat, tmp_path, monkeypatch, 
         step = next(s for s in build(cat, host, "net.firewall_off", listeners=listening(ports)).steps)
         for o in step.options:
             said = " ".join(o.plan.side_effects)
-            assert any("over IPv6" in b for b in o.plan.blockers) is cut and ("isn't cut" in said) is not cut
+            assert any("over IPv6" in b for b in o.plan.blockers) is cut and ("isn't cut" in said) is (not cut)
             assert ("nothing gets in or out over IPv6" in said) is ("outgoing ones over IPv4 are unaffected" in said) is (ipv6 == "no")
             assert ("the commands below" in said + "".join(o.plan.blockers)) is (len(ports) > 1 and o is step.options[-1] and not cut)
         assert bool(step.commands) is bool(step.text) is (len(ports) > 1 and not cut)
@@ -556,7 +556,7 @@ def test_ipv6_is_left_out_unless_it_says_yes(cat, tmp_path, monkeypatch, text, o
                   FakeSystem({"ufw.service": ["enabled", "active"]}), monkeypatch)
     plan = next(s for s in build(cat, host, "net.firewall_off", listeners=listening([22])).steps).options[0].plan
     said = " ".join(plan.side_effects)
-    assert any("over IPv6" in b for b in plan.blockers) is off and ("nothing gets in or out over IPv6" in said) is off and ("isn't cut" in said) is not off
+    assert any("over IPv6" in b for b in plan.blockers) is off and ("nothing gets in or out over IPv6" in said) is off and ("isn't cut" in said) is (not off)
     assert "won't block anything until" not in said
 
 

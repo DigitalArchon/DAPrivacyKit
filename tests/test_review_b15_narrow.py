@@ -99,7 +99,7 @@ def test_in_the_order_they_are_asked(ufw, root, lines, named):  # noqa: F811
     write(root, "/etc/ufw/before6.rules", STOCK6)
     s = ufw(rules=["allow 22/tcp"])
     r = request("ufw_enable", allow=["22/tcp"], used=[HERE])
-    assert r["ok"] is s.ufw_active is not named
+    assert r["ok"] is s.ufw_active is (not named)
     assert not named or "nothing was changed: " + "; ".join(f"{lines[n]} (in /etc/ufw/before.rules)" for n in named) + ". If" in r["error"]
 
 
@@ -115,12 +115,12 @@ def test_after_rules_is_loaded_before_ufws_own_rules_are(tmp_path, monkeypatch, 
     write(root, "/etc/ufw/after.rules", AFTER + text)
     s = ufw(rules=["allow 22/tcp"])
     r = request("ufw_enable", allow=["22/tcp"], used=[used])
-    assert r["ok"] is s.ufw_active is not line and f"{line} (in /etc/ufw/after.rules). If" in r.get("error", " (in /etc/ufw/after.rules). If")
+    assert r["ok"] is s.ufw_active is (not line) and f"{line} (in /etc/ufw/after.rules). If" in r.get("error", " (in /etc/ufw/after.rules). If")
     monkeypatch.setattr(test_review_b15_ufw, "ufw_by_hand", lambda ports, unit=None: network.ufw_by_hand(ports, unit, [used]))
     for name, its in (("before.rules", STOCK), ("before6.rules", STOCK6), ("after.rules", AFTER + text)):
         (tmp_path / name).write_text(its)
     _, on, said = by_hand(tmp_path, [], FEW)
-    assert on is not line and line in said
+    assert on is (not line) and line in said
 
 
 @pytest.mark.parametrize("script", ["before.init", "after.init"])
@@ -167,7 +167,7 @@ def test_what_was_kept_to_some_isnt_opened_to_all(ufw, root, rules, used, says):
     write(root, "/etc/default/ufw", "IPV6=yes\n")
     s = ufw(rules=rules)
     r = request("ufw_enable", allow=["22/tcp", "80/tcp"], used=used)
-    assert r["ok"] is s.ufw_active is not says
+    assert r["ok"] is s.ufw_active is (not says)
     if says:
         assert r["error"] == says and s.rules == [f"ufw {x}" for x in rules]
     else:
@@ -186,7 +186,7 @@ def test_the_rule_that_keeps_it_to_some_isnt_to_be_taken_out(ufw, root, rules, u
     if sure is None:                                # (kept closed for all: nobody was let in by a rule of the user's)
         assert "remove the rule first: sudo ufw delete deny 3389/tcp" in said
         return
-    assert ("ufw has a rule of yours that blocks what" in said) is sure and ("ufw has a rule of yours that may block what" in said) is not sure
+    assert ("ufw has a rule of yours that blocks what" in said) is sure and ("ufw has a rule of yours that may block what" in said) is (not sure)
     assert ("take the rule out: " in said) is take_out and "let it in before that rule: sudo ufw prepend allow from " in said
 
 
@@ -204,7 +204,7 @@ def test_by_hand_it_isnt_either(tmp_path):
                                        ("allow out to 10.0.0.1 port 22 proto tcp", False))):
         (tmp_path / str(n)).mkdir()
         rules, on, said = by_hand(tmp_path / str(n), [f"ufw {rule}"], [*FEW, "22/tcp"])
-        assert on is not stops and ("the rules above let 22/tcp in for some alone, or may: letting it in here would open it to all." in said) is stops
+        assert on is (not stops) and ("the rules above let 22/tcp in for some alone, or may: letting it in here would open it to all." in said) is stops
         assert not stops or rules == [f"ufw {rule}"] and f"ufw {rule}\nNothing was changed" in said
 
 

@@ -92,7 +92,7 @@ def test_what_answers_is_asked_as_itself(ufw, root, lines, named):  # noqa: F811
     write(root, "/etc/ufw/before6.rules", STOCK6)
     s = ufw(rules=["allow 22/tcp"])
     r = request("ufw_enable", allow=["22/tcp"], used=[HERE])
-    assert r["ok"] is s.ufw_active is not named
+    assert r["ok"] is s.ufw_active is (not named)
     assert not named or f"so nothing was changed: {lines[-1]} (in /etc/ufw/before.rules). If" in r["error"]
 
 
@@ -138,7 +138,7 @@ def test_what_may_go_past_ufws_line_for_it(ufw, root, line, stops):  # noqa: F81
     write(root, "/etc/ufw/before6.rules", STOCK6)
     s = ufw(rules=["allow 22/tcp"])
     r = request("ufw_enable", allow=["22/tcp"], used=[HERE])
-    assert r["ok"] is s.ufw_active is not stops and (not stops or "nothing was changed: -A OUTPUT -p tcp --sport 22 -j DROP (in" in r["error"])
+    assert r["ok"] is s.ufw_active is (not stops) and (not stops or "nothing was changed: -A OUTPUT -p tcp --sport 22 -j DROP (in" in r["error"])
 
 
 # ------------------------------------------------------------------ ufw's own rules: those behind the one that decides, and what is let in already
@@ -181,7 +181,7 @@ def test_by_hand_neither(tmp_path, monkeypatch, rule, stops):
     import test_review_b15_ufw
     monkeypatch.setattr(test_review_b15_ufw, "ufw_by_hand", lambda ports, unit=None: network.ufw_by_hand(ports, unit, [HERE]))
     rules, on, said = by_hand(tmp_path, [f"ufw {rule}"], [*FEW, "22/tcp"])
-    assert on is not stops and ("let 22/tcp in for some alone, or may" in said and f"ufw {rule}\nNothing was changed" in said) is stops
+    assert on is (not stops) and ("let 22/tcp in for some alone, or may" in said and f"ufw {rule}\nNothing was changed" in said) is stops
 
 
 # ------------------------------------------------------------------ what can't be read is said in words
@@ -296,7 +296,7 @@ def test_a_vpns_own_port_is_for_anyone(ufw, root, tmp_path, monkeypatch):  # noq
     for n, (rule, stops) in enumerate((("allow in on wg0", False), ("allow from 10.8.0.0/24 to any port 51820", True))):
         (tmp_path / str(n)).mkdir()
         rules, on, said = by_hand(tmp_path / str(n), [f"ufw {rule}", "ufw allow 22/tcp"], [*FEW, "51820/udp"])
-        assert on is not stops and ("let 51820/udp in for some alone, or may" in said) is stops
+        assert on is (not stops) and ("let 51820/udp in for some alone, or may" in said) is stops
 
 
 VNC = Listener("tcp", "127.0.0.1", 5900, "x11vnc")
@@ -490,4 +490,4 @@ def test_by_hand_the_files_of_the_version_that_is_used(tmp_path, monkeypatch, us
     for name, text in (("before.rules", STOCK), ("before6.rules", STOCK6.replace("COMMIT", "-A ufw6-before-input -p tcp -j DROP\nCOMMIT")), ("after.rules", AFTER), ("after6.rules", AFTER)):
         (tmp_path / name).write_text(text)
     _, on, said = by_hand(tmp_path, ["ufw allow 22/tcp"], [*FEW, "22/tcp"])
-    assert on is not stops and ("ufw6-before-input -p tcp -j DROP" in said) is stops
+    assert on is (not stops) and ("ufw6-before-input -p tcp -j DROP" in said) is stops

@@ -305,7 +305,7 @@ def test_a_field_that_isnt_as_chrome_writes_it_turns_nothing_off(cat, tmp_path, 
     firefox(host.home, extensions=[{"id": "a@example.org", "defaultLocale": {"name": "Theirs"}, **WIDE}])
     out = look(cat, host)
     fits = odd in FITS.get(field, [])
-    assert out.status is Status.FAIL and out.partial is not fits
+    assert out.status is Status.FAIL and out.partial is (not fits)
     assert ev(out) == {"Known": "Google Chrome, Default", "Theirs": ev(out)["Theirs"]} | ({} if has is QUIET else {
         "Bypass": "Google Chrome, Default" + ("" if fits else ": couldn't be told")}) | (
         {} if fits else {"Google Chrome, Default": "its list of extensions couldn't be read"})
@@ -344,10 +344,10 @@ def test_a_field_that_isnt_as_firefox_writes_it_turns_nothing_off(cat, tmp_path,
     fits = {"type": text and odd != "gone", "active": False, "location": text, "signedState": odd in (None, 7) and not isinstance(odd, bool) or odd == "gone",
             "id": text, "path": text or odd is None}[field]
     off = field == "type" and fits                                          # it says that it is something else
-    assert out.status is Status.FAIL and out.partial is not fits and {"Bypass", "Known"} <= set(ev(out))
+    assert out.status is Status.FAIL and out.partial is (not fits) and {"Bypass", "Known"} <= set(ev(out))
     assert ("Theirs" in ev(out)) is (has is ALL and not off)
     if "Theirs" in ev(out):
-        assert ev(out)["Theirs"].endswith("couldn't be told") is not fits
+        assert ev(out)["Theirs"].endswith("couldn't be told") is (not fits)
 
 
 @pytest.mark.parametrize("kept", ["preferences", "a manifest's words", "add-ons", "grants"])

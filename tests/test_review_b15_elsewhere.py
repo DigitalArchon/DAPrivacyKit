@@ -334,7 +334,7 @@ def test_one_before_it_may_let_it_in(ufw, root):  # noqa: F811
     for rules, sure in ((["allow in on wlan0", "allow 80/tcp", "deny from 10.0.0.0/8"], False), (["allow 80/tcp", "deny from 10.0.0.0/8"], True)):
         ufw(rules=rules)
         said = request("ufw_enable", allow=["22/tcp"], used=[use(card="")])["error"]
-        assert ("of yours that blocks" in said) is sure and ("of yours that may block" in said) is not sure
+        assert ("of yours that blocks" in said) is sure and ("of yours that may block" in said) is (not sure)
 
 
 def test_once_it_is_turned_away_what_comes_after_says_nothing(ufw, root):  # noqa: F811
@@ -365,7 +365,7 @@ def test_more_of_what_a_line_can_ask(ufw, root, lines, named, used):  # noqa: F8
     write(root, "/etc/ufw/before.rules", STOCK.replace("COMMIT", "\n".join(lines) + "\nCOMMIT"))
     s = ufw()
     r = request("ufw_enable", allow=["22/tcp"], used=[used])
-    assert r["ok"] is s.ufw_active is not named, r
+    assert r["ok"] is s.ufw_active is (not named), r
     assert not named or "nothing was changed: " + "; ".join(f"{lines[n]} (in /etc/ufw/before.rules" for n in named) in r["error"]
 
 
@@ -459,9 +459,9 @@ def test_a_zone_lets_a_whole_protocol_in(firewalld):  # noqa: F811
     assert "5900/tcp is let in for some alone, by its zone home" in said and "doesn't let that in" not in said
     home = {**SHUT, f"{MINE}home.xml": '<zone><source address="10.0.0.0/8"/><protocol value="{}"/></zone>'}
     for value, on in (("tcp", True), ("6", True), ("udp", False), ("17", False)):
-        assert bool(firewalld({k: v.replace("{}", value) for k, v in home.items()}, KNOWN)[0]) is not on
+        assert bool(firewalld({k: v.replace("{}", value) for k, v in home.items()}, KNOWN)[0]) is (not on)
         rule = f'<rule family="ipv4"><source address="10.0.0.0/8"/><protocol value="{value}"/><{{}}/></rule>'
-        assert bool(firewalld({f"{MINE}public.xml": NONE.format(rule.format("accept"))}, KNOWN)[0]) is not on
+        assert bool(firewalld({f"{MINE}public.xml": NONE.format(rule.format("accept"))}, KNOWN)[0]) is (not on)
         assert bool(firewalld({f"{MINE}public.xml": ZONE.format(rule.format("drop"))}, KNOWN)[0]) is on
 
 
@@ -517,7 +517,7 @@ def test_the_helper_asks_firewalld_first(root, monkeypatch, answer, says):  # no
     s = System({"firewalld.service": ["disabled", "inactive"], "fstrim.timer": ["disabled", "inactive"]})
     monkeypatch.setattr(helper, "RUN", s)
     r = request("set_service", unit="firewalld.service", enable=True, start=True)
-    assert r["ok"] is not says and s.units["firewalld.service"] == (["disabled", "inactive"] if says else ["enabled", "active"]) and says in r.get("error", "")
+    assert r["ok"] is (not says) and s.units["firewalld.service"] == (["disabled", "inactive"] if says else ["enabled", "active"]) and says in r.get("error", "")
     # (not for another one, nor where it runs already: it has loaded them)
     s.calls.clear()
     s.units["firewalld.service"] = ["disabled", "active"]

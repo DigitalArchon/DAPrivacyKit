@@ -139,7 +139,7 @@ def test_the_other_ram_disk_is_closed_where_nothing_has_to_be_asked(cat, host, m
             with beside(c.app.state.shutdown, slowly.on) as (_, done):
                 assert c.app.state.quit_begun.wait(5)
         assert done[0]["settled"] and not asked and not (disk / "draft").exists()
-        assert (answer[0].status_code == 200) is access and R.mounted(host, "RAMDisk") is not access
+        assert (answer[0].status_code == 200) is access and R.mounted(host, "RAMDisk") is (not access)
 
 
 def test_a_prompt_that_comes_up_as_the_app_quits_is_withdrawn_too(cat, host, monkeypatch):  # noqa: F811

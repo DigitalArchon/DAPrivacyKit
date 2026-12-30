@@ -323,5 +323,5 @@ def test_remote_access_over_more_ports_than_that_isnt_cut(cat, tmp_path, monkeyp
         _, _, step = turn_on(cat, tmp_path / str(many), monkeypatch, listening([22, *range(8000, 8000 + many)]))
         for o in step.options:
             assert any("uses 21 ports, and the app can let 20 in at most" in b for b in o.plan.blockers) is blocked
-            assert any("isn't cut" in e for e in o.plan.side_effects) is not blocked
+            assert any("isn't cut" in e for e in o.plan.side_effects) is (not blocked)
         assert ("8020/tcp" in "".join(step.commands)) is blocked

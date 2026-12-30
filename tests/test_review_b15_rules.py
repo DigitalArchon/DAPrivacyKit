@@ -64,7 +64,7 @@ def test_a_desktop_through_ssh_needs_the_port_sshs_server_is_on(options, config,
     here = [Listener("tcp", "127.0.0.1", 3389)]
     step, said, why = options(policies(), [*here, *tcp(*listens)], XRDP, procs=["xrdp", "sshd"], more={"/etc/ssh/sshd_config": config})
     assert step.options[0].plan.actions[0].args["allow"] == ports and ("couldn't be found" in why) is unknown is bool(why)
-    assert ("isn't cut" in said) is not unknown
+    assert ("isn't cut" in said) is (not unknown)
     step, _, why = options(policies(), tcp(*listens), {"SSH_TTY": "/dev/pts/0"}, procs=["sshd"], more={"/etc/ssh/sshd_config": config})
     assert step.options[0].plan.actions[0].args["allow"] == (ports or ["22/tcp"]) and bool(why) is unknown
 
@@ -170,7 +170,7 @@ def test_a_relay_is_stopped_by_a_rule_for_what_goes_out(ufw, rule, blocks):  # n
     """Where its program connects to isn't known: 443, as often as not (tried on the real one: "reject out 443/tcp" and the app turned it on)."""
     s = ufw(rules=[rule])
     r = request("ufw_enable", allow=[], used=[OUT])
-    assert r["ok"] is s.ufw_active is not blocks and (not blocks or f"that {blocks} what" in r["error"] and "prepend" not in r["error"])
+    assert r["ok"] is s.ufw_active is (not blocks) and (not blocks or f"that {blocks} what" in r["error"] and "prepend" not in r["error"])
 
 
 def test_on_already_nothing_is_cut(ufw):  # noqa: F811
@@ -227,7 +227,7 @@ def test_by_hand_stops_at_such_a_rule_too(tmp_path, monkeypatch, rule, stops, ou
         if rule.startswith("allow") and HERE in (used or []):       # (let in by it already, perhaps: 22/tcp would be open to everyone else too)
             assert not on and "let 22/tcp in for some alone, or may" in said and rules == [f"ufw {rule}"]
             continue
-        assert on is not stop and (rules == [f"ufw {rule}"]) is stop and ("turn some away" in said and f"ufw {rule}\n" in said) is stop
+        assert on is (not stop) and (rules == [f"ufw {rule}"]) is stop and ("turn some away" in said and f"ufw {rule}\n" in said) is stop
         (tmp_path / f"{i}on").mkdir()
         assert by_hand(tmp_path / f"{i}on", [f"ufw {rule}"], FEW, on=True)[0][1:] == [f"ufw allow {p}" for p in FEW]       # (on already, nothing is cut)
 
