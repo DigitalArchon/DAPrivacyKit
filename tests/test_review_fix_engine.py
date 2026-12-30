@@ -323,10 +323,13 @@ def test_a_folder_swapped_for_a_link_after_the_plan_is_never_followed(tmp_path):
     delete had the listed names there deleted."""
     host, gs, log = setup(tmp_path, home_files={".var/app/x/cache/d/id_ed25519": "cache", ".ssh/id_ed25519": "KEY"})
     root = host.home / ".var/app/x/cache"
-    plan = FixPlan("sbx.flatpak_caches", "t", [DeleteFiles(root, [root / "d/id_ed25519"], "x cache", "~/.var/app/x/cache")])
+    plans = [FixPlan("sbx.flatpak_caches", "t", [DeleteFiles(root, [root / "d/id_ed25519"], "x cache", "~/.var/app/x/cache",
+                                                             live=live)]) for live in (False, True)]
     os.rename(root / "d", root / "d.real")
     (root / "d").symlink_to(host.home / ".ssh")
-    res = apply_plan(plan, host, log, confirmed_irreversible=True)
+    res = apply_plan(plans[0], host, log, confirmed_irreversible=True)
+    assert not res.ok and "changed or replaced since" in res.error
+    res = apply_plan(plans[1], host, log, confirmed_irreversible=True)      # an app's own store: whatever it holds by then
     assert (host.home / ".ssh/id_ed25519").read_text() == "KEY" and "0 files" in res.applied[0]
     # and a root swapped for a link deletes nothing either
     os.rename(root, root.parent / "cache.real")

@@ -179,7 +179,7 @@ def disk_cache(check, scan, outcome):
         if files:
             # the plan's "Close Firefox first", asked again just before it is applied (it holds its cache open)
             from ..fixes import _mozilla_procs
-            cleanup.append(DeleteFiles(cache, files, f"{p.label} disk cache", scan.host.display(cache)).unless(
+            cleanup.append(DeleteFiles(cache, files, f"{p.label} disk cache", scan.host.display(cache), live=True).unless(
                 InUse(p.app, names=_mozilla_procs(p.app), held=(cache,))))
     running = mozilla_open(scan, firefox_family())
     steps = [Step("Firefox", options=opts, done=not opts)]

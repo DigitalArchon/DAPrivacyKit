@@ -309,9 +309,10 @@ def seen_as(disk: int, name: str) -> str:
     """Which RAM disk the one open as `disk` is, for a question about it that is answered later: "Close and overwrite", asked of
     an empty one, was answered once another window had closed that one and opened the next, and what had been saved in it by
     then was overwritten (the review of 90f51be). As (which); where the kernel has no id for it, with what is in it too:
-    the same answer then is the same files, whichever disk they are in, or, where there are too many or too deep to go through, how
-    many and how much (or it could never be closed). "" where its top folder can't be looked into."""
-    from ..helper import whats_in
+    the same answer then is the same files, whichever disk they are in. Where there are too many or too deep for the helper's
+    way of looking (whats_in), by the app's (trees.survey), which has no such limit: how many and how much was the same of two
+    disks with other files in them (the review of 43020bf). "" where its top folder can't be looked into."""
+    from ..helper import RAMDISK_MARKS, _is_mark, whats_in
     it = which(disk)
     if one_of_a_kind(it):
         return it
@@ -320,8 +321,9 @@ def seen_as(disk: int, name: str) -> str:
     except PermissionError:
         return ""
     except OSError:
-        v = os.statvfs(disk)
-        return f"{it}~{v.f_files - v.f_ffree}.{v.f_blocks - v.f_bfree}"
+        def mark(entry: str, fd: int, st: os.stat_result) -> bool:
+            return name == BROWSER and entry in RAMDISK_MARKS and _is_mark(entry, fd, st)
+        return f"{it}~{trees.survey('.', disk, but=mark).sign.hex()}"
 
 
 @dataclass(frozen=True)

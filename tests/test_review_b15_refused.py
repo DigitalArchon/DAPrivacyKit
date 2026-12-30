@@ -346,15 +346,11 @@ def test_one_with_too_much_in_it_can_be_closed(no_ids, monkeypatch, what):
         (d / f"f{k}").write_text("x")
     which = shown(c)["which"]
     assert "~" in which
-    (disk / "another").write_bytes(b"x" * 9000)
+    # another disk with as many files, and as much in them: the count of both was the same (the review of 43020bf)
+    next(disk.rglob("f5")).rename(disk / "another")
     r = c.post("/api/tools/ramdisk/close", headers=H, json={"disk": "tool", "which": which})
-    said = shown(c)["which"]
-    if said != which:                                   # (how much is in it is the whole filesystem's here, which others write to)
-        assert r.status_code == 409 and "has changed since" in r.json()["error"] and (disk / "another").exists()
-    now = os.statvfs(disk)
-    monkeypatch.setattr(os, "statvfs", lambda _path: now)
-    if disk.exists():
-        assert close_disk(c).status_code == 200
+    assert r.status_code == 409 and "has changed since" in r.json()["error"] and (disk / "another").exists()
+    assert close_disk(c).status_code == 200
 
 
 # ------------------------------------------------------------------ a drive whose encryption can't be told

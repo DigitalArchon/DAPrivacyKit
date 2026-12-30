@@ -15,10 +15,11 @@ which mount something is on, it is left alone."""
 from __future__ import annotations
 
 import errno
+import hashlib
 import os
 import stat
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import Callable, Iterator, NamedTuple
 
 KEPT = 32                                   # levels whose folder stays open on the way down
 # a folder opened as itself: never through a link, so what is done in it is done there and nowhere else
@@ -233,32 +234,67 @@ def _own_folder(name: str, fd: int, dev: int) -> bool | None:
         return None
 
 
-def measure(folder: Path) -> tuple[int, int, bool]:
-    """How many files are in `folder` and below it, however deep (its links aren't files), the bytes of all of it, and
-    whether some of it couldn't be looked into. On its own filesystem only, as it is deleted. By path, what lies deeper
-    than a path can say (4,096 bytes) was left out of the count."""
+def stamp(st: os.stat_result) -> tuple[int, ...]:
+    """What tells an entry from one put under its name since, and from itself written to since: its filesystem, kind, number,
+    size and when it was last written to. (Not when the entry itself last changed: that is so when another name of the same
+    file goes, and the plan deleting both of them would find the second changed.)"""
+    return (st.st_dev, stat.S_IFMT(st.st_mode), st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+class Survey(NamedTuple):
+    """What is in a folder and below it, however deep."""
+    files: int                  # its links aren't files
+    size: int                   # the bytes of all of it
+    unseen: bool                # whether some of it couldn't be looked into
+    sign: bytes                 # changes when anything below is added, replaced, written to, renamed or goes (stamp)
+
+
+def survey(folder: Path | str, dir_fd: int | None = None,
+           but: Callable[[str, int, os.stat_result], bool] | None = None) -> Survey:
+    """`folder` (a name in the folder open as `dir_fd`, when given) gone through, on its own filesystem only, as it is
+    deleted. By path, what lies deeper than a path can say (4,096 bytes) was left out of the count. `but`: what is directly
+    in it and isn't to count (its name, the folder open, its own stat)."""
     files = size = 0
     unseen = False
+    sign = hashlib.blake2b(digest_size=16)
 
-    def enter(fd: int, _names: list[str]) -> list[str]:
+    def add(*what) -> None:
+        sign.update(repr(what).encode("utf-8", "surrogateescape"))
+
+    def enter(fd: int, names: list[str]) -> list[str]:
         nonlocal files, size, unseen
         below = []
+        add(len(names), names[-1:])
         try:
             with os.scandir(fd) as entries:
-                for e in entries:
+                for e in sorted(entries, key=lambda e: e.name):
+                    st = e.stat(follow_symlinks=False)
+                    if but is not None and not names and but(e.name, fd, st):
+                        continue
                     if e.is_dir(follow_symlinks=False):
                         below.append(e.name)
+                        add(e.name, stamp(st))
+                        if not os.access(e.name, os.R_OK | os.X_OK, dir_fd=fd):
+                            add(st.st_ctime_ns)         # what is in it can't be seen, only that it changed
                     else:
                         files += not e.is_symlink()
-                        size += e.stat(follow_symlinks=False).st_size
+                        size += st.st_size
+                        add(e.name, stamp(st))
         except OSError:
             unseen = True
         return below
     try:
-        unseen = bool(descend(folder, enter)) or unseen
+        missed = descend(folder, enter, dir_fd=dir_fd)
+        add(missed)
+        unseen = bool(missed) or unseen
     except OSError:
         unseen = True
-    return files, size, unseen
+    return Survey(files, size, unseen, sign.digest())
+
+
+def measure(folder: Path) -> tuple[int, int, bool]:
+    """How many files are in `folder` and below it, the bytes of all of it, and whether some of it couldn't be looked into."""
+    return survey(folder)[:3]
 
 
 def changed(st: os.stat_result) -> tuple[int, int]:

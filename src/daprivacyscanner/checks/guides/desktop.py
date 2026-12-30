@@ -11,7 +11,8 @@ from ...guide import Guide, Input, Step
 from .._util import (files_under, isdir, isfile, processes, read_text, recent_files, recent_hrefs,
                      systemctl_state)
 from ..fixes import _gnome_family, gset, kset, thumbnail_deletions
-from . import FLATHUB_ADD, evidence, guide, option, expire_actions, tmpfiles_available, tmpfiles_path, unit_exists
+from . import (FLATHUB_ADD, evidence, expire_actions, expire_rule, guide, option, tmpfiles_available, tmpfiles_folders,
+               tmpfiles_path, unit_exists)
 
 
 THUMBNAILS_IN_MEMORY_MB = 200
@@ -42,7 +43,7 @@ def thumbnails(check, scan, outcome):
             steps.append(Step("Let the desktop drop old thumbnails", options=[
                 option(check, "Delete thumbnails older than 30 days automatically",
                        gset(scan, schema, "maximum-age", "30"), recommended=True)]))
-    elif not tm.in_memory and tmpfiles_available(scan):
+    elif not tm.in_memory and tmpfiles_available(scan) and tmpfiles_path(tm.path):
         rule = f"e {tmpfiles_path(tm.path)} - - - 30d"
         acts = expire_actions(scan, "thumbnails", [rule], f"Delete thumbnails not used for 30 days ({rule})")
         steps.append(Step("Drop old thumbnails automatically",
@@ -100,7 +101,7 @@ def indexers(check, scan, outcome):
     state = (evidence(outcome, "Baloo") or [""])[0]
     if state:
         index = files_under(baloo, pattern=re.compile(r"^index"))[0]
-        delete = [DeleteFiles(baloo, index, "Baloo's index", host.display(baloo))] if index else []
+        delete = [DeleteFiles(baloo, index, "Baloo's index", host.display(baloo), live=True)] if index else []
         # disable returns before baloo_file has exited (tested on Plasma 6.7): the index is deleted only once it has
         stop = [Command([tool, "disable"], "stop the indexer, which holds the index open", check_ok=False,
                         wait_gone=BALOO_PROCESS)]
@@ -162,7 +163,7 @@ def indexers(check, scan, outcome):
         if store:
             was_running = systemctl_state(host, "is-active", unit, user=True) == "active"
             acts.append(Command(["systemctl", "--user", "stop", unit], "it holds its database open", check_ok=False))
-            acts += [DeleteFiles(d, files_under(d)[0], f"{name}'s database", host.display(d)) for d in store]
+            acts += [DeleteFiles(d, files_under(d)[0], f"{name}'s database", host.display(d), live=True) for d in store]
             if was_running:
                 acts.append(Command(["systemctl", "--user", "start", unit], "start it again, with nothing to index",
                                     after=True, check_ok=False))
@@ -188,7 +189,7 @@ def indexers(check, scan, outcome):
     if recoll is not None:
         conf = recoll[0]
         db = conf / "xapiandb"
-        acts = [DeleteFiles(db, files_under(db)[0], "Recoll's index", host.display(db)).unless(InUse(
+        acts = [DeleteFiles(db, files_under(db)[0], "Recoll's index", host.display(db), live=True).unless(InUse(
             "Recoll", test=lambda pc: "recollindex" in pc.processes(own=False)))]
         auto = scan.paths.config_home / "autostart" / "recollindex.desktop"
         text = read_text(host, auto)
@@ -241,7 +242,7 @@ def set_gtk_setting(text: str | None, key: str, value: str) -> str:
 @guide("desk.recent_files", keys=("max_age",))
 def recent(check, scan, outcome):
     host = scan.host
-    clear = [DeleteFiles(x.parent, [x], "the recent files list", host.display(x.parent))
+    clear = [DeleteFiles(x.parent, [x], "the recent files list", host.display(x.parent), live=True)
              for x in recent_files(scan.paths) if not x.is_dir() and recent_hrefs(host, x)]
     steps = [Step("Clear the list", "Open Recent menus and the Recent place in file managers start empty.",
                   options=[option(check, "Clear it", clear)] if clear else [], done=not clear)]
@@ -281,7 +282,7 @@ def recent(check, scan, outcome):
     for x in [xbel] + [p for p in recent_files(scan.paths) if p != xbel]:
         if x.is_dir():
             continue
-        block += ([DeleteFiles(x.parent, [x], "the recent files list", host.display(x.parent))] if isfile(x) else [])
+        block += ([DeleteFiles(x.parent, [x], "the recent files list", host.display(x.parent), live=True)] if isfile(x) else [])
         block.append(MakeDir(x, host.display(x), mode=0o500, phase=4, note="an empty, read-only folder in its place"))
     if kde:
         block += kset(scan, "kdeglobals", "RecentDocuments", "UseRecent", "false", default="true")
@@ -328,7 +329,7 @@ def gvfs_metadata(check, scan, outcome):
         blockers.append(f"It is set up ({mm.unit_file}) but isn't mounted now. Revert it from History to start over.")
     files = files_under(d)[0]
     acts = [] if mm.in_memory or blockers else (
-        ([DeleteFiles(d, files, "GVFS file metadata", host.display(d), prune=True)] if files else []) + stop + [
+        ([DeleteFiles(d, files, "GVFS file metadata", host.display(d), prune=True, live=True)] if files else []) + stop + [
             RootChange("mount_tmpfs", {"target": "gvfs-metadata", "size_mb": METADATA_IN_MEMORY_MB},
                        f"Add the systemd mount unit {mm.unit_file}, keeping {host.display(d)} in memory (tmpfs, "
                        f"{METADATA_IN_MEMORY_MB} MB, noexec,nosuid,nodev), and mount it now", phase=3)])
@@ -360,9 +361,10 @@ GNOME_SCREENSHOT = "org.gnome.gnome-screenshot"          # Cinnamon's and older 
 def screenshots(check, scan, outcome):
     import time
     from ...fix import MakeDir
-    from ..desktop import screenshot_dirs
+    from ..desktop import FOLDER_NOTES, chosen_screenshot_dirs, not_captures, screenshot_dirs
     host = scan.host
     dirs = [d for d in screenshot_dirs(scan) if isdir(d)]
+    now = tmpfiles_folders(expire_rule(scan, "screenshots") or "")[0]       # what the rule empties already
     steps = []
     # gnome-screenshot saves into Pictures itself unless told otherwise; a rule can't expire loose
     # files there, so it gets a folder of its own first
@@ -378,29 +380,65 @@ def screenshots(check, scan, outcome):
                                               "Screenshots already in Pictures stay where they are: move the ones you "
                                               "want gone into the new folder, or delete them."])]))
         dirs = [target]
-    opts = []
-    for days, rec in ((30, True), (90, False)):
+
+    def keep_for(folders: list, days: int, label: str, recommended: bool, only: str):
+        """The option that has these folders emptied of what is older. The rule goes by age alone, and takes whatever else
+        is in them, now or later: a folder that holds something else, or couldn't be looked through, isn't offered."""
+        blockers, acts, rules = [], [], []
         cutoff = time.time() - days * 86400
-        acts = []
-        for d in dirs:
+        for d in folders:
+            shown, line = host.display(d), tmpfiles_path(d)
+            others, unseen = not_captures(d)
+            if line is None:
+                blockers.append(f"{shown} has a name that can't be written in a rule safely.")
+            elif d.is_symlink():
+                blockers.append(f"{shown} is a link, and systemd's clean-up doesn't go through one.")
+            elif others:
+                n = len(others)
+                named = ", ".join(str(f.relative_to(d)) for f in others[:3]) + (f" and {n - 3} more" if n > 3 else "")
+                blockers.append(f"{shown} also holds {n} file{'s' if n != 1 else ''} that {'aren' if n != 1 else 'isn'}'t "
+                                f"screenshots or recordings ({named}), and the rule would delete {'them' if n != 1 else 'it'} "
+                                f"too. Move {'them' if n != 1 else 'it'} somewhere else first.")
+            elif unseen:
+                blockers.append(f"Some of {shown} can't be looked through, and the rule would delete what is in there too.")
+            else:
+                rules.append(f"e {line} - - - cmM:{days}d")
+        if blockers:
+            return option(check, label, [], blockers=blockers, recommended=recommended)
+        for d in folders:
             old = []
             for f in files_under(d)[0]:
                 try:
                     st = f.lstat()
                 except OSError:
                     continue
-                if max(st.st_mtime, st.st_ctime) < cutoff:
+                if max(st.st_mtime, st.st_ctime) < cutoff and f.name not in FOLDER_NOTES:
                     old.append(f)
             if old:
-                acts.append(DeleteFiles(d, old, f"screenshots older than {days} days", host.display(d), prune=False))
-        rules = [f"e {tmpfiles_path(d)} - - - cmM:{days}d" for d in dirs]
-        acts += expire_actions(scan, "screenshots", rules, f"Delete what is in {', '.join(host.display(d) for d in dirs)} "
+                acts.append(DeleteFiles(d, old, f"screenshots and recordings older than {days} days", host.display(d),
+                                        prune=False))
+        # one file holds the rule of every folder: those of the others stay as they are
+        rules += [line for path, line in now.items() if Path(path) not in folders]
+        acts += expire_actions(scan, "screenshots", rules, f"Delete everything in {', '.join(host.display(d) for d in folders)} "
                                                            f"once it is {days} days old")
-        opts.append(option(check, f"Keep screenshots for {days} days", acts, recommended=rec, side_effects=[
-            "Checked daily. Age counts from when a screenshot was taken or last changed, not when you last looked at it: "
-            "move one you want to keep somewhere else.",
-            "Only the screenshots folder: screenshots saved elsewhere are left alone.",
-            "What the rule deletes is deleted for good; reverting stops the rule, it doesn't bring anything back."]))
+        return option(check, label, acts, recommended=recommended, side_effects=[
+            "Checked daily. Age counts from when a file was made or last changed, not when you last looked at it: "
+            "move one you want to keep somewhere else.", only,
+            "What the rule deletes is deleted for good; reverting stops the rule, it doesn't bring anything back."])
+
+    opts = [keep_for(dirs, days, f"Keep screenshots for {days} days", rec,
+                     "Only the screenshots folder, and everything put in it, whatever it is: screenshots saved elsewhere are "
+                     "left alone.") for days, rec in ((30, True), (90, False))] if dirs else []
+    for d in chosen_screenshot_dirs(scan):
+        if isdir(d):
+            shown = host.display(d)
+            steps.append(Step(f"The folder Spectacle saves to: {shown}",
+                              "You chose this folder yourself, so the app can't know that only screenshots and recordings "
+                              "are ever put in it. A rule deletes everything in it by age, whatever it is: only use one if "
+                              "nothing else is kept there.",
+                              options=[keep_for([d], days, f"Delete everything in {shown} after {days} days", False,
+                                                f"Everything in {shown} goes, whatever it is, what you put there later too.")
+                                       for days in (30, 90)]))
     from .._util import uri_path, xdg_user_dir
     pictures = xdg_user_dir(host, scan.paths, "PICTURES") or host.home / "Pictures"
     loose = [f for f in files_under(pictures)[0] if f.parent == pictures

@@ -1780,6 +1780,24 @@ delBtn.click(); await tick(); await tick();
 check(handoverCalls.at(-1) === "clean:p1:true" && text(".modal .handover").includes("Deleted 3 files")
       && text(".modal .handover").includes("Eject the drive"), "then deletes and says to eject it");
 check($$(".modal .handover button").some(b => b.textContent === "Show what they carry…"), "files on it can be shown in Remove metadata");
+check(!/couldn't be|only part/.test(text(".modal .handover")), "nothing is said to be left unseen when all of it was seen");
+const seenOf = async (more) => {       // what the page says of a drive with nothing found on it, and `more` in the answer
+  while ($$(".modal").length) { $$(".modal .buttons button").at(-1).click(); await tick(); }
+  const was = routes["POST /api/tools/handover/plan"];
+  routes["POST /api/tools/handover/plan"] = () => ({ plan_id: "p2", drive: { mount: "/media/a/STICK", label: "STICK" }, files: 0,
+    bytes: 0, truncated: false, in_use: [], media: [], media_count: 0, steps: [], groups: [], unreadable: [], unreadable_count: 0, ...more });
+  await window.openHandover(); await tick(); await tick();
+  $$(".modal .handover button").find(b => b.textContent === "Look at the drive").click(); await tick(); await tick();
+  routes["POST /api/tools/handover/plan"] = was;
+  return text(".modal .handover");
+};
+check((await seenOf({})).includes("Nothing to clean"), "a drive with none of the leftovers is said to be so");
+const partSeen = await seenOf({ unreadable: [".Trash-1001", "<i>x</i>"], unreadable_count: 60 });
+check(!partSeen.includes("Nothing to clean") && partSeen.includes("60 folders or files couldn't be looked into")
+      && partSeen.includes("<i>x</i>") && partSeen.includes("and 58 more"),
+      "what couldn't be looked into is counted and named, and the drive isn't called clean");
+const cutShort = await seenOf({ truncated: true });
+check(!cutShort.includes("Nothing to clean") && cutShort.includes("only part of it was looked at"), "nor one that was looked at in part");
 while ($$(".modal").length) { $$(".modal .buttons button").at(-1).click(); await tick(); }
 
 // Retire a drive: the system drive can't be chosen; what the drive says; commands only once its name is typed

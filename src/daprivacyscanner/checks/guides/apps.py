@@ -26,11 +26,11 @@ def photo_dbs(check, scan, outcome):
     caches = []
     for loc in scan.paths.locate(Base.CACHE, "gthumb", flatpak=["org.gnome.gThumb"]):
         if not in_use(scan, loc.path, "gthumb"):
-            caches.append(DeleteFiles(loc.path, files_under(loc.path)[0], "gThumb cache", host.display(loc.path))
+            caches.append(DeleteFiles(loc.path, files_under(loc.path)[0], "gThumb cache", host.display(loc.path), live=True)
                           .unless(InUse("gThumb", names=("gthumb",), held=(loc.path,))))
     for loc in scan.paths.locate(Base.CACHE, "shotwell", flatpak=["org.gnome.Shotwell"]):
         if not in_use(scan, loc.path, "shotwell"):
-            caches.append(DeleteFiles(loc.path, files_under(loc.path)[0], "Shotwell thumbnails", host.display(loc.path))
+            caches.append(DeleteFiles(loc.path, files_under(loc.path)[0], "Shotwell thumbnails", host.display(loc.path), live=True)
                           .unless(InUse("Shotwell", names=("shotwell",), held=(loc.path,))))
     caches = [c for c in caches if c.files]
     if caches:
@@ -90,7 +90,7 @@ def editor_residue(check, scan, outcome):
             skipped.append(f"{label}: close {', '.join(users)} first (it writes them as it quits).")
             continue
         acts.append(DeleteFiles(p if isdir(p) else p.parent, files, label, host.display(p if isdir(p) else p.parent),
-                                prune=False).unless(InUse(procs[0], names=procs, held=(p,))))
+                                prune=False, live=True).unless(InUse(procs[0], names=procs, held=(p,))))
     stray, held, stack = [], set(), [(host.home, 0)]
     while stack:
         d, depth = stack.pop()
@@ -254,7 +254,7 @@ def office(check, scan, outcome):
         if onlyoffice_recents(host, loc.path)[1]:
             f = loc.path / ONLYOFFICE_OLD_RECENTS
             old.append(DeleteFiles(f.parent, [f], "ONLYOFFICE 9's list of recent documents (10 no longer reads it)",
-                                   host.display(f.parent), prune=False))
+                                   host.display(f.parent), prune=False, live=True))
     steps = [
         Step("Delete LibreOffice's backup copies",
              options=[option(check, "Delete them", acts, blockers=blockers)] if acts else [], done=not acts),
@@ -708,10 +708,10 @@ def kde_recent_files(check, scan, outcome):
                                 host.display(x.path), settings=True)]
         elif x.kind == "folder":
             acts = [DeleteFiles(x.path, [f for f in children(x.path) if f.is_file()], f"{x.label}'s recent folders",
-                                host.display(x.path), prune=False)]
+                                host.display(x.path), prune=False, live=True)]
         else:
             acts = [DeleteFiles(x.path.parent, [x.path], f"{x.label}'s recent files", host.display(x.path.parent),
-                                prune=False)]
+                                prune=False, live=True)]
         return guarded(acts, InUse(x.app, names=(x.program,)))
 
     def stop(x) -> list:
@@ -723,7 +723,7 @@ def kde_recent_files(check, scan, outcome):
         acts: list[Action] = []
         if x.kind == "folder" and x.path.is_dir():
             acts.append(DeleteFiles(x.path, [f for f in children(x.path) if f.is_file()], f"{x.label}'s recent folders",
-                                    host.display(x.path), prune=False, remove_root=True))
+                                    host.display(x.path), prune=False, remove_root=True, live=True))
         elif x.path.is_file():
             acts += clear(x)
         missing = [d for d in x.path.parents if not d.is_dir() and d.is_relative_to(host.home)]

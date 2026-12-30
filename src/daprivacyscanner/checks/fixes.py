@@ -74,14 +74,17 @@ def kscreenlocker_reload(scan: Scan) -> list[str] | None:
 
 
 def delete(scan: Scan, root: Path, label: str, pattern: re.Pattern | None = None,
-           records_of: Path | None = None) -> list[DeleteFiles]:
+           records_of: Path | None = None, live: bool = True) -> list[DeleteFiles]:
+    """What a program keeps in `root`, whatever it holds by the time it goes (DeleteFiles.live), or the trash's records.
+    Not `live`: chosen for what is in it now ("it holds nothing else")."""
     if os.path.islink(root) or (os.path.isdir(root) and through_link(root, scan.host.home)):
         skipped_link(scan.host, root)           # walked, it would list what the link points to: said in the plan
         return []
     if not own_dir(scan.host, root):            # another account's
         return []
     files, _ = files_under(root, pattern=pattern)
-    return [DeleteFiles(root, files, label, scan.host.display(root), records_of=records_of)] if files else []
+    return [DeleteFiles(root, files, label, scan.host.display(root), records_of=records_of,
+                        live=live and records_of is None)] if files else []
 
 
 def running(scan: Scan, *names: str) -> list[str]:
@@ -535,7 +538,7 @@ def crashpad(check, scan, outcome):
         if busy:
             blockers.append(f"Close {name} first.")
             continue
-        a.append(DeleteFiles(c.root, c.files, f"{c.label} crash dumps", scan.host.display(c.root)).unless(use))
+        a.append(DeleteFiles(c.root, c.files, f"{c.label} crash dumps", scan.host.display(c.root), live=True).unless(use))
     blockers = list(dict.fromkeys(blockers))
     return FixPlan(check.id, "Delete browser and app crash dumps", a, blockers=blockers if not a else [],
                    side_effects=[f"Skipped: {b}" for b in blockers] if a and blockers else [])
@@ -581,7 +584,7 @@ def shader_cache(check, scan, outcome):
             continue
         for root in olds:
             files, _ = files_under(root)
-            a.append(DeleteFiles(root, files, f"{c.name}'s shader cache", host.display(root), remove_root=True)
+            a.append(DeleteFiles(root, files, f"{c.name}'s shader cache", host.display(root), remove_root=True, live=True)
                      .unless(InUse(c.name, held=(c.own,))))
         if not mesa_on:
             continue
@@ -645,7 +648,7 @@ def start_script(check, scan, outcome):
             else:
                 files, _ = files_under(s.old_cache)
                 a.append(DeleteFiles(s.old_cache, files, f"{s.name}'s cache in yours", host.display(s.old_cache),
-                                     remove_root=True).unless(InUse(s.name, held=(s.old_cache, s.profile or s.old_cache))))
+                                     remove_root=True, live=True).unless(InUse(s.name, held=(s.old_cache, s.profile or s.old_cache))))
         home = "~/.tor-browser" if s.name == "Tor Browser" else "~/.mullvad-browser"
         effects += [f"{s.name} then keeps the files it makes in a home folder of its own, {home}, and saves downloads to "
                     f"{home}/Downloads unless you choose a folder in its settings, as with its makers' own package. Its "
@@ -679,7 +682,7 @@ def thumbnail_deletions(scan: Scan, everything: bool = False, only: Path | None 
             folder = only if only is not None and png.is_relative_to(only) else png.parent.parent
             by_dir.setdefault(folder, []).append(png)
     label = "every cached thumbnail" if everything else "thumbnails of deleted files and of removable or encrypted drives"
-    return [DeleteFiles(d, files, label, scan.host.display(d), prune=everything)
+    return [DeleteFiles(d, files, label, scan.host.display(d), prune=everything, live=True)
             for d, files in by_dir.items() if only is None or d == only]
 
 
@@ -844,7 +847,7 @@ def _copyq(scan: Scan, a: list, effects: list, blockers: list) -> None:
         if q.tab_bytes and (not q.others or not q.items):
             # with no other tab, every item file is this tab's; with other tabs, they may be theirs
             for f in q.tab_files:               # beside copyq.conf (to CopyQ 16) or in its data folder (17)
-                a.append(DeleteFiles(f.parent, [f], "CopyQ clipboard history", scan.host.display(f.parent))
+                a.append(DeleteFiles(f.parent, [f], "CopyQ clipboard history", scan.host.display(f.parent), live=True)
                          .unless(COPYQ_IN_USE(q.config / "copyq.conf")))
             if q.items and not q.others:
                 a.append(DeleteFiles(q.data / "items", q.items, "CopyQ's larger copied items", scan.host.display(q.data))
@@ -910,7 +913,7 @@ def clipboard(check, scan, outcome):
         if users:
             blockers.append(f"Close {', '.join(users)} first: it keeps {label}'s history open.")
             continue
-        a.append(DeleteFiles(root, files, f"{label} clipboard history", scan.host.display(root)).unless(
+        a.append(DeleteFiles(root, files, f"{label} clipboard history", scan.host.display(root), live=True).unless(
             InUse(label, names=() if stop or comes_back is None else procs, held=(root,))))
         if comes_back:
             effects.append(comes_back)
@@ -981,7 +984,7 @@ def gnome_app_usage(check, scan, outcome):
     a = gset(scan, "org.gnome.desktop.privacy", "remember-app-usage", "false") if _is_gnome(scan) else []
     state = scan.paths.data_home / "gnome-shell" / "application_state"
     if isfile(state):
-        a.append(DeleteFiles(state.parent, [state], "GNOME app usage record", scan.host.display(state.parent)))
+        a.append(DeleteFiles(state.parent, [state], "GNOME app usage record", scan.host.display(state.parent), live=True))
     return FixPlan(check.id, "Stop and clear GNOME's app usage tracking", a,
                    side_effects=["The Frequent apps list in the app grid stops updating."])
 
@@ -1007,10 +1010,10 @@ def session_restore(check, scan, outcome):
         a = [XfconfSet(XFCE_SESSION, "/general/SaveOnExit", "bool", "false")] if x.saves is not False else []
         a += [XfconfSet(XFCE_SESSION, "/general/ShowScreenshots", "bool", "false")] if x.screenshots else []
         if x.saved:
-            a.append(DeleteFiles(x.saved[0].parent, x.saved, "saved Xfce sessions", scan.host.display(x.saved[0].parent)))
+            a.append(DeleteFiles(x.saved[0].parent, x.saved, "saved Xfce sessions", scan.host.display(x.saved[0].parent), live=True))
         if x.thumbs:
             a.append(DeleteFiles(x.thumbs[0].parent.parent, x.thumbs, "Xfce's logout screenshots",
-                                 scan.host.display(x.thumbs[0].parent.parent)))
+                                 scan.host.display(x.thumbs[0].parent.parent), live=True))
         effects.append("The logout dialog's \"Save session for future logins\" box starts unticked: ticking it saves the "
                        "session again. It no longer keeps a screenshot of the screen for the session list.")
     else:
@@ -1090,7 +1093,7 @@ def media_players(check, scan, outcome):
         start = len(a)
         if (h.recent or h.positions or h.cached) and h.only_history:
             a += delete(scan, h.db.parent, "Haruna's database of recent files and resume points (it holds nothing "
-                        "else; Haruna makes it again)", re.compile(r"^haruna\.db(-wal|-shm|-journal)?$"))
+                        "else; Haruna makes it again)", re.compile(r"^haruna\.db(-wal|-shm|-journal)?$"), live=False)
         elif h.recent or h.positions or h.cached:
             effects.append("Haruna's recent files and resume points are left: its database (haruna.db) now holds more "
                            "than those, so it isn't deleted. Clear them in Haruna instead (Settings → Database, from "
@@ -1162,7 +1165,7 @@ def pdf_readers(check, scan, outcome):
             step = ClearRows(z.path, z.tables, "Zathura's list of the documents you opened, where you were in each and "
                              "the commands typed in it", "your bookmarks and quickmarks stay", shown) if z.tables else \
                 DeleteFiles(z.path.parent, [z.path], "Zathura's document history" if z.docs else
-                            "the commands typed in Zathura", scan.host.display(z.path.parent))
+                            "the commands typed in Zathura", scan.host.display(z.path.parent))      # it holds no bookmarks now
             a.append(step.unless(InUse("Zathura", names=("zathura",))))
         marks = sum(z.marks for z in listed)
         effects.append("Zathura forgets the documents you opened, the page each was left at, and the commands and searches "

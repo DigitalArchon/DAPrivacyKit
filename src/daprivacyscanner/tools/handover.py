@@ -9,9 +9,10 @@ besides the files on it, cleaned before it is given to someone.
   .thumbnails, Thumbs.db), folder view settings (Dolphin's .directory, macOS's .DS_Store), macOS
   metadata (AppleDouble ._ files, checked by their magic number; .Spotlight-V100, .fseventsd...),
   Windows' System Volume Information, and lock or owner files that name the user (LibreOffice's
-  .~lock.NAME#, Office's ~$NAME). The walk stays on the drive's filesystem and follows no links.
+  .~lock.NAME#, Office's ~$NAME). The walk stays on the drive's filesystem and follows no links; what it couldn't
+  look into is listed, never passed over.
 - The plan lists every file it would delete (DeleteFiles: each a regular file inside its group's
-  folder), and deleting needs the user's confirmation. It is a tool, not a fix: nothing goes in
+  folder, and still the one that was listed), and deleting needs the user's confirmation. It is a tool, not a fix: nothing goes in
   History.
 - Rule 8: the page says plainly that deleting doesn't erase. On flash storage, deleted files (these,
   and whatever was deleted from the drive before) usually stay recoverable with free tools: what
@@ -22,15 +23,18 @@ from __future__ import annotations
 import os
 import re
 import stat
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .. import blockdev
+from .. import blockdev, trees
 from ..fix import DeleteFiles, FixContext
 from ..host import Host, unescape_mount
 
 WALK_LIMIT = 200_000
+WALK_TIME = 45.0                # seconds a drive is looked through, before what was found so far is shown
 LIST_LIMIT = 5_000              # paths listed per group (the rest are counted)
+LIST_UNREAD = 50                # and of what couldn't be looked into
 APPLEDOUBLE_MAGIC = b"\x00\x05\x16\x07"
 SYSTEM_MOUNTS = frozenset({"/", "/home", "/boot", "/boot/efi", "/efi", "/usr", "/var", "/tmp"})
 
@@ -107,11 +111,11 @@ def _mount_options(host: Host) -> dict[str, str]:
 
 
 def drives(host: Host) -> list[Drive]:
-    """Mounted filesystems on removable or external drives."""
+    """Mounted filesystems on removable or external drives; Refused where they can't be listed."""
     try:
         devices = blockdev.read_devices(host)
-    except blockdev.LsblkError:
-        return []
+    except blockdev.LsblkError as e:                    # "No removable drive is mounted" was said of it
+        raise Refused(f"The drives of this computer couldn't be listed ({e}).") from None
     opts = _mount_options(host)
     home = str(host.home)
     out = []
@@ -151,6 +155,7 @@ class Plan:
     media: list[str] = field(default_factory=list)          # files Remove metadata can show
     media_count: int = 0
     truncated: bool = False
+    unread: list[str] = field(default_factory=list)         # folders and files that couldn't be looked into
     in_use: list[str] = field(default_factory=list)         # programs holding a file this would delete
     ids: dict[str, tuple[int, int]] = field(default_factory=dict)   # each folder deleted from: (device, inode)
 
@@ -162,6 +167,7 @@ class Plan:
         return {"drive": self.drive.to_dict(), "groups": [g.to_dict(self.top) for g in self.groups],
                 "files": sum(len(g.files) for g in self.groups), "bytes": sum(g.bytes for g in self.groups),
                 "media": self.media, "media_count": self.media_count, "truncated": self.truncated,
+                "unreadable": self.unread[:LIST_UNREAD], "unreadable_count": len(self.unread),
                 "in_use": self.in_use,
                 "steps": [a.describe() for a in self.actions]}
 
@@ -174,31 +180,6 @@ def find(host: Host, mount: str) -> Drive:
     if d.blocked:
         raise Refused(d.blocked)
     return d
-
-
-def _files_in(folder: Path, dev: int, budget: list[int]) -> tuple[list[Path], int]:
-    """Regular files under `folder`, on the same filesystem, following no links."""
-    files: list[Path] = []
-    size = 0
-    for top, dirs, names, dfd in os.fwalk(folder, follow_symlinks=False):
-        for d in list(dirs):
-            try:
-                if os.stat(d, dir_fd=dfd, follow_symlinks=False).st_dev != dev:
-                    dirs.remove(d)
-            except OSError:
-                dirs.remove(d)
-        for n in names:
-            budget[0] -= 1
-            if budget[0] < 0:
-                return files, size
-            try:
-                st = os.stat(n, dir_fd=dfd, follow_symlinks=False)
-            except OSError:
-                continue
-            if stat.S_ISREG(st.st_mode) and st.st_dev == dev:
-                files.append(Path(top) / n)
-                size += st.st_size
-    return files, size
 
 
 def _identity(folder: Path) -> tuple[int, int]:
@@ -221,84 +202,127 @@ def _same_folders(p: Plan) -> bool:
     return True
 
 
-def _appledouble(path: Path) -> bool:
+def _appledouble(name: str, dir_fd: int) -> bool | None:
+    """Whether the file is macOS's, by its magic number; None where it can't be read."""
     try:
-        with open(path, "rb", opener=lambda p, f: os.open(p, f | os.O_NOFOLLOW)) as fh:
+        with open(name, "rb", opener=lambda p, f: os.open(p, f | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)) as fh:
             return fh.read(4) == APPLEDOUBLE_MAGIC
     except OSError:
-        return False
+        return None
+
+
+class _Enough(Exception):
+    """More on the drive than is looked at (WALK_LIMIT, WALK_TIME)."""
 
 
 def plan(host: Host, mount: str) -> Plan:
-    """What cleaning the drive would delete now: every file, by group. Changes nothing."""
+    """What cleaning the drive would delete now: every file, by group. Changes nothing. What couldn't be looked into is
+    listed too: with a folder that can't be read, what is in it went unsaid, and the drive passed for clean (the review of
+    43020bf)."""
     drive = find(host, mount)
     top = host.sys_path(drive.mount)
     try:
         dev = os.stat(top, follow_symlinks=False).st_dev
+        p = Plan(drive, top)
+        p.ids[str(top)] = _identity(top)
     except OSError as e:
         raise Refused(f"{drive.mount} can't be read: {e.strerror or e}") from None
-    p = Plan(drive, top)
-    p.ids[str(top)] = _identity(top)
     groups: dict[str, Group] = {}
-    budget = [WALK_LIMIT]
+    looked, until = 0, time.monotonic() + WALK_TIME
     uid = str(host.uid)
     singles: dict[str, list[Path]] = {}
 
-    def whole(folder: Path, gid: str) -> None:
-        p.ids[str(folder)] = _identity(folder)
-        files, size = _files_in(folder, dev, budget)
+    def entries(fd: int, way: list[str]) -> list[tuple[str, os.stat_result]]:
+        """What is in the folder open as `fd`, `way` there from the drive's top, with each one's own stat."""
+        nonlocal looked
+        out = []
+        try:
+            names = sorted(os.listdir(fd))
+        except OSError:
+            p.unread.append("/".join(way) or ".")
+            return []
+        for n in names:
+            looked += 1
+            if looked > WALK_LIMIT or time.monotonic() > until:
+                raise _Enough
+            try:
+                out.append((n, os.stat(n, dir_fd=fd, follow_symlinks=False)))
+            except FileNotFoundError:
+                continue
+            except OSError:
+                p.unread.append("/".join([*way, n]))
+        return out
+
+    def whole(fd: int, way: list[str], gid: str) -> None:
+        """The folder `way`, the last of it in the folder open as `fd`: every file in it, however deep."""
+        folder = top.joinpath(*way)
+        files: list[Path] = []
+        size = 0
+
+        def enter(sub: int, below: list[str]) -> list[str]:
+            nonlocal size
+            folders = []
+            for n, st in entries(sub, [*way, *below]):
+                if stat.S_ISDIR(st.st_mode):
+                    folders.append(n)
+                elif stat.S_ISREG(st.st_mode) and st.st_dev == dev:
+                    files.append(folder.joinpath(*below, n))
+                    size += st.st_size
+            return folders[::-1]
+        full = False
+        try:
+            try:
+                p.ids[str(folder)] = _identity(folder)
+                missed = trees.descend(way[-1], enter, dev=dev, dir_fd=fd)
+            except _Enough:
+                missed, full = [], True
+        except OSError:                                         # another account's, say
+            p.unread.append("/".join(way))
+            return
+        p.unread += ["/".join([*way, m]) for m in missed]
         g = groups.setdefault(gid, Group(gid))
-        g.folders.append(str(folder.relative_to(top)))
+        g.folders.append("/".join(way))
         g.files += files
         g.bytes += size
-        g.actions.append(DeleteFiles(folder, files, GROUPS[gid][0].lower(), f"{drive.mount}/{folder.relative_to(top)}",
+        g.actions.append(DeleteFiles(folder, files, GROUPS[gid][0].lower(), f"{drive.mount}/{'/'.join(way)}",
                                      prune=True, remove_root=True))
+        if full:
+            raise _Enough
 
-    for here, dirs, names, dfd in os.fwalk(top, follow_symlinks=False):
-        at_top = Path(here) == top
-        for d in sorted(dirs):
-            path = Path(here) / d
-            try:
-                st = os.stat(d, dir_fd=dfd, follow_symlinks=False)
-            except OSError:
-                dirs.remove(d)
-                continue
-            if st.st_dev != dev or not stat.S_ISDIR(st.st_mode):
-                dirs.remove(d)
-                continue
-            gid = None
-            if at_top and (m := TRASH_UID.match(d)):
-                gid = "own_trash" if m.group(1) == uid else "other_trash"
-            elif at_top and d in TOP_FOLDERS:
-                gid = TOP_FOLDERS[d]
-            elif at_top and d == ".Trash":                    # the shared trash: one folder per user inside
-                for sub in sorted(os.listdir(path)) if os.access(path, os.R_OK | os.X_OK) else []:
-                    if sub.isdigit() and (path / sub).is_dir() and not (path / sub).is_symlink():
-                        whole(path / sub, "own_trash" if sub == uid else "other_trash")
-                dirs.remove(d)
-                continue
-            elif d in ANY_FOLDERS:
-                gid = ANY_FOLDERS[d]
-            if gid is not None:
-                whole(path, gid)
-                dirs.remove(d)
-        for n in names:
-            budget[0] -= 1
-            if budget[0] < 0:
-                p.truncated = True
-                break
-            try:
-                st = os.stat(n, dir_fd=dfd, follow_symlinks=False)
-            except OSError:
+    def shared_trash(fd: int, way: list[str]) -> list[str]:
+        """.Trash at the top: one folder per user inside."""
+        for n, st in entries(fd, way):
+            if n.isdigit() and stat.S_ISDIR(st.st_mode) and st.st_dev == dev:
+                whole(fd, [*way, n], "own_trash" if n == uid else "other_trash")
+        return []
+
+    def enter(fd: int, way: list[str]) -> list[str]:
+        if way == [".Trash"]:
+            return shared_trash(fd, way)
+        folders = []
+        for n, st in entries(fd, way):
+            path = top.joinpath(*way, n)
+            if stat.S_ISDIR(st.st_mode):
+                if st.st_dev != dev:                            # something else mounted there
+                    continue
+                m = TRASH_UID.match(n)
+                gid = (("own_trash" if m.group(1) == uid else "other_trash") if m else TOP_FOLDERS.get(n)) if not way else None
+                gid = gid or ANY_FOLDERS.get(n)
+                if gid is not None:
+                    whole(fd, [*way, n], gid)
+                else:
+                    folders.append(n)
                 continue
             if not stat.S_ISREG(st.st_mode):
                 continue
-            path = Path(here) / n
-            gid = ANY_FILES.get(n) or (TOP_FILES.get(n) if at_top else None)
+            gid = ANY_FILES.get(n) or (TOP_FILES.get(n) if not way else None)
             if gid is None and (LIBREOFFICE_LOCK.match(n) or (OFFICE_OWNER.match(n) and st.st_size < 4096)):
                 gid = "owners"
-            if gid is None and n.startswith("._") and _appledouble(path):
-                gid = "mac"
+            if gid is None and n.startswith("._"):
+                ours = _appledouble(n, fd)
+                if ours is None:
+                    p.unread.append("/".join([*way, n]))
+                gid = "mac" if ours else None
             if gid is not None:
                 singles.setdefault(gid, []).append(path)
                 g = groups.setdefault(gid, Group(gid))
@@ -308,9 +332,14 @@ def plan(host: Host, mount: str) -> Plan:
                 p.media_count += 1
                 if len(p.media) < 50:
                     p.media.append(str(path))
-        if budget[0] < 0:
-            p.truncated = True
-            break
+        return folders[::-1]                                    # taken from the end
+
+    try:
+        p.unread += trees.descend(top, enter, dev=dev)
+    except _Enough:
+        p.truncated = True
+    except OSError as e:
+        raise Refused(f"{drive.mount} can't be read: {e.strerror or e}") from None
     for gid, files in singles.items():
         groups[gid].actions.append(DeleteFiles(top, files, GROUPS[gid][0].lower(), drive.mount, prune=False))
     p.groups = [groups[g] for g in GROUPS if g in groups]          # in GROUPS' order
@@ -344,6 +373,9 @@ def clean(host: Host, p: Plan) -> Done:
     find(host, p.drive.mount)                       # still the same, still mounted, still allowed
     if not _same_folders(p):                        # another drive mounted there, or a folder replaced by a link
         raise Refused("The drive or its folders changed since the list was made: look at the drive again.")
+    changed = [w for a in p.actions if (w := a.outdated(host))]
+    if changed:                                     # a file of the user's own by now, where macOS's was
+        raise Refused(" ".join(changed) + " Nothing was deleted: look at the drive again.")
     busy = _in_use(host, p)
     if busy:
         raise Refused(f"Close {', '.join(busy)} first: {'it is' if len(busy) == 1 else 'they are'} using files "

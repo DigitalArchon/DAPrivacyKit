@@ -552,12 +552,40 @@ TMPFILES_TIMER = "systemd-tmpfiles-clean.timer"
 TMPFILES_HEADER = "# Written by DA Privacy Kit. Revert the fix in the app's History to remove it.\n"
 
 
-def tmpfiles_path(path) -> str:
-    """A path as a tmpfiles.d field: specifiers escaped, quoted when it has spaces or quotes."""
-    p = str(path).replace("%", "%%")
-    if re.search(r'[\s"\\]', p):
+def tmpfiles_path(path) -> str | None:
+    """A path as a tmpfiles.d field that means that folder and no other: an `e` rule's path is a pattern (glob, braces
+    too), so ~/Project[12]/Screenshots cleaned ~/Project1/Screenshots and left its own (the review of 43020bf). What a
+    pattern gives a meaning to is escaped, then the specifiers (%), and the whole quoted when it has spaces, quotes or
+    backslashes (34 odd names tried with systemd-tmpfiles itself). None for a name no rule can be trusted with (a line
+    break in it, or bytes that aren't text)."""
+    p = str(path)
+    if not p.isprintable() or not p.startswith("/"):
+        return None
+    p = re.sub(r"([\\*?\[\]{}])", r"\\\1", p).replace("%", "%%")
+    if re.search(r"""[\s"'\\]""", p):
         p = '"' + p.replace("\\", "\\\\").replace('"', '\\"') + '"'
     return p
+
+
+def tmpfiles_folders(rule: str) -> tuple[dict[str, str], list[str]]:
+    """What the lines of a rule of the app's own clean: each folder one names, with its line, and the patterns, which
+    reach whatever fits them (written before the names were escaped)."""
+    import shlex
+    folders: dict[str, str] = {}
+    patterns: list[str] = []
+    for line in rule.splitlines():
+        if not line.strip() or line.lstrip()[0] in "#;":
+            continue
+        try:
+            field = shlex.split(line)[1]
+        except (ValueError, IndexError):
+            continue
+        path = re.sub(r"%%|\\(.)", lambda m: m[1] or "%", field)
+        if field == shlex.split(tmpfiles_path(path) or "''")[0]:
+            folders[path] = line
+        else:
+            patterns.append(field)
+    return folders, patterns
 
 
 def tmpfiles_available(scan: Scan) -> bool | No:

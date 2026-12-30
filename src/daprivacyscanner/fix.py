@@ -133,13 +133,17 @@ def _with_notes(message: str, notes: list[str]) -> str:
     return message + (". " + "; ".join(notes) if notes else "")
 
 
-def changed_lines(old: str | None, new: str) -> list[str]:
-    """What writing `new` over `old` changes, line by line: "+ line" added, "- line" removed (a diff
-    without context), at most CHANGED_LINES of them."""
+def _line_changes(old: str | None, new: str) -> list[str]:
+    """Every line that writing `new` over `old` adds ("+line") or removes ("-line"): a diff without context."""
     import difflib
-    out = [f"{ln[0]} {ln[1:]}"[:300] for ln in difflib.unified_diff((old or "").splitlines(), new.splitlines(),
-                                                                       lineterm="", n=0)
-           if not ln.startswith(("+++", "---", "@@"))]
+    diff = difflib.unified_diff((old or "").splitlines(), new.splitlines(), lineterm="", n=0)
+    return [ln for i, ln in enumerate(diff) if i > 1 and not ln.startswith("@@")]       # the first two name the files
+
+
+def changed_lines(old: str | None, new: str) -> list[str]:
+    """What writing `new` over `old` changes, line by line, for the dry run: "+ line" added, "- line" removed, at most
+    CHANGED_LINES of them."""
+    out = [f"{ln[0]} {ln[1:]}"[:300] for ln in _line_changes(old, new)]
     if len(out) > CHANGED_LINES:
         out = out[:CHANGED_LINES] + [f"… and {len(out) - CHANGED_LINES} more changed lines"]
     return out
@@ -1653,6 +1657,8 @@ class WriteFile(Action):
         # what the dry run and History show of the change in place of its lines, for a line that names someone
         # (an authorized key's comment is often an email address): the log is a record too
         self.lines = lines
+        # the file as the dry run shows it: which one it is (a link's own), and what is in it (_look, once)
+        self.shown: tuple[Path, bytes | None] | None = None
         # a command that has the program reading the file notice it, run after writing and again after reverting
         # (bus_reload: the session bus reads its service files again); its failure doesn't fail the step
         self.then = then
@@ -1661,7 +1667,7 @@ class WriteFile(Action):
         # an existing file is copied into History's backups first, and the user should know the copy is there (a
         # shell profile can hold a token; the copy is 0600, like the undo log, and goes when the entry is forgotten)
         kept = (", its current contents kept in History's backups until the entry is forgotten"
-                if _read_bytes(self.path) is not None else "")
+                if self._look() is not None else "")
         if self.path.is_symlink():
             real = str(self.path.resolve())
             home = os.path.expanduser("~")
@@ -1669,10 +1675,32 @@ class WriteFile(Action):
             return f"{self.text} ({self.display}, a link: the file it points to, {real}, is the one changed{kept})"
         return f"{self.text} ({self.display}{kept})"
 
-    def _old_new(self) -> tuple[bytes | None, str | None, str]:
-        old = _read_bytes(self.path)
+    def _new(self, old: bytes | None) -> tuple[str | None, str]:
         old_text = None if old is None else old.decode("utf-8", errors="surrogateescape")
-        return old, old_text, self.content(old_text)
+        return old_text, self.content(old_text)
+
+    def _real(self) -> Path:
+        return self.path.resolve() if self.path.is_symlink() else self.path
+
+    def _look(self) -> bytes | None:
+        """What is in the file, read once: what the dry run shows is what applying is held to (_not_as_shown)."""
+        if self.shown is None:
+            self.shown = (self._real(), _read_bytes(self.path))
+        return self.shown[1]
+
+    def _not_as_shown(self, real: Path, now: bytes | None) -> str:
+        """Why writing the file now isn't the change that was shown. An edit made since that this one leaves alone is no
+        reason: the same lines come and go (a whole file of the app's own is written over whatever is there, and a rule the
+        user had written since the dry run was; the review of 43020bf)."""
+        was = self._look()
+        if self.shown is None or (real, now) == self.shown:
+            return ""
+        if real == self.shown[0] and _line_changes(*self._new(was)) == _line_changes(*self._new(now)):
+            return ""
+        return f"{self.display} has been changed since this was shown, where it would change it too."
+
+    def outdated(self, host: Host) -> str:
+        return self._not_as_shown(self._real(), _read_bytes(self.path))
 
     def commands(self) -> list[str]:
         return [shell(["mkdir", d]) for d in made_dirs(self.path.resolve() if self.path.is_symlink() else self.path)] + \
@@ -1682,26 +1710,29 @@ class WriteFile(Action):
         """Whether writing would leave the file exactly as it is (an option applied before): FixPlan leaves such a
         step out, so a guide doesn't offer again, nor History record, a change that changes nothing."""
         try:
-            old, old_text, new_text = self._old_new()
+            old_text, new_text = self._new(self._look())
         except Exception:  # noqa: BLE001 - unreadable or odd: apply() says what is wrong
             return False
-        return old is not None and new_text == old_text
+        return old_text is not None and new_text == old_text
 
     def preview(self) -> list[str]:
         if self.lines is not None:
             return list(self.lines)
         try:
-            _, old_text, new_text = self._old_new()
+            return changed_lines(*self._new(self._look()))
         except (OSError, ValueError):
             return []
-        return changed_lines(old_text, new_text)
 
     def apply(self, ctx: FixContext) -> dict:
-        old, old_text, new_text = self._old_new()
-        new = new_text.encode("utf-8", errors="surrogateescape")
         # a link: the file it points to is the one written, and recorded (reverting a file made through a link whose
         # file wasn't there removed the link, and left the file)
-        real = self.path.resolve() if self.path.is_symlink() else self.path
+        real = self._real()
+        old = _read_bytes(real)
+        why = self._not_as_shown(real, old)             # asked again: other steps came between
+        if why:
+            raise FixError(f"{why} {OPEN_AGAIN}")
+        old_text, new_text = self._new(old)
+        new = new_text.encode("utf-8", errors="surrogateescape")
         dirs = made_dirs(real)
         for d in dirs:
             did(shell(["mkdir", d]))                   # _write_atomic makes them, outermost first
@@ -1861,6 +1892,10 @@ def _still_there(path: Path) -> bool:
     return True
 
 
+class Changed(Exception):
+    """An item of a deletion that isn't what was listed any more (DeleteFiles)."""
+
+
 TRASH_RECORD = ".trashinfo"             # <trash>/info/<item>.trashinfo, of <trash>/files/<item> (the freedesktop Trash spec)
 
 
@@ -1876,6 +1911,12 @@ class DeleteFiles(Action):
     With `records_of`, the files are the trash's records of the items in that folder (<item>.trashinfo: where it was,
     and when it was deleted): the record of an item still there is kept, for without it the item can't be restored.
 
+    What the user agrees to is what was there when the list was made: each item is known by what it was then (trees.stamp;
+    a folder deleted whole by all that is in it, trees.survey). One replaced or written to since stays, and a plan with one
+    isn't begun: after a preview, a file restored from the trash and another trashed under its name was deleted for it (the
+    review of 43020bf). `live`: a program's own store (its history, its cache), which it writes as it goes and which is to
+    be cleared of whatever it holds by then: only the names are the ones listed.
+
     What is still there afterwards of what was to go is counted in the record's `left`."""
     kind = "delete"
     reversible = False
@@ -1884,25 +1925,61 @@ class DeleteFiles(Action):
 
     def __init__(self, root: Path, files: list[Path], label: str, display_root: str, prune: bool = True,
                  remove_root: bool = False, about: dict[Path, str] | None = None, whole: bool = False,
-                 records_of: Path | None = None):
+                 records_of: Path | None = None, live: bool = False):
         self.root, self.files, self.label, self.display_root = root, files, label, display_root
+        self.live = live
         self.prune = prune              # remove subfolders the deletion leaves empty
         self.remove_root = remove_root  # and the root itself (an uninstalled app's folder)
         self.about = about or {}        # what a folder's files are, for the dry run (VS Code's: the file they copy)
         self.whole = whole              # entries deleted whole: files, links and folders
         self.records_of = records_of    # the trash's files folder, for the records in its info folder
+        # each item as it is now, which is what is shown and agreed to (None: it couldn't be looked at)
+        self.seen: dict[Path, tuple[int, ...] | None] = {}
+        self.inside: dict[Path, trees.Survey] = {}              # and what is in the folders deleted whole
+        for f in files:
+            try:
+                self.seen[f] = trees.stamp(f.lstat())
+            except OSError:
+                self.seen[f] = None
+                continue
+            if whole and self._kind(f) == stat.S_IFDIR:
+                self.inside[f] = trees.survey(f)
+
+    def _kind(self, f: Path) -> int:
+        """What the item was when the list was made (stat.S_IFREG, S_IFDIR, S_IFLNK...; 0: it couldn't be looked at)."""
+        was = self.seen.get(f)
+        return was[1] if was else 0
 
     @property
     def size(self) -> int:
-        total = 0
+        return sum(was[3] for was in self.seen.values() if was) + sum(s.size for s in self.inside.values())
+
+    def _same(self, f: Path, st: os.stat_result, name: str | Path, dir_fd: int | None = None) -> bool:
+        """Whether what is there now (`st`, its own; `name` in the folder open as `dir_fd`) is the item that was listed."""
+        was = self.seen.get(f)
+        if self.live:
+            return True
+        if was is None or self._kind(f) != stat.S_IFMT(st.st_mode):
+            return False
+        return trees.stamp(st) == was and (f not in self.inside or
+                                           trees.survey(name, dir_fd).sign == self.inside[f].sign)
+
+    def outdated(self, host: Host) -> str:
+        changed = 0
         for f in self.files:
             try:
-                total += f.lstat().st_size
-                if self.whole and f.is_dir() and not f.is_symlink():
-                    total += trees.measure(f)[1]
+                changed += not self._same(f, f.lstat(), f)
+            except FileNotFoundError:
+                continue                                        # gone since: nothing to delete
             except OSError:
-                pass
-        return total
+                changed += 1
+        if not changed:
+            return ""
+        what = "item" if self.whole else "file"
+        return (f"{changed} of the {len(self.files)} {what}s of {self.label} in {self.display_root} "
+                f"{'have' if changed != 1 else 'has'} been changed or replaced since they were listed."
+                if len(self.files) != 1 else
+                f"The {what} of {self.label} in {self.display_root} has been changed or replaced since it was listed.")
 
     def describe(self) -> str:
         from .checks._util import human_size, through_link
@@ -1930,10 +2007,10 @@ class DeleteFiles(Action):
             return root + "/" + str(rel) if str(rel) != "." else root
         if self.whole:
             def entry(p: Path) -> str:
-                if p.is_symlink():
+                if self._kind(p) == stat.S_IFLNK:
                     return shown(p) + "  (a link: the link only)"
-                if p.is_dir():
-                    n, _size, unseen = trees.measure(p)
+                if p in self.inside:
+                    n, _size, unseen, _sign = self.inside[p]
                     return shown(p) + (f"/  (a folder, with everything in it: {n} file{'s' if n != 1 else ''}"
                                        + (", and what couldn't be looked into" if unseen else "") + ")")
                 return shown(p)
@@ -1998,16 +2075,18 @@ class DeleteFiles(Action):
             raise
         return cur
 
-    def _delete_at(self, dfd: int, name: str, dev: int, path: Path) -> bool | None:
-        """One listed entry (at `path`, its real one), by its name in its folder's descriptor: a regular file, or with
-        `whole` anything (a link unlinked, never followed; a folder with everything in it, unless something is mounted
-        in it). Whether it went; None when it wasn't there any more."""
+    def _delete_at(self, dfd: int, name: str, dev: int, path: Path, listed: Path) -> bool | None:
+        """One entry, `listed` in the plan (at `path`, its real one), by its name in its folder's descriptor: a regular file,
+        or with `whole` anything (a link unlinked, never followed; a folder with everything in it, unless something is
+        mounted in it). Whether it went; None when it wasn't there any more. Changed since it was listed: Changed."""
         try:
             st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
         except FileNotFoundError:
             return None
         if trees.elsewhere(st, name, dfd, dev):                 # a mount point
             return False
+        if not self._same(listed, st, name, dfd):
+            raise Changed
         if self.whole and stat.S_ISDIR(st.st_mode):
             if self._mounted_under(path) or trees.mounted_at(name, dfd):
                 return False
@@ -2035,10 +2114,10 @@ class DeleteFiles(Action):
                     "skipped": len(self.files), "left": len(self.files) if _still_there(self.root) else 0,
                     "text": f"Deleted nothing of {self.label} in {self.display_root}: it isn't there as a folder of its "
                             "own any more (gone, or a link now)"}
-        deleted = skipped = left = kept = 0             # left: still there, of what was to go; kept: records kept
+        deleted = skipped = left = kept = changed = 0   # left: still there, of what was to go; kept: records kept
         try:
             dev = os.fstat(rootfd).st_dev
-            groups: dict[tuple[str, ...], list[str]] = {}
+            groups: dict[tuple[str, ...], list[tuple[str, Path]]] = {}
             top = os.path.normpath(self.root)
             for f in self.files:
                 rel = os.path.relpath(os.path.normpath(f), top)
@@ -2046,7 +2125,7 @@ class DeleteFiles(Action):
                     skipped += 1
                     continue
                 parts = tuple(rel.split("/"))
-                groups.setdefault(parts[:-1], []).append(parts[-1])
+                groups.setdefault(parts[:-1], []).append((parts[-1], f))
             emptied = set()
             for folder, names in groups.items():
                 try:
@@ -2056,13 +2135,15 @@ class DeleteFiles(Action):
                     left += len(names) if e.errno != errno.ENOENT else 0
                     continue
                 try:
-                    for name in names:
+                    for name, listed in names:
                         if self.records_of is not None and name.endswith(TRASH_RECORD) and _still_there(
                                 self.records_of / name.removesuffix(TRASH_RECORD)):
                             kept += 1
                             continue
                         try:
-                            ok = self._delete_at(dfd, name, dev, Path(base, *way, *folder, name))
+                            ok = self._delete_at(dfd, name, dev, Path(base, *way, *folder, name), listed)
+                        except Changed:
+                            ok, changed = False, changed + 1
                         except OSError:
                             ok = False
                         deleted, skipped, left = deleted + bool(ok), skipped + (not ok), left + (ok is False)
@@ -2085,11 +2166,15 @@ class DeleteFiles(Action):
         what = "item" if self.whole else "file"
         text = (f"Deleted {deleted} {what}{'s' if deleted != 1 else ''} of {self.label} in {self.display_root}"
                 + (f" ({skipped - left} skipped)" if skipped > left else ""))
-        if left:
-            text += (f". {left} {what}{'s' if left != 1 else ''} couldn't be deleted"
-                     + (" completely: what is left is still there" if self.whole else f", and {'are' if left != 1 else 'is'} "
+        if changed:
+            text += (f". {changed} {what}{'s' if changed != 1 else ''} changed or replaced since the list was made: left as "
+                     f"{'they are' if changed != 1 else 'it is'}")
+        if left > changed:
+            stuck = left - changed
+            text += (f". {stuck} {what}{'s' if stuck != 1 else ''} couldn't be deleted"
+                     + (" completely: what is left is still there" if self.whole else f", and {'are' if stuck != 1 else 'is'} "
                         "still there"))
-        elif stays:
+        elif stays and not left:
             text += f". {self.display_root} itself is still there: something in it was added since, or couldn't be deleted"
         if kept:
             text += (f". {kept} record{'s' if kept != 1 else ''} kept: what {'they are' if kept != 1 else 'it is'} about is "

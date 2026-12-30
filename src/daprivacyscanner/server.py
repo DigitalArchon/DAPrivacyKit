@@ -51,6 +51,7 @@ from .privileged import (HelperDeclined, HelperError, HelperNotInstalled, Helper
                          installed_helper, installed_helper_stale, start_closing)
 from .privileged import install_helper as install_helper_root
 from .runner import Runner
+from .tools.pick import PathRefused
 from .undo import UndoLog
 from .untrusted import loads
 
@@ -660,17 +661,21 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         folder, what a dry run would delete): off the event loop, waited for LOOK_WAIT seconds at most (`limit`). A
         path can be on a network share that has gone, where a look waits for good: on the loop it held every request
         with it, Stop and Quit included. PathRefused when it doesn't answer, its thread let go of."""
-        from .tools.pick import PathRefused, not_answering
+        from .tools.pick import not_answering
         try:
             return await asyncio.wait_for(in_thread(fn, *args, name="look", **kwargs),
                                           LOOK_WAIT if limit is None else limit)
         except TimeoutError:
             raise PathRefused(not_answering("It")) from None
 
+    @app.exception_handler(PathRefused)
+    async def path_refused(_request: Request, e: PathRefused):      # a look that a route has nothing to add to
+        return bad_path(e)
+
     async def start_folder(host: Host) -> str:
         """Where a file chooser starts: the Downloads folder, or the home folder when that doesn't answer in time
         (tools.pick.downloads): the chooser looks at it on the window's thread as it opens."""
-        from .tools.pick import PathRefused, downloads
+        from .tools.pick import downloads
         try:
             return str(await looked_at(downloads, host))
         except PathRefused:
@@ -946,7 +951,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         the user alone (report.save). A download the window's WebKitGTK writes itself has the umask's mode: 0664 on
         Mint and Ubuntu, readable by every account. {"saved": the path as shown, "private": whether only the user can
         read it}, or {"cancelled": true}."""
-        from .tools.pick import PathRefused, checked, dialog, resolved
+        from .tools.pick import checked, dialog, resolved
         body = await body_of(request)
         what, fmt = body.get("what"), body.get("format", "text")
         if what not in ("report", "everything") or fmt not in ("text", "json"):
@@ -2221,6 +2226,11 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
                                     status_code=400)
         return {**await asyncio.to_thread(B.status, host), "swap": r, "admin_active": admin.active()}
 
+    async def browser_missing(host: Host, b) -> str:
+        """Why nothing can be done with the browser `b` in ~/TempBrowser now ("": it can)."""
+        from .tools import browser as B
+        return await looked_at(lambda: B.ready(host) or ("" if B.installed(host, b) else f"{b.name} isn't in the RAM disk."))
+
     @app.post("/api/tools/browser/bridges", dependencies=[Depends(auth)])
     async def tools_browser_bridges(request: Request):
         """Body {"browser": "tor", "mode": "none" | "obfs4" | "snowflake" | "meek" | "custom", "lines": text}:
@@ -2232,9 +2242,9 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         b = browser_of(body)
         if b is None or not b.tor:
             return JSONResponse({"error": "Bridges are for Tor Browser."}, status_code=400)
-        problem = await asyncio.to_thread(B.ready, host)
-        if problem or not B.installed(host, b):
-            return JSONResponse({"error": problem or f"{b.name} isn't in the RAM disk."}, status_code=409)
+        problem = await browser_missing(host, b)
+        if problem:
+            return JSONResponse({"error": problem}, status_code=409)
         lines = body.get("lines", "")
         try:
             await asyncio.to_thread(B.set_bridges, host, b, str(body.get("mode")), lines if isinstance(lines, str) else "")
@@ -2252,9 +2262,9 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         b = browser_of(body)
         if b is None:
             return JSONResponse({"error": "Choose Tor Browser or Mullvad Browser."}, status_code=400)
-        problem = await asyncio.to_thread(B.ready, host)
-        if problem or not B.installed(host, b):
-            return JSONResponse({"error": problem or f"{b.name} isn't in the RAM disk."}, status_code=409)
+        problem = await browser_missing(host, b)
+        if problem:
+            return JSONResponse({"error": problem}, status_code=409)
         try:
             paths = await looked_at(tool_paths, host, body.get("paths"))
         except ValueError as e:
@@ -2279,12 +2289,12 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         b = browser_of(body)
         if b is None:
             return JSONResponse({"error": "Choose Tor Browser or Mullvad Browser."}, status_code=400)
-        problem = await asyncio.to_thread(B.ready, host)
-        if problem or not B.installed(host, b):
-            return JSONResponse({"error": problem or f"{b.name} isn't in the RAM disk."}, status_code=409)
+        problem = await browser_missing(host, b)
+        if problem:
+            return JSONResponse({"error": problem}, status_code=409)
         try:
             if body.get("open") is True:
-                private = await asyncio.to_thread(B._dir, host, B.private_dir(host, b).name)
+                private = await asyncio.to_thread(lambda: B._dir(host, B.private_dir(host, b).name))
                 got = await asyncio.to_thread(viewer.view, host, b.folder, body.get("name"), private, spawn_browser,
                                               body.get("check"), body.get("real_display") is True)
             else:
@@ -2310,9 +2320,9 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         b = browser_of(body)
         if b is None:
             return JSONResponse({"error": "Choose Tor Browser or Mullvad Browser."}, status_code=400)
-        problem = await asyncio.to_thread(B.ready, host)
-        if problem or not B.installed(host, b):
-            return JSONResponse({"error": problem or f"{b.name} isn't in the RAM disk."}, status_code=409)
+        problem = await browser_missing(host, b)
+        if problem:
+            return JSONResponse({"error": problem}, status_code=409)
         try:
             if body.get("on") is True:
                 await asyncio.to_thread(transfer.make_outbox, host, b.name)
@@ -2972,7 +2982,6 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         quitting): {"trial": null, "stopped": true}, and nothing of it is kept."""
         from .host import Stopped
         from .tools import menu, trial
-        from .tools.pick import PathRefused
         body = await body_of(request)
         host = make_host()
         where = body.get("where") if body.get("where") in ("memory", "disk") else "memory"
@@ -3138,7 +3147,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
             b = await asyncio.to_thread(look)
         except ValueError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
-        command = integration.program(host.environ) + ["--box", b.slug]
+        command = [*await looked_at(integration.program, host.environ), "--box", b.slug]
         try:
             await asyncio.to_thread(spawn_app, command, cwd=str(host.home), env=host_env(host.environ),
                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -3153,7 +3162,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         from .tools import box
         host = make_host()
         try:
-            b = box_of(host, await body_of(request))
+            b = await looked_at(box_of, host, await body_of(request))
         except ValueError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         await asyncio.to_thread(box.clear_runs, host, b.slug)
@@ -3164,13 +3173,17 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         """Body {"box"}: opens its Exchange folder in the file manager."""
         from .tools import box
         host = make_host()
+        body = await body_of(request)
+
+        def look() -> Path:
+            target = box.folder(host, box_of(host, body).slug) / "Exchange"
+            if not target.is_dir() or target.is_symlink():
+                raise ValueError("Its Exchange folder isn't there.")
+            return target
         try:
-            b = box_of(host, await body_of(request))
+            target = await looked_at(look)
         except ValueError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
-        target = box.folder(host, b.slug) / "Exchange"
-        if not target.is_dir() or target.is_symlink():
-            return JSONResponse({"error": "Its Exchange folder isn't there."}, status_code=400)
         r = await asyncio.to_thread(host.run, "xdg-open", str(target), for_user=True)
         return {"ok": r.ok}
 
@@ -3181,7 +3194,10 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
     @app.get("/api/tools/handover", dependencies=[Depends(auth)])
     async def tools_handover():
         from .tools import handover
-        return {"drives": [d.to_dict() for d in await asyncio.to_thread(handover.drives, make_host())]}
+        try:
+            return {"drives": [d.to_dict() for d in await looked_at(handover.drives, make_host())]}
+        except handover.Refused as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
 
     @app.post("/api/tools/handover/plan", dependencies=[Depends(auth)])
     async def tools_handover_plan(request: Request):
@@ -3191,16 +3207,22 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         mount = body.get("mount")
         if not isinstance(mount, str):
             return JSONResponse({"error": "Choose a drive."}, status_code=400)
+        host = make_host()
+
+        def look():
+            """The plan and what is shown of it, both off the loop: sizing each file there held up Stop and Quit."""
+            p = handover.plan(host, mount)
+            return p, p.to_dict()
         try:
-            p = await asyncio.to_thread(handover.plan, make_host(), mount)
-        except handover.Refused as e:
+            p, shown = await looked_at(look, limit=VIEW_WAIT)
+        except (handover.Refused, PathRefused) as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         now = time.time()
         for k in [k for k, (t, _) in handover_plans.items() if now - t > PLAN_TTL]:
             del handover_plans[k]
         pid = uuid.uuid4().hex
         handover_plans[pid] = (now, p)
-        return {"plan_id": pid, **p.to_dict()}
+        return {"plan_id": pid, **shown}
 
     @app.post("/api/tools/handover/clean", dependencies=[Depends(auth)])
     async def tools_handover_clean(request: Request):
@@ -3347,7 +3369,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         host = make_host()
         b = browser_of(body)
         which = body.get("which")
-        if b is None or which not in ("uploads", "downloads", "outbox", "permanent") or not B.installed(host, b):
+        if b is None or which not in ("uploads", "downloads", "outbox", "permanent") or not await looked_at(B.installed, host, b):
             return JSONResponse({"error": "Choose Tor Browser or Mullvad Browser, once it is in ~/TempBrowser."},
                                 status_code=400)
         try:
@@ -3358,11 +3380,11 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
             return JSONResponse({"error": str(e)}, status_code=409)
         if which == "permanent":
             from .tools.metadata import CLEANED, outbox_dir
-            folder = outbox_dir(host.home) / CLEANED
-            if not folder.is_dir() or folder.is_symlink():
-                folder = outbox_dir(host.home)
-            if not folder.is_dir() or folder.is_symlink():
+            its = outbox_dir(host.home)
+            found = await looked_at(lambda: next((d for d in (its / CLEANED, its) if d.is_dir() and not d.is_symlink()), None))
+            if found is None:
                 return JSONResponse({"error": "~/Outbox isn't there."}, status_code=409)
+            folder = found
         elif which in ("uploads", "downloads"):
             folder = (transfer.uploads_dir if which == "uploads" else transfer.downloads_dir)(host, b.folder)
         r = await asyncio.to_thread(host.run, "xdg-open", str(folder), for_user=True)

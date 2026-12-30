@@ -10,7 +10,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from .. import blockdev, ini
+from .. import blockdev, ini, trees
 from ..host import Unreadable
 from ..model import Evidence, Note, Outcome
 from . import Check, Scan, register
@@ -782,15 +782,17 @@ def gvfs_entries(path: Path) -> int | None:
     return None
 
 
-IMAGE = re.compile(r"\.(png|jpe?g|webp|avif|webm|mp4|mkv|gif)$", re.I)       # screenshots and screen recordings
+# screenshots and screen recordings, in the formats the desktops' tools save them in
+IMAGE = re.compile(r"\.(png|jpe?g|webp|avif|jxl|heif|bmp|tiff?|gif|webm|mp4|mkv)$", re.I)
 SCREENSHOT_DIR = re.compile(r"screen ?shots?|screencasts?|recordings?", re.I)
+# what a file manager leaves in any folder it shows: nobody's own file
+FOLDER_NOTES = frozenset({".directory", ".DS_Store", "Thumbs.db", "desktop.ini"})
 
 
 def screenshot_dirs(scan: Scan) -> list[Path]:
-    """Folders that hold only screenshots and screen recordings: Pictures/Screenshots and Videos/Screencasts (GNOME,
-    Cinnamon, Spectacle), under the names Spectacle translated them to ([ImageSave] translatedScreenshotsFolder,
-    [VideoSave] translatedScreencastsFolder, tested with Spectacle on Plasma 6.7), and Spectacle's own save folders when
-    named like one (never Pictures, Videos or the home itself)."""
+    """The desktop's own folders for screenshots and screen recordings: Pictures/Screenshots and Videos/Screencasts (GNOME,
+    Cinnamon, Spectacle), under the names Spectacle translated them to too ([ImageSave] translatedScreenshotsFolder,
+    [VideoSave] translatedScreencastsFolder, tested with Spectacle on Plasma 6.7)."""
     host = scan.host
     pictures = xdg_user_dir(host, scan.paths, "PICTURES") or host.home / "Pictures"
     videos = xdg_user_dir(host, scan.paths, "VIDEOS") or host.home / "Videos"
@@ -800,14 +802,35 @@ def screenshot_dirs(scan: Scan) -> list[Path]:
         name = scan.kde.get("spectaclerc", group, key)
         if name and "/" not in name and base / name not in out:
             out.append(base / name)
+    return out
+
+
+def chosen_screenshot_dirs(scan: Scan) -> list[Path]:
+    """Folders the user had Spectacle save to, when named like one for screenshots or recordings (never Pictures, Videos or
+    the home itself). They can hold anything else besides (~/Music/Studio recordings, whose original.wav a rule for
+    screenshots was to delete: the review of 43020bf), so what is done to one is asked for by itself."""
+    host, out = scan.host, list[Path]()
+    pictures = xdg_user_dir(host, scan.paths, "PICTURES") or host.home / "Pictures"
+    videos = xdg_user_dir(host, scan.paths, "VIDEOS") or host.home / "Videos"
+    own = screenshot_dirs(scan)
     for group, key in (("ImageSave", "imageSaveLocation"), ("General", "defaultSaveLocation"),
                        ("VideoSave", "videoSaveLocation")):
         loc = scan.kde.get("spectaclerc", group, key)
         if loc:
             d = Path(uri_path(loc) or loc)
-            if SCREENSHOT_DIR.search(d.name) and d not in (pictures, videos, host.home) and d not in out:
+            if SCREENSHOT_DIR.search(d.name) and d not in (pictures, videos, host.home) and d not in own + out:
                 out.append(d)
     return out
+
+
+def not_captures(folder: Path) -> tuple[list[Path], bool]:
+    """The files in `folder`, however deep, that aren't screenshots or recordings by their names: a rule that empties the
+    folder takes them too. And whether some of it couldn't be looked through."""
+    if not isdir(folder):                               # not made yet
+        return [], False
+    files, cut = files_under(folder)
+    return ([f for f in files if not IMAGE.search(f.name) and f.name not in FOLDER_NOTES],
+            cut or trees.measure(folder)[2])
 
 
 @register
@@ -815,14 +838,14 @@ class Screenshots(Check):
     id = "desk.screenshots"
 
     def detect(self, scan: Scan) -> Outcome:
-        import shlex
+        from .guides import tmpfiles_folders
         host = scan.host
         pictures = xdg_user_dir(host, scan.paths, "PICTURES") or host.home / "Pictures"
-        # Spectacle's save folder holds its screenshots, whatever its name (screenshot_dirs keeps it only when named
-        # like one: the rule may empty only those), but never Pictures, Videos or the home itself, where they sit among
+        # Spectacle's save folder holds its screenshots, whatever its name (chosen_screenshot_dirs keeps it only when
+        # named like one: the rule may empty only those), but never Pictures, Videos or the home itself, where they sit among
         # photos and everything else (a Spectacle saving to Pictures made every photo count): what is there is judged
         # by name, below
-        dirs = set(screenshot_dirs(scan))
+        dirs = {*screenshot_dirs(scan), *chosen_screenshot_dirs(scan)}
         videos = xdg_user_dir(host, scan.paths, "VIDEOS") or host.home / "Videos"
         spectacle = (scan.kde.get("spectaclerc", "ImageSave", "imageSaveLocation")           # Plasma 6 (VERIFY)
                      or scan.kde.get("spectaclerc", "General", "defaultSaveLocation"))      # Plasma 5
@@ -832,14 +855,21 @@ class Screenshots(Check):
                 dirs.add(d)
         rule = _expiry(scan, "screenshots")
         expires = re.search(r":(\d+)d\s*$", rule or "", re.M)
-        covered = set()                         # the folders the rule empties (tmpfiles.d: type, path, ...)
-        for line in (rule or "").splitlines():
-            try:
-                f = shlex.split(line, comments=True)
-            except ValueError:
-                continue
-            if len(f) >= 2:
-                covered.add(f[1].replace("%%", "%"))
+        # the folders the rule empties; systemd-tmpfiles goes into none that is itself a link
+        folders, patterns = tmpfiles_folders(rule or "")
+        covered = {c for c in folders if not os.path.islink(c)}
+        if patterns:
+            return warned("The rule that deletes old screenshots names a folder in a way that reaches others beside it: "
+                          "set it again with Guide…, or take it back in History.",
+                          *[Evidence.path("The rule cleans", p) for p in patterns])
+        others = [f for c in sorted(covered) for f in not_captures(Path(c))[0]]
+        if others:
+            return warned(f"The rule that deletes old screenshots also deletes {len(others)} "
+                          f"file{'s' if len(others) > 1 else ''} in the same folder that "
+                          f"{'aren' if len(others) > 1 else 'isn'}'t screenshots or recordings: move "
+                          f"{'them' if len(others) > 1 else 'it'} somewhere else to keep {'them' if len(others) > 1 else 'it'}.",
+                          Evidence.val("Deleted after", f"{expires.group(1)} days" if expires else "the rule's time"),
+                          *[Evidence.path("In a folder the rule empties", host.display(f)) for f in others[:5]])
         kept, loose = Tally(), Tally()          # in a folder the rule empties; anywhere else, kept for good
         for d in dirs:
             if str(d) in covered:
