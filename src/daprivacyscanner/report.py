@@ -61,8 +61,11 @@ _COUNTED = re.compile(r"(?: \([\d.,]+ (?:files?|items?|folders?|bytes|[kKMGT]?i?
 # remote.gone_note's: the only place a share that has gone is named
 _GONE = re.compile(r"(~?/.+?) didn't answer within \d")
 _DRIVES_ROOT = re.compile(MOUNT_ROOTS)
+# What a text calls "[redacted]" itself, before anything was taken out of it (a folder can have that name, and what was in it was shared: the review of 844b762), has this in it
+# while the Redactor works on it (_marks_apart). Unicode keeps the character for a program's own use: no name has it.
+_ITS_OWN = "\ufdd0"
 # (or in the root folder, or in one of the system's: _hidden_drive)
-_BELOW = re.compile(rf"(?:{MOUNT_ROOTS}|(?<![\w.~\]-])(?:/\w+)?/)\[drive\]/(?!\[(?:redacted|profile)\])")
+_BELOW = re.compile(rf"(?:{MOUNT_ROOTS}|(?<![\w.~\]-])(?:/\w+)?/)\[drive{_ITS_OWN}?\]/(?!\[(?:redacted|profile)\])")
 # where a drive is, in what is a path from start to end: its label is all of the name, whatever is in it
 _DRIVE = re.compile(rf"(?:{MOUNT_ROOTS}[^/]+(?=/|\Z)|/media/(?!(?:cdrom|dvd|floppy|usb)\d*\Z)[^/]+\Z)", re.S)
 # anywhere else, what is a drive is what is known to be mounted there ("/srv/archive/Jones", "/data"), for the folders themselves say nothing of it; but not
@@ -88,9 +91,6 @@ _ACCOUNT_FOLDERS = (r"/(?:(?:var/)?home|(?:run/)?media|var/mail|var/spool/(?:mai
 # A NUL cannot occur in a Linux pathname. Keep the replacement a single component
 # during path parsing, then render the human-readable placeholder.
 _PROFILE_COMPONENT = "\0"
-# What a text calls "[redacted]" itself, before anything was taken out of it (a folder can have that name, and what was in it was shared: the review of 844b762), has this in it
-# while the Redactor works on it (_marks_apart). Unicode keeps the character for a program's own use: no name has it.
-_ITS_OWN = "\ufdd0"
 _MARKS = re.compile(r"\[(redacted|drive|profile)\]")
 
 
@@ -272,6 +272,9 @@ _SHORTENED = re.compile(r"""(?:\A|[^\w])(?:St|Mt|Ft|Dr|Mr|Mrs|Ms|Mme|Prof|Rev|Ho
     Rd|Blvd|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec|[^\W\d_a-z])\.\Z""", re.X)
 # a small word in the middle of one: "Smith and Jones", "Photos of the House"
 _IN_NAMES = _LINKING | {"a", "an", "the", "for", "by", "of", "&"}
+# those that are a sentence's as often, after a path ("~/x in Firefox"), and a name's where a file's ending comes too ("Work in Paris.pdf")
+_PLACES = frozenset({"in", "on", "at", "with"})
+_JOINING = _IN_NAMES - _LINKING | _PLACES | {"and"}
 
 
 def _label_end(s: str, i: int, known: bool = False) -> int:
@@ -350,10 +353,14 @@ _NAME_ENDS = re.compile(r"""(?=/|[\s'"”’()\[\]{}<>|`,;:!?…]|\.(?:\W|\Z)|\Z
 # the rest of a path that has been through path() before: nothing comes after its "[redacted]"
 _DONE = re.compile(r"(?:/[^\s/\[\]]+)*/\[redacted\]")
 # the quote that what comes next in a text is in: one that opens, and hasn't been closed
-_OPEN_QUOTE = re.compile(r"""(?<![^\s=:(\[{,])(["'])(?:(?!\1)[^\n])*\Z""")
+_OPEN_QUOTE = re.compile(r"""(?<![^\s=:(\[{,])(?:(["'])(?:(?!\1)[^\n])*|(“)[^”\n]*|(‘)(?:[^’\n]|’(?=\w))*)\Z""")
 _IN_WORDS = re.compile(r"[^\W_]+(?:'[a-z]+)?")
-# one word, with no mark in it that ends a path (_PATH_END)
-_A_WORD = re.compile(r"[^\s/()\[\]{}\"`<>|:,;]+")
+# one more word, with no mark in it that ends a path (_PATH_END)
+_A_WORD = re.compile(r"[ \u00a0]{1,3}([^\s/()\[\]{}\"`<>|:,;]+)")
+# what isn't a name's but the start of what comes next: "DEST='~/x", "'My copy: ..."
+_NO_NAMES = re.compile(r"[=~‘“„«‹]|(?<!\w)'")
+# a bracket in a file's name, and not one that the sentence puts after it: "Letters (Jones).pdf"
+_IN_BRACKETS = re.compile(r"(?:[ \u00a0]?\([^()/\n]{1,80}\)){1,3}\.[A-Za-z0-9]{1,10}(?![\w.])")
 # the paths in a record of History's: a string that is one, what is in quotes, and what stands between spaces
 _NAMED_PATHS = re.compile(r"""(?:"(~?/(?:[^"\\\n]|\\.)*)"|'(~?/(?:[^'\\\n]|\\.)*)')(?![^\W_])|(?<![\w"'/~.-])(~?/[^\s"']+)(?=\s|\Z)""")
 # what can come after a path that a text names exactly; anything else is more of a longer name
@@ -387,22 +394,28 @@ def _goes_on(s: str, i: int, words: bool = False) -> int:
 def _longer(s: str, i: int) -> int:
     """Where a name ends of which only the start is known, or there on the disk, and ends at s[i]: "Work Jones.pdf" where there is a "Work" (the file is gone, or in an older
     copy). The words that follow are the name's up to one with an extension, and those that start with a capital letter, with small ones between them ("Work for the
-    Joneses"). -1 where what follows is the sentence's."""
-    end, at = -1, i
-    while s[at:at + 1] == " " and (m := _A_WORD.match(s, at + 1)):
-        word = m.group(0).rstrip(".!?…'’”")
+    Joneses"). -1 where what follows is the sentence's, or the name has an extension already."""
+    if _EXTENSION.search(s, max(0, i - 12), i):
+        return -1
+    end, at, place = -1, i, False
+    while m := _A_WORD.match(s, at):
+        whole = m.group(1)
+        word = whole.rstrip(".!?…'’”")
         at = m.end()
+        if not word or word[0] in "-=" or _NO_NAMES.search(whole) or word.lower() in ("e.g", "i.e"):
+            break
         if _EXTENSION.search(word):
-            return m.start() + len(word)
-        if (word in _IN_NAMES or _SHORTENED.search(m.group(0))) and (nxt := _A_WORD.match(s, at + 1)) and (nxt.group(0) in _IN_NAMES or nxt.group(0)[0].isupper()):
+            return m.start(1) + len(word)
+        if (word in _JOINING or _SHORTENED.search(whole)) and (nxt := _A_WORD.match(s, at)) and (nxt.group(1) in _JOINING or nxt.group(1)[0].isupper()):
+            place = place or word in _PLACES
             continue                                    # ("J. Jones", "St. Mary's")
-        if not word or word[0] in "-=" or word in _SHELLS or word.lower() in _SENTENCES:
+        if word in _SHELLS or word.lower() in _SENTENCES:
             break
-        if word[0].isupper():
-            end = m.start() + len(word)
-        if len(word) < len(m.group(0)):                 # (the sentence's end)
+        if word[0].isupper() and not place:
+            end = m.start(1) + len(word)
+        if len(word) < len(whole):                      # (the sentence's end)
             break
-    return end
+    return m.end() if (m := _IN_BRACKETS.match(s, max(end, i))) else end
 
 
 def _strings(obj) -> Iterable[str]:
@@ -609,7 +622,7 @@ class Redactor:
                 out, i = [*out, s[i:m.end()]], m.end()
                 continue
             quoted = _OPEN_QUOTE.search(s, i, m.start())
-            before = quoted.group(1) if quoted else ""
+            before = quoted.group(quoted.lastindex or 0) if quoted else ""
             # a copy has the names that home has, and others: home's show how far one goes at least (as does one that the report has whole), never that it ends there
             end = max(self._extent(s, m.end() - 1, before, on_disk) for on_disk in (True, False))
             if self._known_at and (same := self._known_at.match("~" + s[m.end():])):
@@ -707,21 +720,25 @@ class Redactor:
 
     def _known_out(self, paths: re.Pattern, s: str, hidden: Callable[[str], str]) -> str:
         """Each known path in a text as `hidden` has it, with what a longer name that begins as it does has after it. One that goes on past a separator is left for _extent."""
-        out, i = [], 0
+        out: list[str] = []
+        i = 0
         while m := paths.search(s, i):
-            end = self._known_to(m)
+            end, itself = self._known_to(m), hidden(m.group(0))
+            if end >= 0 and "[redacted]" not in itself:     # (a program's folder on a drive, say: where a longer name ends is _extent's to say, as nothing marks its start)
+                out, i = [*out, s[i:m.start()], itself], m.end()
+                continue
             out += [s[i:m.start()], hidden(s[m.start():end]) if end >= 0 else m.group(0)]
             i = max(end, m.end())
         return "".join(out) + s[i:]
 
     def _known_to(self, m: re.Match) -> int:
-        """Where a path that a text has ends, of which `m` is known: it, or a longer name's start (_longer), or -1 where it goes on past a separator, or up to a closing quote
-        further on."""
+        """Where a path that a text has ends, of which `m` is known: it, or a longer name's start (_longer), or -1 where it goes on past a separator, or more words, to a
+        "/", or up to a closing quote further on."""
         s, end = m.string, m.end()
         closed = _closing(s, end, s[m.start() - 1:m.start()]) if m.start() else -1
         if closed == end:
             return end
-        return -1 if closed >= 0 or _goes_on(s, end) >= 0 else self._longer_to(s, end)
+        return -1 if closed >= 0 or _goes_on(s, end, words=True) >= 0 else self._longer_to(s, end)
 
     def _longer_to(self, s: str, end: int) -> int:
         """_longer, and on through what is below it, where it is a folder; `end` where nothing goes on."""
@@ -819,8 +836,7 @@ class Redactor:
         (_STOP_WORDS), an option, or a name with an extension."""
         if done := _DONE.match(s, i + 1):
             return done.end()
-        if before and before in "'\"":
-            j = _closing(s, i, before)
+        if before and before in "'\"“‘" and ((j := _closing(s, i, before)) > 0 or before in "'\""):
             return j if j > 0 else len(s)
         there = self._on_disk(s, i) if on_disk else i + 2
         if there > i + 2 and s[there - 1] == "/":               # the folder is there, what it names in it isn't
@@ -839,9 +855,10 @@ class Redactor:
 
     def _stretch(self, s: str, i: int, on_disk: bool) -> int:
         """_extent up to the first separator (but the brackets a name begins with)."""
-        m = _PATH_END.search(s, i + 2)
-        while m and s[m.start() - 1] == "/" and (b := _BRACKETS.match(s, m.start())):
-            m = _PATH_END.search(s, b.end())
+        m, closed = _PATH_END.search(s, i + 2), -1
+        while m and (b := _BRACKETS.match(s, m.start()) if s[m.start() - 1] == "/" or m.start() == closed else _IN_BRACKETS.match(s, m.start())):
+            closed = b.end()
+            m = _PATH_END.search(s, closed)
         window = s[i:m.start() if m else len(s)]
         ends = [k for k, c in enumerate(window) if c == " "] + [len(window)]
         for k in reversed(ends) if on_disk else ():
@@ -854,7 +871,7 @@ class Redactor:
         n = max(k for k, w in enumerate(words) if "/" in w) + 1
         while n < len(words) and (not words[n - 1].endswith(".") or _SHORTENED.search(words[n - 1])) and not _EXTENSION.search(words[n - 1]):
             w = words[n]
-            if not w or w.strip(".!?") in _STOP_WORDS or w[0] in "-'\"=[" and not (w == "-" and words[n + 1:] and words[n + 1][:1].isupper()):
+            if not w or w.strip(".!?") in _STOP_WORDS or w == "&&" or w[0] in "-'\"=[" and not (w == "-" and words[n + 1:] and words[n + 1][:1].isupper()):
                 break
             n += 1
         cand = " ".join(words[:n]).rstrip(" ")
@@ -1068,7 +1085,7 @@ class Redactor:
         # of e5c0dfc)
         named = {e["value"] for e in r.get("evidence", []) if e.get("label") in _COMPUTERS_NAME
                  and isinstance(e.get("value"), str) and e["value"] not in ("", NOT_KEPT_VALUE)}
-        quoted = [_quoted(n) for v in named for n in {v, repr(v)[1:-1]}]
+        quoted = [_quoted(n) for v in named for n in {v, _own(repr(_plain(v))[1:-1])}]
 
         def said(s: str) -> str:
             for q in quoted if isinstance(s, str) else ():
