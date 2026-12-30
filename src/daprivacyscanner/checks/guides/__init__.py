@@ -10,8 +10,10 @@ blocked until it is ("Close Firefox first")."""
 
 from __future__ import annotations
 
+import math
 import os
 import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Collection, Iterable
@@ -832,6 +834,8 @@ def clean_up_begins(scan: Scan, name: str, rule: dict[str, str] | None = None, a
     it, else the one that is there; `asked`: the folders the change is about. A rule from before named a folder that recordings of the user's were kept in
     since the clean-up was off: "Delete thumbnails not used for 30 days" had them deleted (the review of 9a60707)."""
     from ...host import NoAnswer
+    from ...remote import SHARE_WAIT
+    gone = [-math.inf]                          # when a share of the rule's didn't answer: it isn't waited for again right away
     known, screenshots, thumbnails = _known_folders(scan), _rule_file(scan, "screenshots"), _rule_file(scan, "thumbnails")
     home, on = scan.host.home, "This turns systemd's daily clean-up on for good, and that goes by the app's rule for old"
 
@@ -842,6 +846,15 @@ def clean_up_begins(scan: Scan, name: str, rule: dict[str, str] | None = None, a
         text = "" if rule is not None else read_text(host, screenshots) or ""
         return (rule or {}, [], []) if rule is not None else (*tmpfiles_folders(text), by_hand(text))
 
+    def emptied(rule: dict[str, str]) -> dict[Path, str]:
+        if time.monotonic() - gone[0] < SHARE_WAIT:
+            raise NoAnswer
+        try:
+            return _emptied(rule)
+        except NoAnswer:
+            gone[0] = time.monotonic()
+            raise
+
     def why_not(host: Host) -> list[str]:
         (folders, patterns, unknown), conf = lines(host), host.display(screenshots)
         out = [f"{on} screenshots too, which has a line that the app can't judge ({ln}): change {conf} by hand first." for ln in unknown[:1]]
@@ -850,7 +863,7 @@ def clean_up_begins(scan: Scan, name: str, rule: dict[str, str] | None = None, a
         try:
             out += [f"{on} screenshots too. {why} Or take the folder out of that rule first: “Stop deleting what is in {shown(host, d)}” in the guide about "
                     f"screenshots, or its line in {conf}."
-                    for d in _emptied(folders) if d not in asked and (why := not_to_empty(d, folders, shown(host, d)))]
+                    for d in emptied(folders) if d not in asked and (why := not_to_empty(d, folders, shown(host, d)))]
         except NoAnswer:
             out.append(f"{on} screenshots too. {_no_answer(host, folders)}")
         odd = [ln.strip() for ln in _tmpfiles_lines(read_text(host, thumbnails) or "") if not _THUMBNAILS_LINE.fullmatch(ln.strip())] if name != "thumbnails" else []
@@ -858,7 +871,7 @@ def clean_up_begins(scan: Scan, name: str, rule: dict[str, str] | None = None, a
     host, too = scan.host, []
     folders = lines(host)[0]
     try:
-        if places := {d: c for d, c in _emptied(folders).items() if d not in asked}:
+        if places := {d: c for d, c in emptied(folders).items() if d not in asked}:
             too.append("empties " + ", ".join(f"{shown(host, d)} (after {days_of(folders[c])} days)" for d, c in places.items()))
     except NoAnswer:
         pass                                    # (why_not says so)
@@ -889,7 +902,7 @@ def rule_put_back(host: Host, path: Path, back: str, now: str) -> str:
         return ""
     (folders, patterns), (was, _) = tmpfiles_folders(back), tmpfiles_folders(now)
     if unknown := [ln for ln in [*patterns, *by_hand(back)] if ln not in now]:
-        return f"It has a line that the app can't judge ({unknown[0]}), so what it would delete isn't known."
+        return f"The rule as it was has a line that the app can't judge ({unknown[0]}), so what it would delete isn't known."
 
     def goes_now(f: Path) -> bool:
         return emptied_by(was, f if any(Path(c).name == f.name for c in was) else f.parent) is not None

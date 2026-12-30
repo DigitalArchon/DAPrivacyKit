@@ -106,6 +106,10 @@ def test_a_clean_up_that_is_masked_is_said_beforehand(tmp_path, cat, key, label)
     c = load_all()[key](cat[key])
     plan = next(o.plan for s in c.plan_guide(scan, c.detect(scan)).steps for o in s.options if o.label == label)
     assert any(f"`systemctl --user unmask {TMPFILES_TIMER}`" in b for b in plan.blockers), plan.blockers
+    if key == "desk.screenshots":                   # with whatever else stands in the way
+        (h.home / "Pictures/Screenshots/notes.txt").write_text("x")
+        plan = next(o.plan for s in c.plan_guide(scan, c.detect(scan)).steps for o in s.options if o.label == label)
+        assert len(plan.blockers) == 2 and "notes.txt" in plan.blockers[1], plan.blockers
 
 
 # ------------------------------------------------------------------ the Outbox

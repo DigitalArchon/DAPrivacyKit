@@ -12,7 +12,7 @@ import time
 import pytest
 from conftest import make_host, make_scan, skip_if_root
 from daprivacyscanner import remote
-from daprivacyscanner.checks import _util, desktop, load_all
+from daprivacyscanner.checks import _util, desktop, guides, load_all
 from daprivacyscanner.checks.guides import TMPFILES_TIMER, rule_put_back
 from daprivacyscanner.fix import OPEN_AGAIN, FixPlan, WriteFile, apply_plan, outdated, revert_entry
 from daprivacyscanner.model import Status
@@ -163,7 +163,7 @@ def gone(monkeypatch):
 
 
 @pytest.mark.parametrize("what", ["guide", "apply", "undo"])
-def test_a_rule_for_a_folder_on_a_share_that_is_gone_holds_nothing_up(tmp_path, cat, gone, what):
+def test_a_rule_for_a_folder_on_a_share_that_is_gone_holds_nothing_up(tmp_path, cat, gone, monkeypatch, what):
     h = computer(tmp_path, {"NAS/media/Recordings/take.webm": "x"}, saves="", rule="e ~/NAS/media/Recordings - - - cmM:30d\n",
                  timer=({TMPFILES_TIMER: "enabled"}, None) if what == "undo" else OFF)
     if what == "undo":
@@ -172,6 +172,8 @@ def test_a_rule_for_a_folder_on_a_share_that_is_gone_holds_nothing_up(tmp_path, 
     else:
         plan = option(cat, h, DROP)
     gone.append(str(h.home / "NAS/media"))
+    asked, emptied = [], guides._emptied
+    monkeypatch.setattr(guides, "_emptied", lambda *a: (asked.append(a), emptied(*a))[1])
     begun = time.monotonic()
     if what == "guide":
         said = " ".join(option(cat, h, DROP).blockers)
@@ -184,7 +186,7 @@ def test_a_rule_for_a_folder_on_a_share_that_is_gone_holds_nothing_up(tmp_path, 
         said = r.message
         assert not r.ok and r.conflict
     assert "~/NAS/media/Recordings didn't answer within 0.3 seconds (a network share that has gone away?)" in said, said
-    assert time.monotonic() - begun < 10
+    assert time.monotonic() - begun < 10 and len(asked) == 1            # (what to say beforehand and what stops it: waited for once)
 
 
 # ------------------------------------------------------------------ a rule put back

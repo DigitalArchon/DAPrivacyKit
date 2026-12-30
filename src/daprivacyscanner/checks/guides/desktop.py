@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 
 from ...context import read_swaps
-from ...fix import Command, DeleteFiles, InUse, MakeDir, RootChange, WriteFile, shell
+from ...fix import Command, DeleteFiles, InUse, MakeDir, RootChange, UserUnitSet, WriteFile, shell
 from ...guide import Guide, Input, Step
 from .._util import (files_under, isdir, isfile, processes, read_text, recent_files, recent_hrefs,
                      systemctl_state, user_unit_off)
@@ -410,7 +410,7 @@ def screenshots(check, scan, outcome):
     def keep_for(folders: list, after: int, label: str, recommended: bool, only: str):
         """The option that has these folders emptied of what is older. The rule goes by age alone, and takes whatever else
         is in them, now or later: a folder that holds something else, or couldn't be looked through, isn't offered."""
-        blockers, acts = [], []
+        blockers, acts = units_stuck(host, [UserUnitSet(TMPFILES_TIMER, True)]) if off else [], []
         cutoff = time.time() - after * 86400
         # one file holds the rule of every folder: those of the others stay as they are, and every line where it is (in another
         # order it was another rule, offered for good)
@@ -457,7 +457,7 @@ def screenshots(check, scan, outcome):
             goes_on.append(f"What is in {', '.join(map(shown_as, inside))}, where Spectacle saves, goes too: it is inside.")
         if stays:
             goes_on.append(f"What is in {', '.join(map(shown_as, stays))} is still left alone.")
-        return option(check, label, acts, recommended=recommended, blockers=units_stuck(host, acts), side_effects=goes_on + [
+        return option(check, label, acts, recommended=recommended, side_effects=goes_on + [
             "Checked daily. Age counts from when a file was made or last changed, not when you last looked at it: "
             "move one you want to keep somewhere else.", only,
             "What the rule deletes is deleted for good; reverting stops the rule, it doesn't bring anything back."])
