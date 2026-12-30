@@ -80,7 +80,9 @@ def test_a_unit_that_doesnt_start_again_is_said_and_can_be_tried_again(on):
         assert not back["ok"] and not back["conflict"] and s.units == {FWD: OFF, NFT: ["enabled", "failed"]} and journal()
         assert "nftables.service couldn't be started again (systemctl failed: Job for nftables.service failed)" in back["message"] and NONE in back["message"]
         assert "Put back: firewalld.service disabled and stopped again. It stays in History" in back["message"]
-    s.bad = set()
+    s.bad, s.units[NFT][0] = set(), "masked"                # (that is somebody's doing)
+    assert request("revert", change_id=r["result"]["change_id"])["result"]["conflict"]
+    s.units[NFT][0] = "enabled"
     back = request("revert", change_id=r["result"]["change_id"])["result"]
     assert back["ok"] and s.units == {FWD: OFF, NFT: ON} and NONE not in back["message"] and not journal()
 
@@ -151,7 +153,7 @@ def test_nothing_is_let_in_beside_a_zone_that_is_a_folder(firewalld):  # noqa: F
     said, cmds = firewalld({**IN_FOLDER, f"{MINE}public.xml": ZONE.format('<service name="ssh"/>')}, KNOWN)
     assert "Look first" in said
     said, cmds = firewalld({f"{MINE}home/web.xml": "<zone/>", **SHUT}, KNOWN)
-    assert "Let it in first" in said and "sudo firewall-offline-cmd --add-port=22/tcp" in cmds[-1]
+    assert "Let it in first" in said and "sudo firewall-offline-cmd --add-port=22/tcp" in cmds[-1] and "PORT" not in " ".join(cmds)
 
 
 def test_a_folder_that_is_the_default_zone_counts_with_nobody_there(firewalld):  # noqa: F811
