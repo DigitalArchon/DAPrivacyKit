@@ -14,7 +14,7 @@ from test_guides import build, rooted
 from test_guides import options as offered
 from test_review_b14_helper import request, write
 from test_review_b15_helper import root, ufw  # noqa: F401 - fixtures
-from test_review_b15_policies import OWN, XRDP, options, policies  # noqa: F401 - fixture
+from test_review_b15_policies import OWN, XRDP, options, policies, started  # noqa: F401 - fixture
 from test_review_b15_ufw import FEW, by_hand
 
 SSH = {"SSH_CONNECTION": "10.0.0.2 5000 10.0.0.1 22"}
@@ -41,14 +41,19 @@ INI = "/etc/xrdp/xrdp.ini"
     ("port=3389", [(3389, "other")], [], True), ("", [(3389, "other")], [], True), ("", [3389], ["3389/tcp"], False)])
 def test_the_port_xrdp_is_on_is_the_one_it_listens_on(options, ini, listens, ports, unknown):  # noqa: F811
     """The one in its settings was let in, which another program had, and the one in use named among what stops: "so the connection isn't cut"."""
-    step, said, why = options(policies(), tcp(*listens), XRDP, procs=["xrdp"], more={INI: f"[Globals]\n{ini}\n"})
+    files, whose = {INI: f"[Globals]\n{ini}\n"}, [x[1] if isinstance(x, tuple) else "" for x in listens]
+    step, said, why = options(policies(), tcp(*listens), XRDP, procs=["xrdp"], more={**files, **(started(after=False) if unknown else started())})
     assert step.options[0].plan.actions[0].args["allow"] == ports and ("couldn't be found" in why) is unknown is bool(why)
     assert ("isn't cut" in said) is (bool(ports) and not unknown)
+    # changed since it was started (or that can't be told), only a socket with its name, or none that can be its, says anything (the review of 43020bf, 5)
+    for more in ({}, started(after=False)):
+        _, said, why = options(policies(), tcp(*listens), XRDP, procs=["xrdp"], more={**files, "/proc/stat": "", **more})
+        assert ("couldn't be found" in why) is ("isn't cut" not in said and why != "") is (unknown or "xrdp" not in whose and bool({"", "systemd"} & {*whose}))
 
 
 def test_a_port_that_is_another_remote_desktops_leaves_no_doubt(options):  # noqa: F811
     """GNOME's own server has 3389, which is why xrdp was given another: both are let in, and neither may be the other's old one."""
-    proc = {"/proc/700/comm": OWN + "\n", "/proc/700/cmdline": "/usr/libexec/gnome-remote-desktop-daemon\0--system\0", "/proc/9/comm": "xrdp\n"}
+    proc = {"/proc/700/comm": OWN + "\n", "/proc/700/cmdline": "/usr/libexec/gnome-remote-desktop-daemon\0--system\0", **started()}
     step, said, why = options(policies(), tcp(3389, 3390), XRDP, more={**proc, INI: "[Globals]\nport=3390\n"})
     assert not why and step.options[0].plan.actions[0].args["allow"] == ["3390/tcp", "3389/tcp"] and "isn't cut" in said
 
@@ -62,7 +67,7 @@ def test_a_port_that_is_another_remote_desktops_leaves_no_doubt(options):  # noq
 def test_a_desktop_through_ssh_needs_the_port_sshs_server_is_on(options, config, listens, ports, unknown):  # noqa: F811
     """22 was let in, whatever had it, and a server with its name on 2222 left out."""
     here = [Listener("tcp", "127.0.0.1", 3389)]
-    step, said, why = options(policies(), [*here, *tcp(*listens)], XRDP, procs=["xrdp", "sshd"], more={"/etc/ssh/sshd_config": config})
+    step, said, why = options(policies(), [*here, *tcp(*listens)], XRDP, procs=["xrdp", "sshd"], more={"/etc/ssh/sshd_config": config, INI: "port=3389\n", **started()})
     assert step.options[0].plan.actions[0].args["allow"] == ports and ("couldn't be found" in why) is unknown is bool(why)
     assert ("isn't cut" in said) is (not unknown)
     step, _, why = options(policies(), tcp(*listens), {"SSH_TTY": "/dev/pts/0"}, procs=["sshd"], more={"/etc/ssh/sshd_config": config})

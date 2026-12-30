@@ -40,6 +40,12 @@ def options(cat, tmp_path, monkeypatch):
     return build_it
 
 
+def started(name="xrdp", after=True, args=("/usr/sbin/xrdp", "--nodaemon")):
+    """A server of this name in /proc, started after what the test writes, or before it."""
+    return {"/proc/stat": f"cpu 1 2 3\nbtime {4102444800 if after else 1000000000}\n", "/proc/90/comm": f"{name}\n", "/proc/90/cmdline": "\0".join([*args, ""]),
+            "/proc/90/stat": f"90 ({name}) S 1 90 90 0 -1 4194560 1 0 0 0 0 0 0 0 20 0 1 0 5000 1000 200\n"}
+
+
 # ------------------------------------------------------------------ 6. the version of IP a session came over
 
 XRDP, V6 = {"XRDP_SESSION": "1"}, "[2001:db8::1]"
@@ -299,7 +305,7 @@ def test_firewalld_lets_in_what_the_vpn_needs(cat, tmp_path, monkeypatch, lets, 
     ("[Xvnc]\nport=-1", [("0.0.0.0", 3389)], ["xrdp"], ["3389/tcp"], False, False), ("port=3390\n[Old]\nport=5901", [("0.0.0.0", 3390), ("0.0.0.0", 5901)], ["xrdp"], ["3390/tcp"], False, False)])
 def test_xrdp_on_this_computer_alone_is_reached_through_ssh(options, ini, listens, procs, ports, unknown, through):
     """Its port was let in, which nothing comes to from elsewhere, and SSH's named among what stops."""
-    step, said, why = options(policies(), [Listener("tcp", a, p) for a, p in listens], XRDP, procs=["bash", *procs], more={"/etc/xrdp/xrdp.ini": f"[Globals]\n{ini}\n"})
+    step, said, why = options(policies(), [Listener("tcp", a, p) for a, p in listens], XRDP, procs=["bash", *procs], more={"/etc/xrdp/xrdp.ini": f"[Globals]\n{ini}\n", **started()})
     assert step.options[0].plan.actions[0].args["allow"] == ports and ("couldn't be found" in why) is unknown is bool(why)
     assert ("so the connection isn't cut" in said) is (not unknown and not through) and ("one made that way isn't cut" in said) is (not unknown and through)
 
@@ -309,7 +315,7 @@ def test_xrdp_on_this_computer_alone_is_reached_through_ssh(options, ini, listen
                                           ("port=tcp://:3389\nuse_vsock=true", True), ("bitmap_cache=true", True)])
 def test_a_session_from_the_machine_a_virtual_one_runs_on_needs_no_port(options, ini, unknown):
     """Hyper-V's enhanced session: nothing of it is in `ss -tuln`, so "its port couldn't be found", and no firewall could be turned on."""
-    step, said, why = options(policies(), [Listener("tcp", "0.0.0.0", 631)], XRDP, procs=["bash", "xrdp"], more={"/etc/xrdp/xrdp.ini": f"[Globals]\n{ini}\n"})
+    step, said, why = options(policies(), [Listener("tcp", "0.0.0.0", 631)], XRDP, procs=["bash", "xrdp"], more={"/etc/xrdp/xrdp.ini": f"[Globals]\n{ini}\n", **started()})
     assert ("couldn't be found" in why) is unknown is bool(why) and step.options[0].plan.actions[0].args["allow"] == []
 
 
@@ -354,7 +360,7 @@ def test_a_relays_own_connection_can_be_over_ipv6(options, listens):
     (["krdpserver"], {}, [("0.0.0.0", 3389)], {}, ["3389/tcp"], False), (["krdpserver"], {}, [], {}, [], False), (["vino-server"], {}, [("*", 5900)], {}, ["5900/tcp"], False),
     (["x11vnc", "sshd"], {}, [("127.0.0.1", 5900), ("0.0.0.0", 22)], {}, ["22/tcp"], False), (["x11vnc", "sshd"], {}, [("127.0.0.1", 5900), ("0.0.0.0", 2222)], {}, ["22/tcp"], True),
     (["x11vnc"], {}, [("127.0.0.1", 5900)], {}, [], False), (["krfb", "sshd"], {}, [("127.0.0.1", 5900), ("0.0.0.0", 5900), ("0.0.0.0", 22)], {}, ["5900/tcp"], False),
-    ([], {"XRDP_SESSION": "1"}, [("0.0.0.0", 5900), ("0.0.0.0", 3390)], {"/etc/xrdp/xrdp.ini": "[Globals]\nport=3390\n"}, ["3390/tcp"], False),
+    ([], {"XRDP_SESSION": "1"}, [("0.0.0.0", 5900), ("0.0.0.0", 3390)], {"/etc/xrdp/xrdp.ini": "[Globals]\nport=3390\n", **started()}, ["3390/tcp"], False),
     ([], {"SSH_TTY": "/dev/pts/0"}, [("0.0.0.0", 2222)], {}, ["22/tcp"], True), ([], {"SSH_TTY": "/dev/pts/0"}, [("0.0.0.0", 22)], {}, ["22/tcp"], False)])
 def test_what_this_machine_is_used_through_is_known(options, procs, env, listens, files, ports, unknown):
     """KDE's own server wasn't known; one of VNC on loopback needs SSH's port; the port xrdp is set to comes before the usual one; and

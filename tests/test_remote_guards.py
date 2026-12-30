@@ -12,6 +12,7 @@ from daprivacyscanner.context import ContextValue
 
 from conftest import make_host, make_scan, sample
 from test_guides import apply, build, options, revert, rooted, system  # noqa: F401 - the fixture
+from test_review_b15_policies import started
 from test_ssh_checks import ED
 
 SSH_ENV = {"SSH_CONNECTION": "203.0.113.5 40022 198.51.100.7 2222"}
@@ -45,11 +46,12 @@ def test_xrdp_counts_for_the_firewall_but_is_this_sessions_only_with_xrdp_sessio
     assert [(r.name, r.ports, r.session) for r in got] == [("xrdp", ("3389/tcp",), False)]
     assert remote_session(scan_of(host)) == set()       # a running xrdp isn't this session: its off option isn't blocked
     host = make_host(tmp_path / "s", env={"XRDP_SESSION": "1"},
-                     files={"/etc/xrdp/xrdp.ini": "[Globals]\nport=3390\n[Xorg]\nport=-1\n"})
+                     files={"/etc/xrdp/xrdp.ini": "[Globals]\nport=3390\n[Xorg]\nport=-1\n", **started()})
     got = remote_access(scan_of(host, ss("tcp LISTEN 0 2 *:3390 *:*")))
     assert [(r.name, r.ports, r.session, r.unknown) for r in got] == [("xrdp", ("3390/tcp",), True, False)]
     assert "xrdp" in remote_session(scan_of(host))
     # changed in its settings, and not started again since: it still listens where it did, and which of these that is isn't known
+    host = make_host(tmp_path / "s", env={"XRDP_SESSION": "1"}, files=started(after=False))
     got = remote_access(scan_of(host, ss("tcp LISTEN 0 2 *:3389 *:*")))
     assert [(r.name, r.ports, r.session, r.unknown) for r in got] == [("xrdp", ("3389/tcp",), True, True)]
 

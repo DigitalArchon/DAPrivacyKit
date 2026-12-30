@@ -3304,15 +3304,21 @@ class RootChange(Action):
         return ("Revert it in the app; what was there before is kept in "
                 f"/var/lib/daprivacyscanner/changes/{record['change_id']}.json (root only)")
 
-    def __init__(self, request: str, args: dict, text: str, phase: int = 0):
+    def __init__(self, request: str, args: dict, text: str, phase: int = 0, still: "Callable[[Host], str] | None" = None):
+        """`still`: why this is no longer what was shown, "" while it is, for what the helper can't know: a firewall was started as it had been offered, minutes
+        after the zone that let SSH in was taken away (the review of 43020bf, 1)."""
         self.request, self.args, self.text = request, args, text
         self.phase = phase              # 3: only after the plan's deletions (a mount over a folder hides its files)
+        self.still = still
         # the id the helper journals the change under, made here (under_way) and recorded before the helper is asked:
         # a change whose answer never came is still known by it, and settled later (UndoLog.reconcile)
         self.change_id: str | None = None
 
     def describe(self) -> str:
         return self.text
+
+    def outdated(self, host: Host) -> str:
+        return self.still(host) if self.still else ""
 
     def commands(self) -> list[str]:
         return planned_as_root(self.request, self.args)
@@ -3348,6 +3354,8 @@ class RootChange(Action):
         return [ln for path, old, new in files for ln in [f"# {path}", *changed_lines(old, new)]]
 
     def apply(self, ctx: FixContext) -> dict:
+        if why := self.outdated(ctx.host):              # (administrator access was given before the plan's first step: nothing waits for the user in between)
+            raise FixError(f"{why} {OPEN_AGAIN}")
         lines = self.preview()                          # what the drop-in will hold, read before it is written
         cid = self.change_id or uuid.uuid4().hex
         self.change_id = None                           # one id per request: applying the plan again makes another

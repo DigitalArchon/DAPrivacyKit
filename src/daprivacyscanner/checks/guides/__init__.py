@@ -254,6 +254,40 @@ def _may_be(s, *names: str) -> bool:
     return not s.process or s.process == "systemd" or s.process in names
 
 
+def _read_as_it_is(host, name: str, *files: str) -> bool | None:
+    """Whether a server called `name` runs with its settings as these files have them now: it was started after the last of them was changed (ctime: a file put in place of
+    another, or copied with its old date, counts). None where that can't be told. Edited since, they say nothing of the port it is on, whatever listens at the one
+    they give: xrdp was on 3390, its file said 3391, which another program had, and that one was let in (the review of 43020bf, 5)."""
+    from .._util import children, comm
+    boot = re.search(r"^btime (\d+)$", read_text(host, host.sys_path("/proc/stat")) or "", re.M)
+    started = []
+    for p in children(host.sys_path("/proc")):
+        try:
+            if p.name.isdigit() and comm(p) == name:        # (the oldest: one is started for each connection)
+                started.append(int((p / "stat").read_text(errors="replace").rpartition(")")[2].split()[19]))
+        except (OSError, ValueError, IndexError):
+            return None
+    if not boot or not started:
+        return None
+    try:
+        changed = max(os.stat(host.sys_path(f)).st_ctime for f in files)
+    except OSError:
+        return None
+    return changed < int(boot.group(1)) + min(started) / os.sysconf("SC_CLK_TCK")
+
+
+def _sshd_files(host) -> list[str]:
+    """Where SSH's server has its settings, the folder too (one taken out of it changes that)."""
+    from ...host import Unreadable
+    from .._util import sys_children
+    at = "/etc/ssh/sshd_config.d"
+    try:
+        more = [f"{at}/{p.name}" for p in sys_children(host, at)]
+    except (Unreadable, OSError):
+        more = []
+    return ["/etc/ssh/sshd_config", *([at, *more] if os.path.isdir(host.sys_path(at)) else [])]
+
+
 def _ssh_ports(scan: Scan, reach: list) -> tuple[list[str], bool]:
     """The ports SSH's server takes connections at, and whether that couldn't be told: the sockets with its name, else the ports its settings
     give, 22 without one. Where they can be read and 22 listens beside another one, or in its place, which it is isn't known: they count from
@@ -268,14 +302,29 @@ def _ssh_ports(scan: Scan, reach: list) -> tuple[list[str], bool]:
     free = {str(s.port) for s in reach if s.proto == "tcp" and _may_be(s)}
     at = sorted((given or {"22"}) & free) or sorted({"22"} & free)
     also = {"22"} & free if given else set()
-    return [f"{p}/tcp" for p in sorted({*at, *also})], not at or bool(also - given)
+    return [f"{p}/tcp" for p in sorted({*at, *also})], not at or bool(also - given) or _read_as_it_is(scan.host, "sshd", *_sshd_files(scan.host)) is False
+
+
+def _xrdp_as_set(scan: Scan) -> bool:
+    """Whether the xrdp that runs is sure to be on the ports its settings have now: it was started since those were changed, and not told of a port, or of other settings, as it was."""
+    from .._util import children, comm
+    for p in children(scan.host.sys_path("/proc")):
+        try:
+            if p.name.isdigit() and comm(p) == "xrdp" and {*(p / "cmdline").read_bytes().lower().split(b"\0")} & {b"-p", b"-port", b"--port", b"-c", b"-config", b"--config"}:
+                return False
+        except OSError:
+            continue
+    return _read_as_it_is(scan.host, "xrdp", XRDP_INI) is True
+
+
+XRDP_INI = "/etc/xrdp/xrdp.ini"
 
 
 def _xrdp_ports(scan: Scan) -> tuple[list[str], bool]:
     """By the first port= of xrdp.ini: 3389, tcp://:3389, tcp://.:3389 (this computer alone), tcp6://…, several with a space between. And
     whether it takes connections by none, only from the machine this virtual one runs on (vsock://-1:3389, or use_vsock with a number
     alone: Hyper-V's enhanced session): nothing `ss -tuln` lists, and no firewall here is in its way."""
-    text = read_text(scan.host, scan.host.sys_path("/etc/xrdp/xrdp.ini")) or ""
+    text = read_text(scan.host, scan.host.sys_path(XRDP_INI)) or ""
     m = re.search(r"^[ \t]*port[ \t]*=(.*)$", text, re.M | re.I)
     all_ = [x for x in re.split(r"[\s,]+", m.group(1) if m else "") if x]
     by_number = bool(re.search(r"^[ \t]*use_vsock[ \t]*=[ \t]*(?:true|yes|on|1)\b", text, re.M | re.I))
@@ -339,8 +388,8 @@ def _system_grd(host) -> bool:
 def remote_access(scan: Scan) -> list[RemoteAccess]:
     """Every way this machine is used from elsewhere now, with the incoming ports each needs. SSH: the port this
     session came in on (SSH_CONNECTION's fourth field; its server's when only SSH_TTY says so, _ssh_ports, else `unknown`).
-    xrdp: its listener by name, else what listens on the port in xrdp.ini or 3389; `unknown` where that isn't the one in xrdp.ini, which counts
-    from its next start. A remote desktop program running here: its own listening sockets (ss names a process for the
+    xrdp: its listener by name, which nobody but root is told of another account's; else what listens on the port in xrdp.ini or 3389, `unknown` but where it was started
+    since that file was changed (_xrdp_as_set), or nothing that can be its takes connections from elsewhere. A remote desktop program running here: its own listening sockets (ss names a process for the
     user's own sockets only), else what listens on its usual ports. What ss says is another program's is never taken for any of
     these. A program that needs incoming connections and
     runs as another account, with nothing on its usual ports, may listen elsewhere: `unknown`. One that goes through
@@ -396,16 +445,19 @@ def remote_access(scan: Scan) -> list[RemoteAccess]:
             return s.process == "xrdp" if named else f"{s.port}/{s.proto}" in ports and _may_be(s)
         known = sorted({f"{s.port}/{s.proto}" for s in reach if at(s)})
         # it listens where it did until it is started again: at the usual port, perhaps, though its settings have another one by now. (Not
-        # where that is another remote desktop's, which has its own port let in.)
-        usual = {"3389/tcp"} - {*known} if not named and any(at(s, ("3389/tcp",)) for s in reach) and not (
+        # where that is another remote desktop's, which has its own port let in.) Or at any other
+        none = not named and scan.context.listeners is not None and not any(
+            s.proto == "tcp" and _may_be(s, "xrdp") and (no_ssh or f"{s.port}/tcp" not in ssh) for s in reach)
+        sure = named or none or _xrdp_as_set(scan)
+        usual = {"3389/tcp"} - {*known} if not sure and any(at(s, ("3389/tcp",)) for s in reach) and not (
             "krdpserver" in procs or "gnome-remote-de" in procs and _system_grd(scan.host)) else set()
         here = not known and not usual and any(at(s) for s in scan.context.listeners or [])       # on this computer alone
-        unsure = bool(usual) or not known and not by_none and (session or not here)
+        unsure = not sure or not known and not by_none and (session or not here and not none)
         known = sorted({*known, *usual})
         if here and by_ssh and session:
-            known, unsure, label = ssh, no_ssh, f"{label}, through SSH"
+            known, unsure, label = ssh, no_ssh or not sure, f"{label}, through SSH"
         elif not known and not here and scan.context.listeners is None:
-            known, unsure = configured, not configured and not by_none
+            known, unsure = configured, not sure or not configured and not by_none
         out.append(RemoteAccess("xrdp", label, tuple(known), unknown=unsure, session=session, families=over(known), taken="SSH" in label))
     seen: dict[str, RemoteAccess] = {}
     for comm, prog in REMOTE_PROGRAMS.items():
