@@ -3448,9 +3448,11 @@ function presentationIs(d) {
   }
 }
 
-let presentationTimer = null;
+let presentationTimer = null, presentationAsked = 0;
 async function presentationLook() {
-  try { presentationIs(await api("GET", "/api/tools/presentation")); }
+  const n = presentationAsked;
+  // (an answer from before it was turned on or off here says nothing of now)
+  try { const d = await api("GET", "/api/tools/presentation"); if (n === presentationAsked) presentationIs(d); }
   catch { presentationTimer = setTimeout(presentationLook, 20000); }      // (the banner says when the app is gone)
 }
 
@@ -3471,9 +3473,15 @@ async function presentationChanged() {
 }
 
 async function presentationRenew(reload) {
+  presentationAsked++;
   try {
     const r = await api("POST", "/api/tools/presentation/renew");
     presentationIs(r);
+    if (!r.on) {                        // turned off since it was offered: nothing is hidden, and nothing was turned on
+      toast("Presentation mode was turned off meanwhile, so notifications show and what you copy is recorded as usual.", "error", 10000);
+      await openPresentation(reload);
+      return;
+    }
     if (!presentationLapsed()) toast("Presentation mode is on again: notification banners and clipboard history are off.", "ok");
     reload?.();
   } catch (e) { toast(e.message, "error", 10000); }
@@ -3494,6 +3502,7 @@ async function openPresentation(reload) {
     h("p", { class: "muted small" }, "It isn't a fix, so it isn't in History. The top bar shows it while it is on; quitting the app turns it off."),
   ], buttons: [{ label: "Cancel" }, { label: "Turn on", kind: "primary", onclick: async (close, el) => {
     el.disabled = true;
+    presentationAsked++;
     try {
       const r = await api("POST", "/api/tools/presentation/on");
       presentationIs(r);
@@ -3505,6 +3514,7 @@ async function openPresentation(reload) {
 }
 
 async function presentationOff(reload) {
+  presentationAsked++;
   try {
     const r = await api("POST", "/api/tools/presentation/off");
     presentationIs(r);

@@ -1803,6 +1803,34 @@ check(!partSeen.includes("Nothing to clean") && partSeen.includes("60 folders or
       "what couldn't be looked into is counted and named, and the drive isn't called clean");
 const cutShort = await seenOf({ truncated: true });
 check(!cutShort.includes("Nothing to clean") && cutShort.includes("only part of it was looked at"), "nor one that was looked at in part");
+{ // a drive with more on it than one look takes is gone on with, from the list that is shown
+  const was = routes["POST /api/tools/handover/plan"], asked = [];
+  const base = { drive: { mount: "/media/a/STICK", label: "STICK" }, files: 0, bytes: 0, in_use: [], media: [], media_count: 0, steps: [],
+    groups: [], unreadable: [], unreadable_count: 0 };
+  const answers = [{ plan_id: "r1", truncated: true, files: 2, bytes: 2, groups: [{ id: "own_trash", title: "Your trash", text: "t", count: 2, bytes: 2,
+      folders: [".Trash-1000"], part: ".Trash-1000", files: [".Trash-1000/files/a"], more: 1 }] },
+    { plan_id: "r2", truncated: true, begun: ".Trash-1000" }, { plan_id: "r3", truncated: false, begun: "Photos/<b>2024</b>", lost_found: true }];
+  routes["POST /api/tools/handover/plan"] = (body) => { asked.push(body); return { ...base, ...answers[asked.length - 1] }; };
+  const press = async (label) => { $$(".modal .handover button").find(b => b.textContent === label).click(); await tick(); await tick(); };
+  while ($$(".modal").length) { $$(".modal .buttons button").at(-1).click(); await tick(); }
+  await window.openHandover(); await tick(); await tick();
+  await press("Look at the drive");
+  check(text(".modal .handover").includes("what was seen of it so far") && text(".modal .handover").includes("Delete what is listed here first"),
+    "a folder seen in part is said to be, and what to do first");
+  $(".modal .handover label.confirm input").click(); await tick();
+  await press("Delete 2 files");
+  check(text(".modal .handover").includes("Only part of the drive was looked at so far"), "after deleting, that there is more to look at");
+  await press("Look at the rest of the drive");
+  check(asked[1].after === "r1" && asked[1].mount === "/media/a/STICK" && asked[0].after === undefined
+    && text(".modal .handover").includes("This look went on from .Trash-1000") && text(".modal .handover").includes("Nothing found in what could be looked at"),
+    "the next look goes on from that list, and says from where");
+  await press("Look at the rest of the drive");
+  check(asked[2].after === "r2" && text(".modal .handover").includes("Nothing more to clean") && text(".modal .handover").includes("Photos/<b>2024</b>")
+    && !$$(".modal .handover button").some(b => b.textContent === "Look at the rest of the drive"), "until the drive ends");
+  check(text(".modal .handover").includes("lost+found") && !text(".modal .handover").includes("couldn't be looked into"),
+    "an ext4 drive's own folder is said for what it is");
+  routes["POST /api/tools/handover/plan"] = was;
+}
 while ($$(".modal").length) { $$(".modal .buttons button").at(-1).click(); await tick(); }
 
 // Retire a drive: the system drive can't be chosen; what the drive says; commands only once its name is typed
@@ -1914,6 +1942,30 @@ check($("#presentation-chip").textContent.includes("not fully on") && $("#presen
 check($$(".toast").some(t => t.textContent.includes("Notifications show, although")), "and a message says so as it happens");
 $("#presentation-chip").click(); await tick(); await tick();
 check(presCalls.at(-1) === "renew" && $("#presentation-chip").textContent.includes("Turn off"), "and its button takes it up again");
+{ // turned off in another window since that button was shown: it isn't said to be on again
+  const was = routes["POST /api/tools/presentation/renew"], look = routes["GET /api/tools/presentation"];
+  routes["POST /api/tools/presentation/renew"] = () => ({ on: false, since: null, lapsed: [], notes: [], plan: [], desktop: "KDE", changed: [], undo: [] });
+  presOn = false;
+  $$("#toasts .toast").forEach(x => x.remove());
+  const says = () => $$("#toasts .toast").map(x => x.textContent).join(" ");
+  await window.presentationRenew(); await tick(); await tick();
+  check(!says().includes("Presentation mode is on again") && says().includes("turned off meanwhile") && $("#presentation-chip").classList.contains("hidden"),
+    "Turn it on again, once it was turned off, says that it is off");
+  check(text(".modal").includes("Before you share your screen"), "and shows what turning it on does");
+  while ($$(".modal").length) { $$(".modal .buttons button").at(0).click(); await tick(); }
+  routes["POST /api/tools/presentation/renew"] = was;
+  // a look asked for before it was turned off, and answered after
+  let answer;
+  routes["GET /api/tools/presentation"] = () => new Promise(r => { answer = r; });
+  window.presentationIs({ on: true, since: 1790000000, lapsed: [], notes: [] });
+  const looking = window.presentationLook(); await tick();
+  await window.presentationOff(); await tick();
+  answer({ on: true, since: 1790000000, lapsed: ["Notifications show"], notes: ["Notifications show, although Presentation mode is on."] });
+  await looking; await tick();
+  check($("#presentation-chip").classList.contains("hidden") && !says().includes("although Presentation mode is on."),
+    "an answer from before it was turned off isn't what is so now");
+  routes["GET /api/tools/presentation"] = look;
+}
 window.presentationIs({ on: false, since: null, lapsed: [], notes: [] });
 
 // camera and microphone: a live view, asked again while it is open, and no longer once closed

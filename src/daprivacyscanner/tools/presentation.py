@@ -38,7 +38,8 @@ from pathlib import Path
 from typing import Protocol
 
 from ..desktop import GNOME, DesktopInfo, detect_desktop
-from ..fix import ACTION_KINDS, Action, FixContext, FixError, GSettingsSet, PlasmaTraySet, RevertResult, action, shell
+from ..fix import (ACTION_KINDS, Action, FixContext, FixError, GSettingsSet, PlasmaTraySet, RevertResult, action, not_back, not_taken,
+                   shell)
 from ..history import locked
 from ..host import CANT_RUN, TIMED_OUT, Host
 from ..paths import PathResolver
@@ -48,6 +49,7 @@ from ..undo import owner_alive, owner_now
 # VERIFY: the UUIDs on extensions.gnome.org (Clipboard Indicator, Pano, Clipboard History).
 CLIPBOARD_EXTENSIONS = {"clipboard-indicator@tudmotu.com": "Clipboard Indicator", "pano@elhan.io": "Pano",
                         "clipboard-history@alexsaveau.dev": "Clipboard History"}
+READ_BACK = 2.0         # seconds a program that was told to change a setting has to say that it is so
 XFCE_DND = ["xfconf-query", "-c", "xfce4-notifyd", "-p", "/do-not-disturb"]
 
 
@@ -73,13 +75,25 @@ class CommandSetting(Action):
         r = host.run(*get)
         return r.stdout.strip().lower() if r.ok else ""
 
+    @staticmethod
+    def _read_back(host: Host, get: list[str], value: str) -> str:
+        """What it is once it was set to `value`: asked again for READ_BACK seconds, for a program that takes a moment."""
+        until = time.monotonic() + READ_BACK
+        while (now := CommandSetting._read(host, get)) != value and time.monotonic() < until:
+            time.sleep(0.2)
+        return now
+
     def apply(self, ctx: FixContext) -> dict:
         before = self._read(ctx.host, self.get)
         r = ctx.host.run(*self.set[self.value])
         if not r.ok:
             raise FixError(f"{shell(self.set[self.value])} failed: {(r.stderr or r.stdout).strip()[:200]}")
-        return {"kind": self.kind, "label": self.label, "get": self.get, "set": self.set, "before": before,
-                "after": self.value, "unread": self.unread, "text": f"{self.label}: {before or '(not set)'} → {self.value}"}
+        record = {"kind": self.kind, "label": self.label, "get": self.get, "set": self.set, "before": before,
+                  "after": self.value, "unread": self.unread, "text": f"{self.label}: {before or '(not set)'} → {self.value}"}
+        after = self._read_back(ctx.host, self.get, self.value)
+        if after != self.value:
+            raise FixError(not_taken(self.label, self.value, after or None), record={**record, "after": after})
+        return record
 
     @staticmethod
     def ran(record: dict) -> list[str]:
@@ -98,7 +112,7 @@ class CommandSetting(Action):
             # being forgotten with nothing left to turn CopyQ's recording back on
             return RevertResult(False, record["unread"])
         now = r.stdout.strip().lower() if r.ok else ""
-        if now != record["after"] and not force:
+        if now not in (record["after"], record["before"]) and not force:
             return RevertResult(False, f"{record['label']} has changed since (now {now or 'not set'})", True)
         argv = record["set"].get(record["before"]) or record["set"].get("")
         if not argv:
@@ -106,6 +120,10 @@ class CommandSetting(Action):
         r = ctx.host.run(*argv)
         if not r.ok:
             return RevertResult(False, f"{record['label']} couldn't be put back: {(r.stderr or r.stdout).strip()[:200]}")
+        wanted = record["before"] if record["before"] in record["set"] else ""
+        now = CommandSetting._read_back(ctx.host, record["get"], wanted)
+        if now != wanted:
+            return not_back(record["label"], wanted or None, now or None)
         return RevertResult(True, f"{record['label']} back to {record['before'] or 'not set'}")
 
 
@@ -113,6 +131,7 @@ class Inhibitor(Protocol):
     def inhibit(self, reason: str) -> int: ...
     def release(self, cookie: int) -> None: ...
     def holds(self, cookie: int) -> bool: ...
+    def forgotten(self) -> bool: ...
 
 
 class GioInhibitor:
@@ -144,6 +163,21 @@ class GioInhibitor:
 
     def holds(self, cookie: int) -> bool:
         return cookie in self.held
+
+    def forgotten(self) -> bool:
+        """Whether the notification server says that nothing holds notifications back now. plasmashell is that server, and one that
+        was started again (it crashed, or was updated) knows nothing of who asked it before: banners showed, and it was said to be
+        on (Plasma 6.7). Not where it can't be asked."""
+        from gi.repository import Gio, GLib
+        try:
+            if self.bus is None:
+                self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            asked = GLib.Variant("(ss)", ("org.freedesktop.Notifications", "Inhibited"))
+            said = self.bus.call_sync("org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.DBus.Properties",
+                                      "Get", asked, None, Gio.DBusCallFlags.NO_AUTO_START, 3000, None)
+            return said.unpack()[0] is False
+        except GLib.Error:
+            return False
 
 
 INHIBITOR: Inhibitor = GioInhibitor()
@@ -299,7 +333,7 @@ def _ctx(host: Host) -> FixContext:
     return FixContext(host, state_file(host).parent / "presentation-backups")       # no action here writes backups
 
 
-PLASMA_SAVES = 30       # seconds: plasmashell writes its settings file a while after it took a change (10 s by its own timer)
+PLASMA_SAVES = 30       # seconds: plasmashell writes its settings file a while after it took a change (10 s by its own timer; at once on 6.7)
 
 
 def _same(a: dict, b: dict) -> bool:
@@ -318,7 +352,9 @@ def _back(host: Host, data: dict, p: Plan) -> list[tuple[str, Action]]:
 
 def back_text(what: str, action: Action, recs: list[dict]) -> str:
     """One of _back(), in words, for the page: what shows or is recorded now."""
-    if isinstance(action, NotificationInhibit) and _lapsed(recs):
+    if isinstance(action, NotificationInhibit) and (gone := _lapsed(recs)):
+        if any(_holder_runs(r) for r in gone):
+            return "Do Not Disturb was turned off, or ended as Plasma's panel was started again, so notifications show"
         return "Do Not Disturb ended when the app stopped (it lasts only while the app runs), so notifications show again"
     if what.startswith(("Notification banners", "Do Not Disturb")):
         return "Notifications show"
@@ -342,23 +378,23 @@ def _unread(host: Host, recs: list[dict]) -> list[str]:
     return out
 
 
+def _holder_runs(r: dict) -> bool:
+    """Whether the process that asked for this Do Not Disturb is there, with the connection it asked by."""
+    # A second app has a separate D-Bus connection and cannot see the first one's local cookies.
+    process = r.get("process") or {}
+    if process.get("pid") != os.getpid() and owner_alive(process):
+        return True
+    try:
+        return INHIBITOR.holds(int(r["cookie"]))
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
 def _lapsed(recs: list[dict]) -> list[dict]:
     """KDE's Do Not Disturb records whose hold ended: it lives only as long as the process that
-    asked for it, so after a crash or a restart the state file says on while notifications are back."""
-    out = []
-    for r in recs:
-        if r.get("kind") == NotificationInhibit.kind:
-            # A second app has a separate D-Bus connection and cannot see the first one's local cookies.
-            process = r.get("process") or {}
-            if process.get("pid") != os.getpid() and owner_alive(process):
-                continue
-            try:
-                held = INHIBITOR.holds(int(r["cookie"]))
-            except (KeyError, TypeError, ValueError):
-                held = False
-            if not held:
-                out.append(r)
-    return out
+    asked for it, so after a crash or a restart the state file says on while notifications are back; and as long as
+    the notification server it was asked of."""
+    return [r for r in recs if r.get("kind") == NotificationInhibit.kind and (not _holder_runs(r) or INHIBITOR.forgotten())]
 
 
 def _shown(data: dict) -> dict:
@@ -371,7 +407,15 @@ def _shown(data: dict) -> dict:
 def status(host: Host) -> dict:
     """{"on", "since", "changed": what it changed (while on), "plan": what it would change (when
     off), "undo": how to put each back by hand, "notes", "lapsed": what shows or records now, though it is on (_back)}."""
-    data = _load(host)
+    for _ in range(3):
+        data = _load(host)
+        said = _status(host, data)
+        if _load(host) == data:                             # else turned on or off while it was looked at: "on, and notifications show"
+            break
+    return said
+
+
+def _status(host: Host, data: dict | None) -> dict:
     if data is not None:
         recs = data["records"]
         if data.get("ending"):                              # (turned off, and not all of it could be put back: nothing is to be hidden any more)

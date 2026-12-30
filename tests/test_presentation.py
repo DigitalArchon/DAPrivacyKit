@@ -93,6 +93,9 @@ class FakeInhibitor:
     def holds(self, cookie):
         return cookie in self.active
 
+    def forgotten(self):
+        return False
+
 
 def test_kde_do_not_disturb_is_held_and_released(tmp_path, monkeypatch):
     fake = FakeInhibitor()

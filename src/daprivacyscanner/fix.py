@@ -414,13 +414,13 @@ def _change(host: Host, *argv: str) -> str:
     return out
 
 
-def _not_taken(what: str, value: str, now: str | None) -> str:
+def not_taken(what: str, value: str, now: str | None) -> str:
     """A setting whose program said that all is well and which isn't what it was set to: it was recorded as applied, "true → true" (the review of 43020bf, group 3)."""
     return (f"{what} didn't take {value}: it is {now if now is not None else 'not set'}. It may be locked (by the administrator of this computer), or a program that is running puts "
             "it back")
 
 
-def _not_back(what: str, before, now, default: bool | None = False) -> RevertResult:
+def not_back(what: str, before, now, default: bool | None = False) -> RevertResult:
     """The same of putting one back: not done, so that it stays in History and can be tried again."""
     back = "its default" if default or before is None else str(before)
     return RevertResult(False, f"{what} couldn't be put back to {back}: it is {now if now is not None else 'not set'}, though the command that sets it said it was done. Try it again")
@@ -506,7 +506,7 @@ class GSettingsSet(Action):
             record["text"] = prefix + self.value + " (write succeeded, verification failed)"
             raise FixError(str(e), record=record) from e
         if _gvariant(after) != _gvariant(self.value):
-            raise FixError(_not_taken(f"{self.schema} {self.key}", self.value, after), record={**record, "after": after, "text": prefix + f"{after} (it was set to {self.value})"})
+            raise FixError(not_taken(f"{self.schema} {self.key}", self.value, after), record={**record, "after": after, "text": prefix + f"{after} (it was set to {self.value})"})
         return {**record, "after": after, "text": prefix + after}
 
     @staticmethod
@@ -545,7 +545,7 @@ class GSettingsSet(Action):
         now = got.stdout.strip()
         # (a default can be another one by now: an update's)
         if _gvariant(now) != _gvariant(record["before"]) and not (default and GSettingsSet.was_default(ctx.host, record["schema"], record["key"])):
-            return _not_back(what, record["before"], now, default)
+            return not_back(what, record["before"], now, default)
         return RevertResult(True, f"{what} back to " + (f"its default ({now})" if default else record["before"]))
 
 
@@ -586,7 +586,7 @@ class XfconfSet(Action):
         except FixError as e:
             raise FixError(str(e), record={**record, "after": self.value, "text": prefix + self.value + " (changed; reading it back failed)"}) from None
         if after != self.value:
-            raise FixError(_not_taken(f"{self.channel} {self.prop}", self.value, after), record={**record, "after": after, "text": f"{prefix}{after} (it was set to {self.value})"})
+            raise FixError(not_taken(f"{self.channel} {self.prop}", self.value, after), record={**record, "after": after, "text": f"{prefix}{after} (it was set to {self.value})"})
         return {**record, "after": after, "text": prefix + after}
 
     @staticmethod
@@ -620,7 +620,7 @@ class XfconfSet(Action):
             _change(ctx.host, "xfconf-query", "-c", record["channel"], "-p", record["property"], "-s", record["before"])
         now = XfconfSet._get(ctx.host, record["channel"], record["property"])
         if now != record["before"]:
-            return _not_back(what, record["before"], now)
+            return not_back(what, record["before"], now)
         return RevertResult(True, f"{what} back to " + (record["before"] if record["before"] is not None else "its default"))
 
 
@@ -669,7 +669,7 @@ class KConfigSet(Action):
                   "text": f"{self.file} [{self.group}] {self.key}: {before if before is not None else '(default)'} → {self.value}"}
         now = self._current(ctx.host)                       # (kwriteconfig says nothing of a group or a file that is locked, KDE's [$i])
         if now != self.value and not (now is None and self._takes(ctx.host) == self.value):
-            raise FixError(_not_taken(f"{self.file} {self.key}", self.value, now), record={**record, "after": now, "text": f"{record['text']} (it wasn't taken)"})
+            raise FixError(not_taken(f"{self.file} {self.key}", self.value, now), record={**record, "after": now, "text": f"{record['text']} (it wasn't taken)"})
         if self.then:
             ctx.host.run(*self.then)
             did(shell(self.then))
@@ -710,7 +710,7 @@ class KConfigSet(Action):
             _change(ctx.host, *base, record["before"])
         now = ini.get(ini.parse(Host.read_file(Path(record["path"])) or "", kde=True), record["group"], record["key"])
         if now != record["before"]:
-            return _not_back(f"{record['file']} {record['key']}", record["before"], now)
+            return not_back(f"{record['file']} {record['key']}", record["before"], now)
         message = (f"{record['file']} {record['key']} back to "
                    f"{record['before'] if record['before'] is not None else 'its default'}")
         notes = []
@@ -796,8 +796,14 @@ class PlasmaTraySet(Action):
             return RevertResult(False, f"{record['label']} in the system tray has changed since (now {now})", True,
                                 force_does=f"Turns {record['label']} {record['before']} in the system tray again, though "
                                            f"it was turned {now} since.")
-        if now != record["before"]:
+        # asked for whatever the file says: plasmashell can write it a while after it took a change, and one turned off and on again
+        # within seconds stayed off, "on again" (the readers of the fixes for the review of 43020bf)
+        from .checks._util import processes
+        try:
             PlasmaTraySet._run_set(ctx.host, record["set"][record["before"]], record["trays"])
+        except FixError:
+            if now != record["before"] or "plasmashell" in processes(ctx.host):
+                raise                                           # (where it doesn't run, the file is what it starts with)
         return RevertResult(True, f"{record['label']} is {record['before']} in the system tray again")
 
 
@@ -1267,6 +1273,16 @@ class KConfigLock(Action):
         return RevertResult(True, f"{record['display']}: the app can write [{group}] again")
 
 
+def nm_same(a: str, b: str) -> bool:
+    """Whether two values of a NetworkManager setting say one thing, whatever words they are in: what is set as "no" is read back
+    as "0" where the setting became one of default, true and false (dhcp-send-hostname from NetworkManager 1.52 on, which had
+    been yes or no), and a number is read back with what it means ("2 (enabled, prefer temporary IP)")."""
+    def said(value: str) -> str:
+        word = re.sub(r"^(-?\d+) \(.*\)$", r"\1", value.strip(), flags=re.S)
+        return {"": "-1", "default": "-1", "no": "0", "false": "0", "yes": "1", "true": "1"}.get(word.lower(), word)
+    return said(a) == said(b)
+
+
 @action
 class NmSet(Action):
     kind = "nmcli"
@@ -1308,7 +1324,7 @@ class NmSet(Action):
         return self._differs(now)
 
     def _differs(self, now: dict[str, str]) -> str:
-        return "" if all(now[f] == v for f, v in (self.seen or {}).items()) else \
+        return "" if all(nm_same(now[f], v) for f, v in (self.seen or {}).items()) else \
             "A saved network this would change has been set differently since this was shown."
 
     def _get(self, host: Host, *fields: str) -> dict[str, str]:
@@ -1339,8 +1355,8 @@ class NmSet(Action):
             raise FixError(str(self._unnamed(e)), record={
                 **record, "text": f"{self.UNNAMED}: {self.prop} {before or '(default)'} "
                                   f"→ {self.value} (changed; reading it back failed)"}) from None
-        if after != self.value and after.split(" ")[0] != self.value:           # ("2 (enabled, prefer temporary IP)")
-            raise FixError(_not_taken(f"{self.UNNAMED}: {self.prop}", self.value, after or "the default"), record={
+        if not nm_same(after, self.value):
+            raise FixError(not_taken(f"{self.UNNAMED}: {self.prop}", self.value, after or "the default"), record={
                 **record, "after": after, "text": f"{self.UNNAMED}: {self.prop} {before or '(default)'} → {after or '(default)'} (it was set to {self.value})"})
         return {**record, "after": after, "text": f"{self.UNNAMED}: {self.prop} {before or '(default)'} → {after}"}
 
@@ -1361,7 +1377,7 @@ class NmSet(Action):
     @staticmethod
     def changed_back(record: dict, host: Host) -> str | None:
         now = nm_get(host, record["uuid"], record["prop"])
-        if now is None or now[record["prop"]] == record["after"]:
+        if now is None or nm_same(now[record["prop"]], record["after"]):
             return None
         return f"{NmSet.UNNAMED}: {record['prop']} is {now[record['prop']] or 'the default'} again " \
                f"(the fix set {record['after']})"
@@ -1380,7 +1396,7 @@ class NmSet(Action):
         # gone makes the modify fail, and that is said
         name = (saved or {}).get("connection.id") or NmSet.UNNAMED
         now = saved[record["prop"]] if saved else ""
-        if saved is not None and now not in (record["after"], record["before"]) and not force:
+        if saved is not None and not nm_same(now, record["after"]) and not nm_same(now, record["before"]) and not force:
             return RevertResult(False, f"{name} {record['prop']} has changed since", True,
                                 force_does=_over(f"{name}: {record['prop']}", record["before"] or "the default",
                                                  now or "the default"))
@@ -1388,8 +1404,8 @@ class NmSet(Action):
         saved = nm_get(ctx.host, record["uuid"], record["prop"])
         if saved is None:
             return RevertResult(False, f"{name}: {record['prop']} was set back, but couldn't be read again to see that it is. Try it again")
-        if saved[record["prop"]] != record["before"]:
-            return _not_back(f"{name}: {record['prop']}", record["before"] or None, saved[record["prop"]] or "the default")
+        if not nm_same(saved[record["prop"]], record["before"]):
+            return not_back(f"{name}: {record['prop']}", record["before"] or None, saved[record["prop"]] or "the default")
         return RevertResult(True, f"{name}: {record['prop']} back to {record['before'] or 'the default'}")
 
 
@@ -1438,7 +1454,7 @@ class BluetoothSet(Action):
         now = self._settled(ctx.host, self.what, self.value)
         if now != self.value:
             said = now if now is None or self.what != "alias" else "another one"
-            raise FixError(_not_taken("Bluetooth's name" if self.what == "alias" else f"Bluetooth {self.what}", self.value, said), record={**record, "text": f"{record['text']} (it wasn't taken)"})
+            raise FixError(not_taken("Bluetooth's name" if self.what == "alias" else f"Bluetooth {self.what}", self.value, said), record={**record, "text": f"{record['text']} (it wasn't taken)"})
         return record
 
     @classmethod

@@ -12,12 +12,12 @@ from conftest import make_host, make_scan
 from daprivacyscanner.checks import load_all
 from daprivacyscanner.checks._util import systemctl_state
 from daprivacyscanner.checks.guides import TMPFILES_TIMER
-from daprivacyscanner.fix import BluetoothSet, FixError, FixPlan, GSettingsSet, KConfigSet, NmSet, UserUnitSet, XfconfSet, _gvariant, _not_back, _not_taken, apply_plan, revert_entry
+from daprivacyscanner.fix import BluetoothSet, FixError, FixPlan, GSettingsSet, KConfigSet, NmSet, UserUnitSet, XfconfSet, _gvariant, apply_plan, nm_same, not_back, not_taken, revert_entry
 from daprivacyscanner.host import CANT_RUN, TIMED_OUT, CommandResult, NoAnswer
 from daprivacyscanner.tools import integration
 from daprivacyscanner.tools import presentation as P
 from daprivacyscanner.undo import UndoLog
-from fakes import OK, FakeGSettings, FakeKwriteconfig, FakeNmcli, FakeUserSystemctl, fail
+from fakes import APPLETSRC_6, OK, FakeGSettings, FakeKwriteconfig, FakeNmcli, FakePlasmaShell, FakeUserSystemctl, fail
 from test_guides import build
 from test_presentation import DISABLED, ENABLED, NOTIF, FakeInhibitor, gnome_host
 
@@ -157,9 +157,9 @@ def test_values_of_gsettings_compare_by_what_they_say(one, other, same):
 @pytest.mark.parametrize("was, now, said", [("true", "uint32 1", "back to true: it is uint32 1"), (None, "false", "back to its default: it is false")])
 def test_what_didnt_go_back_is_said_in_words(tmp_path, was, now, said):
     """The value it was to have, or that it was to have none."""
-    assert said in _not_back("The setting", was, now).message
-    assert "back to its default: it is not set" in _not_back("The setting", was, None, True).message
-    assert "didn't take 3: it is not set" in _not_taken("The setting", "3", None) and "it is 5" in _not_taken("The setting", "3", "5")
+    assert said in not_back("The setting", was, now).message
+    assert "back to its default: it is not set" in not_back("The setting", was, None, True).message
+    assert "didn't take 3: it is not set" in not_taken("The setting", "3", None) and "it is 5" in not_taken("The setting", "3", "5")
 
 
 def test_a_default_that_an_update_changed_is_back_all_the_same(tmp_path, monkeypatch):
@@ -599,3 +599,212 @@ def test_plasma_is_given_the_time_to_write_what_it_changed(tmp_path, monkeypatch
     P._save(h, data)
     assert P.status(h)["lapsed"] == ["Klipper (Plasma's clipboard history) records what you copy"]
     assert P.renew(h)["lapsed"] == []
+
+
+# ------------------------------------------------------------------ what the readers of these fixes found (2026-12-30)
+
+HOSTNAME = "ipv4.dhcp-send-hostname"
+
+
+class Ternary(FakeNmcli):
+    """NetworkManager 1.52 and later: this setting is one of default, true and false, printed as -1, 1 and 0 whatever word set it."""
+    SAID = {"no": "0", "false": "0", "yes": "1", "true": "1", "default": "-1", "": "-1"}
+    stuck = ""
+
+    def __call__(self, argv):
+        r = super().__call__(argv)
+        if "modify" in argv and argv[4].endswith("dhcp-send-hostname"):
+            c = self.connections[argv[3]]
+            c[argv[4]] = self.stuck or self.SAID.get(c[argv[4]], c[argv[4]])
+        return r
+
+
+def wired(tmp_path, nm):
+    h = make_host(tmp_path)
+    h.runner.handlers["nmcli"] = nm
+    return h, UndoLog(h.home / ".local/state/daprivacyscanner")
+
+
+def connection(value):
+    return {"u1": {"type": "802-3-ethernet", "connection.id": "Wired", HOSTNAME: value}}
+
+
+@pytest.mark.parametrize("before", ["1", "-1"])
+def test_a_setting_read_back_in_other_words_is_taken(tmp_path, before):
+    """"no" is read back as 0: the fix was refused, and taken back, every time."""
+    nm = Ternary(connection(before))
+    h, log = wired(tmp_path, nm)
+    res = apply_plan(FixPlan("net.hostname_broadcast", "t", [NmSet("u1", "Wired", HOSTNAME, "no", seen={HOSTNAME: before})]), h, log)
+    assert res.ok, res.error
+    entry = log.get(res.entry_id)
+    assert nm.connections["u1"][HOSTNAME] == "0" and NmSet.changed_back(entry["records"][0], h) is None
+    [r] = revert_entry(entry, h, log)
+    assert r.ok and nm.connections["u1"][HOSTNAME] == before
+    nm.stuck = "1"
+    res = apply_plan(FixPlan("net.hostname_broadcast", "t", [NmSet("u1", "Wired", HOSTNAME, "no")]), h, log)
+    assert not res.ok and "didn't take no: it is 1" in res.error
+
+
+@pytest.mark.parametrize("since, conflict", [("0", False), ("1", False), ("-1", True)])
+def test_undone_after_networkmanager_was_updated(tmp_path, since, conflict):
+    """Applied where it is yes or no, undone where it is 1 or 0: "has changed since", and set back it "couldn't be put back"."""
+    h, log = wired(tmp_path, FakeNmcli(connection("yes")))
+    res = apply_plan(FixPlan("net.hostname_broadcast", "t", [NmSet("u1", "Wired", HOSTNAME, "no")]), h, log)
+    assert res.ok
+    nm = h.runner.handlers["nmcli"] = Ternary(connection(since))
+    [r] = revert_entry(log.get(res.entry_id), h, log)
+    assert r.conflict is conflict is (not r.ok)
+    if conflict:
+        [r] = revert_entry(log.get(res.entry_id), h, log, True)
+    assert r.ok and nm.connections["u1"][HOSTNAME] == "1" and log.get(res.entry_id)["state"] == "reverted"
+
+
+@pytest.mark.parametrize("a, b, same", [
+    ("no", "0", True), ("false", "no", True), ("yes", "1", True), ("true", "1", True), ("", "-1", True), ("default", "", True), ("-1 (unknown)", "", True),
+    ("2 (enabled, prefer temporary IP)", "2", True), ("yes", "0", False), ("no", "", False), ("2", "1", False), ("stable", "", False), ("stable", "stable", True),
+    ("02:00:00:00:00:01", "02:00:00:00:00:02", False), ("random", "permanent", False), ("(a)", "", False)])
+def test_what_two_values_of_networkmanagers_say(a, b, same):
+    assert nm_same(a, b) is nm_same(b, a) is same
+
+
+def plasma(tmp_path, monkeypatch, late=True):
+    """Plasma 6, whose plasmashell writes its applets file a while after it took a change (`late`)."""
+    monkeypatch.setattr(P, "INHIBITOR", FakeInhibitor())
+    h = make_host(tmp_path, env={"XDG_CURRENT_DESKTOP": "KDE", "KDE_SESSION_VERSION": "6"},
+                  home_files={".config/plasma-org.kde.plasma.desktop-appletsrc": APPLETSRC_6}, files={"/proc/3/comm": "plasmashell\n"})
+    file = h.home / ".config/plasma-org.kde.plasma.desktop-appletsrc"
+    shell, st = FakePlasmaShell(h.home / ".config", h.home / ".local/share"), {"klipper": "on", "written": None, "ok": True}
+
+    def asked(argv):
+        if not st["ok"]:
+            return CommandResult(tuple(argv), 1, "", "no such name")
+        old = file.read_text()
+        file.write_text(st["written"] or old)
+        r = shell(argv)
+        st["written"] = file.read_text()
+        if late:
+            file.write_text(old)
+        st["klipper"] = "on" if "ON=true" in argv[-1] else "off"
+        return r
+    h.runner.handlers["qdbus6"] = asked
+    return h, file, st
+
+
+@pytest.mark.parametrize("late", [True, False])
+def test_klipper_is_on_again_though_plasma_hadnt_written_that_it_was_off(tmp_path, monkeypatch, late):
+    """Presentation mode on and off again within seconds: the file still said on, nothing was asked, and it stayed off for good."""
+    h, file, st = plasma(tmp_path, monkeypatch, late)
+    P.turn_on(h)
+    assert st["klipper"] == "off"
+    r = P.turn_off(h)
+    assert st["klipper"] == "on" and not r["on"] and not r["failed"]
+
+
+def test_where_plasma_doesnt_run_its_file_is_what_counts(tmp_path, monkeypatch):
+    h, file, st = plasma(tmp_path, monkeypatch, late=False)
+    P.turn_on(h)
+    st["ok"] = False
+    r = P.turn_off(h)
+    assert r["on"] and "didn't take the change" in r["failed"][0]                  # it runs, and said no
+    on = file.read_text()
+    file.write_text(APPLETSRC_6)                                                   # turned on again by hand since
+    assert P.turn_off(h)["on"]                                                     # (its file may be behind)
+    file.write_text(on)
+    h.sys_path("/proc/3/comm").unlink()
+    assert P.turn_off(h)["on"]                                                     # off, by the file it starts with
+    file.write_text(APPLETSRC_6)
+    r = P.turn_off(h)
+    assert not r["on"] and "Clipboard (Klipper) is on in the system tray again" in r["messages"]
+
+
+def test_do_not_disturb_that_plasma_forgot_is_said(tmp_path, monkeypatch):
+    """plasmashell started again: it knows nothing of who asked it before (seen on Plasma 6.7), and the page said that all was well."""
+    h, _file, _st = plasma(tmp_path, monkeypatch, late=False)
+    P.turn_on(h)
+    fake = P.INHIBITOR
+    monkeypatch.setattr(fake, "forgotten", lambda: True)
+    st = P.status(h)
+    assert st["on"] and len(st["lapsed"]) == 1 and "Plasma's panel was started again, so notifications show" in st["lapsed"][0]
+    monkeypatch.setattr(fake, "inhibit", lambda reason, real=fake.inhibit: (monkeypatch.setattr(fake, "forgotten", lambda: False), real(reason))[1])
+    before = set(fake.active)
+    st = P.renew(h, "me")
+    assert st["lapsed"] == [] and len(fake.active - before) == 1
+    data = P._load(h)
+    assert [r["cookie"] in fake.active - before for r in data["records"] if r["kind"] == "notify-inhibit"] == [True]
+
+
+@pytest.mark.parametrize("answer, forgotten", [(False, True), (True, False), (None, False), ("no such name", False)])
+def test_what_the_notification_server_says_of_itself(monkeypatch, answer, forgotten):
+    gi = pytest.importorskip("gi")
+    from gi.repository import GLib
+
+    class Bus:
+        def call_sync(self, name, _path, interface, method, args, *_a):
+            assert (name, interface, method, args.unpack()) == ("org.freedesktop.Notifications", "org.freedesktop.DBus.Properties", "Get",
+                                                                ("org.freedesktop.Notifications", "Inhibited"))
+            if isinstance(answer, str):
+                raise GLib.Error(answer)
+            return GLib.Variant("(v)", (GLib.Variant("b", answer) if answer is not None else GLib.Variant("s", "x"),))
+    real = P.GioInhibitor()
+    real.bus = Bus()
+    assert gi and real.forgotten() is forgotten
+
+
+def xfce(tmp_path, first="false"):
+    x = {"now": first, "takes": True, "after": 0, "next": None}
+
+    def query(argv):
+        if "-s" in argv or "-r" in argv:
+            if x["takes"]:
+                x["next"], x["wait"] = (argv[-1] if "-s" in argv else None), x["after"]
+            return CommandResult(tuple(argv), 0, "")
+        if x["next"] != x["now"] and "wait" in x:
+            x["wait"] -= 1
+            if x["wait"] < 0:
+                x["now"] = x["next"]
+        return CommandResult(tuple(argv), 0, x["now"] + "\n") if x["now"] is not None else CommandResult(tuple(argv), 1, "", "not set")
+    h, _ = gnome_host(tmp_path, desktop="XFCE", extra={"xfconf-query": query})
+    return h, x
+
+
+@pytest.mark.parametrize("first", ["false", None])
+@pytest.mark.parametrize("after", [0, 2])
+def test_xfces_do_not_disturb_is_read_back(tmp_path, monkeypatch, first, after):
+    """It answered that all is well, and Do Not Disturb stayed on: "back to false", and nothing was left to try it again with."""
+    monkeypatch.setattr(P, "READ_BACK", 1.0)
+    h, x = xfce(tmp_path, first)
+    x["after"] = after                                      # one that takes a moment is asked again
+    assert P.turn_on(h)["on"] and x["now"] == "true"
+    monkeypatch.setattr(P, "READ_BACK", 0)
+    x["takes"] = False
+    r = P.turn_off(h)
+    assert r["on"] and "couldn't be put back" in r["failed"][0] and x["now"] == "true"
+    monkeypatch.setattr(P, "READ_BACK", 1.0)
+    x["takes"] = True
+    r = P.turn_off(h)
+    assert not r["on"] and not r["failed"] and x["now"] == first
+
+
+def test_xfces_do_not_disturb_that_isnt_taken_turns_nothing_on(tmp_path, monkeypatch):
+    monkeypatch.setattr(P, "READ_BACK", 0)
+    h, x = xfce(tmp_path)
+    x["takes"] = False
+    with pytest.raises(FixError, match="Xfce Do Not Disturb didn't take true: it is false"):
+        P.turn_on(h)
+    assert not P.status(h)["on"]
+
+
+def test_one_turned_off_while_it_was_looked_at_is_off(tmp_path, monkeypatch):
+    """The state was read, then the desktop: "on, although notifications show", just after Turn off."""
+    h, _ = gnome_host(tmp_path, desktop="X-Cinnamon")
+    P.turn_on(h)
+    real, once = P.plan, []
+
+    def plan(host):
+        if not once:
+            once.append(1)
+            P.turn_off(h)
+        return real(host)
+    monkeypatch.setattr(P, "plan", plan)
+    st = P.status(h)
+    assert not st["on"] and st["lapsed"] == []
