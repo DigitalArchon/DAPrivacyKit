@@ -245,11 +245,12 @@ def test_stop_ends_a_stalled_download_at_once(tmp_path, monkeypatch):
     monkeypatch.setattr(online, "STOP_EVERY", 0.1)
     srv = _SlowServer()
     try:
-        stop, done = threading.Event(), []
+        stop, there, done = threading.Event(), threading.Event(), []
         t = threading.Thread(target=lambda: done.append(online.RealNet().download(
-            f"http://127.0.0.1:{srv.port}/f", tmp_path / "f", stop=stop.is_set, timeout=30)))
+            f"http://127.0.0.1:{srv.port}/f", tmp_path / "f", stop=stop.is_set, timeout=30,
+            progress=lambda so_far, total: there.set() if so_far == 1000 else None)))
         t.start()
-        time.sleep(0.5)
+        assert there.wait(20)                       # what the server sends has come; nothing more does
         t0 = time.monotonic()
         stop.set()
         t.join(5)

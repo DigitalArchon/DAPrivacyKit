@@ -1521,7 +1521,7 @@ check(text(".modal .browser-tool").includes("You have the Outbox set up (~/Outbo
       "with the permanent Outbox set up, the panel says to use that one");
 outboxPermanent = "stopped";                                // set up, and its unit failed: nothing is cleaned there
 $$(".modal .browser-tool button").find(b => b.textContent === "Refresh").click(); await tick(); await tick();
-check(text(".modal .browser-tool").includes("is set up but doesn't run now") && !text(".modal .browser-tool").includes("You have the Outbox set up")
+check(text(".modal .browser-tool").includes("is set up, but it doesn't clean what you put in it now") && !text(".modal .browser-tool").includes("You have the Outbox set up")
       && $$(".modal .browser-tool button").some(b => b.textContent === "Turn on the Outbox for Tor Browser"),
       "one that is set up and doesn't watch isn't offered as the one to use");
 outboxOn = true; outboxPermanent = "";
