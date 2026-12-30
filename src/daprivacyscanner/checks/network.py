@@ -1316,6 +1316,34 @@ _PRIVATE_REVERSE = re.compile(r"(?:^|\.)(?:(?:10|127|168\.192|254\.169|(?:1[6-9]
 _SITES = {"com", "net", "org", "info", "biz", "edu", "gov", "mil", "int", "name", "pro", "app", "dev", "cloud", "online", "shop",
           "site", "store", "tech", "xyz", "top", "club", "live", "news", "blog", "page", "website", "space", "social"}
 
+# the endings of two words that anybody's sites are under, by their first (the Public Suffix List's, publicsuffix.org, of 2026-12-23), as countries have
+# them: "co.uk", "com.au". No rule tells them: go.jp is one, and go.de is somebody's, as any other that isn't here
+_SHARED = {k: frozenset(v.split()) for k, v in {
+    "ac": "ae at bd be bw ci cn cr cy eg fj gn id il im in ir jp ke kr lk ls ma me ml mu mw mz ni nz pa pk pr rs rw se sz th tz ug uk vn za zm zw",
+    "co": "ae ag am ao at az bb bd bi bj bw bz ci cl cm cr dm gg gl gy hu id il im in io ir it je jp ke kr lc ls ma me mg mu mw mz na ni nz om pn rs rw ss st "
+          "sz th tj tm tt tz ug uk us uz ve vi za zm zw",
+    "com": "ac af ag ai al am ar au aw az ba bb bd bh bi bj bm bn bo br bs bt by bz ci cm cn co cu cv cw cy dm do dz ec ee eg es et fj fm fr ge gh gi gl gn gp "
+           "gr gt gu gy hk hn hr ht im in io iq jo kg kh ki km kp kw ky kz la lb lc lk lr lv ly mg mk ml mo ms mt mu mv mw mx my na nf ng ni nr om pa pe pf ph pk pl pr "
+           "ps pt py qa re ro sa sb sc sd sg sh sl sn so ss st sv sy tj tm tn to tr tt tw ua ug uy uz vc ve vi vn vu ws ye zm",
+    "edu": "ac af al ao ar au az ba bb bd bh bi bj bm bn bo br bs bt bz ci cn co cu cv cw dm do dz ec ee eg es et fj fm gd ge gh gi gl gn gp gr gt gu gy hk hn "
+           "ht in io iq it jo kg kh ki km kn kp kw ky kz la lb lc lk lr ls lv ly me mg mk ml mn mo ms mt mv mw mx my mz ng ni nr om pa pe pf ph pk pl pn pr ps pt py qa "
+           "rs sa sb sc sd sg sl sn so ss st sv sy tj tm to tr tt tw ua ug uy vc ve vg vn vu ws ye za zm",
+    "go": "ci cr id it jp ke kr th tj tz ug",
+    "gob": "ar bo cl cu do ec es gt hn mx ni pa pe pk sv ve",
+    "gov": "ac ae af al ao ar as au az ba bb bd bf bh bm bn br bs bt bw by bz cd cl cm cn co cx cy cz dm do dz ec ee eg et fj gd ge gh gi gn gr gu gy hk ie il "
+           "in io iq ir it jo kg kh ki km kn kp kw kz la lb lc lk lr ls lt lv ly ma me mg mk ml mn mo mr ms mu mv mw my mz na ng nr om ph pk pl pn pr ps pt pw py qa rs "
+           "rw sa sb sc sd sg sh sl so ss sx sy tj tl tm tn to tr tt tw ua ug uk vc ve vn ws ye za zm zw",
+    "ne": "jp ke kr tz ug us",
+    "net": "ac ae af ag ai al am ar au az ba bb bd bh bj bm bn bo br bs bt bw bz ci cm cn co cu cv cw cy dm do dz ec eg et fj fm ge gg gh gl gn gp gr gt gu gy "
+           "hk hn ht id il im in io iq ir je jo kg kh ki kn kw ky kz la lb lc lk lr ls lv ly ma me mk ml mo ms mt mu mv mw mx my mz na nf ng ni nr nz om pa pe ph pk pl "
+           "pn pr ps pt py qa rw sa sb sc sd sg sh sl so ss st sy th tj tm tn to tr tt tw ua uk uy uz vc ve vi vn vu ws ye za zm",
+    "or": "at bi ci cr id it jp ke kr mu th tz ug us",
+    "org": "ac ae af ag ai al am ao ar au az ba bb bd bh bi bj bm bn bo br bs bt bw bz ci cn co cu cv cw cy dm do dz ec ee eg es et fj fm ge gg gh gi gl gn gp "
+           "gr gt gu gy hk hn ht hu il im in io iq ir je jo kg kh ki km kn kp kw ky kz la lb lc lk lr ls lv ly ma me mg mk ml mn mo ms mt mu mv mw mx my mz na ng ni nr "
+           "nz om pa pe pf ph pk pl pn pr ps pt py qa ro rs rw sa sb sc sd se sg sh sk sl sn so ss st sv sy sz tj tm tn to tr tt tw ua ug uk uy uz vc ve vi vn vu ws ye "
+           "za zm zw",
+}.items()}
+
 
 def local_names_only(domain: str) -> bool:
     """Whether no internet site's name can be under a domain ("lan", "192.168.0.0's names backwards"): what is looked up
@@ -1332,8 +1360,7 @@ def somebodys(domain: str) -> bool:
 def anybodys_sites(domain: str) -> bool:
     """Whether internet sites of all kinds have names under a domain: "com", "au", "co.uk"."""
     *second, top = domain.split(".")
-    return not second and (top in _SITES or len(top) == 2) or \
-        len(second) == 1 and len(top) == 2 and second[0] in {"co", "com", "net", "org", "gov", "edu", "ac", "or", "ne", "go"}
+    return not second and (top in _SITES or len(top) == 2) or len(second) == 1 and top in _SHARED.get(second[0], ())
 
 
 class NamesApart(NamedTuple):

@@ -173,7 +173,8 @@ def detect_fde(devices: list[blockdev.Device] | None, lsblk_error: str = "", hos
             elif plain:
                 value, reason = "partial", head + "; some other mounted filesystems are not"
             elif unsure:
-                ev += [Evidence.val("Its encryption couldn't be read", f"{mp} ({what})") for mp, what in sorted(unsure.items())]
+                # (the mount point by itself: a report that is shared leaves its label out, whatever that has in it)
+                ev += [Evidence.path(f"Its encryption couldn't be read ({what})", mp) for mp, what in sorted(unsure.items())]
                 return ContextValue("fde", None, ev, f"{head}, but whether {', '.join(sorted(unsure))} is couldn't be told (lsblk doesn't "
                                                      "show it, or which devices it is spread over couldn't all be read)")
             else:

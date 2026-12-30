@@ -211,7 +211,7 @@ def test_a_mounted_drive_lsblk_left_out_is_said_not_to_be_known(cat, tmp_path):
         part("sda2", "crypto_LUKS", children=[part("cr", "ext4", ["/"], type="crypt")])])]})
     got = both(cat, host)
     assert {r.status for r in got.values()} == {Status.UNKNOWN}
-    assert ev(got["enc.partial_fde"])["Its encryption couldn't be read"] == "/data (/dev/sdb1)"
+    assert ev(got["enc.partial_fde"])["Its encryption couldn't be read (/dev/sdb1)"] == "/data"
 
 
 def test_what_to_do_about_a_partly_encrypted_root_names_the_plain_device(cat, tmp_path):

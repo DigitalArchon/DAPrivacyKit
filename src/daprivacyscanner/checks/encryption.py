@@ -689,8 +689,8 @@ class RemovableUnencrypted(Check):
         luks = [d for d in devices if d.removable and d.fstype == "crypto_LUKS"]
         note = Note("limitation", "Only drives attached now are checked",
                     "Plug in your USB sticks and external drives and scan again to check them.")
-        ev = [Evidence.val("Not encrypted", f"{d.name} ({d.fstype}" + (f", at {d.mountpoints[0]})" if d.mountpoints else ")"))
-              for d in plain]
+        ev = [e for d in plain for e in (Evidence.val("Not encrypted", f"{d.name} ({d.fstype})"),
+                                         *(Evidence.path(f"{d.name} is mounted at", mp) for mp in d.mountpoints[:1]))]
         ev += [Evidence.val("Encrypted", d.name) for d in luks]
         ev += [Evidence.val("Installer or boot stick, left out", s) for s in sticks]
         if plain:

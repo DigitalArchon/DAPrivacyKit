@@ -18,7 +18,7 @@ from typing import Any, Callable, Iterable
 
 from .catalogue import Catalogue
 from .history import NOT_KEPT_LABELS, NOT_KEPT_VALUE, undone_kept
-from .host import Host
+from .host import Host, unescape_mount
 from .model import STATUS_WORD, severity_text
 
 # evidence labels whose values name networks, accounts or devices: replaced whole when redacting
@@ -43,8 +43,14 @@ UUID = re.compile(r"\b[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4
 # where drives are mounted: what follows is the drive's label ("Taxes 2024"), or the folder named for it
 MOUNT_ROOTS = r"(?:/run/media/[^/\s]+|/media/[^/\s]+|/mnt)/"
 _WHOLE_MOUNT = re.compile(rf"({MOUNT_ROOTS})[^/,;:()]+(/[^,;:()]*)?")    # a text that is a mount point: spaces and all
-# in a sentence: a label with spaces ("My Passport", "Taxes 2024") runs on while the next word doesn't start lower-case
-_MOUNT = re.compile(rf"({MOUNT_ROOTS})[^/\s,;:()]+(?: (?![a-z])[^/\s,;:()]+)*")
+# in a sentence: a label with spaces ("My Passport", "Taxes 2024") runs on while the next word doesn't start lower-case, and over a separator
+# with no space after it ("Backup,Jones"). Only for a drive the report doesn't name by itself (Redactor.drives)
+_IN_A_LABEL = r"(?:[^/\s,;:()]|[,;:()](?=[^/\s,;:()]))+"
+_MOUNT = re.compile(rf"({MOUNT_ROOTS})(?!\[drive\]){_IN_A_LABEL}(?: (?![a-z]){_IN_A_LABEL})*")
+# where a drive is, in what is a path from start to end: its label is all of the name, whatever is in it
+_DRIVE = re.compile(rf"(?:{MOUNT_ROOTS}[^/]+(?=/|\Z)|/media/(?!(?:cdrom|dvd|floppy|usb)\d*\Z)[^/]+\Z)", re.S)
+# a text that starts with one, and may go on: ", /" starts the next path, for no name has a "/" in it
+_DRIVE_FIRST = re.compile(rf"\A({MOUNT_ROOTS})(?!\[drive\])[^/]+?(?=, /|/|\Z)", re.S)
 # the folder there is named for the account that is logged in (udisks), or for the drive itself where all share it
 _MEDIA_OWNER = re.compile(r"((?<![\w.-])/(?:run/media/(?=[^/\s\[])|media/(?=[^/\s\[]+/)))[^/\s,;:()'\"]+")
 # folders with one for each account, by its login
@@ -182,8 +188,46 @@ class Redactor:
         self._base = [self.hostname, self.login, *self.words, *saved_network_names(host), *other_accounts(host)]
         self._chosen: list[str] = []
         self.known: list[str] = []          # whole paths a report names (add_paths), replaced first, longest first
+        self.drives: re.Pattern | None = None       # where drives are (add_drives): "/mnt/Backup, Jones & Co (old)"
+        self._drives: set[str] = set()
+        self.add_drives(self._mounted_here(host))
         self.profiles: re.Pattern | None = None
         self._set_names(chosen)
+
+    # ------------------------------------------------------------------ where drives are mounted
+
+    @staticmethod
+    def _mounted_here(host: Host) -> list[str]:
+        """The mount points this computer has now, and those of its own list (/etc/fstab)."""
+        out = []
+        for file in ("/proc/mounts", "/etc/fstab"):
+            try:
+                lines = (host.read_sys(file) or "").splitlines()
+            except OSError:
+                continue
+            out += [unescape_mount(f[1]) for f in (line.split() for line in lines) if len(f) > 1 and not f[0].startswith("#")]
+        return out
+
+    def add_drives(self, paths: Iterable[str]) -> None:
+        """Each of `paths` is a path from start to end: the drive it is on goes from every text, whatever its label has in it ("Backup, Jones & Co")."""
+        found = {m.group(0) for p in paths if isinstance(p, str) and (m := _DRIVE.match(p))} - self._drives
+        if found:
+            self._drives |= found
+            # (/media/Backup is one itself, where /media/jo is jo's folder of them: what is in it is no other)
+            self._drives = {d for d in self._drives if d.rpartition("/")[0] not in self._drives}
+            self.drives = re.compile("(" + "|".join(map(re.escape, sorted(self._drives, key=len, reverse=True))) + r")(?!\w)")
+
+    def _without_drives(self, s: str) -> str:
+        return self.drives.sub(lambda m: m.group(1).rpartition("/")[0] + "/[drive]", s) if self.drives else s
+
+    def _whole_on_a_drive(self, p: str) -> str:
+        """A path from start to end, on a drive or not: the drive's label, and the names somebody gave below it, as under home (path)."""
+        m = _DRIVE.match(p)
+        if m is None:
+            return p
+        drive = next((d for d in self._drives if p.startswith(d + "/")), m.group(0))
+        rest = p[len(drive):]
+        return drive.rpartition("/")[0] + "/[drive]" + (self.path("~" + rest)[1:] if rest else "")
 
     # ------------------------------------------------------------------ paths under home
 
@@ -275,7 +319,10 @@ class Redactor:
         """The whole paths `report` names (evidence of the kind path, and labels, values and inventory entries that
         are a path from start to end), so a sentence that names one is redacted exactly, however its names run."""
         found = set(self.known)
-        for r in ((report or {}).get("results") or {}).values():
+        shown = [*((report or {}).get("results") or {}).values(), *(((report or {}).get("context") or {}).get("values") or {}).values()]
+        self.add_drives([v for r in shown for e in r.get("evidence") or [] for v in (e.get("label"), e.get("value") if e.get("kind") == "path" else None)]
+                        + [i for r in shown for i in r.get("items") or []])
+        for r in shown:
             for e in r.get("evidence") or []:
                 for key in ("label", "value"):
                     v = e.get(key)
@@ -352,13 +399,14 @@ class Redactor:
         hardware and network addresses, UUIDs, drive labels and browser profiles."""
         if not isinstance(s, str) or not s:
             return s
-        return self._rest(self.paths_in(self._profile_names(self._home.sub("~", s))))
+        return self._rest(self.paths_in(self._profile_names(self._home.sub("~", self._without_drives(s)))))
 
     def value(self, s):
         """A value or label: one that is a path from start to end is redacted as one (whole_path), however its names
         run; anything else as prose."""
         if not isinstance(s, str) or not s:
             return s
+        s = _DRIVE_FIRST.sub(r"\1[drive]", self._without_drives(s))
         t = self._profile_names(self._home.sub("~", s))
         return self._rest(self.path(t)) if self.whole_path(t) else self.text(s)
 
@@ -380,7 +428,7 @@ class Redactor:
         if NAMED_LABELS.match(str(e.get("label", ""))) or _names_network(e):
             out["value"] = "[redacted]" if e.get("value") not in (None, "", True, False, NOT_KEPT_VALUE) else e.get("value")
         elif isinstance(out.get("value"), str):
-            v = self._profile_names(self._home.sub("~", out["value"]))
+            v = self._profile_names(self._home.sub("~", out["value"] if e.get("kind") != "path" else self._whole_on_a_drive(out["value"])))
             # evidence of the kind path is a path whole, whatever is in its names
             out["value"] = self._rest(self.path(v)) if e.get("kind") == "path" and v.startswith("~/") else self.value(v)
         label = str(out["label"])
@@ -424,12 +472,12 @@ class Redactor:
         for c in ctx.get("values", {}).values():
             c["evidence"] = [self.evidence(e) for e in c.get("evidence", [])]
             c["note"] = self.text(c.get("note", ""))
-            c["notes"] = [{**n, "text": self.text(n["text"])} for n in c.get("notes", [])]
+            c["notes"] = [{**n, "text": self.text(n["text"]), "title": self.text(n.get("title", ""))} for n in c.get("notes", [])]
         # what a fix changed back: saved networks left out as the saved report leaves them out, files under home redacted
         out["undone"] = [{**u, "title": self.text(u.get("title", "")), "changed_back": [self.text(t) for t in u["changed_back"]]}
                          for u in map(undone_kept, report.get("undone") or [])]
         if isinstance(out.get("changes"), dict) and out["changes"].get("new_items"):
-            out["changes"]["new_items"] = {k: [self.text(i) for i in v] for k, v in out["changes"]["new_items"].items()}
+            out["changes"]["new_items"] = {k: [self.value(i) for i in v] for k, v in out["changes"]["new_items"].items()}
         out["redacted"] = True
         return out
 
@@ -649,6 +697,8 @@ def export_all(report: dict | None, catalogue: Catalogue, entries: list[dict], a
     if redact:
         assert host is not None                     # refused above
         red = Redactor(host)
+        # (what a step changed is a path from start to end where it is one: its words and commands name the same)
+        red.add_drives([v for e in entries for r in e.get("records", []) for k, v in r.items() if k != "text"])
         if report:
             report = red.report(report, entries)
         else:

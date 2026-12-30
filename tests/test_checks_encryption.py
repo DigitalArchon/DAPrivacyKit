@@ -234,7 +234,7 @@ def test_no_backups_found_says_what_was_not_checked(cat, tmp_path):
 
 def test_removable(cat, tmp_path):
     o = detect(cat, "enc.removable_unencrypted", make_scan(make_host(tmp_path), devices=FEDORA))
-    assert o.status is Status.FAIL and ev(o)["Not encrypted"] == "sda1 (vfat, at /run/media/alice/STICK)"
+    assert o.status is Status.FAIL and ev(o)["Not encrypted"] == "sda1 (vfat)" and ev(o)["sda1 is mounted at"] == "/run/media/alice/STICK"
     o = detect(cat, "enc.removable_unencrypted", make_scan(make_host(tmp_path), devices=MINT))   # only a CD drive
     assert o.status is Status.PASS
 

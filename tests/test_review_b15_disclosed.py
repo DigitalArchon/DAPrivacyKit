@@ -1,0 +1,186 @@
+"""The review of 43020bf, on what a shared report and a cleaned copy still said: a drive's label past its first comma, a company's domain that ends as a country's
+shared ones do, and an address in the attribute that microdata has it in for that element."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from conftest import detect, ev, make_host, make_scan
+from daprivacyscanner import context, report
+from daprivacyscanner.checks import network as N
+from daprivacyscanner.history import LastReport
+from daprivacyscanner.model import Status
+from daprivacyscanner.paths import PathResolver
+from daprivacyscanner.runner import Runner
+from daprivacyscanner.tools import metadata as M
+from daprivacyscanner.tools import transfer as T
+from test_browser_sandbox import host, installed_tor, old, own_locks  # noqa: F401 - the fixtures
+from test_context import devices
+from test_review_b15_authors import tools
+from test_review_b15_books import book, page
+from test_review_b15_lookups import CHECKS, STUB, domains, resolving, said
+from test_review_b15_mail import MAIL, found
+
+# ------------------------------------------------------------------ a drive's label, whatever is in it
+
+LABELS = ["Backup,PrivateClient", "Backup, PrivateClient", "Backup (PrivateClient)", "Backup: PrivateClient", "backup privateclient's things", "a; privateclient",
+          "(privateclient) old", "Fotos 2024, privateclient & co.", "x] [privateclient", "privateclient", "Taxes\tPrivateClient", 'the "privateclient" one', "a%privateclient\\040"]
+PLACES = ["/mnt/{}", "/media/alice/{}", "/run/media/alice/{}", "/media/{}"]
+
+
+def partial(cat, tmp_path, where):
+    """A real scan's report, of a computer with a drive there that isn't encrypted."""
+    host = make_host(tmp_path)                                          # noqa: F811
+    shown = devices("debian-12-partial.json")
+    for d in shown:
+        d.mountpoints = [where if m == "/srv/data" else m for m in d.mountpoints]
+    raw = Runner(cat, host).scan(only=[]).to_dict()
+    raw["context"]["values"]["fde"] = context.detect_fde(shown).to_dict()
+    return host, raw
+
+
+def shared(cat, host, raw, entries=(), redact=True):                    # noqa: F811
+    """Every way a report leaves the app, as the bytes that are saved."""
+    return [f(fmt) for fmt in ("text", "json") for f in (lambda fmt: report.export(raw, cat, fmt, host, redact),
+                                                         lambda fmt: report.export_all(raw, cat, list(entries), {}, fmt, host, redact))]
+
+
+@pytest.mark.parametrize("place", PLACES)
+@pytest.mark.parametrize("label", LABELS)
+def test_a_drives_label_goes_whole(cat, tmp_path, label, place):
+    """The reader of sentences ended it at its first comma, bracket, colon or word in small letters."""
+    where = place.format(label)
+    host, raw = partial(cat, tmp_path, where)                           # noqa: F811
+    assert any(where in json.loads(x)["report"]["context"]["values"]["fde"]["evidence"][-1]["value"] for x in shared(cat, host, raw, redact=False) if x.startswith("{"))
+    # told of in every other field too, as the sentences do that name it
+    raw["results"]["enc.trim_off"] = {
+        "id": "enc.trim_off", "status": "fail", "effective_severity": 5, "base_severity": 5, "severity_reason": f"{where}: base", "is_finding": True, "kind": "finding",
+        "summary": f"{where}: TRIM never runs (no discard), and {where} is not encrypted.", "error": f"at {where}!", "no_fix": f"not on {where}",
+        "evidence": [{"kind": "value", "label": where, "value": "never trimmed"}, {"kind": "value", "label": "Where", "value": f"{where}: no"}],
+        "notes": [{"kind": "risk", "title": f"{where} isn't trimmed", "text": f"What is on {where}, and in {where}/x, stays.", "related": []}], "items": [where, f"{where}/x"]}
+    raw["context"]["values"]["fde"]["notes"] = [{"kind": "info", "title": f"On {where}", "text": f"It is {where}.", "related": []}]
+    raw["context"]["values"]["fde"]["note"] = f"whether {where} is couldn't be told"
+    raw["changes"] = {"new_items": {"enc.trim_off": [where]}}
+    raw["undone"] = [{"check_id": "enc.trim_off", "title": f"Trim {where}", "severity": 5, "applied": 1, "undone_since": 2, "changed_back": [f"{where} in /etc/fstab"]}]
+    entries = [{"id": "e1", "check_id": "enc.trim_off", "title": f"Trim {where}", "applied": 1.0, "state": "applied",
+                "records": [{"kind": "delete", "path": f"{where}/.Trash-1000", "text": f"Delete {where}/.Trash-1000"}]}]
+    last = LastReport(PathResolver(host.home, host.environ))
+    last.save(raw)
+    for kept in (raw, last.load()):
+        for out in shared(cat, host, kept, entries):
+            assert "privateclient" not in out.lower(), [x for x in out.splitlines() if "privateclient" in x.lower()]
+            assert "[drive]" in out
+
+
+def test_and_what_isnt_one_stays(cat, tmp_path):
+    host = make_host(tmp_path, files={"/proc/mounts": "/dev/sr0 /media/cdrom iso9660 ro 0 0\n/dev/sdb1 /mnt/My\\040old\\040disk ext4 rw 0 0\n",       # noqa: F811
+                                      "/etc/fstab": "# /dev/sdz1 /mnt/never ext4\nUUID=1 /mnt/tax-2024,jones ext4 noauto 0 0\n"})
+    red = report.Redactor(host)
+    assert red.text("/media/cdrom and /mnt/My old disk/x are read, /mnt/tax-2024,jones not") == "/media/cdrom and /mnt/[drive]/x are read, /mnt/[drive] not"
+    assert red.text("/mnt/a, /mnt/b and /mnt/c: 3 of them") == "/mnt/[drive], /mnt/[drive] and /mnt/[drive]: 3 of them"
+    assert red.text("on /mnt/Tax 2024 is something") == "on /mnt/[drive] is something" and red.value("/mnt/a (b), /mnt/c") == "/mnt/[drive], /mnt/[drive]"
+    assert red.value("/srv/data") == "/srv/data" and red.value("/mnt") == "/mnt"
+    # below it, the names somebody gave go as they do under home, and what a program made is said
+    for below, left in (("/Jones, Bob/taxes", "/[redacted]"), ("/.Trash-1000", "/.Trash-1000"), ("/.Trash-1000/files/Bob's", "/.Trash-1000/files/[redacted]")):
+        assert red.evidence({"kind": "path", "label": "In", "value": f"/mnt/x (y){below}"})["value"] == f"/mnt/[drive]{left}"
+
+
+def test_a_drive_that_cant_be_told_of_is_said_by_itself():
+    """Its mount point was in one value with the device it is on, which no reader could take apart again."""
+    shown = devices("debian-12-partial.json")
+    got = context.detect_fde([d for d in shown if d.mountpoints != ["/srv/data"]]).to_dict()
+    assert all(e["kind"] == "path" for e in got["evidence"] if "couldn't be read" in e["label"])
+
+
+# ------------------------------------------------------------------ whose a domain is
+
+@pytest.mark.parametrize("domain, everybodys", [("com", True), ("de", True), ("co.uk", True), ("com.au", True), ("go.jp", True), ("ac.at", True), ("org.nz", True), ("gob.mx", True),
+                                                ("or.kr", True), ("ne.jp", True), ("go.de", False), ("go.fi", False), ("co.de", False), ("ac.de", False), ("or.uk", False),
+                                                ("gov.de", False), ("edu.de", False), ("ne.uk", False), ("acme.de", False), ("ai.de", False), ("co", True), ("acme", False), ("co.uk.acme", False)])
+def test_whose_an_ending_is(domain, everybodys):
+    """Every go.CC was taken for one that a country's sites share: go.de is a company's, and stayed in a report that is shared."""
+    assert N.anybodys_sites(domain) is everybodys and N.somebodys(domain) is not everybodys
+
+
+@pytest.mark.parametrize("domain", ["go.de", "go.fi", "co.de", "ac.fi"])
+def test_a_companys_two_words_go_from_what_is_shared(cat, tmp_path, domain):
+    host = resolving(tmp_path, STUB, domains("~" + domain))             # noqa: F811
+    raw = Runner(cat, host).scan(only=[*CHECKS]).to_dict()
+    last = LastReport(PathResolver(host.home, host.environ))
+    last.save(raw)
+    assert all(domain in x for x in shared(cat, host, raw, redact=False))
+    for kept in (raw, last.load()):
+        assert not any(domain in x for x in shared(cat, host, kept))
+    # a domain one may know: the lookups under it go elsewhere, not everybody's
+    assert said(cat, host)[0].status is Status.WARN
+
+
+@pytest.mark.parametrize("domain", ["com", "co.uk"])
+def test_and_what_everybody_has_stays_and_is_a_leak(cat, tmp_path, domain):
+    host = resolving(tmp_path, STUB, domains("~" + domain))             # noqa: F811
+    raw = Runner(cat, host).scan(only=[*CHECKS]).to_dict()
+    assert all(f"under {domain}" in x or domain in x for x in shared(cat, host, raw))
+    assert said(cat, host)[0].status is Status.FAIL
+
+
+# ------------------------------------------------------------------ microdata, by the element it is on (HTML, 5.2.4)
+
+VALUES = {"meta": "content", "audio": "src", "embed": "src", "iframe": "src", "img": "src", "source": "src", "track": "src", "video": "src", "a": "href", "area": "href",
+          "link": "href", "object": "data", "data": "value", "meter": "value"}
+
+
+def said_by(element, attribute, prop="url", value=MAIL):
+    return page("", f'<div itemscope="" itemtype="https://schema.org/Book"><div itemprop="publisher" itemscope=""><{element} itemprop="{prop}" {attribute}="{value}">x</{element}></div></div>')
+
+
+@pytest.mark.parametrize("element, attribute", VALUES.items())
+def test_an_address_is_found_where_that_element_has_it(tmp_path, element, attribute):
+    assert found(tmp_path, said_by(element, attribute), "intro.xhtml") == ([MAIL], "")
+    company = said_by(element, attribute).replace('itemprop="publisher" itemscope=""', 'itemprop="publisher" itemscope="" itemtype="https://schema.org/Organization"')
+    assert found(tmp_path, company, "intro.xhtml") == ([], "")
+    assert found(tmp_path, said_by(element, attribute, value="https://longbooks.example/about"), "intro.xhtml") == ([], "")
+
+
+@pytest.mark.parametrize("text, who", [
+    ('<data itemprop="author" content="Unknown" value="Jane Doe">x</data>', "Jane Doe"), ('<data itemprop="author" value="Jane Doe"/>', "Jane Doe"),
+    ('<object itemprop="author" data="mailto:jane@example.org">x</object>', "mailto:jane@example.org"),
+    ('<p itemprop="publisher" itemscope=""><data itemprop="sameAs" value="@jane@social.example"/></p>', "@jane@social.example"),
+    ('<div rel="publisher"><object data="mailto:jane@example.org">x</object></div>', "mailto:jane@example.org"),
+    ('<ol><li itemprop="position" value="3">x</li></ol>', None), ('<p itemprop="publisher" itemscope=""><meter itemprop="rating" value="4">4 of 5</meter></p>', None),
+    ('<p itemprop="publisher" itemscope=""><object itemprop="logo" data="logo@2x.png">x</object></p>', None),
+    ('<object data="https://social.example/@jane/embed.svg">x</object>', None)])
+def test_what_else_is_in_those(tmp_path, text, who):
+    assert found(tmp_path, page("", text), "intro.xhtml") == ([who] if who else [], "")
+
+
+WAYS = {"data": (said_by("data", "value"), False), "object": (said_by("object", "data"), False), "a link": (said_by("a", "href"), False),
+        "only a word": (page("", '<p itemprop="publisher">Long Books</p>'), True)}
+
+
+@pytest.mark.parametrize("how", WAYS)
+def test_no_cleaned_copy_with_one_is_called_clean(host, how):           # noqa: F811
+    """Remove metadata, the Outbox and what is staged for a browser: the same file, and the same answer."""
+    text, clean = WAYS[how]
+    installed_tor(host)
+    T.prepare(host, "tor-browser")
+    tools(host)
+    for folder in ("Outbox", "papers"):
+        (host.home / folder).mkdir(exist_ok=True)
+        (host.home / folder / "a.epub").write_bytes(book(text, "OPS/intro.xhtml"))
+    old(host.home / "Outbox/a.epub")
+    run = M.clean_many(host, M.collect([host.home / "papers"]).files).to_dict(host)
+    out = M.run_outbox(host)
+    assert (run["cleaned"], len(out.cleaned), len(out.not_cleaned)) == ((1, 1, 0) if clean else (0, 0, 1))
+    if clean:
+        assert T.add(host, "tor-browser", host.home / "papers/a.epub", clean=True)["cleaned"]
+    else:
+        with pytest.raises(T.TransferError, match="so it wasn't added"):
+            T.add(host, "tor-browser", host.home / "papers/a.epub", clean=True)
+        assert list(T.uploads_dir(host, "tor-browser").iterdir()) == []
+
+
+def test_the_removable_drives_own_words(cat, tmp_path):
+    from test_checks_encryption import FEDORA
+    o = detect(cat, "enc.removable_unencrypted", make_scan(make_host(tmp_path), devices=FEDORA))
+    assert ev(o)["Not encrypted"] == "sda1 (vfat)" and [e.kind for e in o.evidence if e.label == "sda1 is mounted at"] == ["path"]

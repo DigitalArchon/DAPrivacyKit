@@ -993,8 +993,8 @@ class _Reader:
             if said.get("id"):
                 ids.append((deep, _place(said["id"])))
             if hanging and not (things and things[-1][0] > hanging):       # (the first in it: what is in that one is said of that one)
-                refer(said, "about", "resource", "href", "src")
-                reach(said, "about", "resource", "href", "src")
+                refer(said, "about", "resource", "href", "src", "data")
+                reach(said, "about", "resource", "href", "src", "data")
             unseen = unseen or "typeof" not in said and bool(_reaching(said, "about"))      # (whose book it is can be said there: rev="publisher")
             if {"typeof", "itemtype", "itemscope", "about", "resource", "itemid"} & said.keys():
                 things.append((deep, False))
@@ -1013,7 +1013,8 @@ class _Reader:
                     raise _Cut()
                 called += [("a " if k in ("typeof", "itemtype") else "") + _words(_last(x)) for x in says[k].split()]
                 whole += [_words(_whole(x)) for x in says[k].split() if k in ("itemprop", "property")]
-            shown = said.get("content", said.get("value", "") if name == "data" else "")
+            # (what a property says is in "content", and for microdata in another by the element: a <data>'s is in "value", an <object>'s in "data")
+            says_so = [x for x in (said.get("content", ""), said.get("value", "") if name == "data" else "") if x.strip()]
             no_person = any(_NO_PERSON.search(x[2:]) for x in called if x.startswith("a ")) and "a Person" not in called
             if no_person:
                 del places[around_it:]
@@ -1026,7 +1027,7 @@ class _Reader:
             if not subject and any(x.replace(" ", "").lower() in SUBJECTS for x in called):
                 subject = deep
             if subject:                             # (who made it can be whom it is about, and be told about there)
-                if shown.strip() and any(_NAMED.search(x) or _OF_A_PERSON.search(x) or _DISPLAYED.search(x) for x in called):
+                if says_so and any(_NAMED.search(x) or _OF_A_PERSON.search(x) or _DISPLAYED.search(x) for x in called):
                     named_in()
                 return
             person = "a Person" in called
@@ -1049,16 +1050,17 @@ class _Reader:
                 elif "rel" in said:                 # a page's <link rel="publisher"> is the site's, where it isn't to a place in the page
                     refer({k: said[k] for k in ("resource", "href") if said.get(k, "").strip().startswith("#")}, "resource", "href")
                 turned = turned or any(_MADE_IT.search(x) or _PUBLISHED.search(x) for y in said.get("rev", "").split() for x in [_words(_last(y))])
-            elif not names and shown.strip() and any(map(_NAMED.search, called)):
+            elif not names and says_so and any(map(_NAMED.search, called)):
                 named_in()
-            elif not (names or maker or in_issuer) and {"property", "itemprop", "rel"} & said.keys() and _reaching(said, "resource", "href", "itemid", "content"):
+            elif not (names or maker or in_issuer) and {"property", "itemprop", "rel"} & said.keys() and _reaching(said, "resource", "href", "itemid", "content", "data", "value"):
                 named_in()                      # (whoever the place it is in is about: named in another one, by its number)
             # (a company's own is no person's, as in linked data. A <meta name="email"> is said of the page)
             if names or any(map(_MAIL.search, whole)) and not (things and things[-1][1] and not (name == "meta" and "name" in says and not {"itemprop", "property"} & says.keys())):
                 def they(who: str) -> None:         # by mail: where it is an address
                     if names or _ADDRESS.search(who):
                         self.person(PAGE, who, part)
-                they(shown)
+                for who in says_so:
+                    they(who)
                 if name == "meta" and not until:
                     read(they)
             if name == "link" and (made or {"made", "me", *(("url", "same as", "email") if maker else ())} & {x.lower() for x in called}):
@@ -1076,7 +1078,7 @@ class _Reader:
             if made or published and not no_person or maker or in_issuer:       # (a <link>'s href was looked at)
                 if person:
                     reach(said, "about", "resource", "itemid", person=True)
-                reach(said, "resource", "itemid", "src", "content", *(() if name == "link" and (made or published) else ("href",)))
+                reach(said, "resource", "itemid", "src", "data", "content", "value", *(() if name == "link" and (made or published) else ("href",)))
             if name in ("ins", "del") and said.get("cite", "").lower().startswith("mailto:"):       # a change Word followed
                 self.person(PAGE, unquote(said["cite"][:300])[7:], part)
             if made and not maker:
@@ -1284,8 +1286,8 @@ def _reaching(said: dict[str, str], *by: str) -> list[str]:
             raise _Cut()
         x = x[:MOST_CALLED]
         plain = _plain(x)
-        if _REACHES.search(plain) or k != "src" and (_ACCOUNT.search(plain) or _HANDLE.search(plain) and (
-                k != "content" or all(set("/@:") & set(word) or not re.search(r"\w", word) for word in re.sub(r"^\s*\w+(?=\s)", "", x).split()))):
+        if _REACHES.search(plain) or k not in ("src", "data") and (_ACCOUNT.search(plain) or _HANDLE.search(plain) and (
+                k not in ("content", "value") or all(set("/@:") & set(word) or not re.search(r"\w", word) for word in re.sub(r"^\s*\w+(?=\s)", "", x).split()))):
             out.append(x.strip())
     return out
 
