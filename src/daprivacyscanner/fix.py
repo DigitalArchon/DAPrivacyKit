@@ -2120,13 +2120,8 @@ class DeleteFiles(Action):
 
     def _same(self, f: Path, st: os.stat_result, name: str | Path, dir_fd: int | None = None) -> bool:
         """Whether what is there now (`st`, its own; `name` in the folder open as `dir_fd`) is the item that was listed."""
-        was = self.seen.get(f)
-        if self.live:
-            return True
-        if was is None or self._kind(f) != stat.S_IFMT(st.st_mode):
-            return False
-        return trees.stamp(st) == was and (f not in self.inside or
-                                           trees.survey(name, dir_fd).sign == self.inside[f].sign)
+        return self.live or trees.stamp(st) == self.seen.get(f) and (
+            f not in self.inside or trees.survey(name, dir_fd).sign == self.inside[f].sign)
 
     def outdated(self, host: Host) -> str:
         changed = 0

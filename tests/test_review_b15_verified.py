@@ -12,7 +12,7 @@ from conftest import make_host, make_scan
 from daprivacyscanner.checks import load_all
 from daprivacyscanner.checks._util import systemctl_state
 from daprivacyscanner.checks.guides import TMPFILES_TIMER
-from daprivacyscanner.fix import BluetoothSet, FixError, FixPlan, GSettingsSet, KConfigSet, NmSet, UserUnitSet, XfconfSet, _gvariant, _not_back, apply_plan, revert_entry
+from daprivacyscanner.fix import BluetoothSet, FixError, FixPlan, GSettingsSet, KConfigSet, NmSet, UserUnitSet, XfconfSet, _gvariant, _not_back, _not_taken, apply_plan, revert_entry
 from daprivacyscanner.host import CANT_RUN, TIMED_OUT, CommandResult, NoAnswer
 from daprivacyscanner.tools import integration
 from daprivacyscanner.tools import presentation as P
@@ -148,7 +148,7 @@ def test_a_setting_that_isnt_set_goes_back_to_not_set(tmp_path):
 
 
 @pytest.mark.parametrize("one, other, same", [
-    ("300", "uint32 300", True), ("[]", "@as []", True), ("'x'", '"x"', True), ("['a','b']", "['a', 'b']", True), ("1", "1.0", True),
+    ("300", "uint32 300", True), ("[]", "@as []", True), ("'x'", '"x"', True), ("['a','b']", "['a', 'b']", True), ("1", "1.0", True), ("-1", "int32 -1", True), ("-1", "-1.0", True), ("-1", "1", False),
     ("true", "false", False), ("['a', 'b']", "['b', 'a']", False), ("'300'", "300", False), ("'uint32 3'", "3", False), ("[]", "['a']", False)])
 def test_values_of_gsettings_compare_by_what_they_say(one, other, same):
     assert (_gvariant(one) == _gvariant(other)) is same
@@ -159,6 +159,7 @@ def test_what_didnt_go_back_is_said_in_words(tmp_path, was, now, said):
     """The value it was to have, or that it was to have none."""
     assert said in _not_back("The setting", was, now).message
     assert "back to its default: it is not set" in _not_back("The setting", was, None, True).message
+    assert "didn't take 3: it is not set" in _not_taken("The setting", "3", None) and "it is 5" in _not_taken("The setting", "3", "5")
 
 
 def test_a_default_that_an_update_changed_is_back_all_the_same(tmp_path, monkeypatch):

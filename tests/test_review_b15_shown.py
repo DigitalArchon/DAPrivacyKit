@@ -229,6 +229,12 @@ def test_it_is_asked_again_as_the_file_is_written(tmp_path, monkeypatch):
     assert not res.ok and "Open the fix again" in res.error and conf.read_text() == "mine\n"
 
 
+@pytest.mark.parametrize("text", ["a = 1\n", None])
+def test_the_copy_history_keeps_is_said_where_there_is_a_file(tmp_path, text):
+    _, _, plan = writing(tmp_path, lambda old: "b = 3\n", text)
+    assert ("kept in History's backups" in plan.actions[0].describe()) is (text is not None)
+
+
 def test_a_line_that_starts_with_dashes_is_shown(tmp_path):
     _h, _conf, plan = writing(tmp_path, lambda old: "a = 1\n--x\n", "a = 1\n--password-store=basic\n")
     assert plan.actions[0].preview() == ["- --password-store=basic", "+ --x"]
