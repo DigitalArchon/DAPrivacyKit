@@ -792,19 +792,22 @@ def vpn_leaks(check, scan, outcome):
 
 def order_steps(host) -> list[Step]:
     """What to do where programs ask another server before or after systemd-resolved (network.lookups), whatever that one is set to."""
-    from ..network import _resolved_runs, lookups
+    from ..network import _resolved_runs, lookups, nm_connections, resolved_destinations, resolved_links
     asks = lookups(host)
     # (only where it is known to run: a computer whose resolv.conf names it alone, and that doesn't have it, looks up nothing)
     if not asks.servers or asks.resolved is None or not (asks.resolved or asks.after) or not _resolved_runs(host):
         return []
+    manager = nm_connections(host) is not None
+    if not manager and not resolved_destinations(resolved_links(host)):
+        return []                                               # (asked alone it had no server to ask, and nothing gave it one: no lookup worked)
     one = len(asks.servers) == 1
     return [Step("Have programs ask systemd-resolved alone",
                  f"/etc/resolv.conf names {', '.join(asks.servers[:3])}: programs ask {'it' if one else 'them'} "
                  + ("whenever systemd-resolved doesn't answer" if asks.resolved else "before systemd-resolved") + ", whatever systemd-resolved's own settings say. "
-                 "The first command shows whether the file is a link; the second makes it systemd-resolved's own, which names it alone. NetworkManager then "
-                 "hands it each network's DNS servers. A program that writes the file itself (a VPN's app, resolvconf) may write it again.",
+                 "The first command shows whether the file is a link; the second makes it systemd-resolved's own, which names it alone. "
+                 + ("NetworkManager then hands it each network's DNS servers. " if manager else "") + "A program that writes the file itself (a VPN's app, resolvconf) may write it again.",
                  commands=["ls -l /etc/resolv.conf", "sudo ln -sf ../run/systemd/resolve/stub-resolv.conf /etc/resolv.conf",
-                           "sudo systemctl restart NetworkManager"])]
+                           *(["sudo systemctl restart NetworkManager"] if manager else [])])]
 
 
 def _names_apart_steps(host) -> list[Step]:

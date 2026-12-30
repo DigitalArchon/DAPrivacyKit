@@ -134,7 +134,8 @@ def test_one_that_no_scan_could_read_before_may_have_been_there(logins):
     logins.crontab(None)
     assert logins.scan() == []
     added = logins.add("fixture")
-    assert logins.scan() == [added] and logins.first == [] and "New since the last scan in" in logins.text      # (read then too)
+    # (it can't tell which of them: only that not all had been read, when this one may have been there)
+    assert logins.scan() == [added] and logins.first == [LOGIN]
     logins.crontab(CRON)
     [line] = logins.scan()
     assert line.startswith("crontab entry") and logins.first == [LOGIN]
@@ -143,6 +144,18 @@ def test_one_that_no_scan_could_read_before_may_have_been_there(logins):
     assert logins.scan() == []
     logins.crontab(CRON + "@reboot /tmp/x\n")
     assert len(logins.scan()) == 1 and logins.first == [] and "not readable until now" not in logins.text
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads it all the same")
+def test_nor_is_one_said_to_be_new_by_a_scan_that_read_it_but_not_all(logins):
+    logins.crontab(None)
+    logins.add("old")
+    logins.entry("closed").write_text("x")
+    logins.entry("closed").chmod(0)
+    logins.scan()
+    logins.crontab(CRON)                                    # read now, where the other still isn't
+    [line] = logins.scan()
+    assert line.startswith("crontab entry") and logins.first == [LOGIN]
 
 
 def test_a_scan_that_read_it_whole_and_found_none_clears_it(logins):

@@ -252,3 +252,62 @@ def test_the_removable_drives_own_words(cat, tmp_path):
     from test_checks_encryption import FEDORA
     o = detect(cat, "enc.removable_unencrypted", make_scan(make_host(tmp_path), devices=FEDORA))
     assert ev(o)["Not encrypted"] == "sda1 (vfat)" and [e.kind for e in o.evidence if e.label == "sda1 is mounted at"] == ["path"]
+
+
+# ------------------------------------------------------------------ what a sentence says beside a drive stays, and the drive's label doesn't
+
+@pytest.mark.parametrize("words, left", [
+    ("Kept on /mnt/backup. Nothing on it is encrypted yet.", "Kept on /mnt/[drive]. Nothing on it is encrypted yet."),      # (it said "on it is encrypted")
+    ("/mnt/backup - Not encrypted, on purpose", "/mnt/[drive] - Not encrypted, on purpose"),
+    ("sudo umount /mnt/backup && sudo rm x", "sudo umount /mnt/[drive] && sudo rm x"), ("umount /mnt/backup --lazy", "umount /mnt/[drive] --lazy"),
+    ("Use '/mnt/backup' only", "Use '/mnt/[drive]' only"), ('on "/mnt/backup" Not', 'on "/mnt/[drive]" Not'), ("/mnt/backup's trash", "/mnt/[drive]'s trash"),
+    ("Is /mnt/backup NOT encrypted?", "Is /mnt/[drive] NOT encrypted?"), ("on /mnt/backup. No. 2 is", "on /mnt/[drive]. No. 2 is"), ("/mnt/backup…", "/mnt/[drive]…"),
+    ("It is on /mnt/backup.", "It is on /mnt/[drive]."), ("/mnt/backup holds a/b things", "/mnt/[drive] holds a/b things"),
+    # another one's label that begins the same
+    ("on /mnt/backup Jones 2024. Not here", "on /mnt/[drive]. Not here"), ("in /mnt/backup jones/x", "in /mnt/[drive]/[redacted]"), ("/mnt/backup-jones, too", "/mnt/[drive], too"),
+    ("/mnt/backup J. Jones is", "/mnt/[drive] is")])
+def test_what_is_said_of_a_drive_that_is_known_stays(tmp_path, words, left):
+    assert report.Redactor(nas(tmp_path, "/mnt/backup")).text(words) == left
+
+
+@pytest.mark.parametrize("words, left", [
+    # a "/" after it: the words before are its label's, whatever they start with
+    ("volumes in /media/alice/my backup/jones family", "volumes in /media/[redacted]/[drive]/[redacted]"), ("/mnt/client files/jones tax", "/mnt/[drive]/[redacted]"),
+    # a sentence's word ends it, no other
+    ("/media/alice/my share didn't answer", "/media/[redacted]/[drive] didn't answer"), ("/mnt/acme tax holds a/b", "/mnt/[drive] holds a/b"), ("/mnt/usb and a/b", "/mnt/[drive]/[redacted]"),
+    ("/mnt/acme audit and /mnt/jones tax", "/mnt/[drive] and /mnt/[drive]"), ("/mnt/acme audit is", "/mnt/[drive] is"), ("on /mnt/usb now", "on /mnt/[drive] now"),
+    # nor does a full stop in it
+    ("/mnt/St. Mary's School is", "/mnt/[drive] is"), ("on /mnt/J. Jones", "on /mnt/[drive]"), ("on /mnt/usb. Nothing is", "on /mnt/[drive]. Nothing is"),
+    ("on /mnt/usb stick. See a/b", "on /mnt/[drive]. See a/b"), ("on /mnt/usb.", "on /mnt/[drive]."), ("on /mnt/disk.old", "on /mnt/[drive]"), ("on /mnt/usb!", "on /mnt/[drive]!"),
+    ("on /mnt/usb - not encrypted", "on /mnt/[drive] - not encrypted"), ("mount /dev/sdb1 /mnt/usb && ls", "mount /dev/sdb1 /mnt/[drive] && ls"),
+    ("umount /mnt/My Disk --lazy", "umount /mnt/[drive] --lazy"), ("(on '/mnt/Jones, Bob and the tax' now)", "(on '/mnt/[drive]' now)"),
+    ("the '/mnt/x y/a, b' one", "the '/mnt/[drive]/[redacted]' one"), ("on /mnt/a  b", "on /mnt/[drive]  b"), ("on /mnt/a\nb", "on /mnt/[drive]\nb"),
+    # and one that is all there is, with no verb in it, is a mount point
+    ("/mnt/Taxes and the house", "/mnt/[drive]")])
+def test_a_drive_that_isnt_known_goes_with_all_of_its_label(tmp_path, words, left):
+    assert report.Redactor(nas(tmp_path)).text(words) == left
+
+
+def test_a_list_of_paths_and_what_is_in_one_are_paths_from_start_to_end(tmp_path):
+    """The names in them were cut at a comma or a bracket: "[redacted], Bob & co"."""
+    red = report.Redactor(nas(tmp_path, "/media/alice/Backup"))
+    for words, left in (("Unencrypted Déjà Dup volumes in /media/alice/Backup/Jones, Bob & co", "Unencrypted Déjà Dup volumes in /media/[redacted]/[drive]/[redacted]"),
+                       ("Entries in /mnt/other one/Jones (Acme)", "Entries in /mnt/[drive]/[redacted]"),
+                       ("/media/alice/Backup/Jones: taxes, /media/alice/Backup/It's Bob, ~/x, /mnt/a b", "/media/[redacted]/[drive]/[redacted], /media/[redacted]/[drive]/[redacted], ~/[redacted], /mnt/[drive]"),
+                       ("removable drives, /mnt/client files/jones, tax, /srv/x", "removable drives, /mnt/[drive]/[redacted], /srv/x"),
+                       ("/mnt/x (ext4), /mnt/y", "/mnt/[drive], /mnt/[drive]"), ("3 items, 5 MB", "3 items, 5 MB")):
+        assert red.evidence({"kind": "count", "label": words, "value": 3})["label"] == left
+        assert red.evidence({"kind": "value", "label": "Also", "value": words})["value"] == left
+
+
+def test_an_odd_text_doesnt_take_long():
+    """A path of twenty thousand folders took twelve seconds: each name in it had the whole of it read again."""
+    import time
+    red = report.Redactor.__new__(report.Redactor)
+    start = time.monotonic()
+    for n in (5_000, 40_000):
+        red.path("~/" + ".a/" * n)
+    for s in ("/mnt/" + "(" * 40_000, "/mnt/" + "(a" * 20_000, "/mnt/a " * 8_000, "/mnt/" + "a, b " * 10_000, "/mnt/" + "a " * 30_000, "/mnt/" + "'" * 40_000, "'/mnt/" * 8_000):
+        red.drives, red._on_drives, red._drives = None, set(), set()
+        red._drives_in(s)
+    assert time.monotonic() - start < 5

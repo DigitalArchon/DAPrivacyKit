@@ -1182,7 +1182,8 @@ def _resolved_runs(host: Host) -> bool | None:
 
 def lookups(host: Host) -> Lookups:
     named = nameservers(host)
-    own = tuple(a for a in named or [] if not is_stub(a))
+    # (a file that names none has the C library ask this computer: resolv.conf(5))
+    own = tuple(a for a in named or [] if not is_stub(a)) if named or named is None else ("127.0.0.1",)
     # (a stub that is named though systemd-resolved doesn't run answers nothing: the next one is asked)
     stub = len(own) < len(named or []) and not (own and _resolved_runs(host) is False)
     stub_first = stub and is_stub((named or [""])[0])
@@ -1241,11 +1242,14 @@ def resolved_links(host: Host) -> dict[str, dict]:
     if went:
         r = host.run("resolvectl", "status")
         went = not r.ok and re.search(r"Failed to get (?:link|delegate) data", r.stderr or "")
-    if not r.ok and (r.missing or r.returncode not in (TIMED_OUT, CANT_RUN) and (
-            NOT_RESOLVED.search(r.stderr or "")
-            # (one that resolv.conf names runs somewhere: the computer's, where this is a container that shares its network)
-            or NO_BUS.search(r.stderr or "") and _never_there(host, "/run/systemd/resolve") and _stub_named(host) is False)):
+    if not r.ok and (not r.missing and r.returncode not in (TIMED_OUT, CANT_RUN) and NOT_RESOLVED.search(r.stderr or "")
+                     # (one that resolv.conf names runs somewhere, whether or not there is a resolvectl here to ask it: the computer's, where this
+                     # is a container that shares its network)
+                     or (r.missing or r.returncode not in (TIMED_OUT, CANT_RUN) and NO_BUS.search(r.stderr or ""))
+                     and _never_there(host, "/run/systemd/resolve") and (_stub_named(host) is False or _never_there(host, "/etc/resolv.conf"))):
         return {}
+    if r.missing:
+        raise NoAnswer("resolvectl, which says what systemd-resolved does, isn't there")
     if went:                    # (its words have the name of the delegate, which can be an employer's: reports redact only what they know to be one)
         raise NoAnswer("resolvectl status didn't answer (a connection, or a DNS delegate, went while it listed them)")
     if not r.ok:
@@ -1385,7 +1389,7 @@ def names_apart(host: Host, vpns: list[str], full: list[str]) -> list[NamesApart
     """The names looked up elsewhere than in the VPN though it takes every other (`full`: the tunnels that carry the
     traffic; without a VPN, elsewhere than every other): a home router's "lan", a company's own domain, or one a network
     gives out to have those lookups. Not those a VPN's servers have, reached in the tunnel."""
-    if resolved_answers(host) is False:
+    if not _resolved_asked(host):
         return []                                       # (its nameservers are asked everything)
     from ..vpn import resolver_addresses
     links = resolved_links(host)
@@ -1664,7 +1668,7 @@ class VpnLeaks(Check):
         if mine:
             # its daemon's firewall rejects every lookup but to the servers it set, and all traffic outside the tunnel;
             # a server it was set to on the local network (a custom DNS server) is asked outside the tunnel, as chosen
-            chosen = outside + _named_first(host, leaking)
+            chosen = [*dict.fromkeys(outside + _named_first(host, leaking, full))]
             for v, links in around.items():
                 notes.insert(1, Note("info", f"{mine.name} blocks {v} outside the tunnel",
                                      f"This computer's {v} route leaves by {', '.join(links)}, outside the tunnel: "
@@ -1698,8 +1702,9 @@ class VpnLeaks(Check):
         problems = []
         if leaking or outside:
             problems.append(f"DNS queries can go out via {', '.join([*(leaking or []), *outside])} instead of the VPN")
+        go = "can go" if lookups(host).resolved is False else "go"      # (systemd-resolved is asked what the servers before it don't answer)
         if sites:
-            problems.append(f"Lookups for {names_under(sites)} go out via {_ways(sites)} instead of the VPN")
+            problems.append(f"Lookups for {names_under(sites)} {go} out via {_ways(sites)} instead of the VPN")
         for v, links in around.items():
             problems.append(f"{v} traffic leaves by {', '.join(links)}, around the VPN, which carries "
                             f"{'IPv4' if v == 'IPv6' else 'IPv6'} only: sites reachable over {v} see your real address")
@@ -1716,7 +1721,7 @@ class VpnLeaks(Check):
             return unknown(f"DNS queries go through the VPN{but}, but whether {unsure[0]} traffic goes around it couldn't be "
                            "read.", *ev, notes=notes)
         if away := [a for a in apart if a.ways and not a.local]:
-            return warned(f"Lookups for {names_under(away)} go out via {_ways(away)}, not through the VPN. That is right for a domain "
+            return warned(f"Lookups for {names_under(away)} {go} out via {_ways(away)}, not through the VPN. That is right for a domain "
                           "you know, such as your workplace's; one you don't know may be the network's way to see those lookups. "
                           "Every other lookup goes through the VPN" + (f", except for {names_under(rest)}" if (
                               rest := [a for a in apart if a not in away]) else "") + ".", *ev, notes=notes)
@@ -1997,11 +2002,20 @@ def dns_in_tunnel(host: Host) -> list[str]:
     return tunnels if all(a.local for a in apart) else []
 
 
-def _named_first(host: Host, leaking: list[str] | None) -> list[str]:
-    """Those of VpnLeaks._leaking that are resolv.conf's own servers, asked before systemd-resolved: what a VPN's app that rejects every lookup but to the
-    server it was set to lets out."""
+def _named_first(host: Host, leaking: list[str] | None, full: list[str]) -> list[str]:
+    """Those of VpnLeaks._leaking that are resolv.conf's own servers, asked before systemd-resolved, and that a VPN's app which rejects every lookup but to
+    the server it was set to lets out."""
     asks = lookups(host)
-    return [a for a in leaking or [] if asks.resolved is False and a.split(" ")[0] in asks.servers]
+    return [a for a in leaking or [] if asks.resolved is False and a.split(" ")[0] in _let_out(host, asks.servers, full)]
+
+
+def _let_out(host: Host, servers: tuple[str, ...], full: list[str]) -> tuple[str, ...]:
+    """Those of resolv.conf's servers that such an app lets lookups out to: the ones it set. It tells systemd-resolved, for its tunnel's link, or else writes
+    resolv.conf (192.168.1.1, from before the VPN, was "its DNS server ... as its settings ask", though systemd-resolved had the app's own)."""
+    from ..vpn import tunnel_resolvers
+    own = {a for found in tunnel_resolvers(host, full).values() for a in found}
+    # (with no systemd-resolved to ask after it, no lookup at all would work if it was rejected: then it isn't)
+    return tuple(a for a in servers if a in own) if own and lookups(host).after else servers
 
 
 def dns_ways(host: Host) -> tuple[list[str], list[NamesApart]]:
@@ -2026,8 +2040,10 @@ def _servers_tunnels(host: Host, servers: tuple[str, ...]) -> list[str]:
 def _tunnels_asked(host: Host, vpns: list[str], full: list[str], app) -> list[str]:
     asks, first = lookups(host), []
     if asks.resolved is False:
-        first = _servers_tunnels(host, asks.servers)
-        if not first or not asks.after:
+        # (what the VPN's app rejects isn't asked: the next server is, and then systemd-resolved)
+        servers = _let_out(host, asks.servers, full) if app else asks.servers
+        first = _servers_tunnels(host, servers)
+        if servers and not first or not asks.after:
             return first
         if not _resolved_asked(host):                       # whom it asks for what they don't answer isn't known
             return []
@@ -2057,7 +2073,7 @@ def dns_outside_tunnel(host: Host) -> list[str] | None:
     if app:
         if app_servers_unsure(host, app, full) != []:
             return own or None
-        leaking = _named_first(host, leaking)       # its app rejects lookups to other links' servers
+        leaking = _named_first(host, leaking, full)     # its app rejects lookups to other links' servers
     return leaking + own
 
 
@@ -2084,6 +2100,7 @@ class DnsUnencrypted(Check):
     def detect(self, scan: Scan) -> Outcome:
         host = scan.host
         servers, asks = nameservers(host) or [], lookups(host)
+        asked = list(asks.servers)
         ev = [Evidence.val("Nameservers in /etc/resolv.conf", ", ".join(servers[:4]) or "none")]
         profiles, doh = firefox_doh(scan)
         if profiles:
@@ -2165,13 +2182,13 @@ class DnsUnencrypted(Check):
             if tunnel:
                 return unencrypted("")
             return unknown("Couldn't tell whether DNS over TLS is on for every link lookups go to.", *ev, notes=notes)
-        loopback = bool(servers) and all(s.startswith("127.") or s == "::1" for s in servers)
+        loopback = bool(asked) and all(s.startswith("127.") or s == "::1" for s in asked)
         if loopback and asks.after:
-            return unknown(f"DNS goes through a local resolver at {', '.join(asks.servers[:2])}, and to systemd-resolved for what that one doesn't "
+            return unknown(f"DNS goes through a local resolver at {', '.join(asked[:2])}, and to systemd-resolved for what that one doesn't "
                            "answer: whether all of it is encrypted can't be told.", *ev, notes=notes)
         if loopback:
-            who, how = local_dns_answerer(scan, servers)
-            ev.append(Evidence.val("Answering at " + ", ".join(servers[:2]), who or "couldn't be told"))
+            who, how = local_dns_answerer(scan, asked)
+            ev.append(Evidence.val("Answering at " + ", ".join(asked[:2]), who or "couldn't be told"))
             if who in ENCRYPTING_RESOLVERS:
                 return passed(f"DNS goes through a local encrypting resolver ({who}: {how}).", *ev, notes=notes)
             if who in LOCAL_RESOLVERS:
@@ -2179,14 +2196,18 @@ class DnsUnencrypted(Check):
                                "that its upstream servers use DNS over TLS or HTTPS.", *ev, notes=notes)
             if who:
                 return unknown(f"DNS goes through a local resolver the app doesn't recognise ({who}).", *ev, notes=notes)
-            return unknown(f"DNS goes through a local resolver at {', '.join(servers[:2])}: {how}, so whether it "
+            if not servers:
+                return unknown(f"/etc/resolv.conf names no DNS server, so programs ask one on this computer ({asked[0]}): {how}.", *ev, notes=notes)
+            return unknown(f"DNS goes through a local resolver at {', '.join(asked[:2])}: {how}, so whether it "
                            "encrypts what it sends on isn't known.", *ev, notes=notes)
-        if asks.after and not tunnel and (first := _servers_tunnels(host, asks.servers)):
+        if not tunnel and (first := _servers_tunnels(host, asks.servers)):
+            if not asks.after:                              # (the VPN carries some networks only, that server's among them)
+                return passed(f"DNS lookups go inside the VPN tunnel ({', '.join(first)}), encrypted on their way, to {', '.join(asked[:2])}.", *ev, notes=notes)
             # the VPN's own server first, and systemd-resolved, set to ask elsewhere, only for what that one doesn't answer
             ways = {links[n]["dot"] for n in resolved_destinations(links)}
             text, rest = f"DNS lookups go inside the VPN tunnel first ({', '.join(first)}), encrypted on their way", "What the VPN's server doesn't answer"
             if ways == {"yes"}:
-                return passed(f"{text}. {rest} is asked by systemd-resolved, which encrypts it (DNS over TLS).", *ev, notes=notes)
+                return encrypted(f"{text}. {rest} is asked by systemd-resolved, which encrypts it (DNS over TLS)")
             if not ways or None in ways and not ways & {"no", "opportunistic"}:
                 return unknown(f"{text}. {rest} is asked by systemd-resolved: whether that is encrypted couldn't be told.", *ev, notes=notes)
             return warned(f"{text}. {rest} is asked by systemd-resolved, which can send it outside the tunnel, unencrypted.", *ev, notes=notes)

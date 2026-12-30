@@ -437,9 +437,9 @@ function contextValue(v) {
   return h("span", { class: "badge v-enum" }, ENUM_LABEL[v] || v);
 }
 
-function evidenceLine(e, fresh = null) {
+function evidenceLine(e, fresh = null, unread = "") {
   if (e.kind === "note") return h("li", {}, e.label);
-  const tag = fresh instanceof Set && fresh.has(e.label) ? h("span", { class: "newtag", title: "Not there at the last scan" }, "new") : null;
+  const tag = fresh instanceof Set && fresh.has(e.label) ? h("span", { class: "newtag", title: `Not there at the last scan${unread}` }, "new") : null;
   if (e.value === null || e.value === undefined || e.value === "") return h("li", {}, tag, e.label);
   return h("li", {}, tag, `${e.label}: `, h("b", {}, String(e.value)));
 }
@@ -1052,7 +1052,7 @@ function details(spec, v) {
     text: `${fresh.join(", ")}. If you didn't add ${fresh.length > 1 ? "these" : "this"} yourself, find out what `
       + `${fresh.length > 1 ? "they are" : "it is"} before you leave ${fresh.length > 1 ? "them" : "it"} running.` }));
   if (v.evidence?.length) d.append(h("div", {}, h("h4", {}, "Evidence"), h("ul", { class: "evidence" },
-    v.evidence.map(e => evidenceLine(e, new Set(fresh))))));
+    v.evidence.map(e => evidenceLine(e, new Set(fresh), unread)))));
   for (const n of v.notes || []) d.append(noteBox(n));
   if (spec.why) d.append(h("div", {}, h("h4", {}, "Why it matters"), h("p", {}, spec.why)));
   if (spec.remedy || v.result?.no_fix) d.append(h("div", {}, h("h4", {}, "What to do"), spec.remedy ? h("p", {}, spec.remedy) : null,

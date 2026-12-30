@@ -44,15 +44,13 @@ UUID = re.compile(r"\b[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4
 MOUNT_ROOTS = r"(?:/run/media/[^/\s]+|/media/[^/\s]+|/mnt)/"
 # a text that is a mount point: spaces and all (" /" starts another path)
 _WHOLE_MOUNT = re.compile(rf"({MOUNT_ROOTS})(?!\[drive\])[^/,;:()]*[^/\s,;:()](/(?:(?! /)[^,;:()])*)?")
-# in a sentence: a label with spaces ("My Passport", "Taxes 2024") runs on while the next word doesn't start lower-case, and over a separator
-# with no space after it ("Backup,Jones"), or a pair of brackets. Only for a drive the report doesn't name by itself (Redactor.drives)
+# in a sentence: as far as a label can go, over spaces, a separator with no space after it ("Backup,Jones"), or a pair of brackets. Where
+# in that it ends is _label_end's to say
 _IN_A_LABEL = r"(?:[^/\s,;:()]|\([^()/\n]*\)|[,;:()](?=[^/\s,;:()]))+"
-_GOES_ON = rf"(?: (?![a-z]){_IN_A_LABEL})*"
-_MOUNT = re.compile(rf"({MOUNT_ROOTS})(?!\[drive\]){_IN_A_LABEL}{_GOES_ON}")
-# after a drive the report does name, in a sentence: the rest of another one's label that begins the same ("Backup" is known,
-# and a note is about "Backup 2024 Jones" or "backup-jones"). What is in brackets is the sentence's (its filesystem), except
-# where a folder follows it
-_ANOTHERS = rf"(?:{_IN_A_LABEL})?(?: (?![a-z(]){_IN_A_LABEL}| \([^()/\n]*\)(?=/))*"
+_LABEL_WORDS = re.compile(rf"(?:{_IN_A_LABEL})?(?: {_IN_A_LABEL})*")
+_MOUNT = re.compile(rf"({MOUNT_ROOTS})(?!\[drive\])(?=[^/\s,;:()]|\([^()/\n]*\)|[,;:()][^/\s,;:()])")
+# a value or label that is a drive's path, or a list of them, or says what is in one ("Unencrypted volumes in /mnt/x/Jones, Bob")
+_NEXT_PATH = re.compile(r"(, (?=~?/)|\A[^/~]* in (?=/))")
 _DRIVES_ROOT = re.compile(MOUNT_ROOTS)
 _BELOW = re.compile(rf"(?:{MOUNT_ROOTS}|/media/)\[drive\]/(?!\[)")
 # where a drive is, in what is a path from start to end: its label is all of the name, whatever is in it
@@ -179,9 +177,55 @@ _PATH_END = re.compile(r"[\n()\[\]{}\"`<>|:,;]| (?=~/|/)")
 # command's option ("--file ~/.config/kdeglobals --group General").
 _STOP_WORDS = frozenset("""is isn't are aren't was wasn't were weren't has hasn't have haven't had hadn't holds keeps
     keep stays stay contains lists names says shows gets got can can't cannot could couldn't would wouldn't will won't
-    should shouldn't may might must does doesn't do don't did didn't which that""".split())
+    should shouldn't may might must does doesn't do don't did didn't which that itself""".split())
 _LINKING = frozenset("and or to into from in as than nor on at with".split())     # between two paths
 _EXTENSION = re.compile(r"\.[A-Za-z0-9]{1,10}$")
+# and more of those a sentence goes on with after a drive, whose label is often said with nothing after it ("on /mnt/usb for now, not in the safe")
+_SENTENCES = _STOP_WORDS | _LINKING | frozenset("""a an the this these those it its i we they he she you my your our their there here now then not no never
+    nothing only also still already too again but so if when where while because since until before after by for about every each both all any some""".split())
+_SHELLS = frozenset({"&&", "||", "|", ">", ">>", "<", "&"})
+# a full stop in a name, not after it: "St. Mary's", "J. Jones"
+_SHORTENED = re.compile(r"(?:\A|[^\w])(?:St|Dr|Mr|Mrs|Ms|Prof|Jr|Sr|No|Nr|Vol|[A-Z])\.\Z")
+
+
+def _label_end(s: str, i: int, known: bool = False) -> int:
+    """Where a drive's label ends in a sentence, which has it from s[i] on: at a separator, a full stop or a word the sentence goes on with (_SENTENCES).
+    A "/" after all of its words is a folder's on the drive, so they are the label's ("/media/jo/my backup/jones").
+
+    `known`: s[i] is after a drive the report itself names, and what is looked for is the rest of another one's label that begins the same ("Backup" is
+    known, and a note is about "Backup 2024 Jones" or "backup-jones"). Mostly there is none, and what follows is the sentence's: "Kept on /mnt/backup.
+    Nothing on it is encrypted yet" was shared without "Nothing". What is in brackets is its too (the filesystem), except where a folder follows it."""
+    m = _LABEL_WORDS.match(s, i)
+    end = m.end() if m else i
+    words = s[i:end].split(" ")
+
+    def letters(w: str) -> bool:
+        return any(c.isalnum() for c in w)
+
+    def stops(w: str) -> bool:
+        """The word after a full stop, or the like, is the next sentence's."""
+        return w.rstrip("'\"”’)")[-1:] in (".", "!", "?", "…") and not _SHORTENED.search(w)
+
+    def sentences(w: str) -> bool:
+        bare = w.strip(".!?…'\"“”‘’")
+        return w in _SHELLS or (bare.lower() if known else bare) in _SENTENCES
+    if known and words[0] and (not letters(words[0]) or words[0] in ("'s", "’s")):
+        return i
+    if s[end:end + 1] == "/" and s[end - 1:end] != " " and words != [""] and not any(
+            stops(w) or (sentences(w) if known else w.strip("'\"") in _STOP_WORDS) for w in words[known and not words[0]:]):
+        return end
+    n = 1
+    while n < len(words) and not stops(words[n - 1]):
+        w = words[n]
+        if not w or sentences(w) or w[0] in "-=" and len(w) > 1 or known and (w[0].islower() or w[0] == "(" or not letters(w)):
+            break
+        n += 1
+    while n > 1 and not letters(words[n - 1]):              # "/mnt/usb - not encrypted"
+        n -= 1
+    label = " ".join(words[:n])
+    if s[i + len(label):i + len(label) + 1] in ("", " ", "\n") and not _SHORTENED.search(label):
+        label = label.rstrip(".!?…") or label
+    return i + len(label)
 
 
 class Redactor:
@@ -235,7 +279,7 @@ class Redactor:
             both = self._drives | found
             # (/media/Backup is one itself, where /media/jo is jo's folder of them: what is in it is no other, unless mounted there)
             self._drives = {d for d in both if d in self._mounts or d.rpartition("/")[0] not in both}
-            self.drives = re.compile("(" + "|".join(map(re.escape, sorted(self._drives, key=len, reverse=True))) + rf")(?!\w){_ANOTHERS}")
+            self.drives = re.compile("(" + "|".join(map(re.escape, sorted(self._drives, key=len, reverse=True))) + r")(?!\w)")
 
     @staticmethod
     def _hidden_drive(d: str) -> str:
@@ -249,16 +293,24 @@ class Redactor:
         if self._on_drives and "/" in s:
             s = re.sub("(?<![\\w.~-])(" + "|".join(map(re.escape, sorted(self._on_drives, key=len, reverse=True))) + r")(?![/\w])",
                        lambda m: self._whole_on_a_drive(m.group(1)), s)
-        if self.drives:
-            s = self.drives.sub(lambda m: self._hidden_drive(m.group(1)), s)
-        return s
+        return self._labels(self.drives, s, known=True) if self.drives else s
+
+    def _labels(self, drives: re.Pattern, s: str, known: bool = False) -> str:
+        """Each drive `drives` finds in a text, with its label up to where that ends (_label_end), or in quotes up to the closing one."""
+        out, i = [], 0
+        while m := drives.search(s, i):
+            quote = {"'": "'", '"': '"', "“": "”", "‘": "’"}.get(s[m.start() - 1:m.start()], "") if m.start() > i else ""
+            end = re.compile(rf"[^/\n{quote}]*(?=[/{quote}])").match(s, m.end()) if quote else None
+            out += [s[i:m.start()], self._hidden_drive(m.group(1)) if known else m.group(1) + "[drive]"]
+            i = end.end() if end else _label_end(s, m.end(), known)
+        return "".join(out) + s[i:]
 
     def _drives_in(self, s: str) -> str:
         """Every drive in a text, known or not, and the names somebody gave below it, as under home: each path up to where it ends in
         a sentence (_extent)."""
         s = self._without_drives(s)
-        whole = _WHOLE_MOUNT.fullmatch(s.strip())
-        s = f"{whole.group(1)}[drive]{whole.group(2) or ''}" if whole else _MOUNT.sub(r"\1[drive]", s)
+        whole = _WHOLE_MOUNT.fullmatch(s.strip()) if not _STOP_WORDS.intersection(s.split()) else None      # ("/mnt/usb isn't encrypted" is a sentence)
+        s = f"{whole.group(1)}[drive]{whole.group(2) or ''}" if whole else self._labels(_MOUNT, s)
         out, i = [], 0
         while m := _BELOW.search(s, i):
             j = m.end() - 2                         # at "]/": where "~/" is for one under home
@@ -291,7 +343,7 @@ class Redactor:
             if part == "" and i == len(parts) - 1:          # a trailing slash
                 kept.append(part)
                 continue
-            if (part != _PROFILE_COMPONENT and not PLAIN_PART.match(part)) or USER_CONTENT.search("/".join(kept)):
+            if (part != _PROFILE_COMPONENT and not PLAIN_PART.match(part)) or USER_CONTENT.search("/".join(kept[-3:])):
                 return "~/" + "/".join(kept + ["[redacted]"])
             kept.append(part)
         return p
@@ -454,6 +506,8 @@ class Redactor:
         run; anything else as prose."""
         if not isinstance(s, str) or not s:
             return s
+        # (each path on a drive, in a list of them or after "… in", is one from start to end: its names can have commas and brackets)
+        s = "".join(self._whole_on_a_drive(p) if (m := _DRIVE.match(p)) and len(p) > m.end() else p for p in _NEXT_PATH.split(s))
         s = _DRIVE_FIRST.sub(r"\1[drive]", self._without_drives(s))
         t = self._profile_names(self._home.sub("~", s))
         return self._rest(self.path(t)) if self.whole_path(t) else self.text(s)

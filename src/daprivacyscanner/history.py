@@ -218,8 +218,8 @@ def diff(previous: dict | None, current: dict) -> dict | None:
     changed; those that were a problem when last checked and couldn't be checked this time (`unchecked`,
     each with what it was and when: never resolved, which only a scan that checked them can say); and an
     inventory's entries that are new (`new_items`, by check, named as in the current report: the previous
-    scan's names were never kept). `read_first`: the checks of those that this scan is the first to have read whole:
-    an entry may have been there all along, where the ones before couldn't look. None without a previous scan."""
+    scan's names were never kept). `read_first`: the checks of those that no scan before had read whole:
+    an entry may have been there all along, where they couldn't look. None without a previous scan."""
     if not previous or "results" not in previous:
         return None
     now = snapshot(current)["results"]
@@ -243,7 +243,7 @@ def diff(previous: dict | None, current: dict) -> dict | None:
             fresh = [i for i in r["items"] if item_hash(salt, i) not in known]
             if fresh:
                 new_items[cid] = fresh
-                if _read_whole(r) and not _read_whole(was) and "whole" not in was:
+                if not _read_whole(was) and "whole" not in was:         # (whether or not this one did: it can be the first to read a part)
                     read_first.append(cid)
     return {"previous": previous.get("taken"), "new": new, "resolved": resolved, "unchecked": unchecked,
             "changed": changed, "new_items": new_items, "read_first": read_first}

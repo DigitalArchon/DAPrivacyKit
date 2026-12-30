@@ -620,6 +620,7 @@ await window.scan(); await tick();
   check(text("#c-tel\\.location .details").includes("New since the last scan, or not readable until now (1)"),
         "one that no scan before could have read may have been there: " + text("#c-tel\\.location .details").slice(0, 200));
   check($$("#c-tel\\.location .evidence .newtag").length === 1, "and tag the evidence line");
+  check($("#c-tel\\.location .evidence .newtag").title === "Not there at the last scan, or not readable until now", "which says no more than that");
   window.toggle("tel.location"); window.setShow(shown); await tick();
   S.report.results["tel.location"].evidence = ev0;
   delete S.report.changes;
