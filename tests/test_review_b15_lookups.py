@@ -328,7 +328,10 @@ def test_but_one_that_resolv_conf_names_runs_somewhere(cat, tmp_path):
         N.resolved_links(host)
     with pytest.raises(NoAnswer):                               # (which is "couldn't check" in the online tests)
         T.run(cat, "net.dns_encryption_in_use", host, {})
-    host.sys_path("/etc/resolv.conf").unlink()
+    conf = host.sys_path("/etc/resolv.conf")
+    conf.unlink()
+    assert N.resolved_links(host) == {}                         # (none there names nothing)
+    conf.symlink_to("../run/systemd/resolve/stub-resolv.conf")
     with pytest.raises(NoAnswer):                               # nor can it be told where that can't be read
         N.resolved_links(host)
 
