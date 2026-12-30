@@ -12,7 +12,7 @@ from conftest import make_host, make_scan
 from daprivacyscanner.checks import load_all
 from daprivacyscanner.checks._util import systemctl_state
 from daprivacyscanner.checks.guides import TMPFILES_TIMER
-from daprivacyscanner.fix import BluetoothSet, FixError, FixPlan, GSettingsSet, KConfigSet, NmSet, UserUnitSet, XfconfSet, _gvariant, apply_plan, revert_entry
+from daprivacyscanner.fix import BluetoothSet, FixError, FixPlan, GSettingsSet, KConfigSet, NmSet, UserUnitSet, XfconfSet, _gvariant, _not_back, apply_plan, revert_entry
 from daprivacyscanner.host import CANT_RUN, TIMED_OUT, CommandResult, NoAnswer
 from daprivacyscanner.tools import integration
 from daprivacyscanner.tools import presentation as P
@@ -154,7 +154,112 @@ def test_values_of_gsettings_compare_by_what_they_say(one, other, same):
     assert (_gvariant(one) == _gvariant(other)) is same
 
 
+@pytest.mark.parametrize("was, now, said", [("true", "uint32 1", "back to true: it is uint32 1"), (None, "false", "back to its default: it is false")])
+def test_what_didnt_go_back_is_said_in_words(tmp_path, was, now, said):
+    """The value it was to have, or that it was to have none."""
+    assert said in _not_back("The setting", was, now).message
+    assert "back to its default: it is not set" in _not_back("The setting", was, None, True).message
+
+
+def test_a_default_that_an_update_changed_is_back_all_the_same(tmp_path, monkeypatch):
+    h = make_host(tmp_path)
+    where = ("org.gnome.desktop.privacy", "remember-recent-files")
+    h.runner.handlers["gsettings"] = g = FakeGSettings({where: "'old default'"})
+    record = {"kind": "gsettings", "schema": where[0], "key": where[1], "before": "true", "after": "'old default'", "was_default": True}
+    for default, ok in ((True, True), (False, False)):
+        monkeypatch.setattr(GSettingsSet, "was_default", staticmethod(lambda *a, d=default: d))
+        h.runner.handlers["gsettings"] = lambda a: OK if a[1] == "reset" else g(a)
+        assert GSettingsSet.revert(record, P._ctx(h)).ok is ok
+
+
+def test_no_xfconf_is_no_setting_and_not_no_answer(tmp_path):
+    assert XfconfSet._get(make_host(tmp_path), "xfce4-notifyd", "/log") is None
+
+
+@pytest.mark.parametrize("found, ok", [("false", True), ("true", False), (None, False)])
+def test_a_kde_setting_that_is_the_systems_isnt_written_again(tmp_path, found, ok):
+    """kwriteconfig leaves out of the user's file what the system's files say already: what KDE's programs find counts."""
+    h = make_host(tmp_path)
+    h.runner.handlers["kwriteconfig6"] = lambda a: OK
+    h.runner.handlers["kreadconfig6"] = lambda a: fail("no") if found is None else CommandResult(a, 0, found + "\n")
+    log, res = go(h, KConfigSet("kwriteconfig6", h.home / ".config/klipperrc", "klipperrc", "General", "KeepClipboardContents", "false"))
+    assert res.ok is ok, res
+
+
+def test_networkmanager_says_a_value_with_what_it_means(tmp_path):
+    h = make_host(tmp_path)
+    fake = FakeNmcli({UUID: {"connection.id": "Home", "ipv6.ip6-privacy": "0 (disabled)"}})
+
+    def nmcli(a):
+        r = fake(a)
+        if "modify" in a:
+            fake.connections[UUID]["ipv6.ip6-privacy"] = "2 (enabled, prefer temporary IP)"
+        return r
+    h.runner.handlers["nmcli"] = nmcli
+    log, res = go(h, NmSet(UUID, "Home", "ipv6.ip6-privacy", "2"))
+    assert res.ok, res
+
+
+def test_the_adapters_own_name_can_be_another_than_recorded(tmp_path):
+    h = make_host(tmp_path)
+    names = {"Name": "box-renamed", "Alias": "Printer"}
+
+    def bluetoothctl(a):
+        if a[1] == "show":
+            return CommandResult(a, 0, "Controller 00:11:22:33:44:55 (public)\n" + "".join(f"\t{k}: {v}\n" for k, v in names.items()) + "\tPowered: yes\n")
+        if a[1] == "reset-alias":
+            names["Alias"] = names["Name"]
+        return OK
+    h.runner.handlers["bluetoothctl"] = bluetoothctl
+    record = {"kind": "bluetooth", "what": "alias", "before": "box", "after": "Printer", "default_alias": True}
+    assert BluetoothSet.revert(record, P._ctx(h)).ok and names["Alias"] == "box-renamed"
+    names["Alias"] = "Printer"
+    assert not BluetoothSet.revert({**record, "default_alias": False}, P._ctx(h)).ok
+
+
 # ------------------------------------------------------------------ enabled, and running
+
+@pytest.mark.parametrize("now, want, commands", [
+    ("enabled active", "enabled active", []), ("enabled active", "disabled inactive", ["disable --now"]), ("disabled inactive", "enabled active", ["enable --now"]),
+    ("enabled active", "enabled inactive", ["stop"]), ("enabled inactive", "enabled active", ["start"]), ("enabled active", "disabled active", ["disable"]),
+    ("disabled active", "enabled active", ["enable"]), ("enabled inactive", "disabled active", ["disable", "start"]), ("disabled active", "enabled inactive", ["enable", "stop"]),
+    ("static active", "static inactive", ["stop"]), ("static inactive", "static active", ["start"]), ("enabled failed", "enabled inactive", [])])
+def test_the_commands_are_as_few_as_it_takes(now, want, commands):
+    assert UserUnitSet._to("x.timer", tuple(now.split()), tuple(want.split())) == [["systemctl", "--user", *c.split(), "x.timer"] for c in commands]
+
+
+@pytest.mark.parametrize("state, words", [
+    ("enabled active", "enabled"), ("disabled inactive", "disabled"), ("static inactive", "static"), ("enabled inactive", "enabled, and not running"),
+    ("disabled active", "disabled, and running"), ("enabled failed", "enabled, and not running (failed)"), ("disabled failed", "disabled, and not running (failed)")])
+def test_a_unit_in_words(state, words):
+    assert UserUnitSet._words(tuple(state.split())) == words
+
+
+@pytest.mark.parametrize("before, active, missing", [("enabled", None, ("disabled", "inactive")), ("disabled", None, ("enabled", "active")),
+                                                     ("disabled", "active", ("enabled", "active"))])
+def test_what_an_entry_leaves_out_follows_from_what_it_has(before, active, missing):
+    record = {"unit": UNIT, "before": before, **({"before_active": active} if active else {})}
+    assert UserUnitSet._was(record, "after") == missing
+    assert UserUnitSet._was(record, "before") == (before, active or {"enabled": "active", "disabled": "inactive"}[before])
+
+
+def test_a_unit_changed_by_hand_goes_back_when_the_user_says_so(tmp_path):
+    h = make_host(tmp_path)
+    h.runner.handlers["systemctl"] = sc = FakeUserSystemctl({UNIT: "disabled"})
+    log, res = go(h, UserUnitSet(UNIT, True))
+    sc.units[UNIT], sc.active[UNIT] = "masked", "active"
+    [r] = revert_entry(log.get(res.entry_id), h, log)
+    assert r.conflict and "now masked, and running" in r.message
+    [r] = revert_entry(log.get(res.entry_id), h, log, force=True)
+    assert r.ok and (sc.units[UNIT], sc.active[UNIT]) == ("disabled", "inactive")
+
+
+def test_an_older_entry_says_nothing_of_whether_it_runs(tmp_path):
+    h = make_host(tmp_path)
+    h.runner.handlers["systemctl"] = FakeUserSystemctl({UNIT: "enabled"}, {UNIT: "inactive"})
+    record = {"kind": "userunit", "unit": UNIT, "before": "disabled", "after": "enabled"}
+    assert UserUnitSet.changed_back(record, h) is None and UserUnitSet.changed_back({**record, "after_active": "active"}, h)
+
 
 STATES = list(itertools.product(("enabled", "disabled"), ("active", "inactive")))
 
