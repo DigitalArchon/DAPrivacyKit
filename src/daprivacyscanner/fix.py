@@ -1520,9 +1520,25 @@ class UserUnitSet(Action):
     whether it runs are two things: each is recorded, looked at once the step is done, and put back by itself. One that was enabled and had stopped was left running by
     Undo, one that ran without being enabled was stopped, and one that failed as it was started counted as set up (the review of 43020bf, group 3)."""
     kind = "userunit"
+    PUT_BACK = ("enabled", "disabled", "enabled-runtime")       # how one can have been for its change to be undone
 
     def __init__(self, unit: str, enable: bool, why: str = ""):
         self.unit, self.enable, self.why = unit, enable, why
+
+    def precheck(self, pc: Precheck) -> list[str]:
+        try:
+            state = self._state(pc.host, self.unit)[0]
+        except FixError as e:
+            return [*super().precheck(pc), f"{e}."]
+        return [*super().precheck(pc), *([why] if (why := self._stuck(state)) else [])]
+
+    def _stuck(self, state: str) -> str:
+        """Why a unit that is in this state isn't changed: it couldn't be put back in it. ("" for one that isn't there: `apply` says so.)"""
+        if state in (*self.PUT_BACK, "not-found"):
+            return ""
+        way = shell(["systemctl", "--user", "unmask", *(["--runtime"] if state == "masked-runtime" else []), self.unit])
+        return f"{self.unit} is {state}, " + (f"which keeps it off: `{way}` ends that." if state.startswith("masked") else
+                                              "which the app couldn't put back afterwards, so it leaves it as it is.")
 
     @staticmethod
     def _was(record: dict, which: str) -> tuple[str, str]:
@@ -1532,9 +1548,11 @@ class UserUnitSet(Action):
 
     @staticmethod
     def _to(unit: str, now: tuple[str, str], want: tuple[str, str]) -> list[list[str]]:
-        """The commands that take a unit from how it is to how it was, as few as it takes. (One that is static, say, can't be enabled or disabled.)"""
+        """The commands that take a unit from how it is to how it was, as few as it takes. (One that is static, say, can't be enabled or disabled.) One that was
+        enabled until the logout alone (`enable --runtime`) is that again once it is disabled: only the lasting link goes (systemctl 255, tried)."""
         enable, run = want[0] == "enabled", want[1] == "active"
-        flip, turn = want[0] in ("enabled", "disabled") and want[0] != now[0], run is not (now[1] == "active")
+        flip = want[0] in UserUnitSet.PUT_BACK and want[0] != now[0] and not (want[0] == "enabled-runtime" and now[0] == "disabled")
+        turn = run is not (now[1] == "active")
         verb, base = "enable" if enable else "disable", ["systemctl", "--user"]
         if flip and turn and enable is run:
             return [[*base, verb, "--now", unit]]
@@ -1549,7 +1567,7 @@ class UserUnitSet(Action):
 
     @staticmethod
     def undo_hint(record: dict) -> str:
-        if record["before"] not in ("enabled", "disabled"):
+        if record["before"] not in UserUnitSet.PUT_BACK:
             return ""
         return "; ".join(shell(c) for c in UserUnitSet._to(record["unit"], UserUnitSet._was(record, "after"), UserUnitSet._was(record, "before")))
 
@@ -1587,6 +1605,8 @@ class UserUnitSet(Action):
         before = self._state(ctx.host, self.unit)
         if before[0] == "not-found":
             raise FixError(f"There is no {self.unit} here, so it couldn't be turned {'on' if self.enable else 'off'}")
+        if why := self._stuck(before[0]):
+            raise FixError(why)
         had, failed, after = self._unit_dirs(ctx.host), "", None
         try:
             _change(ctx.host, "systemctl", "--user", "enable" if self.enable else "disable", "--now", self.unit)
@@ -1635,8 +1655,9 @@ class UserUnitSet(Action):
             return RevertResult(False, f"{e}, so it wasn't put back. Try it again")
 
         def as_before(state: tuple[str, str]) -> bool:
-            # (one whose file is gone is off; one that couldn't be enabled or disabled then is left at that)
-            return (state[0] == before[0] or before[0] not in ("enabled", "disabled") or state[0] == "not-found" and before[0] == "disabled") \
+            # (one whose file is gone is off; one that couldn't be enabled or disabled then is left at that; and what was to last until the logout alone is
+            # over once there was one)
+            return (state[0] == before[0] or before[0] not in UserUnitSet.PUT_BACK or state[0] in ("not-found", "disabled") and before[0] != "enabled") \
                 and (state[1] == "active") is (before[1] == "active")
         notes = remove_made_dirs(record.get("dirs") or []) if as_before(now) else []
         if as_before(now):

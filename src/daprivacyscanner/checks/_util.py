@@ -792,6 +792,8 @@ def user_unit_off(host: Host, unit: str) -> str:
     """Why a unit of the user's session that is to watch or clean up doesn't: "" where it is enabled and runs. An enabled one that failed, or was stopped, does nothing until
     the next login, and passed for one that does (the review of 43020bf, group 3)."""
     enabled, active = systemctl_state(host, "is-enabled", unit, user=True), systemctl_state(host, "is-active", unit, user=True)
+    if enabled == "enabled-runtime":
+        return f"{unit} is on only until you log out"
     if enabled != "enabled":
         return f"{unit} is {enabled or 'in an unknown state'}"
     return "" if active == "active" else f"{unit} doesn't run now ({active or 'in an unknown state'})"

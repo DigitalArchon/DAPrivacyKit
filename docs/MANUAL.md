@@ -830,7 +830,8 @@ fix.
   comment, or holds what a camera recorded along with a video, one whose cleaned copy couldn't be checked, or one that
   couldn't be cleaned at all (it can't be read, or there isn't room); the others are
   still cleaned, and the notification counts both. A file is taken once it has finished arriving. Nothing is
-  deleted.
+  deleted. It has to be a folder: with a link to another place there, nothing is cleaned, and the guide says how to
+  put that right.
 - **Right-click entries**: adds *Verify download…* and *Remove metadata…* to the file manager (Nemo,
   Dolphin, Nautilus).
 - **A Box for an app**: keeps an app you need but don't fully trust in a sandbox for good, with a home

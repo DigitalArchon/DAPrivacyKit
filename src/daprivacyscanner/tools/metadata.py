@@ -1515,6 +1515,17 @@ def outbox_dir(home: Path) -> Path:
     return Path(home) / OUTBOX
 
 
+def outbox_not_ready(folder: Path) -> str:
+    """Why nothing put in the Outbox would be cleaned, for what is there: "missing", "link" (nothing is read or moved through one), "file", "shut" (its
+    owner can't open it, or put anything in it); "" where it is a folder of its own. The worker goes by it, and so do the check and the guide: with a link
+    there, files were said to be cleaned that weren't (the review of 9a60707)."""
+    if folder.is_symlink():
+        return "link"
+    if not folder.is_dir():
+        return "file" if folder.exists() else "missing"
+    return "" if os.access(folder, os.R_OK | os.W_OK | os.X_OK) else "shut"
+
+
 def _free_name(folder: Path, name: str) -> Path:
     """`name` in `folder`, or "name (2).ext" and so on when it is taken: nothing is overwritten."""
     target = folder / name
@@ -1642,7 +1653,7 @@ def run_outbox(host: Host, folder: Path | None = None, settle: float = 2.0,
     from .transfer import open_for_writing
     folder = Path(folder) if folder else outbox_dir(host.home)
     run = OutboxRun()
-    if not folder.is_dir() or folder.is_symlink():
+    if outbox_not_ready(folder) not in ("", "shut"):    # (one that is shut: said, by notify_outbox_failed)
         return run
     ready: dict[Path, os.stat_result] = {}
     seen: dict[str, tuple[int, int, int]] = {}

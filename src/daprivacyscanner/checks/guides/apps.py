@@ -376,13 +376,23 @@ def shared_file_metadata(check, scan, outcome):
 def metadata_outbox(check, scan, outcome):
     from ...fix import MakeDir, UserUnitSet
     from ...tools import integration as I
+    from ...tools.metadata import outbox_dir, outbox_not_ready
     host = scan.host
     mat2 = installed(host, "mat2")
     command = I.program(host.environ)
     units = I.outbox_units(scan.paths.config_home, command)
     acts = []
-    outbox = host.home / "Outbox"
-    if not outbox.exists():
+    outbox = outbox_dir(host.home)
+    # what the app doesn't put right by itself, and how it is done: what a link leads to is somebody's, and stays as it is
+    in_the_way = {"link": ("~/Outbox is a link to another place, and the Outbox works only in a folder of its own.", "Remove the link: the folder it leads to stays, with "
+                           "what is in it. Then set the Outbox up again, which makes a folder, and copy what is still to be cleaned into that.", "unlink ~/Outbox"),
+                  "file": ("~/Outbox is a file, not a folder.", "Give the file another name. Then set the Outbox up again, which makes a folder.", "mv -i ~/Outbox ~/Outbox-old"),
+                  "shut": ("~/Outbox can't be opened, or nothing can be put in it.", "Give yourself the right to use it again.", "chmod u+rwx ~/Outbox")}
+
+    def blocks(host) -> str:
+        return in_the_way.get(outbox_not_ready(outbox_dir(host.home)), ("",))[0]
+    state = outbox_not_ready(outbox)
+    if state == "missing":
         acts.append(MakeDir(outbox, "~/Outbox", 0o700))
     for path, text in units.items():
         if read_text(host, path) != text:
@@ -390,7 +400,9 @@ def metadata_outbox(check, scan, outcome):
     from .._util import user_unit_off
     if acts or user_unit_off(host, f"{I.OUTBOX_UNIT}.path"):
         acts.append(UserUnitSet(f"{I.OUTBOX_UNIT}.path", True, "watch ~/Outbox from now on, and at every login"))
-    blockers = [] if outbox.is_dir() or not outbox.exists() else ["~/Outbox exists but isn't a folder: rename it first."]
+    for a in acts:
+        a.provided(blocks)
+    blockers = [f"{why} {in_the_way[state][1]}"] if (why := blocks(host)) else []
     why = I.command_problem(command, "the Outbox")      # not there, or where another account could replace it
     if why:
         blockers.append(why)
@@ -398,6 +410,7 @@ def metadata_outbox(check, scan, outcome):
                   commands=[] if mat2 else
                   [c for c in [install(scan, debian="mat2", fedora="mat2", arch="mat2", suse="mat2")] if c],
                   done=mat2),
+             *([Step("Make ~/Outbox a folder of its own", " ".join(in_the_way[state][:2]), commands=[in_the_way[state][2]])] if blocks(host) else []),
              Step("Set up ~/Outbox", "A folder in your home: put a copy of a photo or document in it, and within a few "
                   "seconds a copy without its hidden details appears in ~/Outbox/Cleaned.",
                   options=[option(check, "Set it up", acts, blockers=blockers, recommended=True, side_effects=[
@@ -406,7 +419,7 @@ def metadata_outbox(check, scan, outcome):
                       "It starts this copy of the app (" + shell(command) + "): if you move or delete it, the "
                       "app says so here and Set up… points the Outbox at the new one.",
                       "Reverting stops it and removes its units; ~/Outbox and what is in it stay."])],
-                  done=not acts),
+                  done=not acts and not blockers),
              Step("Using it", "Copy, don't move, what you want to share into ~/Outbox, then send the copy from "
                   "~/Outbox/Cleaned. What mat2 removes and can't remove: it strips metadata (location, author, camera, "
                   "software, dates); it can't change what is visible in the file itself (faces, text, a reflection), "

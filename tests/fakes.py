@@ -361,6 +361,7 @@ class FakeUserSystemctl:
     def __init__(self, units: dict[str, str] | None = None, active: dict[str, str] | None = None):
         self.units = dict(units or {})              # unit -> "enabled" | "disabled" | ...
         self.active = {u: "active" if s == "enabled" else "inactive" for u, s in self.units.items()} | dict(active or {})
+        self.until_logout = {u for u, s in self.units.items() if s == "enabled-runtime"}     # (a link of its own, which `disable` leaves)
         self.calls = []
 
     def __call__(self, argv):
@@ -377,7 +378,9 @@ class FakeUserSystemctl:
             return CommandResult(argv, 0 if self.units[unit] == "enabled" else 1, self.units[unit] + "\n")
         if verb == "is-active":
             return CommandResult(argv, 0 if self.active[unit] == "active" else 3, self.active[unit] + "\n")
-        if verb in ("enable", "disable"):
+        if verb == "disable" and unit in self.until_logout:
+            self.units[unit] = "enabled-runtime"
+        elif verb in ("enable", "disable"):
             self.units[unit] = verb + "d"
         if verb in ("start", "stop") or "--now" in a:
             self.active[unit] = "active" if verb in ("start", "enable") else "inactive"

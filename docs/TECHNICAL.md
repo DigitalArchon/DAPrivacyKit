@@ -542,7 +542,7 @@ once it is put back, and compared as values, not as text (`300` is read as `uint
 (locked by the administrator, or put back by a program) fails the step with what it is now; one that didn't go back
 isn't "reverted" and can be tried again. `UserUnitSet` records whether a unit was enabled and whether it ran, two
 things (`--now` made them one: Undo started an Outbox that had been stopped), changes nothing where systemctl doesn't say,
-and puts each back by itself. The checks of what a unit does (the Outbox, the daily clean-up) want it enabled *and*
+and puts each back by itself, one that was on until the logout alone (`enable --runtime`) too. One it couldn't put back (static, linked, masked…) is refused before the plan's first step. The checks of what a unit does (the Outbox, the daily clean-up) want it enabled *and*
 running (`_util.user_unit_off`), and their guides start one that stopped. A `WriteFile` may name a command run after writing and again after reverting (`then`):
 `bus_reload` has the session bus read its service files again, which dbus-broker needs before it sees a user
 service file (an override starting `/bin/false`) in a folder made since it started. KDE settings are compared
@@ -3049,6 +3049,8 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
   look (`OutboxLooks`); a stalled copy was cleaned half-written before. The working copy goes in the runtime folder
   when it has room for it and the cleaned copy (`_outbox_work`), else in a hidden folder inside `~/Outbox`, on the
   disk the original is on, never `/tmp`. A run that stops anyway says so in a notification. Nothing is deleted.
+  `~/Outbox` has to be a folder of its own: the worker reads and moves nothing through a link, so where it is a link, a file, shut or gone the check doesn't pass, and the guide says what
+  to do (`metadata.outbox_not_ready`, which all three go by). What a link leads to isn't changed.
 - **File chooser** (`tools/pick.py`): pywebview's dialog in the window, zenity or kdialog in a browser, else a
   typed path. In the window, what GTK's chooser adds to the recent-files list (every file chosen, and a rewrite of
   the whole list that drops entries older than 30 days, then again as the app quits) is put back as it was, byte for
