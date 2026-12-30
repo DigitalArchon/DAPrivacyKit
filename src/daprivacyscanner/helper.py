@@ -8315,7 +8315,7 @@ def handle(line: str) -> dict:
     except json.JSONDecodeError:
         return {"id": None, "ok": False, "error": "bad request"}
     except Exception as e:  # noqa: BLE001 - report, never crash mid-session
-        return {"id": rid, "ok": False, "error": f"{type(e).__name__}"}
+        return {"id": rid, "ok": False, "error": _why(e)}      # (No space left on device; without a path)
     finally:
         REQUEST_ID, CURRENT, DEADLINE = None, None, None
 

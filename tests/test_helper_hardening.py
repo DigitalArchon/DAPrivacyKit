@@ -498,6 +498,7 @@ def test_a_write_that_fails_part_way_leaves_a_record_not_a_change(root, monkeypa
     reply = helper.handle(json.dumps({"id": 1, "action": "write_dropin", "args": {
         "name": "sleep", "settings": {"AllowHibernation": "no"}, "change_id": "a" * 32}}))
     assert not reply["ok"] and "change_id" not in reply                  # nothing left to put back
+    assert reply["error"] == "No space left on device"                   # (it was "OSError")
     assert not (root / "etc/systemd/sleep.conf.d/60-daprivacyscanner.conf").exists()
     assert not (root / "var/lib/daprivacyscanner").exists()
     [c] = call("list_changes")["changes"]
