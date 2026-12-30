@@ -60,7 +60,7 @@ const routes = {
 };
 const planBodies = [];
 const toolBodies = {};
-let metaJob = null, metaPolls = 0, outboxOn = true, outboxPermanent = false;
+let metaJob = null, metaPolls = 0, outboxOn = true, outboxPermanent = "";
 const metaSummary = (path, rel, groups, cleanable = true) => ({ path, name: rel.split("/").pop(), rel, root: null, tool: "exiftool",
   error: "", supported: true, cleanable, count: groups.reduce((n, g) => n + g[1], 0),
   groups: groups.map(([id, count, value]) => ({ id, title: id === "location" ? "Where it was made" : id, count,
@@ -1510,12 +1510,17 @@ check(toolBodies.outbox?.on === false && $$(".modal .browser-tool button").some(
       "it can be turned off, and on again");
 $$(".modal .browser-tool button").find(b => b.textContent === "Turn on the Outbox for Tor Browser").click(); await tick(); await tick();
 check(toolBodies.outbox?.on === true, "turned on again");
-outboxOn = false; outboxPermanent = true;
+outboxOn = false; outboxPermanent = "on";
 $$(".modal .browser-tool button").find(b => b.textContent === "Refresh").click(); await tick(); await tick();
 check(text(".modal .browser-tool").includes("You have the Outbox set up (~/Outbox)")
       && $$(".modal .browser-tool button").some(b => b.textContent === "Open ~/Outbox/Cleaned"),
       "with the permanent Outbox set up, the panel says to use that one");
-outboxOn = true; outboxPermanent = false;
+outboxPermanent = "stopped";                                // set up, and its unit failed: nothing is cleaned there
+$$(".modal .browser-tool button").find(b => b.textContent === "Refresh").click(); await tick(); await tick();
+check(text(".modal .browser-tool").includes("is set up but doesn't run now") && !text(".modal .browser-tool").includes("You have the Outbox set up")
+      && $$(".modal .browser-tool button").some(b => b.textContent === "Turn on the Outbox for Tor Browser"),
+      "one that is set up and doesn't watch isn't offered as the one to use");
+outboxOn = true; outboxPermanent = "";
 $$(".modal .browser-tool button").find(b => b.textContent === "Add a file to upload…").click(); await tick(); await tick(); await tick();
 check(toolBodies.upload?.browser === "tor" && toolBodies.upload.clean === true && toolBodies.upload.paths[0] === "/home/a/Downloads/photo.jpg",
       "a file to upload is copied in, its metadata removed: " + JSON.stringify(toolBodies.upload));
@@ -1902,12 +1907,14 @@ $("#presentation-chip").click(); await tick(); await tick();
 check(presCalls.at(-1) === "off" && $("#presentation-chip").classList.contains("hidden"), "the top bar's button turns it off");
 check($$("#toasts .toast").some(t => t.textContent.includes("Notification banners were changed meanwhile")),
       "and says, in plain words, when a setting the user changed was kept");
-window.eval("S").presentation = { on: true, since: 1790000000, lapsed: ["Do Not Disturb on"] }; window.renderTop();
-check($("#presentation-chip").textContent.includes("Do Not Disturb ended"),
-      "after a restart on KDE the top bar says Do Not Disturb ended, though Presentation mode is on");
+window.presentationIs({ on: true, since: 1790000000, lapsed: ["Notifications show"],
+                        notes: ["Notifications show, although Presentation mode is on. Turn it on again before you share your screen."] });
+check($("#presentation-chip").textContent.includes("not fully on") && $("#presentation-chip").title.startsWith("Notifications show, although"),
+      "banners turned back on in the desktop's own menu: the top bar says that Presentation mode isn't fully on, and why");
+check($$(".toast").some(t => t.textContent.includes("Notifications show, although")), "and a message says so as it happens");
 $("#presentation-chip").click(); await tick(); await tick();
 check(presCalls.at(-1) === "renew" && $("#presentation-chip").textContent.includes("Turn off"), "and its button takes it up again");
-window.eval("S").presentation = { on: false, since: null, lapsed: [] }; window.renderTop();
+window.presentationIs({ on: false, since: null, lapsed: [], notes: [] });
 
 // camera and microphone: a live view, asked again while it is open, and no longer once closed
 await window.openInuse(); await tick();

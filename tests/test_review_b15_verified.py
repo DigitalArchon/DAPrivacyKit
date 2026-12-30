@@ -1,0 +1,495 @@
+"""The review of 43020bf, group 3: what a command answered isn't what happened. A setting that wasn't taken isn't "applied",
+one that didn't go back isn't "reverted"; a unit being enabled and running are two things, each recorded and put back; and
+Presentation mode, the Outbox and the daily clean-up say what is so now."""
+
+from __future__ import annotations
+
+import itertools
+
+import pytest
+
+from conftest import make_host, make_scan
+from daprivacyscanner.checks import load_all
+from daprivacyscanner.checks._util import systemctl_state
+from daprivacyscanner.checks.guides import TMPFILES_TIMER
+from daprivacyscanner.fix import BluetoothSet, FixError, FixPlan, GSettingsSet, KConfigSet, NmSet, UserUnitSet, XfconfSet, _gvariant, apply_plan, revert_entry
+from daprivacyscanner.host import CANT_RUN, TIMED_OUT, CommandResult, NoAnswer
+from daprivacyscanner.tools import integration
+from daprivacyscanner.tools import presentation as P
+from daprivacyscanner.undo import UndoLog
+from fakes import OK, FakeGSettings, FakeKwriteconfig, FakeNmcli, FakeUserSystemctl, fail
+from test_guides import build
+from test_presentation import DISABLED, ENABLED, NOTIF, FakeInhibitor, gnome_host
+
+UNIT = "daprivacyscanner-outbox.path"
+
+
+def log_for(h):
+    return UndoLog(h.home / ".local/state/daprivacyscanner")
+
+
+def go(h, *actions):
+    log = log_for(h)
+    return log, apply_plan(FixPlan("x", "t", list(actions)), h, log)
+
+
+# ------------------------------------------------------------------ a setting that isn't taken, or doesn't go back
+
+class Xfconf:
+    def __init__(self, value):
+        self.value = value
+
+    def __call__(self, a):
+        if "-r" in a:
+            self.value = None
+        elif "-s" in a:
+            self.value = a[-1]
+        elif self.value is None:
+            return fail("Property does not exist")
+        return CommandResult(a, 0, "" if "-s" in a or "-r" in a else f"{self.value}\n")
+
+
+class Bluetooth:
+    def __init__(self):
+        self.value = {"discoverable": "yes"}
+
+    def __call__(self, a):
+        if a[1] == "show":
+            return CommandResult(a, 0, "Controller 00:11:22:33:44:55 (public)\n\tName: box\n\tAlias: box\n"
+                                       f"\tPowered: yes\n\tDiscoverable: {self.value['discoverable']}\n\tPairable: no\n")
+        self.value["discoverable"] = {"on": "yes", "off": "no"}[a[2]]
+        return OK
+
+
+UUID = "11111111-2222-3333-4444-555555555555"
+
+
+def settings(tmp_path):
+    """Every kind of setting, on a computer of its own: (its name, the host, what its program holds, the step, whether a call writes)."""
+    def one(name, program, fake, step, writes):
+        h = make_host(tmp_path / name, home_files={".config/klipperrc": "[General]\nKeepClipboardContents=true\n"} if name == "kde" else {})
+        if name == "kde":
+            fake, step = FakeKwriteconfig(h.home / ".config"), step(h)
+        h.runner.handlers[program] = fake
+        return h, fake, step, writes
+    return {
+        "gnome": lambda: one("gnome", "gsettings", FakeGSettings({("org.gnome.desktop.privacy", "remember-recent-files"): "true"}),
+                             GSettingsSet("org.gnome.desktop.privacy", "remember-recent-files", "false"), lambda a: a[1] in ("set", "reset")),
+        "xfce": lambda: one("xfce", "xfconf-query", Xfconf("true"), XfconfSet("xfce4-notifyd", "/log", "bool", "false"), lambda a: "-s" in a or "-r" in a),
+        "kde": lambda: one("kde", "kwriteconfig6", None, lambda h: KConfigSet("kwriteconfig6", h.home / ".config/klipperrc", "klipperrc", "General",
+                                                                              "KeepClipboardContents", "false"), lambda a: True),
+        "network": lambda: one("network", "nmcli", FakeNmcli({UUID: {"connection.id": "Home", "ipv6.ip6-privacy": "0"}}),
+                               NmSet(UUID, "Home", "ipv6.ip6-privacy", "2"), lambda a: "modify" in a),
+        "bluetooth": lambda: one("bluetooth", "bluetoothctl", Bluetooth(), BluetoothSet("discoverable", "off"), lambda a: a[1] != "show"),
+    }
+
+
+KINDS = ["gnome", "xfce", "kde", "network", "bluetooth"]
+
+
+@pytest.fixture(autouse=True)
+def no_waiting(monkeypatch):
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+
+def ignoring(h, program, fake, writes, on):
+    """That program, saying that all is well of a write it leaves undone, while `on`."""
+    h.runner.handlers[program] = lambda a: OK if on["ignores"] and writes(a) else fake(a)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_setting_that_isnt_taken_isnt_applied(tmp_path, kind):
+    h, fake, step, writes = settings(tmp_path)[kind]()
+    program = next(iter(h.runner.handlers))
+    ignoring(h, program, fake, writes, {"ignores": True})
+    log, res = go(h, step)
+    assert not res.ok and "didn't take" in res.error, res
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_setting_that_doesnt_go_back_stays_to_be_reverted(tmp_path, kind):
+    h, fake, step, writes = settings(tmp_path)[kind]()
+    program, on = next(iter(h.runner.handlers)), {"ignores": False}
+    ignoring(h, program, fake, writes, on)
+    log, res = go(h, step)
+    assert res.ok, res
+    on["ignores"] = True
+    [r] = revert_entry(log.get(res.entry_id), h, log)
+    assert not r.ok and not r.conflict and "back" in r.message and "Try it again" in r.message, r
+    on["ignores"] = False
+    [r] = revert_entry(log.get(res.entry_id), h, log)
+    assert r.ok and log.get(res.entry_id)["state"] == "reverted"
+
+
+def test_a_setting_that_cant_be_read_again_is_kept_to_be_reverted(tmp_path):
+    h = make_host(tmp_path)
+    xf, reads = Xfconf("true"), []
+
+    def program(a):
+        if "-s" in a or "-r" in a:
+            return xf(a)
+        reads.append(a)
+        return CommandResult(a, TIMED_OUT, "", "timed out") if len(reads) > 1 else xf(a)
+    h.runner.handlers["xfconf-query"] = program
+    log, res = go(h, XfconfSet("xfce4-notifyd", "/log", "bool", "false"))
+    assert not res.ok and "didn't answer" in res.error and xf.value == "false"
+    h.runner.handlers["xfconf-query"] = xf
+    [r] = revert_entry(log.get(res.entry_id), h, log)
+    assert r.ok and xf.value == "true"
+
+
+def test_a_setting_that_isnt_set_goes_back_to_not_set(tmp_path):
+    h = make_host(tmp_path)
+    h.runner.handlers["xfconf-query"] = xf = Xfconf(None)
+    log, res = go(h, XfconfSet("xfce4-notifyd", "/log", "bool", "false"))
+    assert res.ok and xf.value == "false"
+    [r] = revert_entry(log.get(res.entry_id), h, log)
+    assert r.ok and xf.value is None
+
+
+@pytest.mark.parametrize("one, other, same", [
+    ("300", "uint32 300", True), ("[]", "@as []", True), ("'x'", '"x"', True), ("['a','b']", "['a', 'b']", True), ("1", "1.0", True),
+    ("true", "false", False), ("['a', 'b']", "['b', 'a']", False), ("'300'", "300", False), ("'uint32 3'", "3", False), ("[]", "['a']", False)])
+def test_values_of_gsettings_compare_by_what_they_say(one, other, same):
+    assert (_gvariant(one) == _gvariant(other)) is same
+
+
+# ------------------------------------------------------------------ enabled, and running
+
+STATES = list(itertools.product(("enabled", "disabled"), ("active", "inactive")))
+
+
+@pytest.mark.parametrize("before", STATES)
+@pytest.mark.parametrize("enable", [True, False])
+def test_a_unit_goes_back_to_what_it_was_in_both(tmp_path, before, enable):
+    h = make_host(tmp_path)
+    h.runner.handlers["systemctl"] = sc = FakeUserSystemctl({UNIT: before[0]}, {UNIT: before[1]})
+    log, res = go(h, UserUnitSet(UNIT, enable))
+    assert res.ok and (sc.units[UNIT], sc.active[UNIT]) == (("enabled", "active") if enable else ("disabled", "inactive"))
+    [r] = revert_entry(log.get(res.entry_id), h, log)
+    assert r.ok and (sc.units[UNIT], sc.active[UNIT]) == before, r
+    hint = UserUnitSet.undo_hint(log.get(res.entry_id)["records"][0])
+    assert bool(hint) is (before != (("enabled", "active") if enable else ("disabled", "inactive")))
+
+
+def test_one_enabled_that_doesnt_start_is_not_set_up_and_can_be_put_back(tmp_path):
+    h = make_host(tmp_path)
+    sc = FakeUserSystemctl({UNIT: "disabled"})
+
+    def failing(a):
+        r = sc(a)
+        if "enable" in a:
+            sc.active[UNIT] = "failed"
+            return fail(f"Job for {UNIT} failed.")
+        return r
+    h.runner.handlers["systemctl"] = failing
+    with pytest.raises(FixError) as e:
+        UserUnitSet(UNIT, True).apply(P._ctx(h))
+    assert (e.value.record["after"], e.value.record["after_active"]) == ("enabled", "failed")       # half of it is done, and known
+    sc.units[UNIT], sc.active[UNIT] = "disabled", "inactive"
+    log, res = go(h, UserUnitSet(UNIT, True))
+    assert not res.ok and "failed" in res.error and sc.units[UNIT] == "disabled" and not any("NOT" in x for x in res.rolled_back), res
+
+
+@pytest.mark.parametrize("then", ["failed", "inactive"])
+def test_one_that_systemctl_said_was_started_and_wasnt(tmp_path, then):
+    h = make_host(tmp_path)
+    sc = FakeUserSystemctl({UNIT: "disabled"})
+
+    def skipped(a):
+        r = sc(a)
+        if "--now" in a:
+            sc.active[UNIT] = then
+        return r
+    h.runner.handlers["systemctl"] = skipped
+    log, res = go(h, UserUnitSet(UNIT, True))
+    assert not res.ok and f"does not run ({then})" in res.error
+    assert sc.units[UNIT] == "disabled" and res.rolled_back == [f"{UNIT} back to disabled"], res
+
+
+def test_one_that_systemctl_left_as_it_was_has_nothing_to_put_back(tmp_path):
+    h = make_host(tmp_path)
+    sc = FakeUserSystemctl({UNIT: "disabled"})
+    h.runner.handlers["systemctl"] = lambda a: OK if "enable" in a else sc(a)
+    log, res = go(h, UserUnitSet(UNIT, True))
+    assert not res.ok and "is disabled, though systemctl said" in res.error
+    assert not [e for e in log.entries() if e.get("records")]
+
+
+def test_one_that_cant_be_read_afterwards_is_kept_to_be_put_back(tmp_path):
+    h = make_host(tmp_path)
+    sc, on = FakeUserSystemctl({UNIT: "disabled"}), {"answers": True}
+
+    def systemctl(a):
+        if a[2].startswith("is-") and not on["answers"]:
+            return CommandResult(a, 1, "", "Failed to connect to bus: Connection refused")
+        if "enable" in a:
+            on["answers"] = False
+        return sc(a)
+    h.runner.handlers["systemctl"] = systemctl
+    log, res = go(h, UserUnitSet(UNIT, True))
+    assert not res.ok and "couldn't be read" in res.error and sc.units[UNIT] == "enabled"
+    [r] = revert_entry(log.get(res.entry_id), h, log)
+    assert not r.ok and not r.conflict and "Try it again" in r.message and sc.units[UNIT] == "enabled"      # nothing is done blind
+    on["answers"] = True
+    [r] = revert_entry(log.get(res.entry_id), h, log)
+    assert r.ok and (sc.units[UNIT], sc.active[UNIT]) == ("disabled", "inactive")
+
+
+def test_one_that_cant_be_read_beforehand_is_left_alone(tmp_path):
+    h = make_host(tmp_path)
+    calls = []
+
+    def systemctl(a):
+        calls.append(a)
+        return CommandResult(a, TIMED_OUT, "", "timed out")
+    h.runner.handlers["systemctl"] = systemctl
+    log, res = go(h, UserUnitSet(UNIT, True))
+    assert not res.ok and "couldn't be read" in res.error and not [a for a in calls if "enable" in a]
+
+
+def test_one_there_isnt(tmp_path):
+    h = make_host(tmp_path)
+    h.runner.handlers["systemctl"] = FakeUserSystemctl({})
+    log, res = go(h, UserUnitSet(UNIT, True))
+    assert not res.ok and "There is no" in res.error
+
+
+@pytest.mark.parametrize("since, ok, conflict", [
+    (("enabled", "failed"), True, False),               # stopped by itself: the running part is as it was before already, the rest goes back
+    (("disabled", "active"), True, False),              # turned off by hand, and it still runs: that part goes back
+    (("disabled", "inactive"), True, False),            # already
+    (("masked", "inactive"), False, True)])             # something else was made of it
+def test_what_was_changed_since_is_judged_for_each(tmp_path, since, ok, conflict):
+    h = make_host(tmp_path)
+    h.runner.handlers["systemctl"] = sc = FakeUserSystemctl({UNIT: "disabled"})
+    log, res = go(h, UserUnitSet(UNIT, True))
+    sc.units[UNIT], sc.active[UNIT] = since
+    [r] = revert_entry(log.get(res.entry_id), h, log)
+    assert (r.ok, r.conflict) == (ok, conflict), r
+    if ok:
+        assert sc.units[UNIT] == "disabled" and sc.active[UNIT] != "active"
+
+
+def test_a_unit_that_doesnt_go_back_stays_to_be_reverted(tmp_path):
+    h = make_host(tmp_path)
+    sc, on = FakeUserSystemctl({UNIT: "disabled"}), {"restarts": False}
+
+    def systemctl(a):
+        r = sc(a)
+        if "disable" in a and on["restarts"]:
+            sc.active[UNIT] = "active"
+        return r
+    h.runner.handlers["systemctl"] = systemctl
+    log, res = go(h, UserUnitSet(UNIT, True))
+    on["restarts"] = True
+    [r] = revert_entry(log.get(res.entry_id), h, log)
+    assert not r.ok and not r.conflict and "couldn't be put back as it was" in r.message
+    assert log.get(res.entry_id)["state"] != "reverted"
+    on["restarts"] = False
+    [r] = revert_entry(log.get(res.entry_id), h, log)
+    assert r.ok and (sc.units[UNIT], sc.active[UNIT]) == ("disabled", "inactive")
+
+
+@pytest.mark.parametrize("before, after", [("disabled", "enabled"), ("enabled", "disabled"), ("static", "static")])
+def test_an_entry_of_an_earlier_version_goes_back_as_it_did(tmp_path, before, after):
+    h = make_host(tmp_path)
+    h.runner.handlers["systemctl"] = sc = FakeUserSystemctl({UNIT: after})
+    record = {"kind": "userunit", "unit": UNIT, "before": before, "after": after, "dirs": [], "text": "x"}
+    r = UserUnitSet.revert(record, P._ctx(h))
+    assert r.ok and sc.units[UNIT] == before
+    assert UserUnitSet.changed_back({**record, "after": after}, h) == (None if before == after else f"{UNIT} is {before} again (the fix left it {after})")
+
+
+def test_what_ended_by_itself_is_said_of_the_entry(tmp_path):
+    h = make_host(tmp_path)
+    h.runner.handlers["systemctl"] = sc = FakeUserSystemctl({UNIT: "disabled"})
+    log, res = go(h, UserUnitSet(UNIT, True))
+    record = log.get(res.entry_id)["records"][0]
+    assert UserUnitSet.changed_back(record, h) is None
+    sc.active[UNIT] = "failed"
+    assert "does not run any more (failed)" in UserUnitSet.changed_back(record, h)
+
+
+@pytest.mark.parametrize("r, state", [
+    ((4, "not-found\n", ""), "not-found"), ((3, "inactive\n", ""), "inactive"), ((0, "enabled\n", ""), "enabled"), ((1, "", ""), ""),
+    ((1, "", "Failed to get unit file state for x: No such file or directory"), ""), ((4, "", "Unit x could not be found."), ""),
+    ((1, "", "Failed to get unit file state for x: Access denied"), None), ((1, "", "Failed to connect to bus: No medium found"), None),
+    ((1, "", "Something new"), None), ((-9, "", ""), None), ((TIMED_OUT, "", ""), None), ((CANT_RUN, "", ""), None)])
+def test_only_a_unit_there_isnt_has_no_state(tmp_path, r, state):
+    h = make_host(tmp_path)
+    h.runner.handlers["systemctl"] = lambda a: CommandResult(a, *r)
+    if state is None:
+        with pytest.raises(NoAnswer):
+            systemctl_state(h, "is-enabled", "x")
+    else:
+        assert systemctl_state(h, "is-enabled", "x") == state
+
+
+# ------------------------------------------------------------------ the watcher and the daily clean-up
+
+def outbox(tmp_path, cat, monkeypatch, enabled, active):
+    exe = tmp_path / "bin/daprivacyscanner"
+    exe.parent.mkdir(parents=True)
+    exe.write_text("#!/bin/sh\n")
+    exe.chmod(0o755)
+    monkeypatch.setattr(integration, "program", lambda environ: [str(exe)])
+    monkeypatch.setattr(integration, "unsafe_place", lambda path, uid=None: "")
+    h = make_host(tmp_path, installed=("mat2",))
+    (h.home / "Outbox").mkdir(mode=0o700)
+    for p, content in integration.outbox_units(h.home / ".config", integration.program(h.environ)).items():
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content)
+    h.runner.handlers["systemctl"] = sc = FakeUserSystemctl({UNIT: enabled}, {UNIT: active})
+    return h, sc
+
+
+@pytest.mark.parametrize("enabled, active", STATES)
+def test_the_outbox_watches_only_where_its_unit_runs(tmp_path, cat, monkeypatch, enabled, active):
+    h, sc = outbox(tmp_path, cat, monkeypatch, enabled, active)
+    r = load_all()["app.metadata_outbox"](cat["app.metadata_outbox"]).detect(make_scan(h))
+    watched = (enabled, active) == ("enabled", "active")
+    assert (r.status.value == "pass") is watched, r
+    if watched:
+        return
+    assert "what you put in it isn't cleaned" in r.summary
+    g = build(cat, h, "app.metadata_outbox")
+    plan = next(p for p in g.plans if any(isinstance(a, UserUnitSet) for a in p.actions))
+    log = log_for(h)
+    res = apply_plan(plan, h, log)
+    assert res.ok and (sc.units[UNIT], sc.active[UNIT]) == ("enabled", "active")
+    assert load_all()["app.metadata_outbox"](cat["app.metadata_outbox"]).detect(make_scan(h)).status.value == "pass"
+
+
+@pytest.mark.parametrize("key, folder", [("desk.screenshots", "Pictures/Screenshots"), ("desk.thumbnails", ".cache/thumbnails/normal")])
+def test_a_rule_the_clean_up_doesnt_apply_isnt_one(tmp_path, cat, key, folder):
+    name = key.split(".")[1]
+    h = make_host(tmp_path, installed=("systemd-tmpfiles",), home_files={f"{folder}/a.png": "x" * 100})
+    where = h.home / folder if name == "screenshots" else h.home / ".cache/thumbnails"
+    rule = h.home / f".config/user-tmpfiles.d/60-daprivacyscanner-{name}.conf"
+    rule.parent.mkdir(parents=True)
+    rule.write_text(f"e {where} - - - cmM:30d\n")
+    h.runner.handlers["systemctl"] = sc = FakeUserSystemctl({TMPFILES_TIMER: "enabled"}, {TMPFILES_TIMER: "failed"})
+    r = load_all()[key](cat[key]).detect(make_scan(h))
+    said = {e.label: e.value for e in r.evidence}
+    assert r.status.value != "pass" and any("isn't applied" in str(v) and "doesn't run now (failed)" in str(v) for v in said.values()), r
+    sc.active[TMPFILES_TIMER] = "active"
+    r = load_all()[key](cat[key]).detect(make_scan(h))
+    assert not any("isn't applied" in str(e.value) for e in r.evidence)
+
+
+# ------------------------------------------------------------------ Presentation mode
+
+CINNAMON = ("org.cinnamon.desktop.notifications", "display-notifications")
+
+
+def test_banners_turned_on_again_are_said_and_turned_off_again(tmp_path):
+    h, gs = gnome_host(tmp_path, desktop="X-Cinnamon")
+    assert P.turn_on(h)["lapsed"] == []
+    gs.values[CINNAMON] = "true"
+    st = P.status(h)
+    assert st["on"] and st["lapsed"] == ["Notifications show"] and "Turn it on again" in st["notes"][0]
+    assert P.renew(h)["lapsed"] == [] and gs.values[CINNAMON] == "false" and len(P._load(h)["records"]) == 1
+    assert P.turn_off(h)["kept"] == [] and gs.values[CINNAMON] == "true"
+    # and turned on again by the user, for good: that is how it stays
+    P.turn_on(h)
+    gs.values[CINNAMON] = "true"
+    assert P.turn_off(h)["on"] is False and gs.values[CINNAMON] == "true"
+
+
+def test_a_clipboard_history_that_shows_again(tmp_path):
+    h, gs = gnome_host(tmp_path)
+    P.turn_on(h)
+    gs.values[DISABLED] = "['other@x']"                     # turned on again, and another turned off
+    st = P.status(h)
+    assert st["lapsed"] == ["Clipboard Indicator shows what you copied, in the panel"]
+    assert P.renew(h)["lapsed"] == [] and "clipboard-indicator@tudmotu.com" in gs.values[DISABLED] and "other@x" in gs.values[DISABLED]
+    P.turn_off(h)
+    assert gs.values[DISABLED] == "['other@x']"             # what the user made of it, not what it was at first
+    # another extension turned off beside it: nothing shows, nothing to say
+    P.turn_on(h)
+    gs.values[DISABLED] = "['other@x', 'clipboard-indicator@tudmotu.com', 'third@x']"
+    assert P.status(h)["lapsed"] == []
+
+
+def test_a_clipboard_program_started_since(tmp_path):
+    copyq = {"runs": False, "on": True}
+
+    def cq(a):
+        if not copyq["runs"]:
+            return fail("Cannot connect to server! Start CopyQ server first.")
+        if a[1] == "monitoring":
+            return CommandResult(a, 0, f"{str(copyq['on']).lower()}\n")
+        copyq["on"] = a[1] == "enable"
+        return OK
+    h, gs = gnome_host(tmp_path, values={NOTIF: "true", ENABLED: "@as []", DISABLED: "@as []"}, extra={"copyq": cq})
+    st = P.turn_on(h)
+    assert st["lapsed"] == [] and st["notes"] == []
+    copyq["runs"] = True
+    assert P.status(h)["lapsed"] == ["CopyQ records what you copy"]
+    assert P.renew(h)["lapsed"] == [] and copyq["on"] is False
+    P.turn_off(h)
+    assert copyq["on"] is True and gs.values[NOTIF] == "true"
+
+
+def test_what_cant_be_read_is_said(tmp_path):
+    h, gs = gnome_host(tmp_path)
+    P.turn_on(h)
+    h.runner.handlers["gsettings"] = lambda a: CommandResult(a, TIMED_OUT, "", "timed out")
+    st = P.status(h)
+    assert st["on"] and "couldn't be read" in st["notes"][0] and "Notification banners off" in st["notes"][0]
+
+
+def test_do_not_disturb_and_banners_that_wont_go_off_again(tmp_path, monkeypatch):
+    fake = FakeInhibitor()
+    monkeypatch.setattr(P, "INHIBITOR", fake)
+    h, gs = gnome_host(tmp_path, desktop="X-Cinnamon")
+    P.turn_on(h)
+    gs.values[CINNAMON] = "true"
+    held = h.runner.handlers["gsettings"]
+    h.runner.handlers["gsettings"] = lambda a: OK if a[1] == "set" else held(a)
+    with pytest.raises(P.FixError, match="didn't take"):
+        P.renew(h)
+    assert P.status(h)["lapsed"] == ["Notifications show"]
+    h.runner.handlers["gsettings"] = held
+    P.renew(h)
+    P.turn_off(h)
+    assert gs.values[CINNAMON] == "true"
+
+
+def test_what_is_left_of_turning_it_off_hides_nothing_any_more(tmp_path):
+    copyq = {"runs": True, "on": True}
+
+    def cq(a):
+        if not copyq["runs"]:
+            return fail("Cannot connect to server!")
+        if a[1] == "monitoring":
+            return CommandResult(a, 0, f"{str(copyq['on']).lower()}\n")
+        copyq["on"] = a[1] == "enable"
+        return OK
+    h, gs = gnome_host(tmp_path, extra={"copyq": cq})
+    P.turn_on(h)
+    copyq["runs"] = False
+    off = P.turn_off(h)
+    assert off["on"] and off["lapsed"] == [] and "couldn't be put back: CopyQ stops recording" in off["notes"][0]
+    assert P.renew(h)["on"] and gs.values[NOTIF] == "true"          # it was turned off: nothing is hidden again
+    copyq["runs"] = True
+    assert P.turn_off(h)["on"] is False and copyq["on"]
+
+
+def test_plasma_is_given_the_time_to_write_what_it_changed(tmp_path, monkeypatch):
+    from fakes import APPLETSRC_6, FakePlasmaShell
+    monkeypatch.setattr(P, "INHIBITOR", FakeInhibitor())
+    h = make_host(tmp_path, env={"XDG_CURRENT_DESKTOP": "KDE", "KDE_SESSION_VERSION": "6"},
+                  home_files={".config/plasma-org.kde.plasma.desktop-appletsrc": APPLETSRC_6}, files={"/proc/3/comm": "plasmashell\n"})
+    h.runner.handlers["qdbus6"] = FakePlasmaShell(h.home / ".config", h.home / ".local/share")
+    rc = h.home / ".config/plasma-org.kde.plasma.desktop-appletsrc"
+    P.turn_on(h)
+    rc.write_text(APPLETSRC_6)                              # as it is until plasmashell saves
+    assert P.status(h)["lapsed"] == []
+    data = P._load(h)
+    for r in data["records"]:
+        r["at"] -= P.PLASMA_SAVES + 1
+    P._save(h, data)
+    assert P.status(h)["lapsed"] == ["Klipper (Plasma's clipboard history) records what you copy"]
+    assert P.renew(h)["lapsed"] == []

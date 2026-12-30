@@ -122,6 +122,8 @@ def test_what_is_already_back_as_it_was_is_no_conflict(tmp_path):
     def systemctl(argv):
         if "is-enabled" in argv:
             return CommandResult(argv, 0, unit["state"] + "\n", "")
+        if "is-active" in argv:
+            return CommandResult(argv, 0, "active\n" if unit["state"] == "enabled" else "inactive\n", "")
         unit["state"] = "enabled" if "enable" in argv else "disabled"
         return CommandResult(argv, 0, "", "")
     host.runner.handlers["systemctl"] = systemctl
@@ -570,6 +572,8 @@ def test_the_folders_systemctl_made_to_enable_a_unit_go_when_it_is_disabled_agai
         verb, unit = argv[2], argv[-1]
         if verb == "is-enabled":
             return CommandResult(argv, 0, state[unit] + "\n")
+        if verb == "is-active":
+            return CommandResult(argv, 0, "active\n" if state[unit] == "enabled" else "inactive\n")
         state[unit] = "enabled" if verb == "enable" else "disabled"
         link = wants / unit
         if verb == "enable":

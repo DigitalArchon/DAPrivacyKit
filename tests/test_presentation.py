@@ -146,7 +146,7 @@ def test_kde_do_not_disturb_that_ended_with_the_app_is_said_and_taken_up_again(t
     restarted.next = 20
     monkeypatch.setattr(P, "INHIBITOR", restarted)
     st = P.status(host)
-    assert st["on"] and st["lapsed"] == ["Do Not Disturb on"]
+    assert st["on"] and st["lapsed"] == ["Do Not Disturb ended when the app stopped (it lasts only while the app runs), so notifications show again"]
     assert any("ended when the app stopped" in n for n in st["notes"])
     st = P.renew(host)
     assert restarted.active == {21} and st["lapsed"] == []
@@ -245,7 +245,7 @@ def test_endpoints_and_quit_turns_it_off(cat, tmp_path):
     host, gs = gnome_host(tmp_path)
     quit_called = []
     c = TestClient(create_app("t0ken", cat, make_host=lambda: host, on_quit=lambda: quit_called.append(1)))
-    assert c.get("/api/state", headers=H).json()["presentation"] == {"on": False, "since": None, "lapsed": []}
+    assert c.get("/api/state", headers=H).json()["presentation"] == {"on": False, "since": None, "lapsed": [], "notes": []}
     assert c.get("/api/tools/presentation", headers=H).json()["plan"]
     r = c.post("/api/tools/presentation/on", headers=H).json()
     assert r["on"] and gs.values[NOTIF] == "false"

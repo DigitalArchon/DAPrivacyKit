@@ -2051,7 +2051,7 @@ def forget_left_open(host: Host) -> None:
 def default_outbox(host: Host, b: Browser) -> bool:
     """The TempOutbox, made with the browser (on by default) where mat2 can clean and the permanent Outbox
     isn't set up (then the page says to use that one). Whether it was made."""
-    if not host.runner.which("mat2") or transfer.permanent_outbox(host):
+    if not host.runner.which("mat2") or transfer.permanent_outbox(host) == "on":
         return False
     try:
         transfer.make_outbox(host, b.name)

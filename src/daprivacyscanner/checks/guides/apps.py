@@ -387,8 +387,8 @@ def metadata_outbox(check, scan, outcome):
     for path, text in units.items():
         if read_text(host, path) != text:
             acts.append(WriteFile(path, lambda old, t=text: t, f"Write the user unit {path.name}", host.display(path), 0o644))
-    from .._util import systemctl_state
-    if acts or systemctl_state(host, "is-enabled", f"{I.OUTBOX_UNIT}.path", user=True) != "enabled":
+    from .._util import user_unit_off
+    if acts or user_unit_off(host, f"{I.OUTBOX_UNIT}.path"):
         acts.append(UserUnitSet(f"{I.OUTBOX_UNIT}.path", True, "watch ~/Outbox from now on, and at every login"))
     blockers = [] if outbox.is_dir() or not outbox.exists() else ["~/Outbox exists but isn't a folder: rename it first."]
     why = I.command_problem(command, "the Outbox")      # not there, or where another account could replace it

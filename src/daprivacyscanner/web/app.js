@@ -27,7 +27,7 @@ const S = {
   jobLost: 0,         // status requests that failed in a row
   jobHidden: false,   // the user closed the finished job's strip
   jobStop: null,      // "after" or "now" while a Stop of the online tests waits for its answer
-  presentation: null, // {on, since}: Presentation mode, shown in the top bar while it is on
+  presentation: null, // {on, since, lapsed, notes}: Presentation mode, shown in the top bar while it is on
   accepting: {},      // check id -> the reason being typed for accepting its risk (the box is open while it is here)
   messages: [],       // what the toasts said, newest last, for the Messages log (they go by themselves)
   offline: false,     // the app's server isn't answering: said once, at the top, until it answers again
@@ -3401,14 +3401,35 @@ async function openTravel() {
 
 function presentationCard(reload) {
   const on = !!S.presentation?.on;
-  const lapsed = on && (S.presentation.lapsed || []).length > 0;
+  const lapsed = presentationLapsed();
   return h("div", {},                     // that it is on, and since when, is the tile's status (toolStatus)
     h("div", { class: "orow" },
-      lapsed ? h("button", { class: "small primary", onclick: () => presentationRenew(reload) }, "Turn Do Not Disturb on again") : null,
+      lapsed ? h("button", { class: "small primary", onclick: () => presentationRenew(reload) }, "Turn it on again") : null,
       h("button", { class: `small ${on ? "" : "primary"}`, onclick: () => on ? presentationOff(reload) : openPresentation(reload) },
         on ? "Turn off" : "Turn on…"),
       on ? h("button", { class: "small ghost", onclick: presentationChanged }, "What it changed…") : null),
-    lapsed ? h("div", { class: "notebox small" }, PRESENTATION_LAPSED) : null);
+    on && S.presentation.notes?.length ? h("div", { class: "notebox small" }, S.presentation.notes.join(" ")) : null);
+}
+
+// whether something shows or records again though it is on (banners turned back on in the desktop's menu, a clipboard
+// program started since): the status says what, by what the desktop's settings are now
+function presentationLapsed() { return !!S.presentation?.on && (S.presentation.lapsed || []).length > 0; }
+
+function presentationIs(d) {
+  const before = presentationLapsed();
+  S.presentation = { on: d.on, since: d.since, lapsed: d.lapsed || [], notes: d.on ? d.notes || [] : [] };
+  renderTop();
+  clearTimeout(presentationTimer);
+  if (d.on) presentationTimer = setTimeout(presentationLook, 20000);
+  if (presentationLapsed() && !before) {
+    toast(S.presentation.notes.join(" "), "error", 20000, { label: "Turn it on again", onclick: () => presentationRenew() });
+  }
+}
+
+let presentationTimer = null;
+async function presentationLook() {
+  try { presentationIs(await api("GET", "/api/tools/presentation")); }
+  catch { presentationTimer = setTimeout(presentationLook, 20000); }      // (the banner says when the app is gone)
 }
 
 // what Presentation mode changed, the commands that did it, and how each goes back by hand (it isn't a fix:
@@ -3416,7 +3437,9 @@ function presentationCard(reload) {
 async function presentationChanged() {
   let d;
   try { d = await api("GET", "/api/tools/presentation"); } catch (e) { toast(e.message, "error"); return; }
+  presentationIs(d);
   modal({ title: "What Presentation mode changed", wide: true, body: [
+    d.notes?.length ? h("div", { class: "notebox small" }, d.notes.join(" ")) : null,
     d.changed.length ? h("ul", { class: "small" }, d.changed.map(c => h("li", {}, c)))
       : h("p", { class: "small muted" }, "Nothing: banners were already off and no clipboard history was recording."),
     d.ran?.length ? [h("div", { class: "muted small" }, "Ran:"), commandBlock(d.ran)] : null,
@@ -3425,14 +3448,11 @@ async function presentationChanged() {
     buttons: [{ label: "Close", kind: "primary" }] });
 }
 
-const PRESENTATION_LAPSED = "Do Not Disturb ended when the app stopped (it lasts only while the app runs), so notifications "
-  + "show again although Presentation mode is on. Turn it on again before you share your screen.";
-
 async function presentationRenew(reload) {
   try {
     const r = await api("POST", "/api/tools/presentation/renew");
-    S.presentation = { on: r.on, since: r.since, lapsed: r.lapsed }; renderTop();
-    toast("Do Not Disturb is on again.", "ok");
+    presentationIs(r);
+    if (!presentationLapsed()) toast("Presentation mode is on again: notification banners and clipboard history are off.", "ok");
     reload?.();
   } catch (e) { toast(e.message, "error", 10000); }
 }
@@ -3440,7 +3460,7 @@ async function presentationRenew(reload) {
 async function openPresentation(reload) {
   let d;
   try { d = await api("GET", "/api/tools/presentation"); } catch (e) { toast(e.message, "error"); return; }
-  if (d.on) { S.presentation = { on: true, since: d.since, lapsed: d.lapsed }; renderTop(); reload?.(); return; }
+  if (d.on) { presentationIs(d); reload?.(); return; }
   modal({ title: "Presentation mode", wide: true, body: [
     h("p", {}, "Before you share your screen: notification banners and clipboard history are turned off together, so a message "
       + "or something you copied earlier doesn't pop up in front of everyone. Turning it off puts each one back as it was."),
@@ -3454,7 +3474,7 @@ async function openPresentation(reload) {
     el.disabled = true;
     try {
       const r = await api("POST", "/api/tools/presentation/on");
-      S.presentation = { on: true, since: r.since, lapsed: r.lapsed }; renderTop();
+      presentationIs(r);
       close();
       toast("Presentation mode is on: notification banners and clipboard history are off.", "ok");
       reload?.();
@@ -3465,7 +3485,7 @@ async function openPresentation(reload) {
 async function presentationOff(reload) {
   try {
     const r = await api("POST", "/api/tools/presentation/off");
-    S.presentation = { on: r.on, since: r.since, lapsed: r.lapsed }; renderTop();
+    presentationIs(r);
     if (r.failed.length) toast(`Not everything could be put back: ${r.failed.join("; ")}. Presentation mode stays on, to try again.`, "error", 12000);
     else toast(r.kept.length ? `Presentation mode is off, and the rest is back as it was. ${r.kept.join(" ")}`
       : "Presentation mode is off: everything is back as it was.", "ok", 9000);
@@ -4268,7 +4288,9 @@ function browserOutbox(b, data, reload, showBtn, ui = BROWSER_UI) {
     catch (err) { toast(err.message, "error", 12000); }
   });
   const turning = ui.pending.has(`outbox:${b.id}`);
-  if (!o.on && o.permanent) {
+  const stopped = o.permanent !== "stopped" ? null : h("div", { class: "warnbox small", key: "outbox-stopped" },
+    "Your permanent Outbox (~/Outbox) is set up but doesn't run now: what you put in it isn't cleaned. Tools → An Outbox that removes metadata turns it on again.");
+  if (!o.on && o.permanent === "on") {
     return h("div", { class: "notebox info small", key: "outbox-permanent" }, h("b", {}, "Your Outbox. "),
       "You have the Outbox set up (~/Outbox): put a file in it, and copy the clean one from ~/Outbox/Cleaned into "
       + "To upload (drag it into the folder, or use Add a file to upload…). Files in ~/Outbox are on the disk, not in memory.",
@@ -4279,7 +4301,7 @@ function browserOutbox(b, data, reload, showBtn, ui = BROWSER_UI) {
       h("button", { class: "small", disabled: !o.mat2 || turning, onclick: turn(true) }, `Turn on the Outbox for ${b.name}`),
       o.mat2 ? null : h("span", { class: "muted" }, "Install mat2 to remove metadata first.")),
       h("div", { class: "muted" }, `A folder, ${o.folder}, that removes the metadata of what you copy into it and passes `
-        + "the clean copy to To upload."));
+        + "the clean copy to To upload."), stopped);
   }
   const recent = (o.recent || []).slice(0, 5);
   return h("div", { class: "notebox info small", key: "outbox-on" },
@@ -4311,7 +4333,7 @@ function browserOutbox(b, data, reload, showBtn, ui = BROWSER_UI) {
       : [h("code", {}, nameText(r.name)), " → Not cleaned: ", h("span", { class: "errmsg" }, r.detail)]))) : null,
     o.not_cleaned.length ? h("div", { class: "errmsg", key: "not-cleaned" }, "In Not cleaned: ",
       o.not_cleaned.flatMap((n, i) => [i ? ", " : "", nameText(n)]), ".") : null,
-    o.permanent ? h("div", { class: "muted", key: "permanent" }, "You also have the permanent Outbox (~/Outbox), on the disk.") : null,
+    o.permanent === "on" ? h("div", { class: "muted", key: "permanent" }, "You also have the permanent Outbox (~/Outbox), on the disk.") : stopped,
     h("div", { class: "orow", key: "outbox-buttons" }, showBtn("outbox", "Open the Outbox"),
       h("button", { class: "small ghost", disabled: turning, onclick: turn(false) }, "Turn it off"),
       h("span", { class: "muted" }, "Turning it off removes the folder; it is refused while the folder holds files.")));
@@ -6006,10 +6028,10 @@ function renderTop() {
     : "Checks that need administrator access report that they couldn't check; fixes that need it ask when applied";
   $("#drop-admin").classList.toggle("hidden", !S.adminActive);
   const chip = $("#presentation-chip");
-  const lapsed = (S.presentation?.lapsed || []).length > 0;
+  const lapsed = presentationLapsed();
   chip.classList.toggle("hidden", !S.presentation?.on);
-  chip.textContent = lapsed ? "Presentation mode · Do Not Disturb ended" : "Presentation mode · Turn off";
-  chip.title = lapsed ? PRESENTATION_LAPSED + " Click to turn it on again."
+  chip.textContent = lapsed ? "Presentation mode · not fully on" : "Presentation mode · Turn off";
+  chip.title = lapsed ? S.presentation.notes.join(" ") + " Click to turn it on again."
     : "Notification banners and clipboard history are off for screen sharing. Click to put them back.";
   $("#export-btn").classList.toggle("hidden", !r);
   const stale = !!S.state?.helper_stale;
@@ -6406,12 +6428,8 @@ async function init() {
   }
   S.report = S.state.report;
   S.adminActive = !!S.state.admin_active;
-  S.presentation = S.state.presentation;
-  $("#presentation-chip").addEventListener("click", () => (S.presentation?.lapsed || []).length ? presentationRenew()
-    : presentationOff());
-  if ((S.presentation?.lapsed || []).length) {
-    toast(PRESENTATION_LAPSED, "error", 20000, { label: "Turn it on again", onclick: () => presentationRenew() });
-  }
+  $("#presentation-chip").addEventListener("click", () => presentationLapsed() ? presentationRenew() : presentationOff());
+  presentationIs(S.state.presentation);
   if (S.state.accepted_damaged) toast(S.state.accepted_damaged, "error", 20000);   // never an empty list without a word
   $("#quit-btn").classList.toggle("hidden", !S.state.can_quit);
   $("#drop-admin").addEventListener("click", dropAdmin);

@@ -780,8 +780,8 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
 
     def presentation_on(host: Host) -> dict:
         from .tools import presentation
-        st = presentation.status(host) if presentation.is_on(host) else {"on": False, "since": None, "lapsed": []}
-        return {"on": st["on"], "since": st["since"], "lapsed": st["lapsed"]}
+        st = presentation.status(host) if presentation.is_on(host) else {"on": False, "since": None, "lapsed": [], "notes": []}
+        return {k: st[k] for k in ("on", "since", "lapsed")} | {"notes": st["notes"] if st["on"] else []}
 
     @app.post("/api/helper/install", dependencies=[Depends(auth)])
     async def helper_install(request: Request):

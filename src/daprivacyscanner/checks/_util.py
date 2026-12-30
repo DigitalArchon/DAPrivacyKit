@@ -750,19 +750,33 @@ SYSTEMD_UNREACHABLE = re.compile(r"Failed to connect to (the )?(\w+ scope )?bus|
                                  r"Failed to (get|list) [^:]*: Connection")
 
 
+# what an older systemctl says, on stderr alone, of a unit there isn't (255 answers "not-found")
+NO_SUCH_UNIT = re.compile(r"No such file or directory|not loaded|not[ -]found|could not be found|does not exist", re.I)
+
+
 def systemctl_state(host: Host, verb: str, unit: str, user: bool = False) -> str:
     """`systemctl [--user] is-active|is-enabled <unit>` output ("active", "enabled", "masked",
     ...), or "" if systemctl is missing (or, with an older systemd, the unit is). Raises NoAnswer when systemctl timed
-    out, couldn't run, or couldn't reach systemd: that says nothing of the unit, and the 45 callers comparing with
-    "active" or "enabled" took it for off (whoopsie and abrtd off, Bluetooth passed, Avahi left out)."""
+    out, couldn't run, couldn't reach systemd, or says anything else in place of a state ("Access denied"): that says nothing of the
+    unit, and the 45 callers comparing with "active" or "enabled" took it for off (whoopsie and abrtd off, Bluetooth passed, Avahi left out)."""
     argv = ["systemctl"] + (["--user"] if user else []) + [verb, unit]
     r = host.run(*argv)
     if r.missing:
         return ""
-    first = (r.stdout.strip().splitlines() or [""])[0]
-    if r.returncode in (TIMED_OUT, CANT_RUN) or (not first and SYSTEMD_UNREACHABLE.search(r.stderr or "")):
+    first, said = (r.stdout.strip().splitlines() or [""])[0], (r.stderr or "").strip()
+    if r.returncode in (TIMED_OUT, CANT_RUN) or r.returncode < 0 or not first and (
+            SYSTEMD_UNREACHABLE.search(said) or said and not NO_SUCH_UNIT.search(said)):
         raise NoAnswer(f"systemctl {verb} {unit} didn't answer ({(r.stderr or '').strip()[:100] or 'no answer'})")
     return first
+
+
+def user_unit_off(host: Host, unit: str) -> str:
+    """Why a unit of the user's session that is to watch or clean up doesn't: "" where it is enabled and runs. An enabled one that failed, or was stopped, does nothing until
+    the next login, and passed for one that does (the review of 43020bf, group 3)."""
+    enabled, active = systemctl_state(host, "is-enabled", unit, user=True), systemctl_state(host, "is-active", unit, user=True)
+    if enabled != "enabled":
+        return f"{unit} is {enabled or 'in an unknown state'}"
+    return "" if active == "active" else f"{unit} doesn't run now ({active or 'in an unknown state'})"
 
 
 def installed(host: Host, *programs: str) -> bool:

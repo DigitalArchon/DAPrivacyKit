@@ -165,14 +165,17 @@ def ThumbnailMount(scan: Scan) -> MemoryMount:
 
 
 def _expiry(scan: Scan, name: str) -> str | None:
-    """The app's user tmpfiles.d rule of that name, if it is there and the daily timer that
-    applies it is enabled."""
-    from ._util import systemctl_state
-    from .guides import TMPFILES_TIMER, expire_rule
+    """The app's user tmpfiles.d rule of that name, if it is there and the daily timer that applies it is enabled and runs."""
+    from .guides import expire_rule
     rule = expire_rule(scan, name)
-    if rule and systemctl_state(scan.host, "is-enabled", TMPFILES_TIMER, user=True) == "enabled":
-        return rule
-    return None
+    return rule if rule and not _not_applied(scan, name) else None
+
+
+def _not_applied(scan: Scan, name: str) -> str:
+    """Why the app's rule of that name, which is there, isn't applied: "" where it is, or there is none."""
+    from ._util import user_unit_off
+    from .guides import TMPFILES_TIMER, expire_rule
+    return user_unit_off(scan.host, TMPFILES_TIMER) if expire_rule(scan, name) else ""
 
 
 @register
@@ -231,6 +234,8 @@ class Thumbnails(Check):
                 expire = isinstance(age, int) and 0 <= age <= self.EXPIRE_DAYS
             else:
                 expire = None                 # couldn't read the setting: not assumed either way
+        if off := _not_applied(scan, "thumbnails"):
+            ev.append(Evidence.val("This app's rule that deletes unused ones", f"isn't applied: {off}"))
         if _expiry(scan, "thumbnails"):
             ev.append(Evidence.val("Deleted when unused for", "30 days (a rule of this app's, daily)"))
             expire = True
@@ -884,6 +889,9 @@ class Screenshots(Check):
         if not t.files:
             return passed("No screenshots or screen recordings are piling up.")
         ev = [Evidence.val("Screenshots and recordings", t.describe())]
+        off = _not_applied(scan, "screenshots")
+        if off:
+            ev.append(Evidence.val("This app's rule that deletes old ones", f"isn't applied: {off}"))
         if expires:
             ev.append(Evidence.val("Deleted after", f"{expires.group(1)} days (a rule of this app's, daily), in "
                                    + ", ".join(host.display(Path(c)) for c in sorted(covered))))
@@ -898,7 +906,8 @@ class Screenshots(Check):
             return warned(f"{what} kept for good outside the folder{'s' if len(covered) > 1 else ''} the rule empties "
                           f"(such as straight in Pictures); the oldest is {age} day{'' if age == 1 else 's'} old.",
                           *ev, Evidence.val("Oldest", f"{age} days"))
-        return warned(f"{what} kept; the oldest is {age} day{'' if age == 1 else 's'} old.", *ev,
+        return warned(f"{what} kept; the oldest is {age} day{'' if age == 1 else 's'} old."
+                      + (f" The rule that deletes old ones isn't applied ({off}): Guide… turns it on again." if off else ""), *ev,
                       Evidence.val("Oldest", f"{age} days"))
 
 

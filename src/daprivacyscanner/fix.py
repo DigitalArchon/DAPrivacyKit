@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING, Callable, ClassVar
 
 from . import trees
 from .history import Busy
-from .host import Host
+from .host import CANT_RUN, TIMED_OUT, Host
 from .nm import NmUnread, nm_get, nm_show
 
 if TYPE_CHECKING:
@@ -414,6 +414,18 @@ def _change(host: Host, *argv: str) -> str:
     return out
 
 
+def _not_taken(what: str, value: str, now: str | None) -> str:
+    """A setting whose program said that all is well and which isn't what it was set to: it was recorded as applied, "true → true" (the review of 43020bf, group 3)."""
+    return (f"{what} didn't take {value}: it is {now if now is not None else 'not set'}. It may be locked (by the administrator of this computer), or a program that is running puts "
+            "it back")
+
+
+def _not_back(what: str, before, now, default: bool | None = False) -> RevertResult:
+    """The same of putting one back: not done, so that it stays in History and can be tried again."""
+    back = "its default" if default or before is None else str(before)
+    return RevertResult(False, f"{what} couldn't be put back to {back}: it is {now if now is not None else 'not set'}, though the command that sets it said it was done. Try it again")
+
+
 def _over(what: str, before, now, default: bool | None = False) -> str:
     """What reverting a setting anyway does, in words, for the page to say before it offers it."""
     back = "its default" if default or before is None else str(before)
@@ -428,6 +440,26 @@ def _doing(fn):
         return fn(), _DID.get()
     finally:
         _DID.reset(token)
+
+
+_GVARIANT = re.compile(r"""'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|@[^\s'"]+|[A-Za-z_]\w*|[-+]?[.\d][\w.+-]*|\S""", re.S)
+_GVARIANT_TYPES = frozenset({"boolean", "byte", "int16", "uint16", "int32", "uint32", "handle", "int64", "uint64", "double", "string", "objectpath", "signature"})
+
+
+def _gvariant(text: str) -> list:
+    """A value of gsettings' in parts that compare: 300 is set, and `uint32 300` read; [] and `@as []`; "x" and 'x'."""
+    out: list = []
+    for t in _GVARIANT.findall(text):
+        if t[0] in "'\"":
+            out.append(("text", re.sub(r"\\(.)", r"\1", t[1:-1], flags=re.S)))
+        elif t[0] in "+-." or t[0].isdigit():
+            try:
+                out.append(float(t))
+            except ValueError:
+                out.append(t)
+        elif t[0] != "@" and t not in _GVARIANT_TYPES:
+            out.append(t)
+    return out
 
 
 @action
@@ -473,6 +505,8 @@ class GSettingsSet(Action):
         except Exception as e:
             record["text"] = prefix + self.value + " (write succeeded, verification failed)"
             raise FixError(str(e), record=record) from e
+        if _gvariant(after) != _gvariant(self.value):
+            raise FixError(_not_taken(f"{self.schema} {self.key}", self.value, after), record={**record, "after": after, "text": prefix + f"{after} (it was set to {self.value})"})
         return {**record, "after": after, "text": prefix + after}
 
     @staticmethod
@@ -500,11 +534,19 @@ class GSettingsSet(Action):
             return RevertResult(False, f"{record['schema']} {record['key']} has changed since (now {now})", True,
                                 force_does=_over(f"{record['schema']} {record['key']}", record["before"], now,
                                                  record.get("was_default")))
-        if record.get("was_default"):
+        what, default = f"{record['schema']} {record['key']}", record.get("was_default")
+        if default:
             _change(ctx.host, "gsettings", "reset", record["schema"], record["key"])
-            return RevertResult(True, f"{record['schema']} {record['key']} back to its default ({record['before']})")
-        _change(ctx.host, "gsettings", "set", record["schema"], record["key"], record["before"])
-        return RevertResult(True, f"{record['schema']} {record['key']} back to {record['before']}")
+        else:
+            _change(ctx.host, "gsettings", "set", record["schema"], record["key"], record["before"])
+        got = ctx.host.run("gsettings", "get", record["schema"], record["key"])
+        if not got.ok:
+            return RevertResult(False, f"{what} was set back, but couldn't be read again to see that it is. Try restoring it again.")
+        now = got.stdout.strip()
+        # (a default can be another one by now: an update's)
+        if _gvariant(now) != _gvariant(record["before"]) and not (default and GSettingsSet.was_default(ctx.host, record["schema"], record["key"])):
+            return _not_back(what, record["before"], now, default)
+        return RevertResult(True, f"{what} back to " + (f"its default ({now})" if default else record["before"]))
 
 
 @action
@@ -527,6 +569,8 @@ class XfconfSet(Action):
     @staticmethod
     def _get(host: Host, channel: str, prop: str) -> str | None:
         r = host.run("xfconf-query", "-c", channel, "-p", prop)
+        if r.returncode in (TIMED_OUT, CANT_RUN) and not r.missing:          # (not a setting that isn't set: undoing would have taken out the user's own)
+            raise FixError(f"xfconf-query didn't answer when asked for {channel} {prop}")
         return r.stdout.strip() if r.ok else None
 
     def apply(self, ctx: FixContext) -> dict:
@@ -535,10 +579,15 @@ class XfconfSet(Action):
             _change(ctx.host, "xfconf-query", "-c", self.channel, "-p", self.prop, "-n", "-t", self.type, "-s", self.value)
         else:
             _change(ctx.host, "xfconf-query", "-c", self.channel, "-p", self.prop, "-s", self.value)
-        after = self._get(ctx.host, self.channel, self.prop)
-        return {"kind": self.kind, "channel": self.channel, "property": self.prop, "before": before, "after": after,
-                "type": self.type, "value": self.value,
-                "text": f"{self.channel} {self.prop}: {before if before is not None else '(default)'} → {after}"}
+        record = {"kind": self.kind, "channel": self.channel, "property": self.prop, "before": before, "type": self.type, "value": self.value}
+        prefix = f"{self.channel} {self.prop}: {before if before is not None else '(default)'} → "
+        try:
+            after = self._get(ctx.host, self.channel, self.prop)
+        except FixError as e:
+            raise FixError(str(e), record={**record, "after": self.value, "text": prefix + self.value + " (changed; reading it back failed)"}) from None
+        if after != self.value:
+            raise FixError(_not_taken(f"{self.channel} {self.prop}", self.value, after), record={**record, "after": after, "text": f"{prefix}{after} (it was set to {self.value})"})
+        return {**record, "after": after, "text": prefix + after}
 
     @staticmethod
     def ran(record: dict) -> list[str]:
@@ -563,11 +612,16 @@ class XfconfSet(Action):
         if now not in (record["after"], record["before"]) and not force:
             return RevertResult(False, f"{record['channel']} {record['property']} has changed since (now {now})", True,
                                 force_does=_over(f"{record['channel']} {record['property']}", record["before"], now))
+        what = f"{record['channel']} {record['property']}"
         if record["before"] is None:
-            _change(ctx.host, "xfconf-query", "-c", record["channel"], "-p", record["property"], "-r")
-            return RevertResult(True, f"{record['channel']} {record['property']} back to its default")
-        _change(ctx.host, "xfconf-query", "-c", record["channel"], "-p", record["property"], "-s", record["before"])
-        return RevertResult(True, f"{record['channel']} {record['property']} back to {record['before']}")
+            if now is not None:                                 # (nothing to take out: xfconf-query fails then)
+                _change(ctx.host, "xfconf-query", "-c", record["channel"], "-p", record["property"], "-r")
+        else:
+            _change(ctx.host, "xfconf-query", "-c", record["channel"], "-p", record["property"], "-s", record["before"])
+        now = XfconfSet._get(ctx.host, record["channel"], record["property"])
+        if now != record["before"]:
+            return _not_back(what, record["before"], now)
+        return RevertResult(True, f"{what} back to " + (record["before"] if record["before"] is not None else "its default"))
 
 
 # keys KDE writes into a settings file on its own: the version that last wrote it, and kconf_update's record
@@ -609,13 +663,22 @@ class KConfigSet(Action):
         created = not os.path.lexists(self.path)
         dirs = made_dirs(self.path)
         _change(ctx.host, self.tool, "--file", self.file, "--group", self.group, "--key", self.key, "--notify", self.value)
+        record = {"kind": self.kind, "tool": self.tool, "path": str(self.path), "file": self.file, "group": self.group,
+                  "key": self.key, "before": before, "after": self.value, "created_file": created, "dirs": dirs,
+                  **({"then": self.then} if self.then else {}),
+                  "text": f"{self.file} [{self.group}] {self.key}: {before if before is not None else '(default)'} → {self.value}"}
+        now = self._current(ctx.host)                       # (kwriteconfig says nothing of a group or a file that is locked, KDE's [$i])
+        if now != self.value and not (now is None and self._takes(ctx.host) == self.value):
+            raise FixError(_not_taken(f"{self.file} {self.key}", self.value, now), record={**record, "after": now, "text": f"{record['text']} (it wasn't taken)"})
         if self.then:
             ctx.host.run(*self.then)
             did(shell(self.then))
-        return {"kind": self.kind, "tool": self.tool, "path": str(self.path), "file": self.file, "group": self.group,
-                "key": self.key, "before": before, "after": self.value, "created_file": created, "dirs": dirs,
-                **({"then": self.then} if self.then else {}),
-                "text": f"{self.file} [{self.group}] {self.key}: {before if before is not None else '(default)'} → {self.value}"}
+        return record
+
+    def _takes(self, host: Host) -> str | None:
+        """What KDE's programs find the setting to be, by every file that has a say: a value that is the one of the system's files needn't be written into the user's."""
+        r = host.run(self.tool.replace("kwrite", "kread"), "--file", self.file, "--group", self.group, "--key", self.key)
+        return r.stdout.strip() if r.ok else None
 
     @staticmethod
     def ran(record: dict) -> list[str]:
@@ -645,6 +708,9 @@ class KConfigSet(Action):
             _change(ctx.host, *base, "--delete")
         else:
             _change(ctx.host, *base, record["before"])
+        now = ini.get(ini.parse(Host.read_file(Path(record["path"])) or "", kde=True), record["group"], record["key"])
+        if now != record["before"]:
+            return _not_back(f"{record['file']} {record['key']}", record["before"], now)
         message = (f"{record['file']} {record['key']} back to "
                    f"{record['before'] if record['before'] is not None else 'its default'}")
         notes = []
@@ -1273,6 +1339,9 @@ class NmSet(Action):
             raise FixError(str(self._unnamed(e)), record={
                 **record, "text": f"{self.UNNAMED}: {self.prop} {before or '(default)'} "
                                   f"→ {self.value} (changed; reading it back failed)"}) from None
+        if after != self.value and after.split(" ")[0] != self.value:           # ("2 (enabled, prefer temporary IP)")
+            raise FixError(_not_taken(f"{self.UNNAMED}: {self.prop}", self.value, after or "the default"), record={
+                **record, "after": after, "text": f"{self.UNNAMED}: {self.prop} {before or '(default)'} → {after or '(default)'} (it was set to {self.value})"})
         return {**record, "after": after, "text": f"{self.UNNAMED}: {self.prop} {before or '(default)'} → {after}"}
 
     @staticmethod
@@ -1316,6 +1385,11 @@ class NmSet(Action):
                                 force_does=_over(f"{name}: {record['prop']}", record["before"] or "the default",
                                                  now or "the default"))
         _change(ctx.host, "nmcli", "connection", "modify", record["uuid"], record["prop"], record["before"])
+        saved = nm_get(ctx.host, record["uuid"], record["prop"])
+        if saved is None:
+            return RevertResult(False, f"{name}: {record['prop']} was set back, but couldn't be read again to see that it is. Try it again")
+        if saved[record["prop"]] != record["before"]:
+            return _not_back(f"{name}: {record['prop']}", record["before"] or None, saved[record["prop"]] or "the default")
         return RevertResult(True, f"{name}: {record['prop']} back to {record['before'] or 'the default'}")
 
 
@@ -1357,10 +1431,30 @@ class BluetoothSet(Action):
         default_alias = self.what == "alias" and show.get("Alias") == show.get("Name")
         _change(ctx.host, "bluetoothctl", "system-alias" if self.what == "alias" else self.what, self.value)
         # the old alias is needed to put it back, but it isn't repeated in the shown text
-        return {"kind": self.kind, "what": self.what, "before": before, "after": self.value,
-                "default_alias": default_alias,
-                "text": f"Bluetooth {self.what}: {before} → {self.value}" if self.what != "alias"
-                else f"Bluetooth name: changed to {self.value}"}
+        record = {"kind": self.kind, "what": self.what, "before": before, "after": self.value,
+                  "default_alias": default_alias,
+                  "text": f"Bluetooth {self.what}: {before} → {self.value}" if self.what != "alias"
+                  else f"Bluetooth name: changed to {self.value}"}
+        now = self._settled(ctx.host, self.what, self.value)
+        if now != self.value:
+            said = now if now is None or self.what != "alias" else "another one"
+            raise FixError(_not_taken("Bluetooth's name" if self.what == "alias" else f"Bluetooth {self.what}", self.value, said), record={**record, "text": f"{record['text']} (it wasn't taken)"})
+        return record
+
+    @classmethod
+    def _settled(cls, host: Host, what: str, want: str | None) -> str | None:
+        """What a setting is, once it was set to `want` (None for the adapter's own name): bluetoothctl can answer before the adapter is there. None where it can't be read."""
+        now = None
+        for wait in (0, 0.3, 1):
+            time.sleep(wait)
+            try:
+                show = cls._show(host)
+            except FixError:
+                continue
+            now = cls._value(show, what)
+            if now == (show.get("Name") if want is None else want):
+                return want if want is not None else now
+        return now
 
     @staticmethod
     def ran(record: dict) -> list[str]:
@@ -1387,23 +1481,49 @@ class BluetoothSet(Action):
                 _change(ctx.host, "bluetoothctl", "system-alias", record["before"])
         else:
             _change(ctx.host, "bluetoothctl", record["what"], record["before"])
+        if BluetoothSet._settled(ctx.host, record["what"], record["before"]) != record["before"] and not (record["what"] == "alias" and record.get("default_alias")):
+            return RevertResult(False, f"Bluetooth {record['what']} isn't back to {record['before']}, though bluetoothctl said it was done. Try it again")
         return RevertResult(True, f"Bluetooth {record['what']} back to {record['before']}")
 
 
 @action
 class UserUnitSet(Action):
-    """A systemd user unit of the user's own session enabled and started, or disabled and stopped
-    (e.g. systemd's daily user clean-up timer). Reverting puts back whether it was enabled."""
+    """A systemd user unit of the user's own session enabled and started, or disabled and stopped (e.g. systemd's daily user clean-up timer). Whether it is enabled and
+    whether it runs are two things: each is recorded, looked at once the step is done, and put back by itself. One that was enabled and had stopped was left running by
+    Undo, one that ran without being enabled was stopped, and one that failed as it was started counted as set up (the review of 43020bf, group 3)."""
     kind = "userunit"
+
+    def __init__(self, unit: str, enable: bool, why: str = ""):
+        self.unit, self.enable, self.why = unit, enable, why
+
+    @staticmethod
+    def _was(record: dict, which: str) -> tuple[str, str]:
+        """(enabled?, running?) as recorded `before` or `after`: by an earlier version, the first alone, which `--now` made the second go with."""
+        enabled = record.get(which) or ("disabled" if record.get("before") == "enabled" else "enabled")
+        return enabled, record.get(f"{which}_active") or ("active" if enabled == "enabled" else "inactive")
+
+    @staticmethod
+    def _to(unit: str, now: tuple[str, str], want: tuple[str, str]) -> list[list[str]]:
+        """The commands that take a unit from how it is to how it was, as few as it takes. (One that is static, say, can't be enabled or disabled.)"""
+        enable, run = want[0] == "enabled", want[1] == "active"
+        flip, turn = want[0] in ("enabled", "disabled") and want[0] != now[0], run is not (now[1] == "active")
+        verb, base = "enable" if enable else "disable", ["systemctl", "--user"]
+        if flip and turn and enable is run:
+            return [[*base, verb, "--now", unit]]
+        return [[*base, verb, unit]] * flip + [[*base, "start" if run else "stop", unit]] * turn
+
+    @staticmethod
+    def _words(state: tuple[str, str]) -> str:
+        enabled, active = state
+        if (active == "active") is (enabled == "enabled") and active in ("active", "inactive"):
+            return enabled
+        return f"{enabled}, {'and running' if active == 'active' else 'and not running'}" + (f" ({active})" if active not in ("active", "inactive") else "")
 
     @staticmethod
     def undo_hint(record: dict) -> str:
         if record["before"] not in ("enabled", "disabled"):
             return ""
-        return shell(["systemctl", "--user", "enable" if record['before'] == "enabled" else "disable", "--now", record['unit']])
-
-    def __init__(self, unit: str, enable: bool, why: str = ""):
-        self.unit, self.enable, self.why = unit, enable, why
+        return "; ".join(shell(c) for c in UserUnitSet._to(record["unit"], UserUnitSet._was(record, "after"), UserUnitSet._was(record, "before")))
 
     @staticmethod
     def resources(record: dict) -> list[str]:
@@ -1414,9 +1534,14 @@ class UserUnitSet(Action):
             f"   ({self.why})" if self.why else "")
 
     @staticmethod
-    def _state(host: Host, unit: str) -> str:
-        r = host.run("systemctl", "--user", "is-enabled", unit)
-        return (r.stdout.strip().splitlines() or ["unknown"])[0]
+    def _state(host: Host, unit: str) -> tuple[str, str]:
+        """(enabled, active) in systemctl's words. FixError where it doesn't say: that is neither disabled nor stopped."""
+        from .checks._util import systemctl_state
+        from .host import NoAnswer
+        try:
+            return systemctl_state(host, "is-enabled", unit, user=True) or "not-found", systemctl_state(host, "is-active", unit, user=True) or "inactive"
+        except NoAnswer as e:
+            raise FixError(f"How {unit} is set up couldn't be read ({e})") from None
 
     @staticmethod
     def _unit_dirs(host: Host) -> set[str]:
@@ -1432,11 +1557,28 @@ class UserUnitSet(Action):
 
     def apply(self, ctx: FixContext) -> dict:
         before = self._state(ctx.host, self.unit)
-        had = self._unit_dirs(ctx.host)
-        _change(ctx.host, "systemctl", "--user", "enable" if self.enable else "disable", "--now", self.unit)
-        after = self._state(ctx.host, self.unit)
-        return {"kind": self.kind, "unit": self.unit, "before": before, "after": after, "enable": self.enable,
-                "dirs": sorted(self._unit_dirs(ctx.host) - had), "text": f"{self.unit}: {before} → {after}"}
+        if before[0] == "not-found":
+            raise FixError(f"There is no {self.unit} here, so it couldn't be turned {'on' if self.enable else 'off'}")
+        had, failed, after = self._unit_dirs(ctx.host), "", None
+        try:
+            _change(ctx.host, "systemctl", "--user", "enable" if self.enable else "disable", "--now", self.unit)
+        except FixError as e:                           # (enabled, and then it didn't start: half of it is done)
+            failed = str(e)
+        try:
+            after = self._state(ctx.host, self.unit)
+        except FixError as e:
+            failed = failed or f"{e}, once it was turned {'on' if self.enable else 'off'}"
+        dirs = sorted(self._unit_dirs(ctx.host) - had)
+        now = after or (("enabled", "active") if self.enable else ("disabled", "inactive"))
+        record = {"kind": self.kind, "unit": self.unit, "before": before[0], "before_active": before[1], "after": now[0], "after_active": now[1], "enable": self.enable,
+                  "dirs": dirs, "text": f"{self.unit}: {self._words(before)} → {self._words(now) if after else 'not known'}"}
+        if not failed and now[0] != ("enabled" if self.enable else "disabled"):
+            failed = f"{self.unit} is {now[0]}, though systemctl said that it was {'enabled' if self.enable else 'disabled'}"
+        elif not failed and (now[1] == "active") is not self.enable:
+            failed = f"{self.unit} {'does not run' if self.enable else 'still runs'} ({now[1]}), though systemctl said that all is well: systemctl --user status {self.unit} says why"
+        if failed:
+            raise FixError(failed, record=record if after != before or dirs else None)
+        return record
 
     @staticmethod
     def ran(record: dict) -> list[str]:
@@ -1445,22 +1587,44 @@ class UserUnitSet(Action):
 
     @staticmethod
     def changed_back(record: dict, host: Host) -> str | None:
-        now = UserUnitSet._state(host, record["unit"])
-        return f"{record['unit']} is {now} again (the fix left it {record['after']})" \
-            if now not in ("unknown", record["after"]) else None
+        try:
+            now = UserUnitSet._state(host, record["unit"])
+        except FixError:
+            return None
+        after = UserUnitSet._was(record, "after")
+        if now[0] != after[0]:
+            return f"{record['unit']} is {now[0]} again (the fix left it {after[0]})"
+        if "after_active" in record and (now[1] == "active") is not (after[1] == "active"):
+            return f"{record['unit']} {'runs again' if now[1] == 'active' else 'does not run any more'} ({now[1]})"
+        return None
 
     @staticmethod
     def revert(record: dict, ctx: FixContext, force: bool = False) -> RevertResult:
-        now = UserUnitSet._state(ctx.host, record["unit"])
-        if now not in (record["after"], record["before"]) and not force:     # already back by hand: no conflict
-            return RevertResult(False, f"{record['unit']} has been changed since (now {now})", True,
-                                force_does=_over(record["unit"], record["before"], now))
-        if record["before"] in ("enabled", "disabled") and record["before"] != now:
-            verb = "enable" if record["before"] == "enabled" else "disable"
-            _change(ctx.host, "systemctl", "--user", verb, "--now", record["unit"])
-        back = f"{record['unit']} was already {now}" if now == record["before"] != record["after"] else \
-            f"{record['unit']} back to {record['before']}"
-        return RevertResult(True, _with_notes(back, remove_made_dirs(record.get("dirs") or [])))
+        unit, before, after = record["unit"], UserUnitSet._was(record, "before"), UserUnitSet._was(record, "after")
+        try:
+            now = UserUnitSet._state(ctx.host, unit)
+        except FixError as e:
+            return RevertResult(False, f"{e}, so it wasn't put back. Try it again")
+
+        def as_before(state: tuple[str, str]) -> bool:
+            # (one whose file is gone is off; one that couldn't be enabled or disabled then is left at that)
+            return (state[0] == before[0] or before[0] not in ("enabled", "disabled") or state[0] == "not-found" and before[0] == "disabled") \
+                and (state[1] == "active") is (before[1] == "active")
+        notes = remove_made_dirs(record.get("dirs") or []) if as_before(now) else []
+        if as_before(now):
+            return RevertResult(True, _with_notes(f"{unit} was already {UserUnitSet._words(before)}" if now != after else f"{unit} back to {UserUnitSet._words(before)}", notes))
+        if (now[0] not in (after[0], before[0]) or (now[1] == "active") not in (after[1] == "active", before[1] == "active")) and not force:
+            return RevertResult(False, f"{unit} has been changed since (now {UserUnitSet._words(now)})", True,
+                                force_does=_over(unit, UserUnitSet._words(before), UserUnitSet._words(now)))
+        for command in UserUnitSet._to(unit, now, before):
+            _change(ctx.host, *command)
+        try:
+            now = UserUnitSet._state(ctx.host, unit)
+        except FixError as e:
+            return RevertResult(False, f"{e}, once it was put back. Try it again")
+        if not as_before(now):
+            return RevertResult(False, f"{unit} couldn't be put back as it was ({UserUnitSet._words(before)}): it is {UserUnitSet._words(now)}. Try it again")
+        return RevertResult(True, _with_notes(f"{unit} back to {UserUnitSet._words(before)}", remove_made_dirs(record.get("dirs") or [])))
 
 
 def _sha(data: bytes | None) -> str | None:

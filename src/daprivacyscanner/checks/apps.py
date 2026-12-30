@@ -962,7 +962,7 @@ class MetadataOutbox(Check):
 
     def detect(self, scan: Scan) -> Outcome:
         from ..tools import integration as I
-        from ._util import systemctl_state
+        from ._util import user_unit_off
         units = I.outbox_units(scan.paths.config_home, I.program(scan.host.environ))
         present = {p: read_text(scan.host, p) for p in units}
         mat2 = installed(scan.host, "mat2")
@@ -970,14 +970,13 @@ class MetadataOutbox(Check):
         if not any(present.values()):
             return warned("Not set up: an optional folder, ~/Outbox, that makes clean copies of the files you put in it.",
                           *ev)
-        enabled = systemctl_state(scan.host, "is-enabled", f"{I.OUTBOX_UNIT}.path", user=True)
-        ev += [Evidence.path("Units", scan.host.display(next(iter(units)).parent)), Evidence.val("Watching ~/Outbox", enabled or "unknown")]
+        off = user_unit_off(scan.host, f"{I.OUTBOX_UNIT}.path")
+        ev += [Evidence.path("Units", scan.host.display(next(iter(units)).parent)), Evidence.val("Watching ~/Outbox", f"no: {off}" if off else "yes")]
         if any(present[p] != text for p, text in units.items()):
             return warned("The Outbox was set up by another copy or version of the app: Set up… writes it again for "
                           "this one.", *ev)
-        if enabled != "enabled":
-            return warned("The Outbox is set up but isn't watching ~/Outbox (its path unit is "
-                          f"{enabled or 'in an unknown state'}).", *ev)
+        if off:
+            return warned(f"The Outbox is set up but isn't watching ~/Outbox ({off}): what you put in it isn't cleaned. Set up… turns it on again.", *ev)
         if not mat2:
             return warned("The Outbox is set up, but mat2 isn't installed, so it can't clean anything.", *ev)
         return passed("Files put in ~/Outbox are cleaned of metadata into ~/Outbox/Cleaned.", *ev)

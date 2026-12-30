@@ -20,7 +20,7 @@ from daprivacyscanner.tools import transfer as T
 from daprivacyscanner.tools import seccomp
 from daprivacyscanner.tools.metadata import cleaned_name
 
-from fakes import mountinfo
+from fakes import FakeUserSystemctl, mountinfo
 from test_browser_tool import open_ramdisk
 from test_server_tools import H, app_for
 
@@ -979,8 +979,15 @@ def test_no_tempoutbox_with_the_permanent_outbox_or_a_closed_disk(host):
     (units / "daprivacyscanner-outbox.path").write_text("[Path]\n")
     assert not T.permanent_outbox(host)                       # set up but not watching: not the one to use
     os.symlink("../daprivacyscanner-outbox.path", units / "default.target.wants/daprivacyscanner-outbox.path")
-    assert T.permanent_outbox(host) and not B.default_outbox(host, B.BROWSERS["tor"])
-    assert T.outbox_view(host, "tor-browser", "Tor Browser")["permanent"]
+    sc = FakeUserSystemctl({"daprivacyscanner-outbox.path": "enabled"}, {"daprivacyscanner-outbox.path": "failed"})
+    host.runner.handlers["systemctl"] = sc
+    T._WATCHES.clear()
+    assert T.permanent_outbox(host) == "stopped" and B.default_outbox(host, B.BROWSERS["tor"])     # (what is put in it isn't cleaned)
+    asked = len(sc.calls)
+    assert T.permanent_outbox(host) == "stopped" and len(sc.calls) == asked      # the page asks every two seconds, systemctl isn't
+    sc.active["daprivacyscanner-outbox.path"] = "active"
+    assert T.permanent_outbox(host, within=0) == "on" and not B.default_outbox(host, B.BROWSERS["tor"])
+    assert T.outbox_view(host, "tor-browser", "Tor Browser")["permanent"] == "on"
     # with the RAM disk closed, nothing is looked at
     box = T.make_outbox(host, "Tor Browser")
     (box / "photo.jpg").write_bytes(b"jpeg+gps")

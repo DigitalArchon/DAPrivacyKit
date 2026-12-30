@@ -1628,17 +1628,34 @@ def _firewalld_runs(was: tuple[str, str]) -> str:
 
 def _start_again(want: dict[str, bool | None], now: dict[str, tuple[str, str]]) -> tuple[list[str], list[str]]:
     """What firewalld had stopped, started again (and enabled, where that is wanted), each by itself and after firewalld is off, as systemd stops it for them: (what couldn't
-    be, what can't be as long as it is masked), in words. (One that didn't start left no firewall at all, and "refused" was all that was said: the twelfth look, 1.)"""
-    failed, masked = [], []
+    be, what can't be as long as it is masked), in words. (One that didn't start left no firewall at all, and "refused" was all that was said: the twelfth look, 1.) Each is
+    looked at once all were started: systemctl says that all is well of a start that one of the unit's conditions had it skip, and both firewalls were off, "running again" (the
+    review of 43020bf, 2)."""
+    failed, masked, tried = [], [], []
     for u, enable in want.items():
         try:
             if now[u][0].startswith("masked") and now[u][1] != "active":
                 masked.append(f"{u} is masked, so it stays off, and the rules it loads (to start it: sudo systemctl unmask {'--runtime ' * now[u][0].endswith('runtime')}{u}): this computer may have no firewall now")
             else:
                 _set_units({u: (enable, True)}, {u: now[u]})
+                tried.append(u)
         except Refused as e:
             failed.append(f"{u} couldn't be started again ({e}), so the rules it loads aren't on: this computer may have no firewall now")
+    failed += [f"{u} couldn't be started again ({why}), so the rules it loads may not be on: this computer may have no firewall now" for u in tried if (why := _not_as(u, None, True))]
     return failed, masked
+
+
+def _not_as(unit: str, enable: bool | None, start: bool | None) -> str:
+    """Why a unit isn't as it was just asked to be (None: whichever), "" where it is: what systemctl answered isn't what happened."""
+    try:
+        now = _unit_state(unit)
+    except Refused as e:
+        return str(e)
+    if start is True and now[1] != "active":
+        return f"systemctl said it was, and it is {now[1]}: systemctl status {unit} says why"
+    if start is False and now[1] == "active":
+        return "something started it again at once"
+    return f"it is {now[0]}" if enable is not None and now[0] in ("enabled", "disabled") and (now[0] == "enabled") is not enable else ""
 
 
 def _firewalld_off(was: tuple[str, str], now: tuple[str, str], stopped: dict[str, tuple[str, str]], why: str) -> Refused:
@@ -3215,6 +3232,7 @@ def revert(args: dict) -> dict:
         beside = {u: enable for u, (enable, start) in want.items() if u in FIREWALLD_STOPS and start}
         _set_units({u: w for u, w in want.items() if u not in beside}, states)
         didnt, stay = _start_again(beside, states)
+        didnt += [f"{u} couldn't be put back as it was ({why})" for u, w in want.items() if u not in beside and (why := _not_as(u, *w))]
         unfinished += didnt
         problems += stay
         said += _units_said([s for s in services if not any(x.startswith(f"{s['unit']} ") for x in [*didnt, *stay])])

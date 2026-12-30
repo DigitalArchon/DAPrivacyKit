@@ -355,10 +355,12 @@ def mountinfo(root, uid=None):
 
 
 class FakeUserSystemctl:
-    """`systemctl --user` for the units of the user's own session: show, is-enabled, enable/disable --now."""
+    """`systemctl --user` for the units of the user's own session: show, is-enabled, is-active, enable and disable with or without --now, start, stop.
+    `active`: how one runs, where that isn't what it being enabled says."""
 
-    def __init__(self, units: dict[str, str] | None = None):
+    def __init__(self, units: dict[str, str] | None = None, active: dict[str, str] | None = None):
         self.units = dict(units or {})              # unit -> "enabled" | "disabled" | ...
+        self.active = {u: "active" if s == "enabled" else "inactive" for u, s in self.units.items()} | dict(active or {})
         self.calls = []
 
     def __call__(self, argv):
@@ -373,8 +375,13 @@ class FakeUserSystemctl:
             return CommandResult(argv, 1, "", f"Unit {unit} not found.")
         if verb == "is-enabled":
             return CommandResult(argv, 0 if self.units[unit] == "enabled" else 1, self.units[unit] + "\n")
+        if verb == "is-active":
+            return CommandResult(argv, 0 if self.active[unit] == "active" else 3, self.active[unit] + "\n")
         if verb in ("enable", "disable"):
             self.units[unit] = verb + "d"
+        if verb in ("start", "stop") or "--now" in a:
+            self.active[unit] = "active" if verb in ("start", "enable") else "inactive"
+        if verb in ("enable", "disable", "start", "stop"):
             return OK
         return fail("bad systemctl --user call")
 

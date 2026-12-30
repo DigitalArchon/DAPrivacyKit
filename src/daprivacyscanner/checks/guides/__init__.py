@@ -21,7 +21,7 @@ from ...fix import FIREFOX_PROCESSES, FirefoxPref, FixPlan, RootChange
 from ...guide import Guide, Option, Step
 from ...model import Outcome
 from .. import Check, No, Scan
-from .._util import chromium_dirs, isfile, mozilla_profiles, processes, read_text, systemctl_state
+from .._util import chromium_dirs, isfile, mozilla_profiles, processes, read_text, systemctl_state, user_unit_off
 
 if TYPE_CHECKING:
     from ...blockdev import Device
@@ -648,14 +648,14 @@ def tmpfiles_available(scan: Scan) -> bool | No:
 
 def expire_actions(scan: Scan, name: str, lines: list[str], text: str) -> list:
     """Writes ~/.config/user-tmpfiles.d/60-daprivacyscanner-<name>.conf with `lines` (unless it has
-    them already) and enables the daily clean-up timer if it isn't."""
+    them already) and turns the daily clean-up timer on where it isn't enabled, or doesn't run."""
     from ...fix import UserUnitSet, WriteFile
     path = scan.paths.config_home / "user-tmpfiles.d" / f"60-daprivacyscanner-{name}.conf"
     content = TMPFILES_HEADER + "".join(ln + "\n" for ln in lines)
     acts: list[Action] = []
     if read_text(scan.host, path) != content:
         acts.append(WriteFile(path, lambda old: content, text, scan.host.display(path)))
-    if systemctl_state(scan.host, "is-enabled", TMPFILES_TIMER, user=True) != "enabled":
+    if user_unit_off(scan.host, TMPFILES_TIMER):
         acts.append(UserUnitSet(TMPFILES_TIMER, True, "systemd's daily clean-up of your files, which applies the rule"))
     return acts
 

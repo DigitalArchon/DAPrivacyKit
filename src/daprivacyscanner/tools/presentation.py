@@ -19,9 +19,12 @@ What it changes, on this desktop:
 Each change is a reversible action of fix.py's kind, recording the value before and after; the
 records are kept in a state file of their own ($XDG_STATE_HOME/daprivacyscanner/presentation.json,
 0600) only while it is on, so a crash or a reboot still leaves a way back (the page shows it is
-still on, and says when KDE's Do Not Disturb, which ended with the process that held it, needs
-taking up again: renew). It isn't a fix: nothing goes in History. Turning it off puts each value back unless the
-user changed it meanwhile (theirs is kept, and said so); quitting the app turns it off."""
+still on). It isn't a fix: nothing goes in History. Turning it off puts each value back unless the
+user changed it meanwhile (theirs is kept, and said so); quitting the app turns it off.
+
+That it is on is no proof that nothing shows: banners can be turned back on in the desktop's own menu, CopyQ be started
+since, and KDE's Do Not Disturb ends with the process that held it. So the status says what shows or records *now*
+(`lapsed`: what turning it on would change again) and what couldn't be read, and `renew` turns those off again."""
 
 from __future__ import annotations
 
@@ -35,9 +38,9 @@ from pathlib import Path
 from typing import Protocol
 
 from ..desktop import GNOME, DesktopInfo, detect_desktop
-from ..fix import ACTION_KINDS, Action, FixContext, FixError, GSettingsSet, RevertResult, action, shell
+from ..fix import ACTION_KINDS, Action, FixContext, FixError, GSettingsSet, PlasmaTraySet, RevertResult, action, shell
 from ..history import locked
-from ..host import Host
+from ..host import CANT_RUN, TIMED_OUT, Host
 from ..paths import PathResolver
 from ..undo import owner_alive, owner_now
 
@@ -296,6 +299,49 @@ def _ctx(host: Host) -> FixContext:
     return FixContext(host, state_file(host).parent / "presentation-backups")       # no action here writes backups
 
 
+PLASMA_SAVES = 30       # seconds: plasmashell writes its settings file a while after it took a change (10 s by its own timer)
+
+
+def _same(a: dict, b: dict) -> bool:
+    return all(a.get(k) == b.get(k) for k in ("kind", "schema", "key", "label", "plugin"))
+
+
+def _back(host: Host, data: dict, p: Plan) -> list[tuple[str, Action]]:
+    """What shows notifications or records what is copied now, though Presentation mode is on: whatever turning it on would change again. That is asked of the desktop, not
+    of the records: banners turned back on in its own menu, a clipboard program started since (the review of 43020bf: "Notification banners off", while they showed)."""
+    recs = data["records"]
+    held = any(r.get("kind") == NotificationInhibit.kind for r in recs) and not _lapsed(recs)
+    trays = [r for r in recs if r.get("kind") == PlasmaTraySet.kind and time.time() - (r.get("at") or 0) < PLASMA_SAVES]
+    return [(what, a) for what, a in p.changes
+            if not (isinstance(a, NotificationInhibit) and held or isinstance(a, PlasmaTraySet) and any(r.get("plugin") == a.plugin for r in trays))]
+
+
+def back_text(what: str, action: Action, recs: list[dict]) -> str:
+    """One of _back(), in words, for the page: what shows or is recorded now."""
+    if isinstance(action, NotificationInhibit) and _lapsed(recs):
+        return "Do Not Disturb ended when the app stopped (it lasts only while the app runs), so notifications show again"
+    if what.startswith(("Notification banners", "Do Not Disturb")):
+        return "Notifications show"
+    if m := re.match(r"(.+) turned off \(its clipboard history menu disappears\)$", what):
+        return f"{m.group(1)} shows what you copied, in the panel"
+    return f"{what.split(' stops recording')[0].split(' turned off')[0]} records what you copy"
+
+
+def _unread(host: Host, recs: list[dict]) -> list[str]:
+    """The settings it turned off that can't be read now: they may be on again. (CopyQ, while it isn't running, records nothing.)"""
+    out = []
+    for r in recs:
+        if r.get("kind") == GSettingsSet.kind:
+            unread = not host.run("gsettings", "get", r["schema"], r["key"], timeout=3).ok
+        elif r.get("kind") == CommandSetting.kind:
+            unread = host.run(*r["get"], timeout=3).returncode in (TIMED_OUT, CANT_RUN)
+        else:
+            unread = False
+        if unread:
+            out.append(r.get("what", r.get("text", "")))
+    return out
+
+
 def _lapsed(recs: list[dict]) -> list[dict]:
     """KDE's Do Not Disturb records whose hold ended: it lives only as long as the process that
     asked for it, so after a crash or a restart the state file says on while notifications are back."""
@@ -315,20 +361,27 @@ def _lapsed(recs: list[dict]) -> list[dict]:
     return out
 
 
+def _shown(data: dict) -> dict:
+    recs = data["records"]
+    return {"on": True, "since": data.get("since"), "changed": [r.get("what", r.get("text", "")) for r in recs],
+            "ran": [c for r in recs for c in ACTION_KINDS[r["kind"]].ran(r)],    # the commands it ran, to learn from
+            "undo": [h for r in recs if (h := ACTION_KINDS[r["kind"]].undo_hint(r))], "plan": [], "desktop": data.get("desktop", "")}
+
+
 def status(host: Host) -> dict:
     """{"on", "since", "changed": what it changed (while on), "plan": what it would change (when
-    off), "undo": how to put each back by hand, "notes", "lapsed": what it turned on that has
-    ended by itself since (KDE's Do Not Disturb after the app stopped)}."""
+    off), "undo": how to put each back by hand, "notes", "lapsed": what shows or records now, though it is on (_back)}."""
     data = _load(host)
     if data is not None:
         recs = data["records"]
-        lapsed = [r.get("what", r.get("text", "")) for r in _lapsed(recs)]
-        notes = ["Do Not Disturb ended when the app stopped (it lasts only while the app runs), so notifications show "
-                 "again although Presentation mode is on. Turn it on again before you share your screen."] if lapsed else []
-        return {"on": True, "since": data.get("since"), "changed": [r.get("what", r.get("text", "")) for r in recs],
-                "ran": [c for r in recs for c in ACTION_KINDS[r["kind"]].ran(r)],    # the commands it ran, to learn from
-                "undo": [h for r in recs if (h := ACTION_KINDS[r["kind"]].undo_hint(r))], "plan": [], "notes": notes,
-                "desktop": data.get("desktop", ""), "lapsed": lapsed}
+        if data.get("ending"):                              # (turned off, and not all of it could be put back: nothing is to be hidden any more)
+            left = "; ".join(r.get("what", r.get("text", "")) for r in recs)
+            return {**_shown(data), "notes": [f"It was turned off, but this couldn't be put back: {left}. Turn it off again to retry."], "lapsed": []}
+        lapsed = [back_text(what, a, recs) for what, a in _back(host, data, plan(host))]
+        notes = [f"{'; '.join(lapsed)}, although Presentation mode is on. Turn it on again before you share your screen."] if lapsed else []
+        if unread := _unread(host, recs):
+            notes.append(f"Whether this is still so couldn't be read: {'; '.join(unread)}. Look at it before you share your screen.")
+        return {**_shown(data), "notes": notes, "lapsed": lapsed}
     p = plan(host)
     return {"on": False, "since": None, "changed": [], "ran": [], "undo": [], "desktop": p.desktop,
             "plan": [{"what": what, "text": a.describe()} for what, a in p.changes], "notes": p.notes, "lapsed": []}
@@ -355,7 +408,7 @@ def _turn_on(host: Host, owner: str) -> dict:
     try:
         for what, a in p.changes:
             rec = a.apply(ctx)
-            rec["what"] = what
+            rec.update(what=what, at=time.time())
             records.append(rec)
             _save(host, data)   # kept as it goes
     except Exception as e:
@@ -370,7 +423,7 @@ def _turn_on(host: Host, owner: str) -> dict:
             if not restored:
                 left.insert(0, rec)
         if left:
-            _save(host, {**data, "records": left})
+            _save(host, {**data, "records": left, "ending": True})
             raise FixError(f"{e}. Some settings still need restoring. Turn Presentation mode off to retry.") from e
         state_file(host).unlink(missing_ok=True)
         raise e if isinstance(e, FixError) else FixError(f"{type(e).__name__}: {e}") from None
@@ -385,19 +438,30 @@ def renew(host: Host, owner: str = "") -> dict:
 
 
 def _renew(host: Host, owner: str) -> dict:
-    """Takes up again what ended by itself while Presentation mode stayed on (KDE's Do Not Disturb,
-    after the app stopped). Raises FixError if the notification server refuses."""
+    """Turns off again what shows or records now, while Presentation mode stayed on (_back). What each was before is kept as it was then, unless the user has made something
+    else of it since: that is what turning it off puts back. Raises FixError where one doesn't take it; what was done until then is kept."""
     data = _load(host)
-    if data is None:
+    if data is None or data.get("ending"):
         return status(host)
-    for rec in _lapsed(data["records"]):
+    ctx, recs = _ctx(host), data["records"]
+    for what, a in _back(host, data, plan(host)):
+        failed = None
         try:
-            rec["cookie"] = INHIBITOR.inhibit("Presentation mode")
-            rec["process"] = owner_now()
+            rec = a.apply(ctx)
+        except FixError as e:
+            if not e.record:
+                raise
+            rec, failed = e.record, e
+        rec.update(what=what, at=time.time())
+        n = next((i for i, r in enumerate(recs) if _same(r, rec)), len(recs))
+        if n < len(recs) and rec.get("before") is not None and all(recs[n].get(k) == rec.get(k) for k in ("before", "after")):
+            rec = {**recs[n], "at": rec["at"]}              # (gsettings: its default before, which is what goes back)
+        recs[n:n + 1] = [rec]
+        if rec["kind"] == NotificationInhibit.kind:
             data["owner"] = owner
-        except Exception as e:  # noqa: BLE001 - D-Bus errors come in several types
-            raise FixError(f"The notification server didn't accept Do Not Disturb: {e}") from None
-    _save(host, data)
+        _save(host, data)
+        if failed:
+            raise failed
     return status(host)
 
 
@@ -458,7 +522,7 @@ def _turn_off(host: Host, data: dict | None) -> dict:
             failed.append(res.message)
             left.insert(0, rec)
     if left:
-        _save(host, {**data, "records": left})
+        _save(host, {**data, "records": left, "ending": True})
     else:
         state_file(host).unlink(missing_ok=True)
     return {**status(host), "messages": messages, "kept": kept, "failed": failed}
