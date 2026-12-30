@@ -20,7 +20,7 @@ from itertools import islice
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from .catalogue import Catalogue
+from .catalogue import Catalogue, default_path
 from .history import NOT_KEPT_LABELS, NOT_KEPT_VALUE, undone_kept
 from .host import Host, Unreadable, unescape_mount
 from .model import STATUS_WORD, severity_text
@@ -169,13 +169,19 @@ def other_accounts(host: Host) -> list[str]:
 
 # words that say what a volume is for, or what made it, and not whose it is: luks-…, vgmint-root, ubuntu--vg-ubuntu--lv, veracrypt1
 _VOLUMES_WORDS = frozenset("""archive backup backups boot cache cr crypt cryptdata crypthome cryptlvm cryptroot cryptswap data disk dm drive enc encrypted external files
-    log luks lv lvm media opt pool pv safe srv storage swap system tmp usb var vault veracrypt vg vgfedora vgkubuntu vgmint vgubuntu volume""".split())
+    log luks lv lvm media opt pool pv safe srv storage swap system tmp usb var vault veracrypt vg vgfedora vgkubuntu vgmint vgubuntu volume
+    almalinux centos cl cs luksdata lukshome lukslvm luksroot lvdata lvhome lvroot lvswap neon ol opensuse part pop rhel rl rocky suse""".split())
+# a disk's or a partition's own name, which Debian's and Ubuntu's installers call a volume after: sda3_crypt, nvme0n1p3_crypt
+_DISKS_NAME = re.compile(r"(?:(?:sd|hd|vd|xvd)[a-z]+\d*|nvme\d+n\d+(?:p\d+)?|(?:mmcblk|md|dm-?)\d+(?:p\d+)?)(?![^\W_])")
 
 
 def volume_names(host: Host) -> list[str]:
     """The names that encrypted and other mapped volumes are opened under (/dev/mapper/Taxes), of those open now and of crypttab's, where somebody chose one."""
     from .blockdev import dm_names
     from .checks._util import GENERIC_NAMES
+
+    def words(name: str) -> set[str]:
+        return {w for w in re.split(r"[\W\d_]+", _DISKS_NAME.sub("", name.lower())) if w}
     try:
         table = [line.split()[0] for line in (host.read_sys("/etc/crypttab") or "").split("\n") if line.split() and not line.lstrip().startswith("#")]
     except (OSError, Unreadable):
@@ -184,7 +190,26 @@ def volume_names(host: Host) -> list[str]:
         table += dm_names(host).values()
     except (OSError, Unreadable):
         pass
-    return [n for n in dict.fromkeys(table) if not UUID.search(n) and not {w for w in re.split(r"[\W\d_]+", n.lower()) if w} <= GENERIC_NAMES | _VOLUMES_WORDS]
+    return [n for n in dict.fromkeys(table) if not UUID.search(n) and not words(n) <= GENERIC_NAMES | _VOLUMES_WORDS]
+
+
+@lru_cache(maxsize=1)
+def _apps_words() -> frozenset[str]:
+    """The words that the app's own texts use, by its catalogue (none where that can't be read)."""
+    try:
+        return frozenset(re.findall(r"[a-z]+", default_path().read_text(encoding="utf-8").lower()))
+    except OSError:
+        return frozenset()
+
+
+def _where_a_volume_is(names: list[str]) -> re.Pattern:
+    """These volumes' names where a volume is what is named: each is a word that the app uses itself ("private", "docker"), and taken out anywhere, it would
+    take that with it. All the ways the checks and guides have: "/dev/mapper/private", "on encrypted private", "private (ext4)", "private: its key file is…"."""
+    name = "(?:" + "|".join(map(re.escape, sorted(names, key=len, reverse=True))) + r")(?![\w-])"
+    before = "|".join(map(re.escape, ("/dev/mapper/", "on encrypted ", "on unencrypted ", "encrypted (", "swap on ", "LUKS header of ", "TRIM through ", "refresh ",
+                                      "luks-header-", "/etc/cryptsetup-keys.d/", "to the options (the fourth column) of ")))
+    lists = "|".join(("TRIM is passed through ", "Weak key derivation on "))
+    return re.compile(rf"((?:{before})|(?:{lists})(?:[^\s,]+, )*){name}|\A{name}(?=\Z|: | \([^()]*\)(?:\Z|, (?:not )?encrypted)|, (?:not )?encrypted| is mounted at| keyslot )")
 
 
 # what a check adds in brackets after a saved network's name: "Airport (Enhanced Open)", "Airport (permanent)"
@@ -312,9 +337,13 @@ _NAMED_PATHS = re.compile(r"""(?:"(~?/(?:[^"\\\n]|\\.)*)"|'(~?/(?:[^'\\\n]|\\.)*
 _AFTER = r"""(?=[\s'"”’()\[\]{}<>|`,;:.!?…]|\Z)"""
 
 
+# where a path can start: not after what a folder's name ends in ("/mnt/Jones (old)/home/jo" is on that drive)
+_STARTS = r"(?<![\w.~)\]}%-])"
+
+
 def _any_of(paths: Iterable[str]) -> re.Pattern:
     """Any of these paths in a text, the longest first."""
-    return re.compile("(?<![\\w.~-])(" + "|".join(map(re.escape, sorted(paths, key=len, reverse=True))) + ")" + _AFTER)
+    return re.compile(_STARTS + "(" + "|".join(map(re.escape, sorted(paths, key=len, reverse=True))) + ")" + _AFTER)
 
 
 # folders of the system's that a link of the user's can lead to, and what is in them isn't the user's for that
@@ -452,6 +481,7 @@ class Redactor:
     # the patterns of `known` and of `_on_drives`, each made once for all texts: by the text, a long History took a minute
     _known_at: re.Pattern | None = None
     _on_drives_at: re.Pattern | None = None
+    _copy: re.Pattern = re.compile(r"(?!)")
 
     def __init__(self, host: Host, chosen: Iterable[str] = ()):
         """`chosen`: names the user gave things (key files, wallets: evidence marked `named`), replaced wherever
@@ -463,11 +493,17 @@ class Redactor:
         # not /home/user in /home/username; and where it really is, should it be a link (/home -> /var/home)
         self.disk = _Disk(host)
         homes = dict.fromkeys(p.rstrip("/") for p in (self.home, self.disk.real(self.home)[0]) if p.strip("/"))
-        self._home = re.compile("(?:" + "|".join(map(re.escape, sorted(homes, key=len, reverse=True))) + r")(?![\w-]|\.\w)")
+        # (where a path starts: a copy of home in another folder, "/mnt/Backup/home/jo/x", is on that drive)
+        self._home = re.compile(_STARTS + "(?:" + "|".join(map(re.escape, sorted(homes, key=len, reverse=True))) + r")(?![\w-]|\.\w)")
+        self._copy = re.compile("(?:" + "|".join(map(re.escape, homes)) + r")(?=/|\Z)")        # (of home, in a folder of its own: a backup's)
         self._elsewhere: dict[str, str] = {}        # what stands for a folder of the user's own that is elsewhere, and where that is
         self._away = self._folders_away(host, list(homes))
         short = self.hostname.partition(".")[0]                 # ("jones-pc" of jones-pc.example.org is said by itself too)
-        self._base = [self.hostname, *([short] if short.lower() not in GENERIC_NAMES else []), self.login, *self.words, *saved_network_names(host), *other_accounts(host), *volume_names(host)]
+        self._base = [self.hostname, *([short] if short.lower() not in GENERIC_NAMES else []), self.login, *self.words, *saved_network_names(host), *other_accounts(host)]
+        volumes = volume_names(host)
+        ordinary = [n for n in volumes if n.lower() in _apps_words()]
+        self._base += [n for n in volumes if n not in ordinary]
+        self._volumes = _where_a_volume_is(ordinary) if ordinary else None
         self._chosen: list[str] = []
         self.known: list[str] = []          # whole paths a report names (add_paths), replaced first, longest first
         self.drives: re.Pattern | None = None       # where drives are (add_drives): "/mnt/Backup, Jones & Co (old)"
@@ -493,7 +529,7 @@ class Redactor:
                 if not any(p == h or p.startswith(h + "/") or h.startswith(p.rstrip("/") + "/") for h in homes) and p.strip("/") not in _SYSTEMS and not _DRIVE.match(p):
                     out[p] = "~/" + os.path.basename(d)
                     self._elsewhere.setdefault(os.path.basename(d), p)
-        return [(re.compile("(?<![\\w.~-])" + re.escape(p) + r"(?![\w-]|\.\w)"), out[p]) for p in sorted(out, key=len, reverse=True)]
+        return [(re.compile(_STARTS + re.escape(p) + r"(?![\w-]|\.\w)"), out[p]) for p in sorted(out, key=len, reverse=True)]
 
     def _tilde(self, s: str) -> str:
         """A text with home as ~, and the user's folders that are elsewhere as if they were in it."""
@@ -527,10 +563,12 @@ class Redactor:
     def add_mounted(self, report: dict | None) -> None:
         """Where `report` says that drives are mounted, which they may be no more."""
         results = [*((report or {}).get("results") or {}).values(), *(((report or {}).get("context") or {}).get("values") or {}).values()]
-        self.add_mounts([*(e["value"] for r in results for e in r.get("evidence") or [] if e.get("kind") == "path" and isinstance(e.get("value"), str)
-                           and _MOUNTED_AT.fullmatch(str(e.get("label"))))])
+        said = [e["value"] for r in results for e in r.get("evidence") or [] if e.get("kind") == "path" and isinstance(e.get("value"), str)
+                and _MOUNTED_AT.fullmatch(str(e.get("label")))]
+        self.add_mounts(said)
         gone = [m.group(1) for r in results for n in r.get("notes") or [] if (m := _GONE.match(str(n.get("text"))))]
         self.add_mounts(gone)
+        gone += said
         self._vaults = {*self._vaults, *(v for p in gone if (v := self._tilde(p)).startswith("~/"))}
         self.add_homes(gone)
 
@@ -558,7 +596,7 @@ class Redactor:
         from .checks.guides import tmpfiles_path
         rule = tmpfiles_path(d) or d
         spelt = "|".join(map(re.escape, dict.fromkeys((rule[1:-1] if rule.startswith('"') else rule, d))))
-        return ("" if _DRIVE.match(d) else r"(?<![\w.~\]-])") + f"(?:{spelt})"
+        return ("" if _DRIVE.match(d) else _STARTS) + f"(?:{spelt})"
 
     def _drive_of(self, p: str) -> str:
         """The drive that a path from start to end is on: the nearest one known above it, or else the one its folder says. "" where it is on none, or what is home's
@@ -630,6 +668,8 @@ class Redactor:
             return p
         if vault := next((v for v in self._vaults if p == v or p.startswith(v + "/")), ""):
             p = vault.rpartition("/")[0] + "/ "         # (no program's name)
+        if copy := self._copy.search(p, 2):             # (what is in home, again)
+            p = p[:copy.start()] + "/ "
         rest = p[2:]
         if not rest.startswith("."):
             return "~/[redacted]"
@@ -878,6 +918,8 @@ class Redactor:
         for n in self.names:
             s = n.sub("[redacted]", s)
         s = self.short.sub(r"\1[redacted]", s) if self.short else s
+        while self._volumes and (m := self._volumes.search(s)):             # (one after the other, for a list of them)
+            s = f"{s[:m.start()]}{m.group(1) or ''}[redacted]{s[m.end():]}"
         s = MAC.sub("[mac]", s)
         s = UUID.sub("[uuid]", s)
         s = replace_addresses(s, "[ipv4]", "[ipv6]")

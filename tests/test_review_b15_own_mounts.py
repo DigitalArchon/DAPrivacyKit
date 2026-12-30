@@ -207,6 +207,98 @@ def test_the_name_a_volume_is_opened_under(tmp_path):
         assert red.text(f"{n} is open, and swap on cryptswap") == f"{n} is open, and swap on cryptswap"
 
 
+@pytest.mark.parametrize("name", ["sda3_crypt", "nvme0n1p3_crypt", "vda5_crypt", "rl-root", "almalinux-home", "luksroot", "md0_crypt"])
+def test_an_installers_name_for_a_volume_stays(tmp_path, name):
+    red = report.Redactor(make_host(tmp_path, files={"/etc/crypttab": f"{name} UUID=1-2 none luks\n"}))
+    assert red.text(f"swap on {name}, /dev/mapper/{name}") == f"swap on {name}, /dev/mapper/{name}"
+
+
+@pytest.mark.parametrize("name", ["private", "docker", "windows", "network", "open"])
+def test_a_volume_called_by_a_word_of_the_apps(tmp_path, name):
+    """"Firefox keeps a [redacted] browsing window's…": it goes where a volume is what is named, in every way the checks have, and the word stays elsewhere."""
+    red = report.Redactor(make_host(tmp_path, files={"/etc/crypttab": f"{name} UUID=1-2 none luks\nJones UUID=1-3 none luks\n"}))
+    for s in ("Private browsing is off, and private windows open in the same network as docker's", "/var/lib/docker/overlay2", "Docker: 3 containers", "It is open (network)"):
+        assert red.text(s) == red.value(s) == s
+    for s in ("/dev/mapper/{} is open", "rsync on encrypted {}", "what the swap on {} is on couldn't be read", "btrfs on unencrypted {} (Timeshift doesn't encrypt)", "zram writing back to /dev/dm-0, encrypted ({})", "{}, not encrypted",
+              "{} (ext4), encrypted", "{} (TPM2, no PIN)", "{} is mounted at", "{} keyslot 3", "{}", "{}: its key file is on unencrypted storage", "Couldn't read the LUKS header of {}",
+              "TRIM is passed through {}, which is the usual, acceptable trade-off.", "TRIM is passed through sda3_crypt, {}, {}, which is", "Weak key derivation on luks-1, {}.",
+              "sudo cryptsetup --allow-discards refresh {}", "Allow TRIM through {} (LUKS1)", "/etc/cryptsetup-keys.d/{}.key", "luks-header-{}.img"):
+        assert red.text(s.replace("{}", name)) == red.value(s.replace("{}", name)) == s.replace("{}", "[redacted]"), s
+    assert red.text("Jones and jones") == "[redacted] and [redacted]"                   # (a word of nobody else's, wherever it is)
+
+
+def test_every_way_the_checks_name_a_volume_is_known(cat, tmp_path):
+    """The same computer, its volume called by a word of the app's and by one of nobody's: a shared report has to say the same of both."""
+    from conftest import make_scan, sample
+    from daprivacyscanner import blockdev
+    from daprivacyscanner import context as ctx
+    from daprivacyscanner.checks import load_all
+    from daprivacyscanner.privileged import HelperError
+    from test_review_detection import ROOT_LUKS, FakeHelper
+
+    class Shut(FakeHelper):
+        def luks_dump(self, device):
+            raise HelperError("no such device")
+    slot = {"id": 0, "pbkdf": "pbkdf2"}
+    helpers = [None, Shut(), FakeHelper({"version": 1, "tokens": [], "keyslots": [slot]}), FakeHelper({"version": 2, "tokens": [{"id": 0, "type": "systemd-tpm2", "keyslots": [1]}], "keyslots": [slot]})]
+    told = {}
+    for name in ("private", "Qqzz"):
+        said = told[name] = []
+        for n, crypt in enumerate(("none luks", "/etc/keys/x.key luks", "none luks,try-empty-password", "none luks,tpm2-device=auto")):
+            for i, helper in enumerate(helpers):
+                h = make_host(tmp_path / f"{name}{i}{n}", files={
+                    "/etc/crypttab": f"{name} UUID=1-2 {crypt}\n", "/sys/class/block/dm-0/dm/name": name + "\n", "/sys/block/dm-0/dm/name": name + "\n",
+                    "/sys/block/dm-0/queue/discard_max_bytes": "4294966784\n", "/proc/swaps": f"Filename Type Size Used Priority\n/dev/mapper/{name} partition 1000 0 -2\n",
+                    "/proc/mounts": f"/dev/mapper/{name} / btrfs rw 0 0\n/dev/mapper/{name} /home btrfs rw 0 0\n"})
+                h.privileged = helper
+                devices = blockdev.parse_lsblk(sample("lsblk/fedora-40-btrfs-luks.json").replace(ROOT_LUKS, name))
+                red = report.Redactor(h)
+                found = [ctx.detect_tpm_unlock_no_pin(h, devices), ctx.detect_fde(devices, host=h)]
+                for key, check in load_all().items():
+                    if key.startswith("enc."):
+                        try:
+                            found.append(check(cat[key]).detect(make_scan(h, devices=devices)))
+                        except (KeyError, OSError, AttributeError):         # (what this computer hasn't)
+                            continue
+                raw = [s for o in found for s in (getattr(o, "summary", ""), *(str(v) for e in o.evidence for v in (e.label, e.value)))]
+                assert any(name in s for s in raw)
+                said += [red.value(s) for s in raw]
+    assert not any("Qqzz" in s for s in told["Qqzz"])
+    assert [(a, b) for a, b in zip(told["private"], told["Qqzz"], strict=True) if a != b] == []
+
+
+@pytest.mark.parametrize("fmt", ["text", "json"])
+@pytest.mark.parametrize("top, shown", [("/mnt/Backup", "/mnt/[drive]"), ("/mnt/Backup (old)", "/mnt/[drive]"), ("/srv/archive/Jones [2]", "/srv/[drive]"), ("/data", "/[drive]")])
+def test_a_copy_of_home_on_a_drive_is_the_drives(cat, tmp_path, fmt, top, shown):
+    """As rsync makes one: home was put as "~" in the middle of the path, which was then no path that the report knows, and the sentence ended at the name's comma."""
+    h = computer(tmp_path, top)
+    p = f"{top}{h.home}/Letters/Divorce, Jones & Co.pdf"
+    entries = [{"id": "e1", "check_id": "enc.x", "title": "It", "applied": 1.0, "state": "applied", "records": [
+        {"kind": "file", "path": p, "display": p, "backup": None, "mode": None, "after_sha": "x", "text": f"Change {p}"}]}]
+    raw = {"started": 1.0, "context": {}, "results": {"enc.x": {"id": "enc.x", "status": "fail", "effective_severity": 5, "base_severity": 5, "severity_reason": "", "is_finding": True,
+           "kind": "finding", "error": "", "summary": f"{p} can be read by every account.", "evidence": [{"kind": "path", "label": "File", "value": p}], "notes": []}}}
+    for out in (report.export(raw, cat, fmt, h, True), report.export_all(None, cat, entries, {}, fmt, h, True)):
+        assert not any(w in out for w in ("Jones", "Divorce", "Letters")) and f"{shown}/[redacted]" in out, out
+
+
+def test_a_copy_of_home_in_a_programs_folder(tmp_path):
+    red = report.Redactor(make_host(tmp_path))
+    p = f"{red.home}/.local/share/backup{red.home}/Letters/Jones.pdf"
+    assert red.text(f"{p} is") == "~/.local/share/backup/[redacted] is" and red.evidence({"kind": "path", "label": "In", "value": p})["value"] == "~/.local/share/backup/[redacted]"
+    # and home itself where a path starts, whatever is before that
+    for before in ("", "'", "(", "+", "file://", "--bind=", "x:", "nas:"):
+        assert red.text(f"{before}{red.home}/.config/x").startswith(f"{before}~/.config/x"), before
+
+
+def test_a_drive_that_was_mounted_in_a_hidden_folder(tmp_path):
+    """Known by the report alone, once it is unplugged."""
+    h = make_host(tmp_path)
+    v = f"{h.home}/.vaults/Jones"
+    raw = {"results": {"enc.x": {"id": "enc.x", "status": "fail", "summary": f"{v} isn't encrypted", "evidence": [{"kind": "path", "label": "sdb1 is mounted at", "value": v}], "notes": []}}}
+    r = report.Redactor(h).report(raw)["results"]["enc.x"]
+    assert r["summary"] == "~/.vaults/[redacted] isn't encrypted" and r["evidence"][0]["value"] == "~/.vaults/[redacted]"
+
+
 def test_a_long_history_doesnt_take_long(tmp_path, monkeypatch):
     """The paths it names were put into one pattern again for every text: a minute for some thousand of them."""
     made = []

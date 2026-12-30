@@ -96,7 +96,9 @@ carried out.
    root may read is done without, never an error). One mounted anywhere else (`/srv/archive/Jones`, `/data`) is a drive by that alone: this computer's mounts and fstab, what the
    report says a drive was mounted at (`_MOUNTED_AT`, `add_mounted`), a share that didn't answer, or the top that a drive's trash folder is at; it is shown as `/srv/[drive]` or `/[drive]`.
    What is home's stays home's where it is on one (`~/Documents` a link to `/data/docs`, or home itself): it is `~` before a drive is looked for, for only there is a name looked up on the
-   disk, and so taken out whole. The name that a volume is opened under (`/dev/mapper/Taxes`) goes where somebody chose it (`volume_names`), for those open and in crypttab as it is exported.
+   disk, and so taken out whole. The name that a volume is opened under (`/dev/mapper/Taxes`) goes where somebody chose it (`volume_names`), for those open and in crypttab as it is exported; one that
+   is a word of the app's own texts ("private", "docker") only where a volume is what is named (`_where_a_volume_is`: a check with a new way to name one adds it there). A path starts where nothing of
+   a name comes before it (`_STARTS`): a copy of home on a drive (`/mnt/Backup/home/jo/…`) is that drive's.
    Not where the system mounts its own (`_SYSTEM_MOUNT`), and a folder like `/srv/data` that nothing says is a drive stays readable. A vault opened in a program's folder under
    the home (Cryptomator's) loses the name it was given alone, another drive's whose name begins the same (`Backup 2024 Jones`, where `Backup` is known) goes to its end, and what
    somebody named below it goes as it does under the home, in a sentence too (a comma in a label had cut it short). Where a label ends in a sentence is
