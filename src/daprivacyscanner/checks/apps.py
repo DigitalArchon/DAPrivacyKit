@@ -979,7 +979,7 @@ class MetadataOutbox(Check):
             return warned("The Outbox was set up by another copy or version of the app: Set up… writes it again for "
                           "this one.", *ev)
         if why := {"missing": "~/Outbox isn't there", "file": "~/Outbox is a file, not a folder", "shut": "~/Outbox can't be opened, or nothing can be put in it",
-                   "theirs": "~/Outbox belongs to another account, and can't be used", "inside": "its folder Cleaned or Originals can't be used",
+                   "theirs": "~/Outbox belongs to another account, and can't be used", "readonly": "~/Outbox can only be read, so nothing can be put in it", "inside": "its folder Cleaned or Originals can't be used",
                    "gone": "~/Outbox is on a drive or network share that doesn't answer",
                    "link": "~/Outbox is a link to another place, and it works only in a folder of its own"}.get(outbox_not_ready(outbox_dir(scan.host.home))):
             return warned(f"The Outbox is set up, but {why}, so nothing is cleaned. Set up… says how to put that right.", *ev)

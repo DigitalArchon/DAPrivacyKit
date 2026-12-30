@@ -586,25 +586,32 @@ def outbox_cli() -> int:
 
     host = Host.local()
     tty = sys.stdout.isatty()
+
+    def say(run) -> None:
+        metadata.notify_outbox(host, run)
+        if tty:
+            for name in run.cleaned:
+                print(f"cleaned: {name}")
+            for name, why in run.not_cleaned:
+                print(f"not cleaned: {name} ({why})")
+        elif run.cleaned or run.not_cleaned:
+            print(f"Outbox: {len(run.cleaned)} cleaned, {len(run.not_cleaned)} not cleaned.")
     try:
         run = metadata.run_outbox_settled(host)    # stays until what just landed has settled and is cleaned
     except Exception as e:  # noqa: BLE001 - its kind only: an error about a file names it (a path)
+        why: BaseException = e
+        if isinstance(e, metadata.OutboxFailed):    # what it did before is said too: those files are cleaned
+            why = e.__cause__ or e
+            say(e.run)
         if sys.stderr.isatty():
             raise
-        print(f"The Outbox couldn't be emptied: {type(e).__name__}", file=sys.stderr)
+        print(f"The Outbox couldn't be emptied: {type(why).__name__}", file=sys.stderr)
         try:                                        # said, not left silent (a file's own trouble is caught per file)
             metadata.notify_outbox_failed(host)
         except Exception:  # noqa: BLE001
             pass
         return 1
-    metadata.notify_outbox(host, run)
-    if tty:
-        for name in run.cleaned:
-            print(f"cleaned: {name}")
-        for name, why in run.not_cleaned:
-            print(f"not cleaned: {name} ({why})")
-    elif run.cleaned or run.not_cleaned:
-        print(f"Outbox: {len(run.cleaned)} cleaned, {len(run.not_cleaned)} not cleaned.")
+    say(run)
     return 0
 
 

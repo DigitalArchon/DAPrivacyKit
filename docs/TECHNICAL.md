@@ -3058,17 +3058,27 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
   does one whose cleaned copy still says what the page would flag or couldn't be checked (nobody looks in `Cleaned` before
   sharing what is there), and one that couldn't be cleaned at all (unreadable, no room, an error: one file's
   trouble never stops the rest, and the notification counts it). A file has arrived as the TempOutbox's do:
-  unchanged for 2 seconds, open for writing by no program of the user's (`transfer.open_for_writing`), unchanged
+  unchanged for 2 seconds (one dated in the future is as settled as any), open for writing by no program of the user's
+  (`transfer.open_for_writing`), unchanged
   while it is copied and cleaned (read through one descriptor, never a link), and unchanged since the run's last
   look (`OutboxLooks`); a stalled copy was cleaned half-written before. The working copy goes in the runtime folder
   when it has room for it and the cleaned copy (`_outbox_work`), else in a hidden folder inside `~/Outbox`, on the
   disk the original is on, never `/tmp`. A run that stops anyway says so in a notification. Nothing is deleted.
   `~/Outbox` has to be a folder of its own: the worker reads and moves nothing through a link, so where it is a link, a file, another account's, shut or gone, or nothing can be put in the folders in it that the worker needs, the check doesn't pass, the browser tool doesn't point to it, and the guide says what
-  to do (`metadata.outbox_not_ready`, which all three go by). What a link leads to isn't changed. What each thing in it is (a link, a folder, a file that waits to be cleaned) is
+  to do (`metadata.outbox_not_ready`, which all three go by). So it is where one of them can only be read (`readonly`: by the filesystem, or against what its permissions say, where
+  `chmod` changes nothing), leads back into the Outbox (`loop`: what was put there was cleaned again at every pass), or is a mount that has nothing there any more, though the
+  list has it (`gone`). What a link leads to isn't changed. What each thing in it is (a link, a folder, a file that waits to be cleaned) is
   read from the Outbox's own list alone (`_outboxes_own`, `_files_in`: the kind that a directory entry carries), which nothing mounted on one, or at the end of a link, has to answer
   for; those are asked only in a thread that can be let go of (`_no_use`: `stat`, then `statvfs`, which the kernel has no old answer for). A command is given only for what is known to
   be there: `unlink` for a link that the list says is one, `umount` for what the mount table has (`remote.mount_point`, by where the folder really is); where neither is known, the
   guide says to connect the share again, and nothing else, for it can be somebody's only copy of a file.
+  The worker does everything with a file in steps, on a thread that is let go of when one of them takes longer than its time (`_paced`: `STEP_WAIT`, a minute, for nobody waits for
+  the worker, and a disk that is busy is slow; `CLEAN_WAIT` for the programs that clean), and which starts no other step, should it come back. After one it asks what has gone, and
+  doesn't try the other files there. A file is put away by one function (`_put`): renamed, or, where the folder is on another disk (a link to one, or a mount), copied under a hidden name,
+  written out, renamed, and only then taken away here, as long as it is still the file that was cleaned; one that was replaced or written to meanwhile is cleaned next, and a clean copy
+  whose original can't be put away is taken out again. What couldn't be moved even to `Not cleaned` is in `OutboxRun.stayed`, and said to be in `~/Outbox` still; what the passes
+  before did is said where a later one can't go on (`OutboxFailed`). Who has a file open for writing is read from `/proc/PID/fdinfo` and the mount tables: a file on a network share
+  isn't looked at itself, unless the Outbox is on that share; any program's log on one that was gone had the worker, and the TempOutbox, wait for good.
 - **File chooser** (`tools/pick.py`): pywebview's dialog in the window, zenity or kdialog in a browser, else a
   typed path. In the window, what GTK's chooser adds to the recent-files list (every file chosen, and a rewrite of
   the whole list that drops entries older than 30 days, then again as the app quits) is put back as it was, byte for

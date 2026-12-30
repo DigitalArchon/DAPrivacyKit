@@ -46,6 +46,7 @@ import contextlib
 import errno
 import fcntl
 import json
+import math
 import os
 import re
 import shutil
@@ -1549,18 +1550,31 @@ def outbox_links(folder: Path) -> tuple[str, ...]:
     return tuple(out)
 
 
+def _refused(st: os.stat_result, needs: int) -> str:
+    """Why this account can't use a folder that it is refused: "theirs" (another account's), "shut" (its permissions say so, which its owner can change), or "readonly"."""
+    return "theirs" if st.st_uid != os.geteuid() else "shut" if st.st_mode & needs != needs else "readonly"
+
+
 def _no_use(d: Path, kind: str) -> str:
     """Why nothing can be put in a folder, or what a link leads to; "" where it can."""
     try:
-        st = os.stat(d)
-        os.statvfs(d)           # (never answered from the kernel's cache, as what a share said last is once it is gone: remote.answers)
+        st, box = os.stat(d), os.stat(d.parent)
+        flags = os.statvfs(d).f_flag        # (never answered from the kernel's cache, as what a share said last is once it is gone: remote.answers)
     except OSError as e:
         if e.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.EACCES):
             return "gone"                               # (a share mounted "soft" says so itself)
-        return "none" if kind == "link" else "theirs" if e.errno == errno.EACCES else ""       # (another account's FUSE mount; a folder that has just gone is made again)
+        if kind == "link":
+            return "none"
+        if e.errno == errno.EACCES:                     # (another account's FUSE mount)
+            return "theirs"
+        return "gone" if d.name in _outboxes_own(d.parent) else ""      # (what is mounted on it has nothing there any more; or it has just gone itself, and is made again)
     if not stat.S_ISDIR(st.st_mode):
         return "none"
-    return "" if os.access(d, os.W_OK | os.X_OK) else "shut" if st.st_uid == os.geteuid() else "theirs"
+    if os.path.samestat(st, box):
+        return "loop"
+    if flags & os.ST_RDONLY:
+        return "readonly"
+    return "" if os.access(d, os.W_OK | os.X_OK) else _refused(st, 0o300)
 
 
 def _in_the_way(d: Path, kind: str | None) -> str:
@@ -1583,14 +1597,24 @@ class InTheWay(NamedTuple):
 
 def outbox_folder_in_the_way(folder: Path) -> InTheWay | None:
     """The one that the worker can't put anything in, of the two folders it makes in the Outbox and needs for every file, and why: "shut", "theirs" (another account's,
-    that is shut), "none" (no folder, or a link that leads to none), "gone" (it doesn't answer in SHARE_WAIT, or says that it can't: a share or a drive that is gone, by a
-    link or mounted there; the Outbox itself, where it is that)."""
+    that is shut), "readonly" (whatever its permissions say), "none" (no folder, or a link that leads to none), "loop" (it leads back to the Outbox, where what is put in it
+    would be cleaned again), "gone" (it doesn't answer in SHARE_WAIT, or says that it can't: a share or a drive that is gone, by a link or mounted there; the Outbox itself, where
+    it is that)."""
     if (kinds := _outboxes_own_in_time(folder)) is None:
         return InTheWay(folder, "gone", "")
     for name in (CLEANED, ORIGINALS):
         if why := _in_the_way(folder / name, kinds.get(name)):
             return InTheWay(folder / name, why, kinds[name])
     return None
+
+
+def _listed(p: Path) -> bool:
+    """Whether the folder that `p` is in has it, whatever `p` itself says."""
+    try:
+        with os.scandir(p.parent) as entries:
+            return any(e.name == p.name for e in entries)
+    except OSError:
+        return False
 
 
 def _itself(folder: Path) -> str:
@@ -1600,17 +1624,20 @@ def _itself(folder: Path) -> str:
             return "link"
         if not stat.S_ISDIR(st.st_mode):
             return "file"
-        os.statvfs(folder)
+        flags = os.statvfs(folder).f_flag
     except OSError as e:
-        return "missing" if e.errno in (errno.ENOENT, errno.ENOTDIR) else "theirs" if e.errno == errno.EACCES else "gone"
-    if os.access(folder, os.R_OK | os.W_OK | os.X_OK):
-        return ""
-    return "shut" if st.st_uid == os.geteuid() else "theirs"
+        if e.errno in (errno.ENOENT, errno.ENOTDIR):    # (what is mounted there can say that it has nothing any more)
+            return "gone" if _listed(folder) else "missing"
+        return "theirs" if e.errno == errno.EACCES else "gone"
+    if flags & os.ST_RDONLY:
+        return "readonly"
+    return "" if os.access(folder, os.R_OK | os.W_OK | os.X_OK) else _refused(st, 0o700)
 
 
 def outbox_itself(folder: Path) -> str:
     """Why the Outbox isn't a folder of its own that can be used: "missing", "link" (nothing is read or moved through one), "file", "shut" (its owner can't open it,
-    or put anything in it), "theirs" (another account's, that can't be used), "gone" (a share or a drive that doesn't answer is mounted on it); "" where it is one."""
+    or put anything in it), "theirs" (another account's, that can't be used), "readonly" (what is on it can only be read, whatever its permissions say), "gone" (a share or a
+    drive that doesn't answer is mounted on it); "" where it is one."""
     from .. import remote
     try:
         return remote.in_time(_itself, folder, timeout=remote.SHARE_WAIT, name="outbox")
@@ -1629,10 +1656,141 @@ def _free_name(folder: Path, name: str) -> Path:
     target = folder / name
     stem, ext = os.path.splitext(name)
     n = 2
-    while target.exists() or target.is_symlink():
+    while os.path.lexists(target):
         target = folder / f"{stem} ({n}){ext}"
         n += 1
     return target
+
+
+# What the worker does with a file is done in steps, each of which has a time to be done in: any of the Outbox's folders can be on a share, which can go at any moment.
+STEP_WAIT = 60.0                        # a step's seconds. Longer than SHARE_WAIT: nobody waits for the worker, and a disk that is busy with what was just put on it is slow
+CLEAN_WAIT = 1800.0                     # those to clean a file, by programs that have limits of their own (TIMEOUT, LISTING_TIME)
+SYNC_EVERY = 32 << 20                   # what is copied to another disk is written out as it goes, for each step to be a short one
+
+
+class _Pace:
+    """The time that the step under way has. Work that took longer is let go of (`_paced`), and starts no other step, should it come back."""
+
+    def __init__(self) -> None:
+        self._lock, self._until, self._over = threading.Lock(), time.monotonic() + STEP_WAIT, False
+
+    def step(self, seconds: float | None = None) -> None:
+        with self._lock:
+            if self._over:
+                raise HostStopped
+            self._until = time.monotonic() + (STEP_WAIT if seconds is None else seconds)
+
+    def over(self) -> bool:
+        with self._lock:
+            self._over = self._over or time.monotonic() > self._until
+            return self._over
+
+
+def _paced(fn, *args):
+    """`fn(*args, pace)`, let go of when a step of it takes longer than it may: remote.NoAnswer then."""
+    from .. import remote
+    pace = _Pace()
+    try:
+        return remote.in_time(fn, *args, pace, timeout=math.inf, stop=pace.over, name="outbox")
+    except HostStopped:
+        raise remote.NoAnswer("a step took too long") from None
+
+
+def _copied(src, out, pace: _Pace, sync: bool = False) -> None:
+    left = SYNC_EVERY
+    while True:
+        pace.step()
+        chunk = src.read(1 << 20)
+        out.write(chunk)
+        left -= len(chunk)
+        if sync and (left <= 0 or not chunk):
+            out.flush()
+            pace.step()
+            os.fsync(out.fileno())
+            left = SYNC_EVERY
+        if not chunk:
+            return
+
+
+def _still(p: Path, was: os.stat_result) -> bool:
+    """Whether `p` is the file that it was, as it was."""
+    try:
+        now = os.lstat(p)
+    except FileNotFoundError:
+        return False
+    return (now.st_dev, now.st_ino, now.st_size, now.st_mtime_ns) == (was.st_dev, was.st_ino, was.st_size, was.st_mtime_ns)
+
+
+def _put(src: Path, folder: Path, name: str, was: os.stat_result | None, pace: _Pace) -> Path | None:
+    """`src` put in one of the Outbox's folders, made where it isn't there, by its name or the next free one: where it is now. With `was`, `src` is one of the user's: None where it
+    isn't that file any more, which is left as it is. Where the folder is on another disk (by a link, or mounted there) the file is copied, and taken away here only once the
+    copy is whole and written out."""
+    pace.step()
+    folder.mkdir(mode=0o700, exist_ok=True)
+    if was is not None and not _still(src, was):
+        return None
+    pace.step()
+    try:
+        os.rename(src, at := _free_name(folder, name))
+        return at
+    except OSError as e:
+        if e.errno != errno.EXDEV:
+            raise
+    pace.step()
+    fd, tmp = tempfile.mkstemp(prefix=".daprivacyscanner-outbox-", dir=folder)
+    try:
+        with os.fdopen(fd, "wb") as out, os.fdopen(os.open(src, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC), "rb") as f:
+            _copied(f, out, pace, sync=True)
+        pace.step()
+        with contextlib.suppress(OSError):              # (its date and permissions: not every filesystem has them)
+            shutil.copystat(src, tmp, follow_symlinks=False)
+        if was is not None and not _still(src, was):
+            return None
+        pace.step()
+        os.rename(tmp, at := _free_name(folder, name))
+        tmp = ""
+    finally:
+        if tmp:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+    pace.step()
+    with contextlib.suppress(OSError):
+        top = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        try:
+            os.fsync(top)
+        finally:
+            os.close(top)
+    if was is not None:
+        pace.step()
+        try:
+            if _still(src, was):
+                os.unlink(src)
+        except OSError:                                 # it is in the Outbox still, and has to be there alone
+            os.unlink(at)
+            raise
+    return at
+
+
+def _take_out(at: Path, pace: _Pace) -> None:
+    os.unlink(at)
+
+
+def _there(p: Path, pace: _Pace) -> bool:
+    return os.path.lexists(p)
+
+
+@dataclass
+class _Held:
+    """What the cleaning of a file holds until the file is put away: the file, open (so that its inode is nobody else's), and the folder that it was copied into."""
+    fd: int = -1
+    tmp: Path | None = None
+
+    def let_go(self, pace: _Pace) -> None:
+        if self.tmp is not None:
+            shutil.rmtree(self.tmp, ignore_errors=True)
+        if self.fd >= 0:
+            pace.step()
+            os.close(self.fd)
 
 
 @dataclass
@@ -1640,6 +1798,15 @@ class OutboxRun:
     cleaned: list[str] = field(default_factory=list)
     not_cleaned: list[tuple[str, str]] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
+    stayed: list[str] = field(default_factory=list)     # of those not cleaned, the ones that couldn't be moved to "Not cleaned" either
+
+
+class OutboxFailed(Exception):
+    """A run that ended before it was through, by what it is raised from; `run` is what it had done until then."""
+
+    def __init__(self, run: OutboxRun):
+        super().__init__("the Outbox couldn't be emptied")
+        self.run = run
 
 
 @dataclass
@@ -1678,74 +1845,125 @@ def _outbox_work(host: Host, folder: Path, size: int) -> tuple[str, bool] | None
 
 def _problem(e: BaseException) -> str:
     """An error in words without the path it may carry (the unit's output reaches the journal)."""
+    from ..host import NoAnswer
+    if isinstance(e, NoAnswer):
+        return "it took too long"
     return (e.strerror or type(e).__name__) if isinstance(e, OSError) else type(e).__name__
+
+
+def _outbox_clean(host: Host, folder: Path, entry: Path, st: os.stat_result, held: _Held, pace: _Pace) -> tuple[str, str, Path, os.stat_result]:
+    """One file of the Outbox copied into a folder of its own and cleaned there (`held`: for the caller to let go of): _outbox_one's outcome and why, the clean copy, and
+    what the file was. Read through one descriptor, never through a link, and judged again once it is done: a copy that stalled was cleaned half-written."""
+    try:
+        fd = held.fd = os.open(entry, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except (FileNotFoundError, NotADirectoryError):
+        return "gone", "", entry, st
+    except OSError as e:
+        if e.errno == errno.ELOOP:                       # a link now: not a file put in the Outbox
+            return "gone", "", entry, st
+        return "not_cleaned", f"It can't be read ({_problem(e)}).", entry, st
+    first = os.fstat(fd)
+    if first.st_ino != st.st_ino or not stat.S_ISREG(first.st_mode):
+        return "gone", "", entry, st
+
+    def unchanged() -> bool:
+        now = os.fstat(fd)
+        return (now.st_size, now.st_mtime_ns, now.st_ctime_ns) == (first.st_size, first.st_mtime_ns, first.st_ctime_ns)
+    where = _outbox_work(host, folder, first.st_size)
+    if where is None:
+        return "not_cleaned", (f"There isn't room to clean it: it is {first.st_size // (1024 * 1024)} MB, and "
+                               "neither the runtime folder (in memory) nor the disk the Outbox is on has room for "
+                               "it and its cleaned copy."), entry, first
+    base, memory = where
+    pace.step()
+    held.tmp = Path(tempfile.mkdtemp(prefix="daprivacyscanner-outbox-" if memory else ".daprivacyscanner-outbox-", dir=base))
+    work = held.tmp / entry.name
+    with os.fdopen(os.dup(fd), "rb") as src, open(work, "xb") as out:
+        src.seek(0)
+        _copied(src, out, pace)
+    os.chmod(work, 0o600)                           # its owner's to write, as _working_copy's (mat2 copies the mode)
+    if not unchanged():
+        return "settling", "", entry, first
+    pace.step(CLEAN_WAIT)
+    res = clean(host, work)
+    pace.step()
+    why = res.not_clean() if res.ok else ""
+    if why:
+        res = CleanResult(work, False, message=f"{why}, so it wasn't put in {CLEANED}.")
+    if not unchanged():
+        return "settling", "", entry, first
+    if not (res.ok and res.output):
+        return "not_cleaned", res.message, entry, first
+    return "cleaned", "", Path(res.output), first
 
 
 def _outbox_one(host: Host, folder: Path, entry: Path, st: os.stat_result) -> tuple[str, str]:
     """One file of the Outbox: ("cleaned", ""), ("not_cleaned", why), ("settling", "") when it changed while it was
-    copied or cleaned (looked at again later), or ("gone", "") when it was moved away or replaced meanwhile. Read
-    through one descriptor, never through a link, and judged again before anything is moved: a copy that stalled
-    was cleaned half-written."""
+    copied or cleaned (looked at again later), or ("gone", "") when it was moved away or replaced meanwhile. It is
+    cleaned once both are where they belong: a clean copy whose original can't be put away is taken out again, for the
+    file would be cleaned once more each time, and its copies pile up."""
+    from .. import remote
+    held = _Held()
     try:
-        fd = os.open(entry, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-    except (FileNotFoundError, NotADirectoryError):
-        return "gone", ""
-    except OSError as e:
-        if e.errno == errno.ELOOP:                       # a link now: not a file put in the Outbox
-            return "gone", ""
-        return "not_cleaned", f"It can't be read ({_problem(e)})."
-    try:
-        first = os.fstat(fd)
-        if first.st_ino != st.st_ino or not stat.S_ISREG(first.st_mode):
-            return "gone", ""
-
-        def unchanged() -> bool:
-            now = os.fstat(fd)
-            return (now.st_size, now.st_mtime_ns, now.st_ctime_ns) == (first.st_size, first.st_mtime_ns, first.st_ctime_ns)
-        where = _outbox_work(host, folder, first.st_size)
-        if where is None:
-            return "not_cleaned", (f"There isn't room to clean it: it is {first.st_size // (1024 * 1024)} MB, and "
-                                   "neither the runtime folder (in memory) nor the disk the Outbox is on has room for "
-                                   "it and its cleaned copy.")
-        base, memory = where
-        with tempfile.TemporaryDirectory(prefix="daprivacyscanner-outbox-" if memory else ".daprivacyscanner-outbox-",
-                                         dir=base) as tmp:
-            work = Path(tmp) / entry.name
-            with os.fdopen(os.dup(fd), "rb") as src, open(work, "xb") as out:
-                src.seek(0)
-                shutil.copyfileobj(src, out, 1 << 20)
-            os.chmod(work, 0o600)                       # its owner's to write, as _working_copy's (mat2 copies the mode)
-            if not unchanged():
-                return "settling", ""
-            res = clean(host, work)
-            why = res.not_clean() if res.ok else ""
-            if why:
-                res = CleanResult(work, False, message=f"{why}, so it wasn't put in {CLEANED}.")
-            if not unchanged():
-                return "settling", ""
-            if not (res.ok and res.output):
-                return "not_cleaned", res.message
-            (folder / CLEANED).mkdir(mode=0o700, exist_ok=True)
-            (folder / ORIGINALS).mkdir(mode=0o700, exist_ok=True)
-            shutil.move(str(res.output), _free_name(folder / CLEANED, entry.name))
+        outcome, why, output, first = _paced(_outbox_clean, host, folder, entry, st, held)
+        if outcome != "cleaned":
+            return outcome, why
         try:
-            os.rename(entry, _free_name(folder / ORIGINALS, entry.name))
-        except FileNotFoundError:
-            pass                                        # moved away meanwhile: its cleaned copy is in Cleaned
-        return "cleaned", ""
+            at = _paced(_put, output, folder / CLEANED, entry.name, None)
+        except OSError as e:
+            return "not_cleaned", f"Its clean copy couldn't be put in {CLEANED} ({_problem(e)})."
+        away = False
+        try:                                            # (moved away meanwhile, it was the user's to move: its clean copy is in Cleaned)
+            away = bool(_paced(_put, entry, folder / ORIGINALS, entry.name, first)) or not _paced(_there, entry)
+            return ("cleaned" if away else "settling"), ""      # (replaced, or changed, meanwhile: what is there now is cleaned next)
+        except OSError as e:
+            return "not_cleaned", f"It couldn't be put in {ORIGINALS} ({_problem(e)}), so its clean copy wasn't left in {CLEANED}."
+        finally:
+            if not away:
+                with contextlib.suppress(OSError, remote.NoAnswer):
+                    _paced(_take_out, at)
     finally:
-        os.close(fd)
+        with contextlib.suppress(OSError, remote.NoAnswer):
+            _paced(held.let_go)
 
 
-def _files_in(folder: Path) -> list[str]:
+def _files_in(folder: Path, pace: _Pace) -> dict[str, os.stat_result]:
     """The files put directly in the Outbox, those in its own folders' way first. As its list has them: what is mounted on a folder in it isn't asked."""
     def file(e: os.DirEntry) -> bool:
         try:
             return e.is_file(follow_symlinks=False)
         except OSError:                                 # (a filesystem whose lists don't say: it was looked at itself)
             return False
+    from .. import remote
+    pace.step(remote.SHARE_WAIT)
     with os.scandir(folder) as entries:
-        return sorted((e.name for e in entries if not SKIP_NAMES.search(e.name) and file(e)), key=lambda n: (n not in (CLEANED, ORIGINALS), n))
+        names = sorted((e.name for e in entries if not SKIP_NAMES.search(e.name) and file(e)), key=lambda n: (n not in (CLEANED, ORIGINALS, NOT_CLEANED), n))
+    out = {}
+    for name in names:
+        pace.step(remote.SHARE_WAIT)
+        try:
+            out[name] = os.stat(folder / name, follow_symlinks=False)
+        except PermissionError:                         # (the Outbox's own: none of them can be looked at)
+            raise
+        except OSError:
+            continue
+    return out
+
+
+def _nothing_cleaned(folder: Path, state: str) -> str:
+    """Why none of the files in the Outbox (outbox_itself said `state` of it) can be cleaned now, for each of them; "" where they can."""
+    if state:
+        return "The Outbox is on a drive or network share that doesn't answer." if state == "gone" else "Nothing can be put in the Outbox, or taken out of it."
+    if (inside := outbox_folder_in_the_way(folder)) is None:
+        return ""
+    if inside.why == "gone":
+        return "A folder of the Outbox is on a drive or network share that doesn't answer."
+    return f"It would have to go in {inside.at.name}, and " + ("that leads back into the Outbox." if inside.why == "loop" else "nothing can be put there.")
+
+
+def _aside(folder: Path, pace: _Pace) -> Path:
+    os.rename(folder / NOT_CLEANED, at := _free_name(folder, NOT_CLEANED))
+    return at
 
 
 def run_outbox(host: Host, folder: Path | None = None, settle: float = 2.0,
@@ -1763,70 +1981,79 @@ def run_outbox(host: Host, folder: Path | None = None, settle: float = 2.0,
     from .transfer import open_for_writing
     folder = Path(folder) if folder else outbox_dir(host.home)
     run = OutboxRun()
-    if (state := outbox_itself(folder)) not in ("", "shut", "gone"):    # (one that is shut, or gone: said, by notify_outbox_failed)
+    if (state := outbox_itself(folder)) not in ("", "shut", "readonly", "gone"):    # (one that can't be used, or is gone: said)
         return run
     if state == "gone":
         raise remote.NoAnswer("the Outbox didn't answer")
-    names = remote.in_time(_files_in, folder, timeout=remote.SHARE_WAIT, name="outbox")
-    inside = outbox_folder_in_the_way(folder) if not state else None        # (each file is said not to be cleaned, then)
-    gone = inside is not None and inside.why == "gone"                      # (putting anything there would take for good)
     ready: dict[Path, os.stat_result] = {}
     seen: dict[str, tuple[int, int, int]] = {}
-    for entry in (folder / n for n in names):
-        try:
-            st = os.stat(entry, follow_symlinks=False)
-        except OSError:
-            continue
+    for name, st in _paced(_files_in, folder).items():
         key = (st.st_ino, st.st_size, st.st_mtime_ns)
         if looks is not None:
             if key in looks.gave_up:
                 continue
-            seen[entry.name] = key
-            if looks.seen.get(entry.name) != key:
-                run.skipped.append(entry.name)
+            seen[name] = key
+            if looks.seen.get(name) != key:
+                run.skipped.append(name)
                 continue
-        if time.time() - st.st_mtime < settle:
-            run.skipped.append(entry.name)
+        if abs(time.time() - st.st_mtime) < settle:     # (one dated in the future: by a camera, or a clock that was put right)
+            run.skipped.append(name)
             continue
-        ready[entry] = st
+        ready[folder / name] = st
     if looks is not None:
         looks.seen = seen
-    no_place: bool | None = None
-    writing = open_for_writing(host, {(st.st_dev, st.st_ino) for st in ready.values()})
+    if not ready:
+        return run
+    wanted = {(st.st_dev, st.st_ino) for st in ready.values()}
+    try:
+        writing = remote.in_time(open_for_writing, host, wanted, timeout=STEP_WAIT, name="outbox")
+    except remote.NoAnswer:
+        writing = wanted                                # (it can't be told)
+    in_the_way = _nothing_cleaned(folder, state)
+    no_place: str | None = None                         # why nothing can be put in "Not cleaned": asked once, and only where there is something to put there
+    late = 0
     for entry, st in ready.items():
-        key = (st.st_ino, st.st_size, st.st_mtime_ns)
+        name, key = entry.name, (st.st_ino, st.st_size, st.st_mtime_ns)
         if (st.st_dev, st.st_ino) in writing:
-            run.skipped.append(entry.name)
+            run.skipped.append(name)
             continue
         try:
-            outcome, why = ("not_cleaned", "A folder of the Outbox is on a drive or network share that doesn't answer.") if gone else _outbox_one(host, folder, entry, st)
+            outcome, why = ("not_cleaned", in_the_way) if in_the_way else _outbox_one(host, folder, entry, st)
         except Exception as e:  # noqa: BLE001 - one file's trouble (a full disk, a file moved away) never stops the rest
             outcome, why = "not_cleaned", f"It couldn't be cleaned ({_problem(e)})."
+            if isinstance(e, remote.NoAnswer):          # something has gone since: each of the others would take as long
+                late += 1
+                no_place, in_the_way = None, _nothing_cleaned(folder, outbox_itself(folder)) or ("The Outbox took too long." if late > 1 else "")
         if outcome == "settling":
-            run.skipped.append(entry.name)
+            run.skipped.append(name)
             if looks is not None:
-                looks.seen.pop(entry.name, None)
+                looks.seen.pop(name, None)
             continue
         if outcome == "gone":
             continue
         if outcome == "cleaned":
-            run.cleaned.append(entry.name)
+            run.cleaned.append(name)
             continue
         try:
-            if no_place is None:                        # (asked once, and only where there is something to put there)
-                kinds = _outboxes_own_in_time(folder)
-                no_place = kinds is None or _in_the_way(folder / NOT_CLEANED, kinds.get(NOT_CLEANED)) == "gone"
+            if no_place is None:
+                kinds = _outboxes_own_in_time(folder) if not state else None
+                if kinds is not None and kinds.get(NOT_CLEANED) == "file":      # one that waits, by the folder's name
+                    aside = _paced(_aside, folder)
+                    entry, kinds = aside if name == NOT_CLEANED else entry, {}
+                no_place = ("it doesn't answer" if kinds is None or (at := _in_the_way(folder / NOT_CLEANED, kinds.get(NOT_CLEANED))) == "gone" else
+                            "nothing can be put there" if at else "")
             if no_place:
-                raise OSError(errno.EIO, "it doesn't answer")
-            (folder / NOT_CLEANED).mkdir(mode=0o700, exist_ok=True)
-            os.rename(entry, _free_name(folder / NOT_CLEANED, entry.name))
-        except FileNotFoundError:
-            continue
-        except OSError as e:
-            why += f" It couldn't be moved to {NOT_CLEANED} either ({_problem(e)}), so it is still in the Outbox."
+                raise OSError(errno.EIO, no_place)
+            if _paced(_put, entry, folder / NOT_CLEANED, name, st) is None:
+                continue                                # moved away, or replaced, meanwhile
+        except (OSError, remote.NoAnswer) as e:
+            why += (f" It couldn't be moved to {NOT_CLEANED} either ({_problem(e)}), so it is" if not state else " It is") + " still in the Outbox."
+            run.stayed.append(name)
+            if isinstance(e, remote.NoAnswer):
+                no_place = "it doesn't answer"
             if looks is not None:
                 looks.gave_up.add(key)
-        run.not_cleaned.append((entry.name, why))
+        run.not_cleaned.append((name, why))
     return run
 
 
@@ -1839,12 +2066,17 @@ def run_outbox_settled(host: Host, folder: Path | None = None, settle: float = 2
     """What the Outbox's unit runs. systemd starts it the moment a file lands, when that file is younger than `settle`,
     and doesn't start it again for a folder that hasn't changed since, nor for what lands while it runs: a single pass
     left the file that started it where it was (seen on Mint 22.3, where the AppImage starts within a second). So it
-    goes on, a pass a second, until one finds nothing to do and nothing still settling, or `wait` is up."""
+    goes on, a pass a second, until one finds nothing to do and nothing still settling, or `wait` is up. OutboxFailed,
+    with what was done until then, where a pass can't go on."""
     total, deadline, looks = OutboxRun(), time.monotonic() + wait, OutboxLooks()
     while True:
-        run = run_outbox(host, folder, settle, looks)
+        try:
+            run = run_outbox(host, folder, settle, looks)
+        except Exception as e:  # noqa: BLE001 - said, with what the passes before did
+            raise OutboxFailed(total) from e
         total.cleaned += run.cleaned
         total.not_cleaned += run.not_cleaned
+        total.stayed += run.stayed
         total.skipped = run.skipped
         if not (run.skipped or run.cleaned or run.not_cleaned) or time.monotonic() >= deadline:
             return total
@@ -1859,10 +2091,15 @@ def notify_outbox(host: Host, run: OutboxRun) -> None:
     parts = []
     if run.cleaned:
         parts.append(f"{len(run.cleaned)} cleaned, in ~/Outbox/{CLEANED}")
-    if run.not_cleaned:
-        parts.append(f"{len(run.not_cleaned)} couldn't be cleaned (moved to ~/Outbox/{NOT_CLEANED})")
+    if moved := len(run.not_cleaned) - len(run.stayed):
+        parts.append(f"{moved} couldn't be cleaned (moved to ~/Outbox/{NOT_CLEANED})")
+    if run.stayed:
+        parts.append(f"{len(run.stayed)} couldn't be cleaned (still in ~/Outbox)")
+    more = [f"The originals are in ~/Outbox/{ORIGINALS}."] if run.cleaned else []
+    if run.stayed:
+        more.append("Set up… for the Outbox, in the app, says what is in the way.")
     host.run("notify-send", "--app-name=DA Privacy Kit", "--icon=document-send",
-             "Outbox: " + "; ".join(parts), "The originals are in ~/Outbox/" + ORIGINALS + ".")
+             "Outbox: " + "; ".join(parts), *([" ".join(more)] if more else []))
 
 
 def notify_outbox_failed(host: Host) -> None:

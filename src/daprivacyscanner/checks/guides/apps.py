@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import time
 from pathlib import Path
 
@@ -376,7 +377,7 @@ def shared_file_metadata(check, scan, outcome):
 @guide("app.metadata_outbox")
 def metadata_outbox(check, scan, outcome):
     from ...fix import MakeDir, UserUnitSet
-    from ...remote import SHARE_WAIT, mount_point
+    from ...remote import SHARE_WAIT, NoAnswer, in_time, mount_point
     from ...tools import integration as I
     from ...tools.metadata import outbox_dir, outbox_folder_in_the_way, outbox_itself
     host = scan.host
@@ -385,13 +386,6 @@ def metadata_outbox(check, scan, outcome):
     units = I.outbox_units(scan.paths.config_home, command)
     acts = []
     outbox = outbox_dir(host.home)
-    # what the app doesn't put right by itself, and how it is done: what a link leads to is somebody's, and stays as it is
-    in_the_way = {"link": ("~/Outbox is a link to another place, and the Outbox works only in a folder of its own.", "Remove the link: the folder it leads to stays, with "
-                           "what is in it. Then set the Outbox up again, which makes a folder, and copy what is still to be cleaned into that.", "unlink ~/Outbox"),
-                  "file": ("~/Outbox is a file, not a folder.", "Give the file another name. Then set the Outbox up again, which makes a folder.", "mv -i ~/Outbox ~/Outbox-old"),
-                  "shut": ("~/Outbox can't be opened, or nothing can be put in it.", "Give yourself the right to use it again.", "chmod u+rwx ~/Outbox"),
-                  "theirs": ("~/Outbox belongs to another account of this computer, and it can't be opened, or nothing can be put in it.", "Give it another name. Then "
-                             "set the Outbox up again, which makes a folder of your own.", "mv -i ~/Outbox ~/Outbox-old")}
     gone: list[tuple[float, tuple[str, str, str]]] = []         # a share that didn't answer isn't waited for again right away
 
     def look() -> tuple[str, str, str]:
@@ -406,24 +400,53 @@ def metadata_outbox(check, scan, outcome):
         gone[:] = [(time.monotonic(), found)] if found[0] == "gone" else []
         return found
 
-    def way(state: str, name: str, kind: str) -> tuple[str, str, str]:
-        """What is said of it, what puts it right, and the command for that: none where it isn't known what is there, for it can be somebody's only copy of a file."""
+    # what the app doesn't put right by itself, and how it is done: what a link leads to is somebody's, and stays as it is
+    Way = tuple[str, str, str | tuple[str, str]]
+
+    def way(state: str, name: str, kind: str) -> Way:
+        """What is said of it, what puts it right, and the command for that (a pair: what to give another name, and which): none where it isn't known what is there, for it can be
+        somebody's only copy of a file."""
         at = f"~/Outbox/{name}" if name else "~/Outbox"
-        if state in ("gone", "theirs", "none") and kind != "link" and mount_point(outbox / name):         # (nor can what something is mounted on be renamed)
-            return (f"{at} is on a drive or network share that doesn't answer." if state == "gone" else f"Another filesystem is mounted on {at}, and nothing can be put in it.",
+        makes, again = "the Outbox makes the folder by itself.", "what is put there would be cleaned again and again."
+        read = f"{at} can only be read, whatever its permissions say (the drive that it is on is mounted read-only, say).", "Make it one that can be written to, then try this again.", ""
+        if state in ("gone", "theirs", "none", "readonly", "loop") and kind != "link" and mount_point(outbox / name):         # (nor can what something is mounted on be renamed)
+            return ({"gone": f"{at} is on a drive or network share that doesn't answer.", "loop": f"~/Outbox itself is mounted on {at}: {again}",
+                     "readonly": f"Another filesystem is mounted on {at}, and it can only be read."}.get(state, f"Another filesystem is mounted on {at}, and nothing can be put in it."),
                     ("Connect it again. Or unmount it" if state == "gone" else "Unmount it") + ": the folder it is mounted on is used then.",
                     f"sudo umount{' -l' if state == 'gone' else ''} {at}")
         if state == "gone" and kind != "link":
             return f"{at} can't be looked at: the drive or network share it is on doesn't answer.", "Connect it again, then try this again.", ""
         if not name:
-            return in_the_way.get(state, ("", "", ""))
-        return {"shut": (f"Nothing can be put in {at}.", "Give yourself the right to use it again.", f"chmod u+rwx {at}"),
+            its: dict[str, Way] = {
+                    "link": ("~/Outbox is a link to another place, and the Outbox works only in a folder of its own.", "Remove the link: the folder it leads to stays, with "
+                             "what is in it. Then set the Outbox up again, which makes a folder, and copy what is still to be cleaned into that.", "unlink ~/Outbox"),
+                    "file": ("~/Outbox is a file, not a folder.", "Give the file another name. Then set the Outbox up again, which makes a folder.", (at, f"{at}-old")),
+                    "readonly": read,
+                    "shut": ("~/Outbox can't be opened, or nothing can be put in it.", "Give yourself the right to use it again.", "chmod u+rwx ~/Outbox"),
+                    "theirs": ("~/Outbox belongs to another account of this computer, and it can't be opened, or nothing can be put in it.", "Give it another name. Then "
+                               "set the Outbox up again, which makes a folder of your own.", (at, f"{at}-old"))}
+            return its.get(state, ("", "", ""))
+        if kind == "link" and state in ("gone", "readonly", "loop"):
+            return ({"gone": f"{at} is a link to a drive or network share that doesn't answer.", "readonly": f"{at} is a link to a place that can only be read.",
+                     "loop": f"{at} is a link back to ~/Outbox: {again}"}[state], ("Connect that again. Or take" if state == "gone" else "Take") + f" the link away: {makes}", f"unlink {at}")
+        inside: dict[str, Way] = {
+                "readonly": read,
+                "loop": (f"{at} is ~/Outbox itself: {again}", "Put a folder of its own there, then try this again.", ""),
+                "shut": (f"Nothing can be put in {at}.", "Give yourself the right to use it again.", f"chmod u+rwx {at}"),
                 # (in the same folder: moving another account's somewhere else takes the right to write in it)
-                "theirs": (f"{at} belongs to another account of this computer, and nothing can be put in it.", "Give it another name: the Outbox makes the folder by itself.",
-                           f"mv -i {at} {at}-old"),
-                "gone": (f"{at} is a link to a drive or network share that doesn't answer.", "Connect that again. Or take the link away: the Outbox then makes a folder by itself.",
-                         f"unlink {at}"),
-                "none": (f"{at} isn't a folder.", "Move it somewhere else: the Outbox makes the folder by itself.", f"mv -i {at} ~/Outbox-{name}-old")}[state]
+                "theirs": (f"{at} belongs to another account of this computer, and nothing can be put in it.", f"Give it another name: {makes}", (at, f"{at}-old")),
+                "none": (f"{at} isn't a folder.", f"Move it somewhere else: {makes}", (at, f"~/Outbox-{name}-old"))}
+        return inside[state]
+
+    def renamed(at: str, new: str) -> str:
+        """The command, with a name that nothing has yet: `mv` puts a folder into one that is there. (By the list of names alone: what is there can be on a share that is gone.)"""
+        above, name = new.rsplit("/", 1)
+        try:
+            taken = in_time(os.listdir, host.home / above[2:], timeout=SHARE_WAIT, name="outbox")
+        except (NoAnswer, OSError):
+            taken = []
+        free = next(n for n in (name, *(f"{name}{i}" for i in range(2, len(taken) + 3))) if n not in taken)
+        return f"mv -i {at} {above}/{free}"
 
     def blocks(host) -> str:
         return way(*look())[0]
@@ -438,7 +461,8 @@ def metadata_outbox(check, scan, outcome):
         acts.append(UserUnitSet(f"{I.OUTBOX_UNIT}.path", True, "watch ~/Outbox from now on, and at every login"))
     for a in acts:
         a.provided(blocks)
-    why, how, command_for_it = way(state, inside, kind)
+    why, how, does = way(state, inside, kind)
+    command_for_it = renamed(*does) if isinstance(does, tuple) else does
     put_right = [Step(f"Put ~/Outbox/{inside} right" if inside else "Make ~/Outbox a folder of its own", f"{why} {how}", commands=[command_for_it] if command_for_it else [])] if why else []
     blockers = [f"{why} {how}"] if why else []
     blockers += units_stuck(host, acts)

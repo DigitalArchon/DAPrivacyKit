@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING, Callable, ClassVar
 
 from . import trees
 from .history import Busy
-from .host import CANT_RUN, TIMED_OUT, Host
+from .host import CANT_RUN, TIMED_OUT, Host, NoAnswer
 from .nm import NmUnread, nm_get, nm_show
 
 if TYPE_CHECKING:
@@ -97,7 +97,9 @@ MOUNT_TABLE = "/proc/self/mounts"           # what DeleteFiles reads to keep out
 def remove_made_dirs(dirs: list[str]) -> list[str]:
     """The folders a fix made, removed again deepest first, each only while it is empty: one that holds
     anything added since stays, with everything in it, and the note says what (a folder that has become a
-    link or a file is left alone too). Returns the notes, for the revert's message."""
+    link or a file is left alone too, and one that a share which doesn't answer is on, or mounted on). Returns the
+    notes, for the revert's message."""
+    from .remote import SHARE_WAIT, in_time
     notes: list[str] = []
     kept: list[str] = []
     for d in sorted(dict.fromkeys(dirs), key=lambda x: x.count("/"), reverse=True):
@@ -105,26 +107,35 @@ def remove_made_dirs(dirs: list[str]) -> list[str]:
             kept.append(d)                                  # holds a folder that stays: said once, for that one
             continue
         try:
-            st = os.lstat(d)
+            st = in_time(os.lstat, d, timeout=SHARE_WAIT, name="made-folder")
         except FileNotFoundError:
+            continue
+        except NoAnswer:
+            notes.append(f"{_shown(d)} was left: the drive or network share there doesn't answer")
+            kept.append(d)
             continue
         if not stat.S_ISDIR(st.st_mode):
             notes.append(f"{_shown(d)} was left as it is: it isn't the folder this fix made any more")
             kept.append(d)
             continue
         try:
-            os.rmdir(d)
+            in_time(os.rmdir, d, timeout=SHARE_WAIT, name="made-folder")
             did(shell(["rmdir", d]))
+        except NoAnswer:
+            kept.append(d)
+            notes.append(f"{_shown(d)} was left: the drive or network share there doesn't answer")
         except OSError as e:
             kept.append(d)
             if e.errno in (errno.ENOTEMPTY, errno.EEXIST):
                 try:
-                    names = sorted(os.listdir(d))
-                except OSError:
+                    names = sorted(in_time(os.listdir, d, timeout=SHARE_WAIT, name="made-folder"))
+                except (NoAnswer, OSError):
                     names = []
                 listed = ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
                 notes.append(f"{_shown(d)} was left, with what is in it: this fix made it, but it now holds what was "
                              f"added since ({listed})")
+            elif e.errno == errno.EBUSY:
+                notes.append(f"{_shown(d)} was left: something is mounted on it")
             else:
                 notes.append(f"{_shown(d)} was left: {e.strerror}")
     return notes
@@ -1593,7 +1604,6 @@ class UserUnitSet(Action):
     def _state(host: Host, unit: str) -> tuple[str, str]:
         """(enabled, active) in systemctl's words. FixError where it doesn't say: that is neither disabled nor stopped."""
         from .checks._util import systemctl_state
-        from .host import NoAnswer
         try:
             return systemctl_state(host, "is-enabled", unit, user=True) or "not-found", systemctl_state(host, "is-active", unit, user=True) or "inactive"
         except NoAnswer as e:
@@ -3134,14 +3144,24 @@ class MakeDir(Action):
 
     @staticmethod
     def changed_back(record: dict, host: Host) -> str | None:
-        p = Path(record["path"])
-        return None if p.is_dir() and not p.is_symlink() else f"{record['display']} is no longer a folder"
+        from .remote import SHARE_WAIT, in_time
+        try:
+            st = in_time(os.lstat, record["path"], timeout=SHARE_WAIT, name="made-folder")
+        except (FileNotFoundError, NotADirectoryError):
+            pass
+        except (NoAnswer, OSError):                         # a share is mounted on it, and is gone: not known to be undone
+            return None
+        else:
+            if stat.S_ISDIR(st.st_mode):
+                return None
+        return f"{record['display']} is no longer a folder"
 
     @staticmethod
     def revert(record: dict, ctx: FixContext, force: bool = False) -> RevertResult:
+        from .remote import reachable
         if not record.get("created"):
             return RevertResult(True, "Nothing to undo")
-        for name, folder in MakeDir._owned(record):
+        for name, folder in MakeDir._owned(record) if reachable(record["path"]) else []:
             p = os.path.join(record["path"], name)
             try:
                 st = os.lstat(p)

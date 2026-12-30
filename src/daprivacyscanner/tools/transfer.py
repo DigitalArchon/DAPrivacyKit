@@ -212,9 +212,10 @@ def plain(st: os.stat_result, dev: int, disk: int) -> bool:
 
 def finished(st: os.stat_result, name: str, names, dev: int, disk: int, now: float) -> bool:
     """Whether the entry `name` (its lstat `st`, beside `names`) is a finished download: a plain file (above), no
-    .part beside it, unchanged for SETTLE seconds."""
+    .part beside it, unchanged for SETTLE seconds (one dated in the future, by a site or before the clock was put
+    right, is as finished as any)."""
     partial = name.endswith(".part") or f"{name}.part" in names
-    return plain(st, dev, disk) and not partial and now - st.st_mtime >= SETTLE
+    return plain(st, dev, disk) and not partial and abs(now - st.st_mtime) >= SETTLE
 
 
 def inspect(dirfd: int, name: str, disk: int | None = None,
@@ -631,7 +632,9 @@ def permanent_outbox(host: Host, within: float = 5, wait: float = 2) -> str:
     def leads() -> tuple[str, ...]:
         try:
             return remote.in_time(metadata.outbox_links, folder, timeout=wait / 2, name="outbox")
-        except (remote.NoAnswer, OSError):
+        except OSError as e:                            # (it says what is wrong with it: it is asked again)
+            return (os.strerror(e.errno or 0),)
+        except remote.NoAnswer:
             return ()
     if not runs:
         return "stopped"
@@ -692,13 +695,33 @@ def _partial(name: str) -> bool:
     return bool(SKIP_NAMES.search(name))
 
 
+def _mount_ids(proc: Path) -> dict[str, tuple[str, str]]:
+    """Each mount that a process sees, by its id: (the device's numbers, the filesystem's type)."""
+    out: dict[str, tuple[str, str]] = {}
+    try:
+        lines = (proc / "mountinfo").read_text(errors="replace").splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        fields = line.split(" ")
+        if "-" in fields[6:-1]:
+            out[fields[0]] = fields[2], fields[fields.index("-", 6) + 1]
+    return out
+
+
 def open_for_writing(host: Host, wanted: set[tuple[int, int]]) -> set[tuple[int, int]]:
     """Which of `wanted` (device, inode) a process of the user's has open for writing (/proc/PID/fdinfo's flags):
-    a file manager copying a file in holds it so while it pauses."""
+    a file manager copying a file in holds it so while it pauses. Only what can be one of them is looked at itself: a
+    file that is open on a network share, which can be gone, isn't, where the wanted are on other devices; the mount
+    table says so. One on a mount that no table has (unmounted while it was in use) is given a second."""
+    from .. import remote
     from ..checks._util import children
     found: set[tuple[int, int]] = set()
     if not wanted:
         return found
+    devices = {f"{os.major(dev)}:{os.minor(dev)}" for dev, _ in wanted}
+    ours = _mount_ids(host.sys_path("/proc/self"))
+    silent: set[str] = set()
     for p in children(host.sys_path("/proc")):
         if not p.name.isdigit():
             continue
@@ -707,19 +730,36 @@ def open_for_writing(host: Host, wanted: set[tuple[int, int]]) -> set[tuple[int,
                 continue
         except OSError:
             continue
+        its: dict[str, tuple[str, str]] | None = None
         for link in children(p / "fd"):
             try:
-                st = os.stat(link)
+                if not os.readlink(link).startswith("/"):       # a socket, a pipe
+                    continue
             except OSError:
                 continue
-            if (st.st_dev, st.st_ino) not in wanted:
+            try:
+                with open(f"{p}/fdinfo/{link.name}", "rb") as f:
+                    info = f.read(4096)
+                flags = int(info.split(b"flags:", 1)[1].split(None, 1)[0], 8)
+            except (OSError, IndexError, ValueError):
+                info, flags = b"", os.O_RDWR            # couldn't be told: taken as written to
+            if not flags & (os.O_WRONLY | os.O_RDWR):
+                continue
+            mount = info.split(b"mnt_id:", 1)[1].split(None, 1)[0].decode() if b"mnt_id:" in info else ""
+            on = ours.get(mount)
+            if on is None:                              # (a sandbox's own)
+                its = _mount_ids(p) if its is None else its
+                on = its.get(mount)
+            if mount in silent or on is not None and remote.network_fs(on[1]) and on[0] not in devices:
                 continue
             try:
-                info = (p / "fdinfo" / link.name).read_text()
-                flags = int(next(ln.split()[1] for ln in info.splitlines() if ln.startswith("flags:")), 8)
-            except (OSError, StopIteration, IndexError, ValueError):
-                flags = os.O_RDWR                       # couldn't be told: taken as written to
-            if flags & (os.O_WRONLY | os.O_RDWR):
+                st = os.stat(link) if on is not None else remote.in_time(os.stat, link, timeout=1, name="open-file")
+            except remote.NoAnswer:                     # nor is it the Outbox's, which has just answered
+                silent.add(mount)
+                continue
+            except OSError:
+                continue
+            if (st.st_dev, st.st_ino) in wanted:
                 found.add((st.st_dev, st.st_ino))
     return found
 
@@ -888,7 +928,7 @@ def run_outbox(host: Host, folder: str, name: str, settle: float = SETTLE) -> di
             if not stat.S_ISREG(st.st_mode):
                 continue
             looks[entry] = (st.st_ino, st.st_size, st.st_mtime_ns)
-            if before.get(entry) == looks[entry] and time.time() - st.st_mtime >= settle:
+            if before.get(entry) == looks[entry] and abs(time.time() - st.st_mtime) >= settle:
                 ready[entry] = st
         _LOOKS[folder] = looks
         writing = open_for_writing(host, {(st.st_dev, st.st_ino) for st in ready.values()})
