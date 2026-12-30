@@ -14,7 +14,7 @@ from daprivacyscanner.checks.online import online_checks, phone_home, ss_connect
 from daprivacyscanner.context import ContextValue
 from daprivacyscanner.host import CommandResult
 from daprivacyscanner.model import Status
-from daprivacyscanner.online import DEFAULTS, FakeNet, HttpResult, Resolved, TlsPeer
+from daprivacyscanner.online import DEFAULTS, DnsReply, FakeNet, HttpResult, Resolved, TlsPeer
 from daprivacyscanner.privileged import FakePrivileged
 from daprivacyscanner.runner import Runner
 from daprivacyscanner.server import create_app
@@ -85,8 +85,10 @@ def test_settings_validation(tmp_path):
 # ------------------------------------------------------------------ DNS
 
 def test_dnssec(cat, tmp_path):
-    good = FakeNet(dns={"example.com": ["93.184.215.14"]})
-    assert run(cat, "net.dnssec_validation", make_host(tmp_path), good).status is Status.PASS
+    good = FakeNet(resolver=lambda name: Resolved(("93.184.215.14",)) if name == "example.com" else Resolved((), "[Errno -3] Temporary failure in name resolution"),
+                   asks={"dnssec-failed.org": (DnsReply(2), DnsReply(0, 1))})
+    host = make_host(tmp_path / "it", files={"/etc/resolv.conf": "nameserver 192.168.1.1\n"})
+    assert run(cat, "net.dnssec_validation", host, good).status is Status.PASS
     bad = FakeNet(dns={"example.com": ["93.184.215.14"], "dnssec-failed.org": ["96.99.227.255"]})
     assert run(cat, "net.dnssec_validation", make_host(tmp_path), bad).status is Status.FAIL
     assert run(cat, "net.dnssec_validation", make_host(tmp_path), FakeNet()).status is Status.UNKNOWN    # no DNS at all
@@ -117,7 +119,7 @@ def resolved_host(tmp_path, dot="+DNSOverTLS", query_line="yes"):
         ("resolvectl", "status"): f"Global\n  Protocols: {dot} DNSSEC=no\n",
         ("resolvectl", "query", "--cache=no", "example.com"):
             f"example.com: 93.184.215.14\n\n-- Information acquired via protocol DNS in 20ms.\n"
-            f"-- Data is authenticated: no; Data was acquired via local or encrypted transport: {query_line}\n"})
+            f"-- Data is authenticated: no; Data was acquired via local or encrypted transport: {query_line}\n-- Data from: network\n"})
 
 
 def test_dns_encryption_in_use(cat, tmp_path):
@@ -543,12 +545,13 @@ def test_the_dns_monitor_writes_into_a_file_of_its_own_and_is_reaped_however_it_
 # ------------------------------------------------------------------ server
 
 H = {"X-Token": "t"}
+SHOWN = online.shown(DEFAULTS)              # what the page is given with the tests, and sends back
 
 
 def run_job(c, body):
     """Start online tests and follow the job, as the page does, until it ends."""
     import time
-    job = c.post("/api/online/run", headers=H, json=body).json()["job"]
+    job = c.post("/api/online/run", headers=H, json={"shown": SHOWN, **body}).json()["job"]
     assert job["state"] in ("starting", "asking", "running")
     for _ in range(500):
         job = c.get("/api/online/status", headers=H).json()["job"]
@@ -567,15 +570,15 @@ def test_online_endpoints(cat, tmp_path):
         assert tests["net.tls_interception"]["hosts"] == DEFAULTS["tls_sites"] and tests["net.tls_interception"]["default"]
         assert not tests["net.dns_leak"]["default"] and tests["net.dns_leak"]["hosts"][0] == "bash.ws"
         assert fake.contacted == []                                      # listing contacts nobody
-        assert c.post("/api/online/run", headers=H, json={"ids": ["net.dnssec_validation"]}).status_code == 400
+        assert c.post("/api/online/run", headers=H, json={"shown": SHOWN, "ids": ["net.dnssec_validation"]}).status_code == 400
         c.post("/api/scan", headers=H)
         job = run_job(c, {"ids": ["net.dnssec_validation", "enc.trash"]})
         assert job["state"] == "done" and (job["done"], job["total"]) == (1, 1)
         assert list(job["results"]) == ["net.dnssec_validation"]         # only online tests, only those asked
         rep = c.get("/api/state", headers=H).json()["report"]
-        assert rep["results"]["net.dnssec_validation"]["status"] == "pass" and rep["online"]["ids"] == ["net.dnssec_validation"]
+        assert rep["results"]["net.dnssec_validation"]["status"] == "unknown" and rep["online"]["ids"] == ["net.dnssec_validation"]
         rep = c.post("/api/scan", headers=H).json()                       # a new scan keeps them
-        assert rep["results"]["net.dnssec_validation"]["status"] == "pass" and rep["online"]
+        assert rep["results"]["net.dnssec_validation"]["status"] == "unknown" and rep["online"]
 
 
 def test_a_scan_from_the_terminal_keeps_them_too(cat, tmp_path, monkeypatch):
@@ -632,8 +635,8 @@ def test_online_job_shows_progress_and_stops_between_tests(cat, tmp_path):
     fake = FakeNet(resolver=slow)
     with TestClient(create_app("t", cat, make_host=lambda: make_host(tmp_path), make_net=lambda: fake)) as c:
         c.post("/api/scan", headers=H)
-        c.post("/api/online/run", headers=H, json={"ids": ["net.dnssec_validation", "net.nxdomain_rewrite"]})
-        assert c.post("/api/online/run", headers=H, json={"ids": ["net.dnssec_validation"]}).status_code == 409
+        c.post("/api/online/run", headers=H, json={"shown": SHOWN, "ids": ["net.dnssec_validation", "net.nxdomain_rewrite"]})
+        assert c.post("/api/online/run", headers=H, json={"shown": SHOWN, "ids": ["net.dnssec_validation"]}).status_code == 409
         assert started.wait(5)
         job = c.get("/api/online/status", headers=H).json()["job"]
         assert job["state"] == "running" and job["current"]["title"] == cat["net.dnssec_validation"].title
@@ -672,7 +675,7 @@ def test_two_starts_at_once_leave_one_job_its_stop_reaches(cat, tmp_path, monkey
         c.post("/api/scan", headers=H)
         try:
             replies = [f.result(timeout=10) for f in [pool.submit(c.post, "/api/online/run", headers=H,
-                                                                  json={"ids": ["net.dnssec_validation"]})
+                                                                  json={"shown": SHOWN, "ids": ["net.dnssec_validation"]})
                                                       for _ in range(2)]]
             assert sorted(r.status_code for r in replies) == [200, 409]
             assert "already running" in next(r for r in replies if r.status_code == 409).json()["error"]
@@ -794,7 +797,7 @@ def test_the_online_tests_hold_administrator_access_while_they_use_it(cat, tmp_p
     app.state.admin.idle = 0.05                                                  # far shorter than the watch
     with TestClient(app) as c:
         c.post("/api/scan", headers=H)
-        c.post("/api/online/run", headers=H, json={"ids": ["tel.observed_traffic"], "observe_seconds": 25,
+        c.post("/api/online/run", headers=H, json={"shown": SHOWN, "ids": ["tel.observed_traffic"], "observe_seconds": 25,
                                                     "admin": True})
         assert helper.watching.wait(5)
         time.sleep(0.1)
@@ -829,7 +832,7 @@ def test_declining_administrator_access_still_runs_the_online_tests(cat, tmp_pat
 
 def test_contact_groups():
     s = dict(DEFAULTS)
-    assert online.contact_group("tel.observed_traffic", s) == "nobody"
+    assert online.contact_group("tel.observed_traffic", s) == "own"         # without administrator access it looks names up
     assert online.contact_group("net.ipv6_reachable", s) == "nobody"
     assert online.contact_group("net.ipv6_reachable", {**s, "port_probe": "https://probe.example.net"}) == "own"
     assert online.contact_group("net.tls_interception", s) == "own"
@@ -849,12 +852,12 @@ def test_stop_now_discards_the_running_test_and_keeps_earlier_results(cat, tmp_p
     with TestClient(create_app("t", cat, make_host=lambda: make_host(tmp_path),
                                make_net=lambda: FakeNet(resolver=resolver))) as c:
         c.post("/api/scan", headers=H)
-        c.post("/api/online/run", headers=H, json={"ids": ["net.dnssec_validation", "net.nxdomain_rewrite"]})
+        c.post("/api/online/run", headers=H, json={"shown": SHOWN, "ids": ["net.dnssec_validation", "net.nxdomain_rewrite"]})
         assert blocked.wait(5)
         job = c.post("/api/online/stop", headers=H, json={"now": True}).json()["job"]
         assert job["state"] == "stopped" and job["cancelled"] == cat["net.nxdomain_rewrite"].title
         assert list(job["results"]) == ["net.dnssec_validation"] and job["winding_down"]
-        assert c.post("/api/online/run", headers=H, json={"ids": ["net.dnssec_validation"]}).status_code == 409
+        assert c.post("/api/online/run", headers=H, json={"shown": SHOWN, "ids": ["net.dnssec_validation"]}).status_code == 409
         gate.set()
         for _ in range(500):
             job = c.get("/api/online/status", headers=H).json()["job"]
@@ -887,7 +890,7 @@ def test_quitting_keeps_what_finished_though_a_test_doesnt_end(cat, tmp_path, mo
         with TestClient(create_app("t", cat, make_host=lambda: make_host(tmp_path),
                                    make_net=lambda: FakeNet(resolver=resolver))) as c:
             c.post("/api/scan", headers=H)
-            c.post("/api/online/run", headers=H, json={"ids": ["net.dnssec_validation", "net.nxdomain_rewrite"]})
+            c.post("/api/online/run", headers=H, json={"shown": SHOWN, "ids": ["net.dnssec_validation", "net.nxdomain_rewrite"]})
             assert blocked.wait(5)
             if how == "stopped now":
                 assert c.post("/api/online/stop", headers=H, json={"now": True}).json()["job"]["winding_down"]
@@ -925,7 +928,7 @@ def test_forget_everything_isnt_undone_by_what_ends_after_it(cat, tmp_path, monk
         with TestClient(create_app("t", cat, make_host=lambda: make_host(tmp_path),
                                    make_net=lambda: FakeNet(resolver=resolver))) as c:
             c.post("/api/scan", headers=H)
-            c.post("/api/online/run", headers=H, json={"ids": ["net.dnssec_validation", "net.nxdomain_rewrite"]})
+            c.post("/api/online/run", headers=H, json={"shown": SHOWN, "ids": ["net.dnssec_validation", "net.nxdomain_rewrite"]})
             assert blocked.wait(5) and saved()
             if how == "stopped now":
                 c.post("/api/online/stop", headers=H, json={"now": True})

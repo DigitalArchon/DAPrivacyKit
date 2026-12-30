@@ -3126,6 +3126,28 @@ while ($$(".modal").length) { $$(".modal .buttons button").at(-1).click(); await
   while ($$(".modal").length) { $$(".modal").at(-1).querySelector(".buttons button:last-child").click(); await tick(); }
   routes["GET /api/undo"] = undo0; }
 
+// the online tests: whom they contact is what the dialog named. With other hosts in online.json since, it says so and is shown again with those
+{ const S = window.eval("S"), posted = [], online0 = routes["GET /api/online"], run0 = routes["POST /api/online/run"];
+  const site = ["www.debian.org", "new.example.org"];
+  let shows = 0;
+  routes["GET /api/online"] = () => ({ tests: [{ id: "net.tls_interception", title: "HTTPS is intercepted", hosts: [site[Math.min(shows, 1)]], default: true,
+    default_why: "", with_admin: "", group: "own" }], observe_seconds: 60, settings_error: "", shown: `settings-${++shows}`, admin_active: false, vpn_active: false,
+    proxy_vars: [], settings_path: "~/.config/online.json" });
+  routes["POST /api/online/run"] = (b) => { posted.push(b); return b.shown === "settings-1"
+    ? { __status: 409, data: { error: "The online tests' settings changed. Nobody was contacted: look at them again.", changed: true } }
+    : { job: { id: "o1", state: "done", ids: b.ids, total: 1, done: 1, results: {}, titles: {}, current: null, observe_seconds: 60, now: 1790000000 } }; };
+  const named = () => text(".modal .otests .hosts"), run = () => [...$$(".modal .buttons button")].find(b => b.textContent === "Run selected").click();
+  await window.openOnline(); await tick();
+  check(named() === "Contacts: www.debian.org", "the dialog names whom a test contacts: " + named());
+  run(); await tick(); await tick(); await tick();
+  check(posted[0]?.shown === "settings-1" && posted[0].ids.join() === "net.tls_interception", "Run selected says which hosts were shown");
+  check($$(".modal").length === 1 && named() === "Contacts: new.example.org", "with others in the settings since, the dialog is shown again with those: " + named());
+  check(S.messages.at(-1).text.includes("Nobody was contacted"), "and that nobody was contacted is said");
+  run(); await tick(); await tick();
+  check(posted[1]?.shown === "settings-2" && !$$(".modal").length, "and Run selected runs those");
+  S.job = null; window.renderOnlineStrip();
+  for (const [k, v] of [["GET /api/online", online0], ["POST /api/online/run", run0]]) { if (v) routes[k] = v; else delete routes[k]; } }
+
 // the text's size: Ctrl+plus, Ctrl+minus, Ctrl+0 in the window, remembered
 { const doc = window.document;
   const key = (k, code) => doc.dispatchEvent(new window.KeyboardEvent("keydown", { key: k, code, ctrlKey: true, bubbles: true, cancelable: true }));

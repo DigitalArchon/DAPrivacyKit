@@ -54,13 +54,15 @@ class OnlineCheck(Check):
 
 
 def _resolved_dot(scan: Scan) -> str | None:
-    """systemd-resolved's DNSOverTLS mode when it is the system resolver and DoT is on."""
-    from .network import resolved_links
-    servers = re.findall(r"^\s*nameserver\s+(\S+)", scan.host.read_sys("/etc/resolv.conf") or "", re.M)
-    if not any(s.startswith("127.0.0.53") for s in servers):
+    """systemd-resolved's DNSOverTLS mode where programs' lookups go to it, on the links it sends them to; None where it is on for none."""
+    from .network import lookups, resolved_destinations, resolved_links
+    if not lookups(scan.host).resolved:
         return None
-    modes = {s["dot"] for s in resolved_links(scan.host).values() if s["dot"] and s["dot"] != "no"}
-    return "yes" if "yes" in modes else "opportunistic" if modes else None
+    links = resolved_links(scan.host)
+    modes = {links[n]["dot"] for n in resolved_destinations(links) or links}
+    if not modes - {"no", None}:
+        return None
+    return "yes" if modes == {"yes"} else "for some connections only" if modes & {"no", None} else "opportunistic"
 
 
 # ------------------------------------------------------------------ observed traffic
@@ -133,8 +135,8 @@ class ObservedTraffic(OnlineCheck):
     id = "tel.observed_traffic"
 
     def hosts(self, settings):
-        return ["nobody (it watches); without administrator access, your DNS resolver sees lookups of the known "
-                "phone-home host names"]
+        names = [name for name, _, _ in PHONE_HOME if not name.startswith(".")]
+        return [f"your DNS resolver, without administrator access or where you decline it, for {', '.join(names[:-1])} and {names[-1]} (with it, nobody: it only watches)"]
 
     def detect_online(self, scan: OnlineScan) -> Outcome:
         seconds = int(scan.online.get("observe_seconds", 60))
@@ -246,12 +248,18 @@ class DnsEncryptionInUse(OnlineCheck):
     id = "net.dns_encryption_in_use"
 
     def hosts(self, settings):
-        return ["your DNS server"]
+        return [f"your DNS server, for {settings['dot_probe']}"]
 
     def detect_online(self, scan: OnlineScan) -> Outcome:
+        from .network import _resolver_by, lookups, resolved_destinations, resolved_links
+        from ..vpn import resolver_addresses
+        asks = lookups(scan.host)
+        if asks.resolved is None:
+            return unknown("Whether programs' lookups go to systemd-resolved, which would encrypt them, couldn't be told, so nothing was looked up.")
         mode = _resolved_dot(scan)
         if mode is None:
-            return absent("DNS over TLS isn't configured (see net.dns_unencrypted).")
+            return absent("DNS over TLS isn't configured (see net.dns_unencrypted)." if asks.resolved else
+                          "Programs' lookups don't go to systemd-resolved first, so its DNS over TLS isn't what they would show (see net.dns_unencrypted).")
         probe = scan.online["dot_probe"]
         r = scan.host.run("resolvectl", "query", "--cache=no", probe, timeout=20)
         m = re.search(r"acquired via local or encrypted transport:\s*(yes|no)", r.stdout)
@@ -264,6 +272,26 @@ class DnsEncryptionInUse(OnlineCheck):
         ev.append(Evidence.val(f"Lookup of {probe} came over", "an encrypted (or local) transport" if m.group(1) == "yes"
                                else "plain, unencrypted DNS"))
         if m.group(1) == "yes":
+            # "encrypted" and "local" are one word to systemd-resolved: only an answer from the network, from a server that isn't a program
+            # on this computer, came encrypted (one of its own, from /etc/hosts or its cache, was never sent; whom a program here asks isn't seen)
+            source = re.search(r"^-- Data from:(.*)$", r.stdout, re.M)
+            words = set(re.findall(r"[a-z-]+", source.group(1))) if source else set()
+            ev.append(Evidence.val("Where the answer came from", ", ".join(sorted(words)) or "not said"))
+            if words != {"network"}:
+                return unknown(f"The answer for {probe} " + (f"came from this computer itself ({', '.join(sorted(words))})" if words - {"network"} else
+                               "may have come from this computer itself (this version of resolvectl doesn't say)")
+                               + ", which says nothing of how lookups are sent.", *ev)
+            asked = resolved_destinations(resolved_links(scan.host))
+            here = sorted({a for name, servers in resolver_addresses(scan.host).items() if name in asked for a in servers if _resolver_by(scan.host, a) == "lo"})
+            if here:
+                ev.append(Evidence.val("DNS servers that are programs on this computer", ", ".join(here[:4])))
+                return unknown("systemd-resolved asks a program on this computer: whether that one encrypts what it sends on can't be seen from here.", *ev)
+            if mode == "for some connections only":
+                return warned("This answer came encrypted, but DNS over TLS is off on another connection that lookups go to as well.", *ev)
+            if asks.servers:
+                ev.append(Evidence.val("Asked when systemd-resolved doesn't answer", ", ".join(asks.servers[:3])))
+                return warned("This answer came encrypted, but /etc/resolv.conf also names servers that are asked, unencrypted, whenever "
+                              "systemd-resolved doesn't answer.", *ev)
             return passed("DNS answers arrive encrypted.", *ev)
         if mode == "opportunistic":
             return warned("DNS over TLS is set to opportunistic and falls back to plain DNS here: your server doesn't "
@@ -293,7 +321,7 @@ class DnsLeak(OnlineCheck):
     id = "net.dns_leak"
 
     def hosts(self, settings):
-        return [host_of(settings["dns_leak"]), "your DNS resolvers"]
+        return [host_of(settings["dns_leak"]), f"your DNS resolvers, for ten names under {host_of(settings['dns_leak'])}"]
 
     def detect_online(self, scan: OnlineScan) -> Outcome:
         base = scan.online["dns_leak"].rstrip("/")
@@ -478,7 +506,7 @@ class DnssecValidation(OnlineCheck):
     id = "net.dnssec_validation"
 
     def hosts(self, settings):
-        return ["your DNS resolver", settings["dnssec_failed"]]
+        return [f"your DNS resolver, for {settings['dnssec_valid']} and {settings['dnssec_failed']} (whose own servers it asks)"]
 
     def detect_online(self, scan: OnlineScan) -> Outcome:
         good, bad = scan.online["dnssec_valid"], scan.online["dnssec_failed"]
@@ -488,10 +516,30 @@ class DnssecValidation(OnlineCheck):
         if not r.addresses and _no_answer(r.error):
             return unknown(f"Couldn't tell: the lookup of {bad}, whose signature is broken on purpose, got no answer in "
                            "time, which isn't the same as being refused.")
-        ev = [Evidence.val(f"{bad} (deliberately broken signature)", "resolved" if r.addresses else "refused")]
+        ev = [Evidence.val(f"{bad} (deliberately broken signature)", "resolved" if r.addresses else
+                           "reported as a name that doesn't exist" if r.error == "not found" else "the lookup failed")]
         if r.addresses:
             return failed("DNS answers aren't validated: a name with a broken DNSSEC signature resolved.", *ev)
-        return passed("DNS answers are validated with DNSSEC (a broken signature was refused).", *ev)
+        # a resolver that validates refuses it with "server failure", as does one that can't reach the domain's servers, and the C library
+        # calls either a temporary failure. So the resolver itself is asked: for its reason, or for the name without looking at signatures
+        from .network import is_stub, lookups, nameservers
+        asks, named = lookups(scan.host), nameservers(scan.host) or [""]
+        server = named[0] if asks.resolved is False or asks.resolved and is_stub(named[0]) else "127.0.0.53" if asks.resolved else ""
+        if server:
+            whole = scan.net.dns_ask(server, bad, check=False)              # (first: one that doesn't validate has the answer then)
+            checked = scan.net.dns_ask(server, bad)
+            if checked.signature_refused:
+                ev.append(Evidence.val("The resolver's own reason", "its signature isn't valid"))
+                return passed("DNS answers are validated with DNSSEC (a broken signature was refused).", *ev)
+            if checked.code == 2 and whole.code == 0 and whole.addresses:
+                ev.append(Evidence.val("Asked not to check signatures", "it resolved"))
+                return passed("DNS answers are validated with DNSSEC (a broken signature was refused).", *ev)
+            ev.append(Evidence.val("Asked why", {None: "no answer", 0: "it resolved", 2: "a failure, with no reason given",
+                                                 3: "the name doesn't exist"}.get(checked.code, "it refused to answer")))
+        return unknown(f"Couldn't tell whether DNS answers are validated: the lookup of {bad}, whose signature is broken on purpose, "
+                       + ("was answered with \"no such name\", as a filter answers for a name it blocks" if r.error == "not found" else
+                          "failed, as it does with a resolver that validates and with one that can't reach that domain's servers")
+                       + f", while {good} resolved.", *ev)
 
 
 @register
@@ -499,7 +547,7 @@ class NxdomainRewrite(OnlineCheck):
     id = "net.nxdomain_rewrite"
 
     def hosts(self, settings):
-        return ["your DNS resolver"]
+        return [f"your DNS resolver, for a random name under .com that doesn't exist, and for {settings['dnssec_valid']} if that lookup fails"]
 
     def detect_online(self, scan: OnlineScan) -> Outcome:
         name = f"daps-{secrets.token_hex(10)}.com"

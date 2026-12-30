@@ -6171,19 +6171,21 @@ async function openOnline() {
       const ids = [...boxes].filter(([, b]) => b.checked).map(([id]) => id);
       if (!ids.length) { toast("Choose at least one test.", "error"); return; }
       close();
-      void runOnline(ids, +secs.value, admin.checked && !data.admin_active);
+      void runOnline(ids, +secs.value, admin.checked && !data.admin_active, data.shown);
     } },
   ] });
 }
 
-async function runOnline(ids, seconds, askAdmin) {
+// `shown`: which hosts the dialog named (their settings, in short); with others in online.json since, nobody is contacted
+async function runOnline(ids, seconds, askAdmin, shown) {
   try {
-    const r = await api("POST", "/api/online/run", { ids, observe_seconds: seconds, admin: askAdmin });
+    const r = await api("POST", "/api/online/run", { ids, observe_seconds: seconds, admin: askAdmin, shown });
     S.jobHidden = false;
     onJob(r.job);
     void pollJob();
   } catch (e) {
     toast(e.message, "error");
+    if (e.data?.changed) await openOnline();
   }
 }
 

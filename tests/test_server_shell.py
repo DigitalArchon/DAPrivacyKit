@@ -704,11 +704,12 @@ def test_quitting_stops_the_online_tests_and_closes_what_it_must(cat, tmp_path, 
     monkeypatch.setattr(runner_mod.Runner, "scan_online", scan_online)
     closed = []
     monkeypatch.setattr(B, "close_disk", lambda host, helper: closed.append(1) or "")
+    from daprivacyscanner import online
     host = make_host(tmp_path)
     with TestClient(create_app(T, cat, make_host=lambda: host)) as c:
         c.app.state.report = {"results": {}, "modifiers": {}, "context": {"values": {}}}
         oid = next(s.id for s in cat if s.scope.value == "online")
-        assert c.post("/api/online/run", headers=HT, json={"ids": [oid]}).status_code == 200
+        assert c.post("/api/online/run", headers=HT, json={"ids": [oid], "shown": online.shown(online.DEFAULTS)}).status_code == 200
         assert running.wait(5)
         t0 = time.monotonic()
         said = c.app.state.shutdown()

@@ -262,6 +262,14 @@ def kernels_own(root: Path, listing) -> None:
             _write(root / f"sys/block/{kernel}/dm/uuid", made[there[0].name])
 
 
+def resolveds_own(root: Path, status) -> None:
+    """The /etc/resolv.conf of a computer whose resolvectl answers, where the test gives none: its stub's, as every distribution that uses it has it."""
+    text = status if isinstance(status, str) else status.stdout if status is not None and status.ok else ""
+    conf = root / "etc/resolv.conf"
+    if text and not os.path.lexists(conf) and not re.search(r"resolv\.conf mode: (?!stub)", text):
+        _write(conf, "nameserver 127.0.0.53\noptions edns0 trust-ad\nsearch .\n")
+
+
 def make_host(tmp_path: Path, *, files: dict[str, str] | None = None, home_files: dict[str, str] | None = None,
               links: dict[str, str] | None = None, commands: dict | None = None, installed=(),
               env: dict[str, str] | None = None) -> Host:
@@ -281,6 +289,7 @@ def make_host(tmp_path: Path, *, files: dict[str, str] | None = None, home_files
         os.symlink(target, link)
     for listing in (commands or {}).values():
         kernels_own(root, listing)
+    resolveds_own(root, (commands or {}).get(("resolvectl", "status"), (commands or {}).get("resolvectl status")))
     environ = {"HOME": str(home), **(env or {})}
     return Host(home=home, environ=environ, runner=FakeRunner(commands or {}, installed), root=root, uid=1000)
 

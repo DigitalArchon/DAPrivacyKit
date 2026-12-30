@@ -9,12 +9,15 @@ anything runs. Requests carry no identifier of this machine or of the app."""
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import http.client
 import ipaddress
 import json
 import re
+import secrets
 import socket
 import ssl
+import struct
 import threading
 import time
 import urllib.error
@@ -59,10 +62,11 @@ DEFAULTS: dict = {
 # only talks to your own DNS resolver or router, to well-known sites, or to nobody; not ticked when
 # it uses a third-party test service, or downloads a lot.
 DEFAULTS_WHY: dict[str, tuple[bool, str]] = {
-    "tel.observed_traffic": (True, "Contacts nobody: it only watches. (Without administrator access it also looks "
-                                   "up a few known host names through your own DNS resolver.)"),
+    "tel.observed_traffic": (True, "It only watches. Without administrator access, or where you decline it, it also looks "
+                                   "up the names it knows through your own DNS resolver, to tell their addresses."),
     "net.dns_encryption_in_use": (True, "One ordinary lookup through your own DNS server."),
-    "net.dnssec_validation": (True, "Two ordinary lookups through your own DNS resolver."),
+    "net.dnssec_validation": (True, "Two ordinary lookups through your own DNS resolver, and two more that ask it why "
+                                    "where one of them is refused."),
     "net.nxdomain_rewrite": (True, "One ordinary lookup through your own DNS resolver (and up to two more if it fails)."),
     "net.upnp_forwards": (True, "Talks only to your router, on the local network."),
     "net.tls_interception": (True, "Connects to four well-known sites, as opening them in a browser would."),
@@ -82,8 +86,6 @@ DEFAULT_ON = frozenset(k for k, (on, _) in DEFAULTS_WHY.items() if on)
 def contact_group(test_id: str, settings: dict) -> str:
     """How far a test reaches, for grouping in the dialog: "nobody", "own" (your DNS resolver,
     router or server, or well-known sites), or "third" (a third-party service, or big downloads)."""
-    if test_id == "tel.observed_traffic":
-        return "nobody"
     if test_id == "net.ipv6_reachable":
         return "own" if settings.get("port_probe") else "nobody"
     return "own" if DEFAULTS_WHY.get(test_id, (False, ""))[0] else "third"
@@ -150,6 +152,13 @@ def load_settings(config_home: Path) -> dict:
     return out
 
 
+def shown(settings: dict) -> str:
+    """What says whom the tests contact with these settings, in short: the page is given it with the tests and sends it
+    back to run them, so that nothing is contacted that it didn't name (online.json changed while the dialog was open)."""
+    whom = {k: v for k, v in settings.items() if k != "observe_seconds"}
+    return hashlib.sha256(json.dumps(whom, sort_keys=True).encode()).hexdigest()
+
+
 def host_of(url: str) -> str:
     return urllib.parse.urlsplit(url).hostname or url
 
@@ -174,6 +183,21 @@ class HttpResult:
 class Resolved:
     addresses: tuple[str, ...] = ()
     error: str = ""                     # "not found", or another failure
+
+
+@dataclass(frozen=True)
+class DnsReply:
+    """What a DNS server itself answered (Net.dns_ask): the resolver in the C library says only that a lookup failed."""
+    code: int | None = None                     # 0 answered, 2 "server failure", 3 no such name (RFC 1035); None: no answer
+    addresses: int = 0                          # how many it gave
+    reasons: tuple[int, ...] = ()               # what it says went wrong (RFC 8914's extended DNS errors)
+
+    # DNSSEC: bogus, signature expired, not yet valid, no DNSKEY, no RRSIG, no zone key bit, no NSEC
+    NOT_VALID = frozenset(range(6, 13))
+
+    @property
+    def signature_refused(self) -> bool:
+        return self.code == 2 and not self.NOT_VALID.isdisjoint(self.reasons)
 
 
 @dataclass(frozen=True)
@@ -202,6 +226,11 @@ class Net:
         raise NotImplementedError
 
     def resolve(self, name: str) -> Resolved:
+        raise NotImplementedError
+
+    def dns_ask(self, server: str, name: str, check: bool = True, timeout: float = 5.0) -> DnsReply:
+        """One DNS question to `server`, which is this computer's own resolver: `name`'s IPv4 addresses, with `check`
+        off without its looking at DNSSEC signatures (the "checking disabled" bit, RFC 4035)."""
         raise NotImplementedError
 
     def tls_peer(self, host: str, port: int = 443, timeout: float = DEFAULT_TIMEOUT) -> TlsPeer:
@@ -459,6 +488,46 @@ def _cut_when(r, stopped: Callable[[], bool], every: float | None = None):
         done.set()
 
 
+def dns_question(name: str, check: bool, number: int) -> bytes:
+    """A DNS question for a name's IPv4 addresses, that asks for DNSSEC's records too (RFC 1035, 3225, 6891)."""
+    labels = b"".join(bytes([len(x)]) + x for x in name.rstrip(".").encode("ascii").split(b"."))
+    return (struct.pack("!6H", number, 0x0100 | (0 if check else 0x0010), 1, 0, 0, 1) + labels + b"\0" + struct.pack("!2H", 1, 1)
+            + b"\0" + struct.pack("!HHIH", 41, 1232, 0x8000, 0))
+
+
+def dns_reply(question: bytes, data: bytes) -> DnsReply | None:
+    """What a server's answer to that question says; None for one that isn't an answer to it, or can't be read."""
+    asked = question[12:-11]                                # (the question section: the name, the type and the class)
+    if len(data) < 12 or data[:2] != question[:2] or not data[2] & 0x80 or data[12:12 + len(asked)].lower() != asked.lower():
+        return None
+    _, flags, questions, *counts = struct.unpack("!6H", data[:12])
+    at, addresses, code, reasons = 12 + len(asked), 0, flags & 15, []
+    if questions != 1:
+        return None
+    try:
+        for number in range(sum(counts)):
+            while data[at] and data[at] < 0xc0:             # the record's name: labels, to its end or to a pointer
+                at += data[at] + 1
+            at += 2 if data[at] else 1
+            kind, _, ttl, size = struct.unpack("!HHIH", data[at:at + 10])
+            body, at = data[at + 10:at + 10 + size], at + 10 + size
+            if len(body) != size:
+                raise IndexError(at)
+            if kind == 1 and size == 4 and number < counts[0]:
+                addresses += 1
+            elif kind == 41:                                # what isn't about the name: more of the code, and the reasons
+                code |= (ttl >> 24) << 4
+                while len(body) >= 4:
+                    option, length = struct.unpack("!2H", body[:4])
+                    if option == 15 and length >= 2:
+                        reasons.append(int.from_bytes(body[4:6], "big"))
+                    body = body[4 + length:]
+    except (IndexError, struct.error):
+        if not flags & 0x0200:                              # (cut short by its sender, and it says so: what was read counts)
+            return None
+    return DnsReply(code, addresses, tuple(reasons))
+
+
 OPEN_SLACK = 2.0                # seconds beyond a request's timeout its connection may take in all (RealNet._open)
 
 
@@ -525,6 +594,25 @@ class RealNet(Net):
             return Resolved((), "not found" if e.errno in (socket.EAI_NONAME, getattr(socket, "EAI_NODATA", -5))
                             else str(e))
         return Resolved(tuple(dict.fromkeys(i[4][0] for i in infos)))
+
+    def dns_ask(self, server, name, check=True, timeout=5.0):
+        question = dns_question(name, check, secrets.randbits(16))
+
+        def ask() -> DnsReply:
+            family, _, _, _, to = socket.getaddrinfo(server, 53, type=socket.SOCK_DGRAM, flags=socket.AI_NUMERICHOST)[0]
+            deadline = time.monotonic() + timeout
+            with socket.socket(family, socket.SOCK_DGRAM) as s:
+                s.connect(to)                               # (answers from anywhere else aren't taken)
+                s.send(question)
+                while (left := deadline - time.monotonic()) > 0:
+                    s.settimeout(left)
+                    if (reply := dns_reply(question, s.recv(65535))) is not None:
+                        return reply
+            return DnsReply()
+        try:
+            return in_time(ask, timeout=OPEN_SLACK + timeout, stop=self.stop, name="dns")
+        except (NoAnswer, OSError):
+            return DnsReply()
 
     def tls_peer(self, host, port=443, timeout=DEFAULT_TIMEOUT):
         ctx = ssl.create_default_context()
@@ -627,11 +715,13 @@ def is_lan(address: str) -> bool:
 class FakeNet(Net):
     """Canned answers: `http` maps a URL (or a URL prefix ending in *) to an HttpResult or a
     callable(url, body) -> HttpResult; `dns` a name to addresses (a missing name is "not found",
-    or `resolver(name)` decides); `tls` a host to a TlsPeer; `ssdp` the replies to a search;
+    or `resolver(name)` decides); `asks` a name to what the DNS server itself says of it, (with signatures checked,
+    without) (one that isn't there gets no answer); `tls` a host to a TlsPeer; `ssdp` the replies to a search;
     `files` a URL to the bytes a download gets."""
 
     def __init__(self, http=None, dns=None, tls=None, ssdp=None, resolver: Callable[[str], Resolved] | None = None,
-                 files=None):
+                 files=None, asks: dict[str, tuple[DnsReply, DnsReply]] | None = None):
+        self.asks = dict(asks or {})
         self.http, self.dns, self.tls, self.ssdp = dict(http or {}), dict(dns or {}), dict(tls or {}), list(ssdp or [])
         self.files = dict(files or {})
         self.resolver = resolver
@@ -658,6 +748,10 @@ class FakeNet(Net):
         if name in self.dns:
             return Resolved(tuple(self.dns[name]))
         return Resolved((), "not found")
+
+    def dns_ask(self, server, name, check=True, timeout=5.0):
+        self.contacted.append(f"ask:{server}:{name}" + ("" if check else ":unchecked"))
+        return self.asks[name][not check] if name in self.asks else DnsReply()
 
     def tls_peer(self, host, port=443, timeout=DEFAULT_TIMEOUT):
         self.contacted.append(f"tls:{host}")

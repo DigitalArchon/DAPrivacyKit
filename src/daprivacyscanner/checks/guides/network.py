@@ -228,6 +228,8 @@ def dns_encryption_in_use(check, scan, outcome):
     """DNS over TLS is set, but the server doesn't speak it: the same choice of providers as net.dns_unencrypted's
     guide, with their drop-in. The test only ever finds this with systemd-resolved in use."""
     g = dns_unencrypted(check, scan, outcome, resolved=True)
+    if not any(s.options for s in g.steps):         # what it asks encrypts already: another server is asked beside it
+        return g
     g.intro = ("DNS over TLS is turned on, but the server it is pointed at doesn't answer over TLS, so lookups go out "
                "unencrypted anyway. Choose a provider that does: the same setting as “Encrypt DNS”, written for "
                "that provider. Then run the online test again.")
@@ -1597,16 +1599,24 @@ def dns_unencrypted(check, scan, outcome, resolved: bool | None = None):
               "provider still see the address of every server you connect to and, for most sites, its name, which "
               "the browser sends unencrypted as each connection starts (Encrypted Client Hello hides it, where both "
               "the site and the browser use it). A VPN or Tor hides those too.")
-    from .advice import _names_apart_steps
+    from .advice import _names_apart_steps, order_steps
+    from ..network import resolved_answers, resolved_destinations, resolved_links
     if resolved is None and any(e.label.startswith(OTHERS_ENCRYPTED) for e in outcome.evidence) and (names := _names_apart_steps(scan.host)):
         return Guide(check.id, "Encrypt DNS", "Every other lookup is encrypted on its way. Those for the names under a domain that has a DNS server of its own "
                      "go there as that server takes them.", [*names, Step("Check again", "Scan again: no names should be left out of what it says then.")])
     if resolved is None:
-        resolved = any(str(v).startswith("127.0.0.53") for v in evidence(outcome, "Nameservers in /etc/resolv.conf"))
+        resolved = resolved_answers(scan.host) is True
+    beside = order_steps(scan.host) if resolved else []
+    if beside:
+        links = resolved_links(scan.host)
+        if {links[n]["dot"] for n in resolved_destinations(links)} == {"yes"}:
+            return Guide(check.id, "Encrypt DNS", "systemd-resolved encrypts what it looks up. Another server is asked as well, unencrypted: whoever is on the way "
+                         "sees those names, and can make systemd-resolved fail to have all of them asked there.",
+                         [*beside, Step("Check again", "Scan again: DNS should then be encrypted on every way lookups go.")])
     path = "/etc/systemd/resolved.conf.d/60-daprivacyscanner-dot.conf"
     if not resolved:
         return Guide(check.id, "Encrypt DNS", "Plain DNS shows the name of every site you look up to the network "
-                     "and your internet provider." + limits + " This computer doesn't use systemd-resolved, which can "
+                     "and your internet provider." + limits + " Programs here don't look names up through systemd-resolved, which can "
                      "encrypt it for every program; browsers can encrypt their own.", _dns_without_resolved(check, scan))
     effects = ["The provider sees every name you look up, instead of your internet provider, which still sees the "
                "addresses you connect to and most sites' names (see above).",
@@ -1626,7 +1636,7 @@ def dns_unencrypted(check, scan, outcome, resolved: bool | None = None):
                      Step("Choose a DNS-over-TLS provider", options=opts,
                           text="Every name is looked up through the provider, not the servers each network hands "
                                "out; only names under a local domain a network announces (such as .lan) still go "
-                               "to its own server.")])
+                               "to its own server."), *beside])
 
 
 FIREFOX_DOH = "https://dns.quad9.net/dns-query"

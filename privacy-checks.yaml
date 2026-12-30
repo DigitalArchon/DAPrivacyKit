@@ -4027,7 +4027,7 @@ checks:
     remedy: >
       Each connection seen names the check that turns it off; open that check to stop it.
     contacts:
-      - 'Nobody: it only watches. Without root it looks up the addresses of known phone-home hosts (your DNS resolver sees those lookups).'
+      - 'With administrator access, nobody: it only watches. Without it, or where you decline it, your DNS resolver: one lookup of each of the phone-home hosts it knows, which the app names.'
     related: [tel.browser_telemetry, tel.crash_reporters, net.connectivity_check, tel.devtools, tel.location]
     verify: The host list, and resolvectl monitor's JSON format (systemd 254+).
 
@@ -4043,13 +4043,14 @@ checks:
       server that doesn't support it) without saying so.
     detect:
       - 'Only when resolved has DNSOverTLS set'
-      - 'resolvectl query --cache=no <probe name>: "Data was acquired via local or encrypted transport: yes|no"'
+      - 'resolvectl query --cache=no <probe name>: "Data was acquired via local or encrypted transport: yes|no", and "Data from: network" (an answer of this computer''s own says nothing)'
     fix: >
       Use DNSOverTLS=yes with a server that supports it: net.dns_unencrypted's guide, with its provider options,
       built for this check from the test's kept result (never by running the test again).
     remedy: >
-      Encrypted DNS is set up, but lookups still go out unencrypted: the DNS server it points at doesn't
-      support DNS over TLS. Guide… switches to a provider that does (the same choice as in “Unencrypted DNS”).
+      Encrypted DNS is set up, but lookups can still go out unencrypted: the DNS server it points at doesn't
+      support DNS over TLS, or another one is asked as well. Guide… switches to a provider that does (the same
+      choice as in “Unencrypted DNS”), or has this computer ask that one alone.
     contacts:
       - 'Your configured DNS server: one lookup of example.com.'
     related: [net.dns_unencrypted]
@@ -4103,12 +4104,13 @@ checks:
       resolver) is accepted and can send you to the wrong server.
     detect:
       - 'Look up a correctly signed name (it must resolve) and dnssec-failed.org (deliberately broken: must fail)'
+      - 'That it failed is no proof: the resolver is asked again, for its reason (RFC 8914) or for the name with checking disabled'
     fix: Explain resolved's DNSSEC= setting and validating resolvers; many networks break DNSSEC, so allow-downgrade is common.
     remedy: >
       DNS answers aren't checked for forgery. Use a DNS provider that validates them (Quad9,
       Cloudflare), or turn on validation in systemd-resolved: How to… gives the commands for this computer.
     contacts:
-      - 'Your DNS resolver: lookups of example.com and dnssec-failed.org (its servers see the second lookup).'
+      - 'Your DNS resolver: lookups of example.com and dnssec-failed.org (its servers see the second lookup), and two more of dnssec-failed.org, which ask the resolver why, where it is refused.'
 
   - id: net.nxdomain_rewrite
     title: Failed DNS lookups are redirected

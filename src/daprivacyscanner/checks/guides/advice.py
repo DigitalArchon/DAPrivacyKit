@@ -784,9 +784,26 @@ def vpn_leaks(check, scan, outcome):
              "Replace VPN with the connection's name, then reconnect.",
              commands=["nmcli connection modify VPN ipv4.dns-priority -50 ipv6.dns-priority -50 ipv4.dns-search '~.'",
                        "nmcli connection up VPN"]),
+        *order_steps(scan.host),
         *names,
         Step("Check", check_text, commands=commands),
     ])
+
+
+def order_steps(host) -> list[Step]:
+    """What to do where programs ask another server before or after systemd-resolved (network.lookups), whatever that one is set to."""
+    from ..network import lookups
+    asks = lookups(host)
+    if not asks.servers or asks.resolved is None or not (asks.resolved or asks.after):
+        return []
+    one = len(asks.servers) == 1
+    return [Step("Have programs ask systemd-resolved alone",
+                 f"/etc/resolv.conf names {', '.join(asks.servers[:3])}: programs ask {'it' if one else 'them'} "
+                 + ("whenever systemd-resolved doesn't answer" if asks.resolved else "before systemd-resolved") + ", whatever systemd-resolved's own settings say. "
+                 "The first command shows whether the file is a link; the second makes it systemd-resolved's own, which names it alone. NetworkManager then "
+                 "hands it each network's DNS servers. A program that writes the file itself (a VPN's app, resolvconf) may write it again.",
+                 commands=["ls -l /etc/resolv.conf", "sudo ln -sf ../run/systemd/resolve/stub-resolv.conf /etc/resolv.conf",
+                           "sudo systemctl restart NetworkManager"])]
 
 
 def _names_apart_steps(host) -> list[Step]:
@@ -1169,11 +1186,13 @@ def _gateway_v4(scan) -> str | None:
 
 
 def _nameservers(scan) -> list[str]:
-    return re.findall(r"^\s*nameserver\s+(\S+)", scan.host.read_sys("/etc/resolv.conf") or "", re.M)
+    from ..network import nameservers
+    return nameservers(scan.host) or []
 
 
 def _resolved_in_use(scan) -> bool:
-    return any(s.startswith("127.0.0.53") for s in _nameservers(scan))
+    from ..network import resolved_answers
+    return resolved_answers(scan.host) is True
 
 
 def _vpn_provider(scan):
@@ -1342,6 +1361,7 @@ def dns_leak(check, scan, outcome):
                           "be told to send every lookup through it, until it is reconnected (then the VPN's own "
                           "start-up script must do it: wg-quick does with a DNS= line in its config).",
                           commands=[f"resolvectl domain {t} '~.'" for t in tunnels] + ["resolvectl status"]))
+    steps += order_steps(scan.host) if not _protected(p) else []
     steps += names
     steps.append(_check_again(check.id, "Every resolver listed should then be in the VPN's network."))
     return Guide(check.id, "Keep DNS inside the VPN", intro, steps)

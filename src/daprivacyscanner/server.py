@@ -1016,6 +1016,7 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
                           "default": on, "default_why": reason, "with_admin": online.WITH_ADMIN.get(s.id, ""),
                           "group": online.contact_group(s.id, settings)})
         return {"tests": tests, "observe_seconds": settings["observe_seconds"], "settings_error": error,
+                "shown": online.shown(settings),                   # sent back to run them (online_run)
                 "admin_active": admin.active(), "vpn_active": vpn,
                 "proxy_vars": online.proxy_vars(host.environ),     # set, and not used by the tests: the page says so
                 "settings_path": str(online.settings_path(paths_of(host).config_home))}
@@ -1134,7 +1135,8 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
     async def online_run(request: Request):
         """Starts the chosen online tests as a background job and returns at once; the page
         follows it with /api/online/status. Body: {"ids": [...], "observe_seconds": n, "admin":
-        bool}. Only ever started by the user, after the page has shown who each test contacts.
+        bool, "shown": "..."}. Only ever started by the user, after the page has shown who each test contacts: `shown`
+        is what the page was given with them, and where online.json names others since, nobody is contacted (409).
         With "admin", asks for administrator access first if it isn't active; declining it
         doesn't stop the tests, they run without."""
         body = await body_of(request)
@@ -1152,6 +1154,9 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         settings, error = await asyncio.to_thread(online_settings, make_host())
         if error:
             return JSONResponse({"error": error}, status_code=400)
+        if body.get("shown") != online.shown(settings):
+            return JSONResponse({"error": "The online tests' settings (online.json) changed after the tests were shown, so whom they contact may be "
+                                          "others than it said. Nobody was contacted: look at them again.", "changed": True}, status_code=409)
         secs = body.get("observe_seconds")
         if isinstance(secs, int) and not isinstance(secs, bool) and 5 <= secs <= 300:
             settings["observe_seconds"] = secs
