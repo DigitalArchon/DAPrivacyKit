@@ -676,7 +676,8 @@ HOME_LINK = f"\nLink 2 (wlp0s20f3)\n    Current Scopes: DNS\n         Protocols:
 def running(tmp_path, status, conf=STUB, program="dnscrypt-proxy", commands=None):
     """No VPN; `program` runs."""
     return make_host(tmp_path, files={"/etc/resolv.conf": f"nameserver {conf}\n", "/etc/nsswitch.conf": "hosts: files dns\n", "/sys/class/net/wlp0s20f3/uevent": "DEVTYPE=wlan\n",
-                                      "/proc/900/comm": program + "\n", "/proc/900/cmdline": program + "\0"},
+                                      "/proc/900/comm": program + "\n", "/proc/900/cmdline": program + "\0",
+                                      **({} if status is GONE else {"/proc/901/comm": "systemd-resolve\n", "/proc/901/cmdline": "/usr/lib/systemd/systemd-resolved\0"})},
                      commands={"resolvectl status": status,  "ip route get 192.168.1.1": "192.168.1.1 dev wlp0s20f3 src 192.168.1.20\n",
                                "ip route get 192.168.1.20": "local 192.168.1.20 dev lo src 192.168.1.20\n", "ip route get 172.17.0.2": "172.17.0.2 dev docker0 src 172.17.0.1\n", **(commands or {})})
 
@@ -686,7 +687,7 @@ def globally(server: str, own: str = OWN) -> str:
 
 
 @pytest.mark.parametrize("own", [OWN, OWN.replace("-DNSOverTLS", "DNSOverTLS=opportunistic"), OWN.replace("-DNSOverTLS", "+DNSOverTLS")])
-@pytest.mark.parametrize("server", ["127.0.0.1", "127.0.0.1:5353", "[::1]:5353", "192.168.1.20"])
+@pytest.mark.parametrize("server", ["127.0.0.1", "127.0.0.1:5353", "[::1]:5353"])
 def test_systemd_resolved_can_ask_a_program_on_this_computer(cat, tmp_path, server, own):
     """dnscrypt-proxy as its server: "DNS queries are sent unencrypted", though they never leave the computer so. As with resolv.conf naming it, what sends them on is what counts."""
     good = said(cat, running(tmp_path / "a", globally(server, own)))[1]
@@ -719,8 +720,13 @@ def test_a_resolver_in_a_container_or_at_this_computers_own_address(cat, tmp_pat
     for i, status in enumerate((globally("172.17.0.2"), GONE)):
         o = said(cat, running(tmp_path / f"c{i}", status, conf="172.17.0.2" if status is GONE else STUB))[1]
         assert o.status is Status.UNKNOWN and "172.17.0.2: it is in a container or a virtual machine of this computer" in o.summary, o.summary
-    assert said(cat, running(tmp_path / "own", GONE, conf="192.168.1.20"))[1].status is Status.PASS
-    assert said(cat, running(tmp_path / "unbound", GONE, conf="192.168.1.20", program="unbound"))[1].status is Status.UNKNOWN
+    # at an address of the computer's own but the loopback ones, the only resolver that is known to run needn't be who answers (NetBird's does at its tunnel's)
+    for i, status in enumerate((globally("192.168.1.20"), GONE)):
+        host = running(tmp_path / f"own{i}", status, conf="192.168.1.20" if status is GONE else STUB)
+        o = said(cat, host)[1]
+        assert o.status is Status.UNKNOWN and "192.168.1.20: which program answers there couldn't be seen" in o.summary, o.summary
+        listening = parse_ss('udp UNCONN 0 0 192.168.1.20:53 0.0.0.0:* users:(("dnscrypt-proxy",pid=900,fd=5))\n')
+        assert detect(cat, "net.dns_unencrypted", make_scan(host, listeners=listening)).status is Status.PASS
     # a server elsewhere beside it, or alone, is as plain as before
     for i, (status, conf) in enumerate(((globally("127.0.0.1 192.168.1.1"), STUB), (GONE, "127.0.0.1\nnameserver 192.168.1.1"), (globally("192.168.1.1"), STUB), (GONE, "192.168.1.1"))):
         assert said(cat, running(tmp_path / f"r{i}", status, conf=conf))[1].status is Status.FAIL
@@ -746,6 +752,60 @@ def test_a_split_tunnels_own_server_is_asked_inside_it(cat, tmp_path, conf, host
         assert o.status is Status.WARN and "corp.example" in o.summary and "sent unencrypted" in o.summary, o.summary
         o = at("both", top.replace("stub\n", "stub\n       DNS Servers: 127.0.0.1\n        DNS Domain: ~.\n") + HOME_LINK + wg)
         assert o.status is Status.UNKNOWN and f"to a VPN's server ({TUNNEL})" in o.summary, o.summary
+
+
+WIFI_LINK, WG_LINK = ((f"\nLink {n} ({name})\n    Current Scopes: DNS\n         Protocols: {{}}DefaultRoute {OWN}\n       DNS Servers: {{}}\n") for n, name in ((2, "wlp0s20f3"), (5, "wg0")))
+
+
+def split_tunnel(tmp_path, links, routes=None, version=259, top=""):
+    """A VPN that carries some networks only; each lookup goes to systemd-resolved. `routes`: what an address is reached through."""
+    files = {"/proc/net/route": "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\nwlp0s20f3\t00000000\t0101A8C0\t0003\t0\t0\t0\t00000000\n",
+             "/etc/resolv.conf": f"nameserver {STUB}\n", "/etc/nsswitch.conf": "hosts: files dns\n"}
+    commands = {"ip -4 route get 1.1.1.1": "1.1.1.1 dev wlp0s20f3 src 192.168.1.5\n", "ip -6 route get 2606:4700:4700::1111": "", "ip route get 1.1.1.1": "1.1.1.1 dev wlp0s20f3\n",
+                "ip route get 192.168.1.1": "192.168.1.1 dev wlp0s20f3\n", "systemctl --version": f"systemd {version} ({version}.1)\n" if version else CommandResult((), 1, "", "")}
+    commands |= {f"ip route get {a}": f"{a} dev {via}\n" if via else CommandResult((), 2, "", "RTNETLINK answers: Network is unreachable\n") for a, via in (routes or {}).items()}
+    return tunnel_host(tmp_path, f"Global\n         Protocols: {OWN}\n  resolv.conf mode: stub\n{top}" + links, files=files, commands=commands)
+
+
+@pytest.mark.parametrize("server", ["1.1.1.1", "192.168.1.1"])
+def test_one_server_on_two_links_is_asked_through_both(cat, tmp_path, server):
+    """1.1.1.1 on the Wi-Fi and in a WireGuard file: "inside the VPN tunnel (wg0)", for the last link that has it was the one that counted."""
+    wifi, wg = WIFI_LINK.format("+", server), WG_LINK.format("+", server)
+    for i, links in enumerate((wifi + wg, wg + wifi)):
+        assert said(cat, split_tunnel(tmp_path / str(i), links))[1].status is Status.FAIL
+    assert said(cat, split_tunnel(tmp_path / "global", wg, top=f"       DNS Servers: {server}\n"))[1].status is Status.FAIL
+    assert said(cat, split_tunnel(tmp_path / "apart", WIFI_LINK.format("-", server) + wg))[1].status is Status.PASS          # (the Wi-Fi's is asked nothing)
+
+
+@pytest.mark.parametrize("version, status", [(259, Status.FAIL), (248, Status.FAIL), (247, Status.PASS), (0, Status.FAIL)])
+def test_a_wifis_own_server_is_asked_through_the_wifi(cat, tmp_path, version, status):
+    """A university's server at 10.1.1.1, and a tunnel that carries 10.0.0.0/8: by the route it was "inside the VPN tunnel", and systemd-resolved asks a link's server through that link."""
+    links = WIFI_LINK.format("+", "10.1.1.1") + WG_LINK.format("-", "10.2.0.1")
+    o = said(cat, split_tunnel(tmp_path / "a", links, {"10.1.1.1": "wg0"}, version))[1]
+    assert o.status is status, o.summary
+    # and one in the range of this computer's containers isn't one of them
+    if version != 247:
+        assert said(cat, split_tunnel(tmp_path / "b", WIFI_LINK.format("+", "172.17.0.9"), {"172.17.0.9": "docker0"}, version))[1].status is Status.FAIL
+    # what systemd-resolved asks of no link goes by the route
+    assert said(cat, split_tunnel(tmp_path / "c", WG_LINK.format("-", "10.2.0.1"), {"10.1.1.1": "wg0"}, version, "       DNS Servers: 10.1.1.1\n"))[1].status is Status.PASS
+
+
+def test_a_tunnels_second_server_that_cant_be_reached_is_no_plain_lookup(cat, tmp_path):
+    """DNS = 10.2.0.1, fd42::1 on a computer without IPv6: "sent unencrypted"."""
+    links = WIFI_LINK.format("-", "192.168.1.1") + WG_LINK.format("+", "10.2.0.1 fd42::1")
+    o = said(cat, split_tunnel(tmp_path / "a", links, {"fd42::1": ""}))[1]
+    assert o.status is Status.UNKNOWN and "(fd42::1)" in o.summary, o.summary
+    assert said(cat, split_tunnel(tmp_path / "b", WIFI_LINK.format("+", "192.168.1.1 fd42::1") + WG_LINK.format("+", "10.2.0.1"), {"fd42::1": ""}))[1].status is Status.FAIL
+    assert said(cat, split_tunnel(tmp_path / "c", WIFI_LINK.format("+", "fd42::1"), {"fd42::1": ""}))[1].status is Status.FAIL
+
+
+def test_the_step_counts_on_no_server_of_the_vpns(cat, tmp_path):
+    """systemd-resolved had the tunnel's server alone: with the VPN off, a resolv.conf that names nobody else left no DNS."""
+    for i, (wifi, offered) in enumerate(((WIFI_LINK.format("-", "x").replace("       DNS Servers: x\n", ""), False), (WIFI_LINK.format("+", ROUTER), True))):
+        host = split_tunnel(tmp_path / str(i), wifi + WG_LINK.format("+", TUNNEL) + "        DNS Domain: ~.\n")
+        host.sys_path("/etc/resolv.conf").write_text(f"nameserver {ROUTER}\n")
+        host.sys_path("/etc/nsswitch.conf").write_text("hosts: files resolve dns\n")
+        assert (ALONE in [s.title for s in steps(cat, host, "net.dns_unencrypted")]) is offered
 
 
 def test_tailscales_dns_beside_a_split_tunnels_server(cat, tmp_path):

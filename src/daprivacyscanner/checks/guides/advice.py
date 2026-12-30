@@ -792,6 +792,7 @@ def vpn_leaks(check, scan, outcome):
 
 def order_steps(host) -> list[Step]:
     """What to do where programs ask another server before or after systemd-resolved (network.lookups), whatever that one is set to."""
+    from ...network import vpn_links
     from ...vpn import resolver_addresses
     from ..network import _resolved_runs, file_servers, lookups, nameservers, nm_connections, one_way, resolved_destinations, resolved_links
     asks = lookups(host)
@@ -801,7 +802,8 @@ def order_steps(host) -> list[Step]:
     # asked alone it has to have a server of its own: its global ones can be this file's, which it reads while the file isn't its own. NetworkManager gives
     # it those of each network it manages as they connect, so where it has none, NetworkManager doesn't, and wouldn't then (systemd-resolved=false, or the
     # card is ifupdown's)
-    asked, own = resolved_destinations(resolved_links(host)), file_servers(host)
+    # (without a VPN's links: theirs are gone when it is off)
+    asked, own = resolved_destinations({n: link for n, link in resolved_links(host).items() if n not in vpn_links(host)}), file_servers(host)
     if not any(one_way(a) not in own or name != "Global" for name, found in resolver_addresses(host).items() if name in asked for a in found):
         return []
     manager = nm_connections(host) is not None
