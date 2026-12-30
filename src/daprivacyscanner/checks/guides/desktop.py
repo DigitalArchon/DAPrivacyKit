@@ -10,10 +10,10 @@ from ...context import read_swaps
 from ...fix import Command, DeleteFiles, InUse, MakeDir, RootChange, WriteFile, shell
 from ...guide import Guide, Input, Step
 from .._util import (files_under, isdir, isfile, processes, read_text, recent_files, recent_hrefs,
-                     systemctl_state)
+                     systemctl_state, user_unit_off)
 from ..fixes import _gnome_family, gset, kset, thumbnail_deletions
-from . import (FLATHUB_ADD, as_known, by_hand, by_links, days_of, empties, evidence, expire_actions, expire_rule, guide, in_place, option,
-               rule_over, rule_with, tmpfiles_available, tmpfiles_folders, tmpfiles_path, unit_exists)
+from . import (FLATHUB_ADD, TMPFILES_TIMER, as_known, by_hand, by_links, clean_up_begins, days_of, empties, emptied_by, evidence, expire_actions, expire_rule,
+               go_with, guide, in_place, not_to_empty, option, rule_over, rule_with, tmpfiles_available, tmpfiles_folders, tmpfiles_path, unit_exists)
 
 
 THUMBNAILS_IN_MEMORY_MB = 200
@@ -46,13 +46,14 @@ def thumbnails(check, scan, outcome):
                        gset(scan, schema, "maximum-age", "30"), recommended=True)]))
     elif not tm.in_memory and tmpfiles_available(scan) and tmpfiles_path(tm.path):
         rule = f"e {tmpfiles_path(tm.path)} - - - 30d"
-        acts = expire_actions(scan, "thumbnails", [rule], f"Delete thumbnails not used for 30 days ({rule})")
+        why_not, say = clean_up_begins(scan, "thumbnails") if user_unit_off(scan.host, TMPFILES_TIMER) else (None, [])
+        acts = expire_actions(scan, "thumbnails", [rule], f"Delete thumbnails not used for 30 days ({rule})", unless=why_not)
         steps.append(Step("Drop old thumbnails automatically",
                           "This desktop has no setting for it, so a rule of the app's own does it: systemd's daily "
                           "clean-up of your files deletes thumbnails nobody has looked at for 30 days.",
-                          options=[option(check, "Delete thumbnails not used for 30 days", acts, recommended=True,
+                          options=[option(check, "Delete thumbnails not used for 30 days", acts, recommended=True, blockers=why_not(scan.host) if why_not else [],
                                           side_effects=["Thumbnails you still browse are kept; the rest are made again "
-                                                        "if you open their folder."])], done=not acts))
+                                                        "if you open their folder.", *say])], done=not acts))
     cache, shown = tm.path, scan.host.display(tm.path)
     # what stops it that closing an app can't clear is said in the step, never as a blocked option: an Easy fix
     # counts a blocked option as one still to apply, and listed it greyed for as long as the check warned
@@ -363,8 +364,9 @@ def screenshots(check, scan, outcome):
     import time
     from ...fix import MakeDir
     from .._util import uri_path, xdg_user_dir
-    from ..desktop import FOLDER_NOTES, chosen_screenshot_dirs, not_captures, screenshot_dirs
+    from ..desktop import FOLDER_NOTES, chosen_screenshot_dirs, screenshot_dirs
     host = scan.host
+    off = bool(user_unit_off(host, TMPFILES_TIMER))
 
     def shown_as(path) -> str:
         return host.display(as_known(scan, path))
@@ -381,11 +383,6 @@ def screenshots(check, scan, outcome):
 
     def lines_for(d, rule: dict) -> list[str]:
         return [rule[c] for c in rule if in_place(c) == d]
-
-    def empties_it(d, rule: dict) -> Path | None:
-        """The folder whose line has the rule empty this one: itself, or one it is in (None where none does)."""
-        over = rule_over(rule, d)
-        return in_place(over) if over and empties(rule[over]) else None
 
     def alone(d, rule: dict) -> bool:
         """Whether the rule has a line that keeps this one, and none that empties it."""
@@ -420,34 +417,24 @@ def screenshots(check, scan, outcome):
         rule = now
         for d in folders:
             rule = rule_with(rule, d, after)
-        names = {Path(c).name for c in rule}
-
-        def taken(d, files) -> list:
-            """Those of the files in d that go by its line: a folder inside with a line of its own is left to that one (a recording
-            the rule kept for 90 days went at once with the screenshots around it that were over 30 days old)."""
-            goes = {folder: empties_it(folder, rule) == d for folder in {f.parent for f in files}}
-            return [f for f in files if goes[f.parent] and (f.name not in names or empties_it(f, rule))]            # (nor a file a line keeps, written by hand)
+        fit = []
         for d in folders:
-            shown = shown_as(d)
-            others, unseen = not_captures(d)
-            others = taken(d, others)
             if tmpfiles_path(d) is None:
-                blockers.append(f"{shown} has a name that can't be written in a rule safely.")
+                blockers.append(f"{shown_as(d)} has a name that can't be written in a rule safely.")
             elif d.is_symlink():
-                blockers.append(f"{shown} is a link, and systemd's clean-up doesn't go through one.")
-            elif others:
-                n = len(others)
-                named = ", ".join(str(f.relative_to(d)) for f in others[:3]) + (f" and {n - 3} more" if n > 3 else "")
-                blockers.append(f"{shown} also holds {n} file{'s' if n != 1 else ''} that {'aren' if n != 1 else 'isn'}'t "
-                                f"screenshots or recordings ({named}), and the rule would delete {'them' if n != 1 else 'it'} "
-                                f"too. Move {'them' if n != 1 else 'it'} somewhere else first.")
-            elif unseen:
-                blockers.append(f"Some of {shown} can't be looked through, and the rule would delete what is in there too.")
+                blockers.append(f"{shown_as(d)} is a link, and systemd's clean-up doesn't go through one.")
+            else:
+                fit.append(d)
+        besides, say = clean_up_begins(scan, "screenshots", rule, folders) if off else (None, [])
+
+        def why_not(host) -> list[str]:
+            return [w for d in fit if (w := not_to_empty(d, rule, shown_as(d)))] + (besides(host) if besides else [])
+        blockers += why_not(host)
         if blockers or own:
             return option(check, label, [], blockers=own + blockers, recommended=recommended)
         for d in folders:
             old = []
-            for f in taken(d, files_under(d)[0]):
+            for f in go_with(d, files_under(d)[0], rule):
                 try:
                     st = f.lstat()
                 except OSError:
@@ -457,12 +444,14 @@ def screenshots(check, scan, outcome):
             if old:
                 acts.append(DeleteFiles(d, old, f"screenshots and recordings older than {after} days", shown_as(d),
                                         prune=False))
-        too = [p for p in places if p not in folders and empties_it(p, rule) == p]
+        too = [p for p in places if p not in folders and emptied_by(rule, p) == p]
         acts += expire_actions(scan, "screenshots", list(rule.values()), f"Delete everything in {', '.join(shown_as(d) for d in folders)} "
-                                                           f"once it is {after} days old")
+                                                           f"once it is {after} days old", unless=why_not)
         goes_on = [f"The rule goes on emptying {', '.join(days(p, rule) for p in too)} too: the step about "
-                   f"{'that folder' if len(too) == 1 else 'each'} has how to stop that."] if too and acts else []
-        inside = [d for d in chosen if d not in folders and not lines_for(d, now) and empties_it(d, rule) in folders]
+                   f"{'that folder' if len(too) == 1 else 'each'} has how to stop that."] if too and acts and not off else say
+        if off and too:
+            goes_on = [*goes_on, f"The step about {'that folder' if len(too) == 1 else 'each folder'} has how to have the rule leave it alone."]
+        inside = [d for d in chosen if d not in folders and not lines_for(d, now) and emptied_by(rule, d) in folders]
         stays = [p for p in places if p not in folders and alone(p, rule) and any(p.is_relative_to(d) for d in folders)]
         if inside:
             goes_on.append(f"What is in {', '.join(map(shown_as, inside))}, where Spectacle saves, goes too: it is inside.")
@@ -478,7 +467,7 @@ def screenshots(check, scan, outcome):
         rule, or that the app offers to have emptied, it gets a line that keeps it: without one the outer folder's took it on (what was to be kept from then on
         went after 30 days instead of 90), or did once that was in the rule again; and so does one of the desktop's own beside another, which was put back in
         the rule with that one."""
-        if tmpfiles_path(d) is None or empties_it(d, now) is None and not any(map(empties, lines_for(d, now))):       # (one that is a link by now has a line that does nothing)
+        if tmpfiles_path(d) is None or emptied_by(now, d) is None and not any(map(empties, lines_for(d, now))):       # (one that is a link by now has a line that does nothing)
             return []
         shown = shown_as(d)
         if own:
@@ -487,11 +476,11 @@ def screenshots(check, scan, outcome):
         rule = rule_with(now, d, None, by_links(d, links)) if inside or d in dirs and len(dirs) > 1 else {c: now[c] for c in now if in_place(c) != d}
         # what goes all the same: a folder inside with a line of its own, and, of one that is a link, where it leads
         leads = Path(os.path.realpath(d))
-        still = [p for p in dict.fromkeys(map(in_place, rule)) if p != d and p != leads and p.is_relative_to(leads) and empties_it(p, rule) == p]
-        if leads != d and (at := empties_it(leads, rule)):
+        still = [p for p in dict.fromkeys(map(in_place, rule)) if p != d and p != leads and p.is_relative_to(leads) and emptied_by(rule, p) == p]
+        if leads != d and (at := emptied_by(rule, leads)):
             still.insert(0, at)
         # (a folder of an earlier link's: ~/Pictures led there when the line was written, and may again)
-        away = [p for p in dict.fromkeys(map(in_place, rule)) if p != d and p.name == d.name and empties_it(p, rule) == p and not os.path.lexists(p)]
+        away = [p for p in dict.fromkeys(map(in_place, rule)) if p != d and p.name == d.name and emptied_by(rule, p) == p and not os.path.lexists(p)]
         return [option(check, f"Stop deleting what is in {shown}", expire_actions(
             scan, "screenshots", [*rule.values()], f"Stop deleting what is in {shown}", timer=False),
             side_effects=[f"What is in {shown} is kept from then on, for as long as you keep it"
@@ -502,7 +491,7 @@ def screenshots(check, scan, outcome):
 
     def says(d) -> str:
         """What the rule does with a folder now, as a sentence."""
-        over = empties_it(d, now)
+        over = emptied_by(now, d)
         if over:
             return f" The rule empties it now: {days(over, now)}" + ("." if over == d else ", which it is in.")
         return " The rule leaves it alone now." if alone(d, now) else ""

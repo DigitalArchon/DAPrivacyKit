@@ -3463,6 +3463,11 @@ is no lapse (`presentationBusy`), and isn't shown by What it changed… either (
   of its own. A line that the app didn't write and can't judge (`by_hand`: `x ~/Pictures/Screenshots/keep-*.png`, another type such as `X` or `e!`, anything after the path, which systemd takes for
   a mode, a path escaped as in a shell, `My\ Shots`, which systemd refuses, or an age that counts when a file was looked at) makes the check unknown, and the guide changes nothing while there is one, and says which. Files are counted by where they really are, once, and paths shown as the user knows them (`as_known`: by `~/Pictures`, not by
   what it is a link to). A folder of the rule that has become a link since is one it does nothing with, and can be taken out. The check says what a rule in place takes besides, one that reaches other folders, and one that isn't applied since its timer doesn't run.
+  The clean-up goes by every rule there is, so a fix that turns it on is asked what else that begins (`guides.clean_up_begins`): it isn't turned on while another rule of the app's would
+  delete something else than screenshots, and says otherwise which folders are emptied, and whose other rules there are. The same is asked again right before each step (`Action.provided`), for a
+  file put there since the plan was shown. Taking a change back that would have the rule empty a folder again asks first where something else is in it by now (`guides.rule_put_back`), and a
+  rule that waits for the next login (its timer enabled and stopped) is warned of as one in force is. Screenshots are looked for as deep as the rule goes (`2026/12/30/`); where not all of
+  the folder was seen, that is said, and none found is no pass.
 - **Before you travel** (`tools/travel.py`): the scan's own checks that matter on a trip, with their last
   results and buttons. No detection of its own.
 - **Folders kept in memory** (`mount_tmpfs`: `~/.cache/thumbnails`, `~/.local/share/gvfs-metadata`, and

@@ -14,7 +14,7 @@ import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING, Callable, Collection, Iterable
 
 from ... import network as net
 from ...context import read_swaps
@@ -22,11 +22,12 @@ from ...fix import FIREFOX_PROCESSES, FirefoxPref, FixPlan, RootChange
 from ...guide import Guide, Option, Step
 from ...model import Outcome
 from .. import Check, No, Scan
-from .._util import chromium_dirs, isfile, listed, mozilla_profiles, processes, read_text, systemctl_state, user_unit_off
+from .._util import children, chromium_dirs, isfile, listed, mozilla_profiles, processes, read_text, systemctl_state, user_unit_off
 
 if TYPE_CHECKING:
     from ...blockdev import Device
     from ...fix import Action
+    from ...host import Host
 
 
 @dataclass
@@ -761,6 +762,109 @@ def rule_over(folders: dict[str, str], path) -> str | None:
     return min(reach)[2] if reach else None
 
 
+def emptied_by(rule: dict[str, str], path) -> Path | None:
+    """The folder whose line has the rule empty this one: itself, or one it is in (None where none does)."""
+    over = rule_over(rule, path)
+    return in_place(over) if over and empties(rule[over]) else None
+
+
+def go_with(folder: Path, files: Iterable[Path], rule: dict[str, str]) -> list[Path]:
+    """Those of the files in a folder that go by its line: a folder inside with a line of its own is left to that one (a recording the rule kept for
+    90 days went at once with the screenshots around it that were over 30 days old), nor does a file a line keeps, written by hand."""
+    names, files = {Path(c).name for c in rule}, list(files)
+    goes = {d: emptied_by(rule, d) == folder for d in {f.parent for f in files}}
+    return [f for f in files if goes[f.parent] and (f.name not in names or emptied_by(rule, f))]
+
+
+def not_to_empty(folder: Path, rule: dict[str, str], shown: str) -> str:
+    """Why the rule mustn't empty a folder: it goes by age alone, and takes whatever else is in there. "" where only screenshots and recordings are."""
+    from ...remote import SHARE_WAIT, reachable
+    from ..desktop import not_captures
+    if not reachable(folder):
+        return f"{shown} didn't answer within {SHARE_WAIT:g} seconds (a network share that has gone away?), so what is in it isn't known."
+    others, unseen = not_captures(folder)
+    if others := go_with(folder, others, rule):
+        n = len(others)
+        named = ", ".join(str(f.relative_to(folder)) for f in others[:3]) + (f" and {n - 3} more" if n > 3 else "")
+        return (f"{shown} also holds {n} file{'s' if n != 1 else ''} that {'aren' if n != 1 else 'isn'}'t screenshots or recordings ({named}), and the "
+                f"rule would delete {'them' if n != 1 else 'it'} too. Move {'them' if n != 1 else 'it'} somewhere else first.")
+    return f"Some of {shown} can't be looked through, and the rule would delete what is in there too." if unseen else ""
+
+
+def _rule_file(scan: Scan, name: str) -> Path:
+    return scan.paths.config_home / "user-tmpfiles.d" / f"60-daprivacyscanner-{name}.conf"
+
+
+def clean_up_begins(scan: Scan, name: str, rule: dict[str, str] | None = None, asked: Collection[Path] = ()) -> tuple[Callable[[Host], list[str]], list[str]]:
+    """What turning systemd's daily clean-up on has it begin with besides what is asked for, since it goes by every rule there is: why it can't be turned
+    on (asked again as it is), and what to say of it beforehand. `name`: the rule the change is for; `rule`: the one for screenshots as that change leaves
+    it, else the one that is there; `asked`: the folders the change is about. A rule from before named a folder that recordings of the user's were kept in
+    since the clean-up was off: "Delete thumbnails not used for 30 days" had them deleted (the review of 9a60707)."""
+    known, screenshots, thumbnails = _known_folders(scan), _rule_file(scan, "screenshots"), _rule_file(scan, "thumbnails")
+    home, off = scan.host.home, "The daily clean-up is off now. Turned on, it would go by the app's rule for old"
+
+    def shown(host: Host, path: Path) -> str:
+        return host.display(path if path.is_relative_to(home) else next(iter(by_links(path, known)), path))
+
+    def lines(host: Host) -> tuple[dict[str, str], list[str]]:
+        if rule is not None:
+            return rule, []
+        text = read_text(host, screenshots) or ""
+        folders, patterns = tmpfiles_folders(text)
+        return folders, patterns + by_hand(text)
+
+    def others(folders: dict[str, str]) -> list[Path]:
+        return [d for d in dict.fromkeys(map(in_place, folders)) if d not in asked and emptied_by(folders, d) == d]
+
+    def why_not(host: Host) -> list[str]:
+        folders, unknown = lines(host)
+        out = [f"{off} screenshots too, which has a line that the app can't judge ({ln}): change {host.display(screenshots)} by hand first." for ln in unknown[:1]]
+        out += [f"{off} screenshots too. {why} Or take the folder out of that rule first: “Stop deleting what is in {shown(host, d)}”, in the guide about screenshots."
+                for d in others(folders) if (why := not_to_empty(d, folders, shown(host, d)))]
+        odd = [ln.strip() for ln in _tmpfiles_lines(read_text(host, thumbnails) or "") if not _THUMBNAILS_LINE.fullmatch(ln.strip())] if name != "thumbnails" else []
+        return out + [f"{off} thumbnails too, which has a line that the app didn't write ({ln}): change {host.display(thumbnails)} by hand first." for ln in odd[:1]]
+    host, too = scan.host, []
+    folders = lines(host)[0]
+    if places := others(folders):
+        too.append("empties " + ", ".join(f"{shown(host, d)} (after {days_of(folders[rule_over(folders, d) or ''])} days)" for d in places))
+    if name != "thumbnails" and expire_rule(scan, "thumbnails"):
+        too.append("deletes thumbnails not used for 30 days")
+    say = [f"The daily clean-up is off now, and this turns it on. By the app's rules, it then {' and '.join(too)} too."] if too else []
+    if theirs := _others_rules(scan):
+        say.append(f"The daily clean-up is off now, and this turns it on: it goes by the rules of yours or of other programs as well ({', '.join(theirs[:4])}"
+                   + (f" and {len(theirs) - 4} more" if len(theirs) > 4 else "") + ").")
+    return why_not, say
+
+
+def clean_up_comes(host: Host) -> bool:
+    """Whether systemd's daily clean-up runs, or does from the next login on: enabled, and stopped for now. Also where that can't be told."""
+    from ...host import NoAnswer
+    try:
+        return "enabled" == systemctl_state(host, "is-enabled", TMPFILES_TIMER, user=True) or systemctl_state(host, "is-active", TMPFILES_TIMER, user=True) == "active"
+    except NoAnswer:
+        return True
+
+
+def rule_put_back(host: Host, path: Path, back: str, now: str) -> str:
+    """Why the rule for old screenshots isn't put back without being asked again, for the undo of a change to it: it would empty a folder it doesn't now
+    and that holds something else ("" for any other file). What was put there since relied on the rule being gone."""
+    if path.name != "60-daprivacyscanner-screenshots.conf" or not clean_up_comes(host):
+        return ""
+    folders, was = tmpfiles_folders(back)[0], tmpfiles_folders(now)[0]
+    return " ".join(why for d in dict.fromkeys(map(in_place, folders)) if emptied_by(folders, d) == d and emptied_by(was, d) is None
+                    and (why := not_to_empty(d, folders, host.display(d))))
+
+
+_THUMBNAILS_LINE = re.compile(r'e\s+("?)/.*/thumbnails\1 - - - 30d')
+
+
+def _others_rules(scan: Scan) -> list[str]:
+    """The files of rules for the user's clean-up that aren't the app's own (tmpfiles.d(5): the folders they are read from), as shown."""
+    host, own = scan.host, [scan.paths.config_home / "user-tmpfiles.d", scan.paths.data_home / "user-tmpfiles.d"]
+    found = [host.display(f) for d in own for f in children(d) if f.name.endswith(".conf") and not f.name.startswith("60-daprivacyscanner-")]
+    return found + [f"{d}/{f.name}" for d in ("/usr/local/share/user-tmpfiles.d", "/usr/share/user-tmpfiles.d") for f in listed(host, d, ".conf") or []]
+
+
 def rule_with(folders: dict[str, str], folder: Path, days: int | None, also=()) -> dict[str, str]:
     """The lines of a rule with one folder (in_place) emptied after so many days, or kept (None). Every line keeps the words it was written with: a
     link on the way can be a folder again, or the other way round, and systemd goes by the words (written anew by where they led just then, what was to be
@@ -802,23 +906,24 @@ def tmpfiles_available(scan: Scan) -> bool | No:
         "have: delete old ones by hand from time to time.")
 
 
-def expire_actions(scan: Scan, name: str, lines: list[str], text: str, timer: bool = True) -> list:
+def expire_actions(scan: Scan, name: str, lines: list[str], text: str, timer: bool = True, unless: Callable[[Host], list[str]] | None = None) -> list:
     """Writes ~/.config/user-tmpfiles.d/60-daprivacyscanner-<name>.conf with `lines` (unless it has
-    them already) and, with `timer`, turns the daily clean-up timer on where it isn't enabled, or doesn't run."""
+    them already) and, with `timer`, turns the daily clean-up timer on where it isn't enabled, or doesn't run. `unless`: why neither may be done, asked
+    again as each is."""
     from ...fix import UserUnitSet, WriteFile
-    path = scan.paths.config_home / "user-tmpfiles.d" / f"60-daprivacyscanner-{name}.conf"
+    path = _rule_file(scan, name)
     content = TMPFILES_HEADER + "".join(ln + "\n" for ln in lines)
     acts: list[Action] = []
     if read_text(scan.host, path) != content:
         acts.append(WriteFile(path, lambda old: content, text, scan.host.display(path)))
     if timer and user_unit_off(scan.host, TMPFILES_TIMER):
         acts.append(UserUnitSet(TMPFILES_TIMER, True, "systemd's daily clean-up of your files, which applies the rule"))
-    return acts
+    return [a.provided(lambda host: " ".join(unless(host))) for a in acts] if unless else acts
 
 
 def expire_rule(scan: Scan, name: str) -> str | None:
     """The app's rule of that name, as written (None if there is none, or nothing is left in it)."""
-    text = read_text(scan.host, scan.paths.config_home / "user-tmpfiles.d" / f"60-daprivacyscanner-{name}.conf") or ""
+    text = read_text(scan.host, _rule_file(scan, name)) or ""
     return text if any(ln.strip() and ln.lstrip()[0] not in "#;" for ln in text.split("\n")) else None
 
 

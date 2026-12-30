@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import errno
 import json
 import os
 import re
@@ -91,6 +92,7 @@ class Tally:
     files: int = 0
     bytes: int = 0
     truncated: bool = False
+    unseen: bool = False                # a folder in it couldn't be looked into
     oldest: float | None = None     # mtime
     newest: float | None = None
 
@@ -104,6 +106,7 @@ class Tally:
         self.files += other.files
         self.bytes += other.bytes
         self.truncated |= other.truncated
+        self.unseen |= other.unseen
         for attr, fn in (("oldest", min), ("newest", max)):
             a, b = getattr(self, attr), getattr(other, attr)
             setattr(self, attr, b if a is None else a if b is None else fn(a, b))
@@ -135,6 +138,12 @@ def tally(path: Path, limit: int = WALK_LIMIT, pattern: re.Pattern | None = None
         except PermissionError:
             if d == path:
                 _cant_open(path)
+            t.unseen = True
+            continue
+        except OSError as err:
+            if err.errno != errno.ENAMETOOLONG:         # (deeper than a path can say)
+                raise
+            t.unseen = True
             continue
         with it:
             for e in it:

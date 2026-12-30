@@ -9,6 +9,7 @@ import re
 import stat
 import time
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
 
 from .. import blockdev, ini, trees
@@ -839,19 +840,22 @@ def not_captures(folder: Path) -> tuple[list[Path], bool]:
             cut or trees.measure(folder)[2])
 
 
-def _mounted_in(folder: Path, depth: int) -> list[Path]:
-    """What is mounted in a folder, down to so many folders below it."""
-    out = list[Path]()
-    try:
-        with os.scandir(folder) as entries:
-            below = [e.path for e in entries if e.is_dir(follow_symlinks=False)]
-    except OSError:
-        return out
-    for p in below[:WALK_LIMIT]:
-        if os.path.ismount(p):
-            out.append(Path(p))
-        elif depth:
-            out += _mounted_in(Path(p), depth - 1)
+def _mounted_in(folder: Path) -> list[Path]:
+    """What is mounted in a folder, however deep, in as much of it as a tally looks through."""
+    out, todo, left = list[Path](), [os.fspath(folder)], WALK_LIMIT
+    while todo and left > 0:
+        try:
+            with os.scandir(todo.pop()) as entries:
+                found = list(islice(entries, left))
+        except OSError:
+            continue
+        left -= len(found)
+        for e in found:
+            if e.is_dir(follow_symlinks=False):
+                if os.path.ismount(e.path):
+                    out.append(Path(e.path))
+                else:
+                    todo.append(e.path)
     return out
 
 
@@ -860,7 +864,7 @@ class Screenshots(Check):
     id = "desk.screenshots"
 
     def detect(self, scan: Scan) -> Outcome:
-        from .guides import as_known, by_hand, days_of, empties, expire_rule, in_place, rule_over, tmpfiles_folders
+        from .guides import as_known, by_hand, clean_up_comes, days_of, empties, expire_rule, go_with, in_place, rule_over, tmpfiles_folders
         host = scan.host
 
         def shown(path) -> str:
@@ -888,7 +892,6 @@ class Screenshots(Check):
         own = by_hand(rule or "")
         covered = {c for c in folders if empties(folders[c]) and rule_over(folders, c) == c}
         ages = {c: days_of(folders[c]) or 0 for c in sorted(covered)}
-        names = {Path(c).name for c in folders}
         over = functools.cache(lambda folder: rule_over(folders, folder))
 
         def emptied(which: list[str]) -> list[Evidence]:
@@ -900,9 +903,22 @@ class Screenshots(Check):
             return warned("The rule that deletes old screenshots names a folder in a way that reaches others beside it: "
                           "set it again with Guide…, or take it back in History.",
                           *[Evidence.path("The rule cleans", p) for p in patterns])
-        beside = {c: found for c in sorted(covered)
-                  if (found := [f for f in not_captures(Path(c))[0] if over(f.parent) == c and (f.name not in names or rule_over(folders, f) == c)])}
+
+        def beside_them(folders: dict[str, str]) -> dict[str, list[Path]]:
+            """What a rule deletes besides screenshots, by the folder whose line does."""
+            at = {c: in_place(c) for c in sorted(folders) if empties(folders[c]) and rule_over(folders, c) == c}
+            return {c: found for c, d in at.items() if (found := go_with(d, not_captures(d)[0], folders))}
+        written = expire_rule(scan, "screenshots") or ""
+        # (one that isn't applied now is again once the clean-up is on: at the next login, where it is enabled and was only stopped)
+        waits = not rule and bool(written) and clean_up_comes(host)
+        beside = beside_them(tmpfiles_folders(written)[0] if waits else folders)
         others = [f for found in beside.values() for f in found]
+        if others and waits:
+            return warned(f"The rule that deletes old screenshots isn't applied now, and is again from your next login on: it then also deletes {len(others)} "
+                          f"file{'s' if len(others) > 1 else ''} that {'aren' if len(others) > 1 else 'isn'}'t screenshots or recordings. Move "
+                          f"{'them' if len(others) > 1 else 'it'} somewhere else, or have the rule leave the folder alone (Guide…).",
+                          Evidence.val("This app's rule that deletes old ones", f"isn't applied: {_not_applied(scan, 'screenshots')}"),
+                          *[Evidence.path("The rule names", shown(c)) for c in beside], *[Evidence.path("In a folder it names", shown(f)) for f in others[:5]])
         if others:
             return warned(f"The rule that deletes old screenshots also deletes {len(others)} "
                           f"file{'s' if len(others) > 1 else ''} in the same folder that "
@@ -913,9 +929,9 @@ class Screenshots(Check):
         # (each file is counted once, and by the line that reaches it: a folder can be inside another. A single one that a line keeps, written by
         # hand, isn't: it is kept on purpose, and named; and a drive mounted in one is no part of what the rule reaches)
         apart = dirs | {p for p in map(in_place, folders) if any(p.is_relative_to(d) for d in dirs)}
-        apart |= {m for d in apart for m in _mounted_in(d, 2)}
-        for d in apart:
-            t = tally(d, pattern=IMAGE, max_depth=2, but=apart)
+        apart |= {m for d in apart for m in _mounted_in(d)}
+        for d in apart:                 # (as deep as the rule goes: programs file them by year, month and day)
+            t = tally(d, pattern=IMAGE, but=apart)
             if over(d) in covered:
                 kept += t
             else:
@@ -929,11 +945,13 @@ class Screenshots(Check):
         if own:
             alone += [Evidence.count("Lines of the rule that the app didn't write", len(own)), Evidence.path(
                 "The rule", host.display(scan.paths.config_home / "user-tmpfiles.d" / "60-daprivacyscanner-screenshots.conf"))]
+        if not t.files and (t.truncated or t.unseen):
+            return unknown("Couldn't tell whether screenshots are piling up: " + ("their folder holds more than the app looks through." if t.truncated else
+                           "some of what is in their folder couldn't be looked into."), *alone)
         if not t.files:
             return passed("No screenshots or screen recordings are piling up.", *alone)
         ev = [Evidence.val("Screenshots and recordings", t.describe())]
         # (one that has only folders to leave alone, its others taken out, deletes nothing)
-        written = expire_rule(scan, "screenshots") or ""
         emptying, patterns = tmpfiles_folders(written)
         off = _not_applied(scan, "screenshots") if patterns or by_hand(written) or any(map(empties, emptying.values())) else ""
         if off:
@@ -948,7 +966,7 @@ class Screenshots(Check):
                 return passed(f"{what} kept, each for at most {max(ages.values())} days.", *ev)
         age = int((time.time() - (loose.oldest or time.time())) / 86400)
         n = loose.files
-        what = f"{n} screenshot{'s and screen recordings are' if n > 1 else ' or screen recording is'}"
+        what = f"{'At least ' if loose.truncated or loose.unseen else ''}{n} screenshot{'s and screen recordings are' if n > 1 else ' or screen recording is'}"
         if ages:
             ev.append(Evidence.val("Outside those folders", loose.describe()))
             return warned(f"{what} kept for good outside the folder{'s' if len(covered) > 1 else ''} the rule empties "

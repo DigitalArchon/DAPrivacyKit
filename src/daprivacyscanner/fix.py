@@ -236,6 +236,8 @@ class Action:
     phase: int = 0
     # programs that must still be closed when this is applied (InUse), as they were when the plan was shown
     in_use: tuple[InUse, ...] = ()
+    # why it can't be done after all ("" while it can), for what the step itself doesn't look at (`provided`)
+    holds: Callable[[Host], str] | None = None
 
     @property
     def asks_again(self) -> bool:
@@ -251,6 +253,16 @@ class Action:
         """This step, refused when one of these programs runs by the time it is applied (precheck)."""
         self.in_use = tuple(self.in_use) + tuple(uses)
         return self
+
+    def provided(self, holds: Callable[[Host], str]) -> "Action":
+        """This step, refused with what `holds` says when it says something: asked before the plan's first step, as `outdated`
+        is, and again right before this one."""
+        self.holds = holds
+        return self
+
+    def not_now(self, host: Host) -> str:
+        """`outdated`, and what `provided` gave it."""
+        return self.outdated(host) or (self.holds(host) if self.holds is not None else "")
 
     def precheck(self, pc: Precheck) -> list[str]:
         """Why this step can't be applied now, as the plan would have said it ("Close CopyQ first"), read just before
@@ -1956,8 +1968,12 @@ class WriteFile(Action):
             WriteFile._then(record, ctx)
             return RevertResult(True, _with_notes(f"{record['display']} was already as it was before",
                                                   remove_made_dirs(record.get("dirs") or [])))
-        if _sha(now) != record["after_sha"] and not force:
-            merged = WriteFile._merged(record, data, now)
+        ours = _sha(now) == record["after_sha"]
+        merged = WriteFile._merged(record, data, now) if not ours and not force else None
+        if not force and (again := WriteFile._rule_again(p, data if ours else merged, now, ctx.host)):
+            return RevertResult(False, f"{record['display']} wasn't put back: {again}", True, force_does=(
+                "Puts the rule back all the same" + ("" if ours else ", the whole of it as it was before this fix") + ": what it names is deleted by age, whatever it is."))
+        if not ours and not force:
             if merged is not None:
                 return WriteFile._put_merged(record, ctx, p, merged)
             does = (f"Puts back the whole of {record['display']} as it was before this fix: what was changed in it "
@@ -1980,6 +1996,13 @@ class WriteFile(Action):
             did(shell(["rm", str(p)]))
         WriteFile._then(record, ctx)
         return RevertResult(True, _with_notes(f"{record['display']} removed", remove_made_dirs(record.get("dirs") or [])))
+
+    @staticmethod
+    def _rule_again(p: Path, back: bytes | None, now: bytes | None, host: Host) -> str:
+        """Why putting this file back is asked about first (guides.rule_put_back, of the app's own rule that deletes screenshots)."""
+        from .checks.guides import rule_put_back
+        text = [(b or b"").decode("utf-8", errors="surrogateescape") for b in (back, now)]
+        return rule_put_back(host, p, *text) if back else ""
 
     @staticmethod
     def _merged(record: dict, before: bytes | None, now: bytes | None) -> bytes | None:
@@ -2577,12 +2600,12 @@ def prechecks(plan: FixPlan, host: Host) -> list[str]:
 
 
 def outdated(plan: FixPlan, host: Host) -> list[str]:
-    """What the plan was made on that has changed since it was shown, from each step (Action.outdated), read once, before
+    """What the plan was made on that has changed since it was shown, from each step (Action.not_now), read once, before
     anything is changed. A step that can't be asked says so: unsure is a reason not to go on."""
     why = []
     for a in plan.actions:
         try:
-            why.append(a.outdated(host))
+            why.append(a.not_now(host))
         except Exception as e:  # noqa: BLE001
             why.append(f"Whether “{a.describe()}” is still what was shown couldn't be checked ({type(e).__name__}).")
     return [w for w in dict.fromkeys(why) if w]
@@ -2627,6 +2650,8 @@ def apply_plan(plan: FixPlan, host: Host, log: "UndoLog", confirmed_irreversible
     try:
         for a in plan.actions:
             failed_at = a
+            if a.holds is not None and (why_not := a.holds(host)):
+                raise FixError(f"{why_not} {OPEN_AGAIN}")
             record(records + [a.under_way()])
             rec, ran = _doing(lambda a=a: a.apply(ctx))
             if ran and not rec.get("ran"):
