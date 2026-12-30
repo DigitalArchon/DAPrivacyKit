@@ -407,14 +407,16 @@ def metadata_outbox(check, scan, outcome):
     def way(state: str, name: str) -> tuple[str, str, str]:
         if not name:
             return in_the_way.get(state, ("", "", ""))
+        if state in ("gone", "theirs") and str(outbox / name) in (at for at, _ in mounts()):       # (nor can what something is mounted on be renamed)
+            return (f"~/Outbox/{name} is on a network share that doesn't answer." if state == "gone" else f"Another filesystem is mounted on ~/Outbox/{name}, and nothing can "
+                    "be put in it.", ("Connect the share again. Or unmount it" if state == "gone" else "Unmount it") + ": the folder it is mounted on is used then.",
+                    f"sudo umount{' -l' if state == 'gone' else ''} ~/Outbox/{name}")
         return {"shut": (f"Nothing can be put in ~/Outbox/{name}.", "Give yourself the right to use it again.", f"chmod u+rwx ~/Outbox/{name}"),
                 # (in the same folder: moving another account's somewhere else takes the right to write in it)
                 "theirs": (f"~/Outbox/{name} belongs to another account of this computer, and nothing can be put in it.", "Give it another name: the Outbox makes the folder "
                            "by itself.", f"mv -i ~/Outbox/{name} ~/Outbox/{name}-old"),
-                "gone": (f"~/Outbox/{name} is on a network share that doesn't answer.", "Connect the share again. Or unmount it: the folder it is mounted on is used then.",
-                         f"sudo umount -l ~/Outbox/{name}") if str(outbox / name) in (at for at, _ in mounts()) else (
-                        f"~/Outbox/{name} is a link to a network share that doesn't answer.", "Connect the share again. Or take the link away: the Outbox then makes a "
-                        "folder by itself.", f"unlink ~/Outbox/{name}"),
+                "gone": (f"~/Outbox/{name} is a link to a network share that doesn't answer.", "Connect the share again. Or take the link away: the Outbox then makes a "
+                         "folder by itself.", f"unlink ~/Outbox/{name}"),
                 "none": (f"~/Outbox/{name} isn't a folder.", "Move it somewhere else: the Outbox makes the folder by itself.", f"mv -i ~/Outbox/{name} ~/Outbox-{name}-old")}[state]
 
     def blocks(host) -> str:

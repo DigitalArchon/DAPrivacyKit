@@ -290,6 +290,10 @@ def test_a_folder_of_the_outbox_that_is_another_accounts(tmp_path, cat, monkeypa
     monkeypatch.setattr(M.os, "geteuid", lambda: owner + 1)
     [step] = [s for s in guide(cat, h).steps if s.commands]
     assert "belongs to another account" in step.text and step.commands == [f"mv -i ~/Outbox/{name} ~/Outbox/{name}-old"]
+    # and what something is mounted on can't be renamed at all ("Device or resource busy", tried)
+    monkeypatch.setattr(remote, "mounts", lambda mountinfo=None: [("/", "ext4"), (str(box / name), "ext4")])
+    [step] = [s for s in guide(cat, h).steps if s.commands]
+    assert "is mounted on" in step.text and step.commands == [f"sudo umount ~/Outbox/{name}"]
 
 
 @pytest.mark.parametrize("name", ["Cleaned", "Originals"])
