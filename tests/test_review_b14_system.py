@@ -17,7 +17,7 @@ from daprivacyscanner.checks import sandbox as S
 from daprivacyscanner.host import TIMED_OUT, CommandResult, NoAnswer
 from daprivacyscanner.model import Status
 from daprivacyscanner.network import Listener
-from daprivacyscanner.online import FakeNet, HttpResult, RealNet, Resolved
+from daprivacyscanner.online import DnsReply, FakeNet, HttpResult, RealNet, Resolved
 from daprivacyscanner.runner import Runner
 from test_vpn_dns import tunnel_host
 
@@ -349,11 +349,16 @@ def test_flatpaks_updates_that_couldnt_be_asked_for_are_said(cat, tmp_path):
 
 
 def test_a_lookup_with_no_answer_isnt_one_dnssec_refused(cat, tmp_path):
-    def resolver(answer):
-        return FakeNet(resolver=lambda x: Resolved(("1.2.3.4",)) if x == "example.com" else answer)
-    look = lambda a: T.run(cat, "net.dnssec_validation", make_host(tmp_path), resolver(a)).status  # noqa: E731
-    assert look(Resolved((), "no answer within 10 s")) is Status.UNKNOWN
-    assert look(Resolved((), "Temporary failure in name resolution")) is Status.PASS        # SERVFAIL: refused
+    host = make_host(tmp_path, files={"/etc/resolv.conf": "nameserver 192.0.2.1\n", "/etc/nsswitch.conf": "hosts: files dns\n"})
+
+    def look(answer, *reasons):
+        net = FakeNet(resolver=lambda x: Resolved(("1.2.3.4",)) if x == "example.com" else answer,
+                      asks={T.SETTINGS["dnssec_failed"]: (DnsReply(2, reasons=reasons), DnsReply(2))})
+        return T.run(cat, "net.dnssec_validation", host, net).status
+    assert look(Resolved((), "no answer within 10 s"), 6) is Status.UNKNOWN
+    failed = Resolved((), "Temporary failure in name resolution")       # refused, or the domain's servers can't be reached
+    assert look(failed) is Status.UNKNOWN and look(failed, 22) is Status.UNKNOWN
+    assert look(failed, 6) is Status.PASS                               # the resolver's own reason: bogus
 
 
 def test_traffic_nothing_could_match_isnt_clean(cat, tmp_path):
