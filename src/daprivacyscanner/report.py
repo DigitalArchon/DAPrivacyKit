@@ -337,8 +337,8 @@ _NAMED_PATHS = re.compile(r"""(?:"(~?/(?:[^"\\\n]|\\.)*)"|'(~?/(?:[^'\\\n]|\\.)*
 _AFTER = r"""(?=[\s'"”’()\[\]{}<>|`,;:.!?…]|\Z)"""
 
 
-# where a path can start: not after what a folder's name ends in ("/mnt/Jones (old)/home/jo" is on that drive)
-_STARTS = r"(?<![\w.~)\]}%-])"
+# where a path can start: at the start of a text, or after what comes before one, and not after what a folder's name ends in ("/mnt/Jones (old)/home/jo" is on that drive)
+_STARTS = r"""(?<![^\s'"“‘`(\[{<>|=:;,/+@&!#])"""
 
 
 def _any_of(paths: Iterable[str]) -> re.Pattern:
@@ -618,9 +618,13 @@ class Redactor:
     def _without_drives(self, s: str) -> str:
         """The drives known here, or named by the report, gone from a text, whatever is in their labels; the paths on them that it names
         first, each exactly."""
+        s = self._paths_on_drives(s)
+        return self._labels(self.drives, s, known=True) if self.drives else s
+
+    def _paths_on_drives(self, s: str) -> str:
         if self._on_drives_at and "/" in s:
             s = self._on_drives_at.sub(lambda m: self._whole_on_a_drive(m.group(1)) if _all_of_it(m) else m.group(1), s)
-        return self._labels(self.drives, s, known=True) if self.drives else s
+        return s
 
     def _labels(self, drives: re.Pattern, s: str, known: bool = False) -> str:
         """Each drive `drives` finds in a text, with its label up to where that ends (_label_end), or in quotes up to the closing one."""
@@ -869,11 +873,12 @@ class Redactor:
     def text(self, s: str) -> str:
         """Prose (a summary, a note, a command line): the paths under home that are known, the drives in it and every other path under home redacted
         (known_in, _drives_in, paths_in), then names, hardware and network addresses, UUIDs and browser profiles. Home is ~ before a drive is looked for:
-        it, or ~/Documents, can be on one, and what is there is looked up by its whole name, which nothing on a drive is."""
+        it, or ~/Documents, can be on one, and what is there is looked up by its whole name, which nothing on a drive is. But first the paths on drives that
+        are known, whole: a copy of home can be in one, whatever its drive's name ends in."""
         if not isinstance(s, str) or not s:
             return s
         s = _SHELL_WORD.sub(lambda m: self._shell_word(m.group(0)), s)
-        return self._rest(self.paths_in(self._profile_names(self._drives_in(self.known_in(self._tilde(s))))))
+        return self._rest(self.paths_in(self._profile_names(self._drives_in(self.known_in(self._tilde(self._paths_on_drives(s)))))))
 
     def _shell_word(self, word: str) -> str:
         """An argument of a command, taken out of its quotes, redacted as what it is, and quoted again; as it was where nothing in it is."""
@@ -895,7 +900,7 @@ class Redactor:
         if not isinstance(s, str) or not s:
             return s
         s = _SHELL_WORD.sub(lambda m: self._shell_word(m.group(0)), s)          # (before a drive is looked for: "/mnt/Bob'" would take the quote)
-        s = _DRIVE_FIRST.sub(r"\1[drive]", self._without_drives(self._tilde(s)))
+        s = _DRIVE_FIRST.sub(r"\1[drive]", self._without_drives(self._tilde(self._paths_on_drives(s))))
         t = self._profile_names(s)
         return self._rest(self.path(t)) if self.whole_path(t) else self.text(s)
 

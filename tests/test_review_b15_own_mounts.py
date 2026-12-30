@@ -268,7 +268,8 @@ def test_every_way_the_checks_name_a_volume_is_known(cat, tmp_path):
 
 
 @pytest.mark.parametrize("fmt", ["text", "json"])
-@pytest.mark.parametrize("top, shown", [("/mnt/Backup", "/mnt/[drive]"), ("/mnt/Backup (old)", "/mnt/[drive]"), ("/srv/archive/Jones [2]", "/srv/[drive]"), ("/data", "/[drive]")])
+@pytest.mark.parametrize("top, shown", [("/mnt/Backup", "/mnt/[drive]"), ("/mnt/Backup (old)", "/mnt/[drive]"), ("/srv/archive/Jones [2]", "/srv/[drive]"), ("/data", "/[drive]"),
+                                        ("/mnt/Backup\\", "/mnt/[drive]"), ("/mnt/The Joneses'", "/mnt/[drive]"), ("/mnt/Backup, 100%", "/mnt/[drive]"), ("/mnt/Backup 2 &", "/mnt/[drive]")])
 def test_a_copy_of_home_on_a_drive_is_the_drives(cat, tmp_path, fmt, top, shown):
     """As rsync makes one: home was put as "~" in the middle of the path, which was then no path that the report knows, and the sentence ended at the name's comma."""
     h = computer(tmp_path, top)
