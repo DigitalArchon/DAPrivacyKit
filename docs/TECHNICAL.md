@@ -1117,7 +1117,8 @@ systemd-resolved answers. Tailscale's own address (100.100.100.100, which it wri
 computer, by a program that asks the network's servers for the rest: no lookup is in a tunnel for that, unless Tailscale carries the traffic (`_asked_by`), and whether what that program asks is encrypted is unknown, never a finding; it is the same where
 systemd-resolved has that address, as a global server or its link's, and where another program on this computer or a VPN's server is asked beside it. So is any server
 that is on this computer judged by the program that answers there, whether resolv.conf names it or systemd-resolved asks it (`DNS=127.0.0.1:5353`): an encrypting one that is known (`local_dns_answerer`: the program at
-that address and port, or at a loopback address the only one that answers DNS here) is a pass, any other unknown, and one in a container or a virtual machine always unknown, for no process seen here is it. "Sent unencrypted" is said only of a
+that address and port, or at a loopback address the only one that answers DNS here) is a pass, any other unknown, and one in a container or a virtual machine always unknown, for no process seen here is it. Each address and port has to be known: a program seen at one
+of them says nothing of who answers at another. One of these beside servers elsewhere that are asked with DNS over TLS is judged all the same, for what it sends on isn't what systemd-resolved sends. "Sent unencrypted" is said only of a
 server elsewhere. A VPN that carries some networks only and whose server systemd-resolved asks for every name has them in its tunnel, as where resolv.conf names it. Each section's servers count by themselves
 (`_resolveds_ways`): 1.1.1.1 on the Wi-Fi and in a WireGuard file is asked through both, and a Wi-Fi's own server through the Wi-Fi, though a tunnel carries its address (since 248; measured with
 259 and 262). Servers that systemd-resolved
