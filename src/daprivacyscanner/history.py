@@ -165,7 +165,10 @@ def snapshot(report: dict, salt: str | None = None, previous: dict | None = None
     """What is kept of a report: per check, its status, severity and kind, and for an inventory the
     hashes of its entries (with `salt`). No evidence. A check that couldn't be checked this time (a scan
     without administrator access, an online test not run) keeps what it was when last checked, a problem
-    or a risk, as `last` (from `previous`): it isn't resolved, and it isn't new when it is found again."""
+    or a risk, as `last` (from `previous`): it isn't resolved, and it isn't new when it is found again. An inventory
+    that wasn't read, or only in part (your crontab didn't answer), keeps the hashes of the last scan that read it whole
+    beside its own (`whole`): nothing says those entries have gone. One that gave no entries at all keeps the last ones
+    seen too. Only a scan that read it whole says what it holds, an empty one too."""
     salt = salt or os.urandom(16).hex()
     before = (previous or {}).get("results") or {}
     results = {}
@@ -173,11 +176,29 @@ def snapshot(report: dict, salt: str | None = None, previous: dict | None = None
         results[cid] = {"status": r["status"], "severity": r["effective_severity"], "kind": r.get("kind", "finding")}
         if "items" in r or r.get("kind") == "info" and r["status"] in ("pass", "warn", "fail"):
             results[cid]["items"] = sorted(item_hash(salt, i) for i in r.get("items") or [])
+        if r["status"] in UNCHECKED or r.get("partial"):
+            if r.get("partial"):
+                results[cid]["partial"] = True
+            was = before.get(cid) or {} if salt == (previous or {}).get("salt") else {}
+            whole = was.get("whole") if "whole" in was or not _read_whole(was) else was.get("items")
+            if whole is not None:
+                results[cid]["whole"] = whole
+            if "items" not in results[cid] and "items" in was:
+                results[cid]["items"] = was["items"]
         if r["status"] in UNCHECKED and cid in before:
             was = _when_checked(before[cid], (previous or {}).get("taken"))
             if _active(was):
                 results[cid]["last"] = {k: was[k] for k in ("status", "severity", "taken") if k in was}
     return {"taken": report.get("started", time.time()), "salt": salt, "results": results}
+
+
+def _read_whole(r: dict) -> bool:
+    return r.get("status") not in UNCHECKED and not r.get("partial")
+
+
+def _known(r: dict) -> set[str] | None:
+    """The hashes an inventory's entries are compared with; None: it was never read."""
+    return {*r.get("items", ()), *r.get("whole", ())} if "items" in r or "whole" in r else None
 
 
 def _active(r: dict) -> bool:
@@ -215,9 +236,9 @@ def diff(previous: dict | None, current: dict) -> dict | None:
     new_items = {}
     salt = previous.get("salt")
     for cid, r in current.get("results", {}).items():
-        known = previous["results"].get(cid, {}).get("items")
+        known = _known(previous["results"].get(cid, {}))
         if salt and known is not None and r.get("items"):
-            fresh = [i for i in r["items"] if item_hash(salt, i) not in set(known)]
+            fresh = [i for i in r["items"] if item_hash(salt, i) not in known]
             if fresh:
                 new_items[cid] = fresh
     return {"previous": previous.get("taken"), "new": new, "resolved": resolved, "unchecked": unchecked,

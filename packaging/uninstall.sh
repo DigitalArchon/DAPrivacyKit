@@ -9,7 +9,8 @@
 #
 # Removed: scheduled scans, the Outbox's watcher, the file manager's right-click entries and the menu entries of
 # Boxes (they run the app), downloads of Tor Browser or Mullvad Browser kept for next time (also with --keep-data),
-# the app's data and settings, and, as administrator, the helper and its record of root changes.
+# the app's data and settings, and, as administrator, the helper and its record of the root changes made from this
+# account (what other accounts changed with the app stays on record, so they can still undo it).
 # Never removed: the fixes you applied. Settings the app changed, and files it wrote for them in /etc, protect
 # this computer without the app, and stay. To undo one, revert it in the app's History BEFORE running this:
 # afterwards it can only be undone by hand. Your own files (~/Outbox and what is in it, ~/Ephemeral, ~/Boxes with
@@ -23,7 +24,7 @@ for a in "$@"; do
         --yes) ask=0 ;;
         --keep-data) keep=1 ;;
         --no-root) noroot=1 ;;
-        *) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+        *) sed -n '2,/^set -u/{s/^# \{0,1\}//p}' "$0"; exit 2 ;;
     esac
 done
 [ "$(id -u)" -ne 0 ] || { echo "Run this as yourself, not as root: it asks for administrator access where it needs it." >&2; exit 2; }
@@ -65,19 +66,49 @@ for d in "$HOME/RAMDisk" "$HOME/TempBrowser"; do
 done
 [ "$stop" -eq 0 ] || exit 1
 
-applied=0
-if [ -f "$STATE/daprivacyscanner/undo.json" ] && command -v python3 >/dev/null; then
-    applied="$(python3 -I -c '
+# What History says can still be undone, as the app says it (UndoLog.can_undo): "<applied> <left over>", the changes
+# in place, and the fixes that failed or stopped part way with something they changed still to be put back. Nothing at
+# all when it can't be read, or an entry isn't what the app writes: never "none".
+history_left() {
+    python3 -I -c '
 import json, sys
-try:
-    entries = json.load(open(sys.argv[1])).get("entries", [])
-except (OSError, ValueError, AttributeError):
-    entries = []
-print(sum(1 for e in entries if isinstance(e, dict) and e.get("state") not in ("reverted", "failed")))
-' "$STATE/daprivacyscanner/undo.json" 2>/dev/null || echo 0)"
+GONE = ("clear", "clear-command", "clear-rows", "command", "delete", "pending", "root-clear")   # nothing to put back
+
+def left(r):
+    return not (r.get("reverted") or r.get("backup_dropped") or r["kind"] in GONE
+                or r["kind"] == "root" and not r.get("change_id"))
+
+with open(sys.argv[1], encoding="utf-8") as f:
+    entries = json.load(f)["entries"]
+applied = part = 0
+for e in entries:
+    state, records = e.get("state", "applied"), e.get("records")
+    if state == "applying":                 # stopped part way: what its last step did is not known
+        part += 1
+    elif not records:
+        applied, part = applied + (state == "applied"), part + (state not in ("applied", "reverted", "failed"))
+    elif any([left(r) for r in records]):
+        part, applied = part + (state != "applied"), applied + (state == "applied")
+print(applied, part)
+' "$1" 2>/dev/null
+}
+applied=0; part=0; unread=""
+if [ -e "$STATE/daprivacyscanner/undo.json" ]; then
+    read -r applied part <<< "$(history_left "$STATE/daprivacyscanner/undo.json")"
+    [ -n "$part" ] || { applied=0; part=0; unread="$STATE/daprivacyscanner/undo.json"; }
 fi
-if [ "$applied" -gt 0 ] && [ "$keep" -eq 0 ]; then
-    say "$applied change(s) you applied with the app are still in place. They keep working without it, and stay."
+for f in "$STATE/daprivacyscanner"/undo.json.unreadable-*; do   # one the app couldn't read, and kept aside
+    [ -e "$f" ] && unread="$f"
+done
+if [ "$keep" -eq 0 ] && { [ "$((applied + part))" -gt 0 ] || [ -n "$unread" ]; }; then
+    [ "$applied" -eq 0 ] ||
+        say "$applied change(s) you applied with the app are still in place. They keep working without it, and stay."
+    [ "$part" -eq 0 ] ||
+        say "$part change(s) failed, stopped or were put back only in part: something of theirs is still in place, and stays."
+    [ -z "$unread" ] || {
+        say "History, or an older one kept aside, couldn't be read: this can't say which changes are still in place."
+        say "  $unread"
+    }
     say "This removes History, though: afterwards they can only be undone by hand. To undo any of them, cancel now"
     say "and revert them in the app's History; \"Export everything\" there writes down how to undo each by hand."
     if [ "$dry" -eq 0 ] && ! confirm "Go on, and keep those changes as they are?"; then
@@ -235,25 +266,69 @@ else
 fi
 
 # ------------------------------------------------------------------ the helper, as administrator
-say "The administrator helper, and its record of the root changes it made (needs your password):"
+# The helper is one for the whole computer, and so is its record: what each root change found there before it, by the
+# account that made it. Only this account's goes: another's is all that can undo what it changed.
+as_root() { if command -v sudo >/dev/null; then sudo "$@"; else pkexec "$@"; fi; }
+own_records='
+import json, os, re, sys
+uid, own, others, unread = int(sys.argv[1]), 0, 0, 0
+for folder in sys.argv[2:]:                 # the record of changes, then the one of those put back since boot
+    try:
+        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        continue
+    for name in sorted(os.listdir(fd)):
+        whose = None
+        if re.fullmatch(r"[0-9a-f]{32}\.json", name):
+            try:
+                with open(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd), encoding="utf-8") as f:
+                    whose = json.load(f).get("uid")
+            except (OSError, ValueError, AttributeError):
+                pass
+        known = type(whose) is int
+        if known and whose == uid:
+            os.unlink(name, dir_fd=fd)
+            own += 1
+        elif folder == sys.argv[2]:
+            others, unread = others + known, unread + (not known)
+    os.close(fd)
+    for d in (folder, os.path.dirname(folder)):
+        try:
+            os.rmdir(d)                     # only once nothing is left in it
+        except OSError:
+            break
+print(f"  removed {own} of this account")
+if others:
+    print(f"  {others} change(s) made from other accounts stay on record in {sys.argv[2]}, so they can still be undone there")
+if unread:
+    print(f"  {unread} file(s) in {sys.argv[2]} do not say which account they are of: they stay")
+'
+say "The administrator helper (needs your password; one for every account on this computer: where another one uses the"
+say "app, it offers to install it again):"
 root=()
 for f in "$HELPER_DIR" "$POLICY"; do [ -e "$f" ] && root+=("$f"); done
-[ "$keep" -eq 1 ] || { [ -e "$JOURNAL" ] && root+=("$JOURNAL"); [ -e "$DONE" ] && root+=("$DONE"); }
+records=()
+[ "$keep" -eq 1 ] || for f in "$JOURNAL" "$DONE"; do [ -e "$f" ] && records+=("$f"); done
 if [ "$noroot" -eq 1 ]; then
     say "  left (--no-root)"
-elif [ "${#root[@]}" -gt 0 ]; then
-    printf '  %s\n' "${root[@]}"
-    if confirm "  Remove them?"; then
-        if command -v sudo >/dev/null; then
-            sudo rm -rf -- "${root[@]}" && printf '  removed %s\n' "${root[@]}"
-        elif command -v pkexec >/dev/null; then
-            pkexec rm -rf -- "${root[@]}" && printf '  removed %s\n' "${root[@]}"
-        else
-            say "  Neither sudo nor pkexec is here. As root: rm -rf ${root[*]}"
+elif [ "${#root[@]}" -gt 0 ] && ! command -v sudo >/dev/null && ! command -v pkexec >/dev/null; then
+    say "  Neither sudo nor pkexec is here. As root: rm -rf ${root[*]}"
+else
+    if [ "${#root[@]}" -gt 0 ]; then
+        printf '  %s\n' "${root[@]}"
+        confirm "  Remove it?" && as_root rm -rf -- "${root[@]}" && printf '  removed %s\n' "${root[@]}"
+    else
+        say "  none"
+    fi
+    if [ "${#records[@]}" -gt 0 ]; then
+        say "Its record of the root changes made from this account (those of other accounts stay, for them to undo):"
+        printf '  %s\n' "${records[@]}"
+        if ! command -v python3 >/dev/null; then
+            say "  left: python3 isn't here to tell this account's from the others'."
+        elif confirm "  Remove this account's?"; then
+            as_root python3 -I -c "$own_records" "$(id -u)" "$JOURNAL/changes" "$DONE" || say "  They couldn't be removed."
         fi
     fi
-else
-    say "  none"
 fi
 
 # ------------------------------------------------------------------ what stays
