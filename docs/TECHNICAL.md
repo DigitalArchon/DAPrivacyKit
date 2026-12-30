@@ -2750,7 +2750,7 @@ holds.
 **Before you hand over a drive** (`tools/handover.py`): removable or external mounted drives only, never
 the system's, the home's or a read-only one. Leftovers are found by exact names, without following links
 or entering other filesystems: trash folders (`.Trash-UID`, `.Trash/UID`, `.Trashes`, `$RECYCLE.BIN`,
-`RECYCLER`), thumbnails, `.directory`, `.DS_Store`, AppleDouble `._` files (by magic number), macOS
+`RECYCLER`), thumbnails, `.directory`, `.DS_Store`, AppleDouble `._` files (by magic number, read again as each is deleted: `DeleteFiles.begins`), macOS
 system folders, `System Volume Information`, and lock files that name the user. Every file is listed;
 deletion needs confirmation and is refused while a program holds one, and only what was listed goes (section 4). What couldn't
 be looked into, a folder closed to this user or a file that can't be read, is listed too (`Plan.unread`), never passed over, and a list of
@@ -2975,7 +2975,8 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
   only: no extended attributes, where browsers keep a download's address; the mode with the owner's read
   and write added, as the Outbox's copy has it, since mat2 writes to a copy of an MP3, OGG or FLAC it
   makes with the mode, and crashed on a read-only one). Each copy is read from a
-  descriptor of the file the listing saw (its device and inode; a folder's opened without following a
+  descriptor of the file the listing saw, as it was then (`trees.stamp`: its size and time too, for a memory card's files have no lasting number, and one that is written to while it is
+  copied isn't cleaned; what is listed is listed as Clean… is pressed, so a file edited since it was read here is cleaned as it is by then; a folder's opened without following a
   link: the browser can swap one in for a listed download, and mat2 followed it, its cleaned copy of
   whatever the link pointed to landing where the browser sees it), so mat2 cleans nothing else and never
   writes into the user's folder. On `~/TempBrowser` (its own filesystem) those working copies and mat2's

@@ -744,11 +744,11 @@ class Stopped(HostStopped):
 
 
 class Replaced(Exception):
-    """A file to clean isn't the one that was listed any more."""
+    """A file to clean isn't the one that was listed any more, or was written to since."""
 
     def __str__(self) -> str:
-        return ("It isn't the file that was listed any more (something replaced it, with a link perhaps), so it "
-                "wasn't cleaned.")
+        return ("It isn't the file that was listed any more: something changed it, or replaced it (with a link perhaps), so it wasn't cleaned. "
+                "Look at it again to clean it as it is now.")
 
 
 @dataclass
@@ -756,7 +756,7 @@ class Chosen:
     """A file to read or clean: chosen on its own (root None) or found in the folder `root`."""
     path: Path
     root: Path | None = None
-    ident: tuple[int, int] | None = None     # its device and inode (trees.number) when it was listed
+    ident: tuple[int, ...] | None = None     # what it was when it was listed (trees.stamp: a memory card's files have no lasting number)
 
     @property
     def rel(self) -> str:
@@ -808,7 +808,7 @@ def collect(paths: list[Path], hidden: bool = False, limit: int = MAX_FILES, sto
             sel.truncated = True
             return False
         seen.add((st.st_dev, st.st_ino))
-        sel.files.append(Chosen(p, root, (st.st_dev, trees.number(st))))
+        sel.files.append(Chosen(p, root, trees.stamp(st)))
         return True
 
     def walk(d: Path, root: Path, depth: int) -> bool:
@@ -1074,14 +1074,14 @@ def _mat2_each(host: Host, lightweight: bool, files: list[Path], stop=None) -> d
 
 def _working_copy(c: Chosen, folder: Path, follow: bool = False, stop=None) -> Path:
     """A copy of `c`'s file in `folder`, one of the app's own, for mat2: it is never given the file itself. Read from a
-    descriptor of the file the listing saw (its device and inode, `Chosen.ident`), a folder's file opened without
+    descriptor of the file the listing saw, as it was then (`Chosen.ident`), a folder's file opened without
     following a link (`follow` for one chosen on its own: a link the user chose is theirs): a program can replace a
     listed file, or a folder on the way, with a link before its batch comes (the browser, in its Downloads, at any
     time), and mat2 followed it, so the cleaned copy of whatever it pointed to went into the cleaned folder, which the
     browser sees. Contents and permissions only: no extended attributes (browsers keep a download's address in one).
     The copy is its owner's to read and write, whatever the file's mode: mat2 0.13 to 0.15 clean an MP3, OGG or FLAC
     by copying it, mode and all, and writing to that copy, and crashed on a read-only one. Replaced when it isn't
-    that regular file any more. `stop()` is looked at every MiB (Stopped, the part copied removed): a video of
+    that regular file any more, or is written to before the copy is whole. `stop()` is looked at every MiB (Stopped, the part copied removed): a video of
     gigabytes, or a file on a slow share, was copied to its end."""
     try:
         fd = os.open(c.path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC | (0 if follow else os.O_NOFOLLOW))
@@ -1091,7 +1091,7 @@ def _working_copy(c: Chosen, folder: Path, follow: bool = False, stop=None) -> P
         raise
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or (c.ident is not None and (st.st_dev, trees.number(st)) != c.ident):
+        if not stat.S_ISREG(st.st_mode) or (c.ident is not None and trees.stamp(st) != c.ident):
             raise Replaced()
         copy = folder / c.path.name
         out = os.open(copy, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
@@ -1101,6 +1101,11 @@ def _working_copy(c: Chosen, folder: Path, follow: bool = False, stop=None) -> P
                     if stop is not None and stop():
                         raise Stopped()
                     dst.write(chunk)
+                    if dst.tell() > st.st_size:             # (one that something goes on writing to would never end)
+                        raise Replaced()
+                now = os.fstat(fd)
+                if (now.st_size, now.st_mtime_ns) != (st.st_size, st.st_mtime_ns) or dst.tell() < st.st_size:
+                    raise Replaced()
                 os.fchmod(dst.fileno(), (stat.S_IMODE(st.st_mode) & 0o777) | stat.S_IRUSR | stat.S_IWUSR)
         except BaseException:
             with contextlib.suppress(OSError):

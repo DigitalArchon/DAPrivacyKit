@@ -2120,6 +2120,9 @@ class DeleteFiles(Action):
     review of 43020bf). `live`: a program's own store (its history, its cache), which it writes as it goes and which is to
     be cleared of whatever it holds by then: only the names are the ones listed.
 
+    `begins`: those listed for what is in them (macOS's "._" files, by their first bytes), each with those bytes, which it has to
+    begin with still. Another file of the same size written over one, and dated as it was, went for it (the review of 9a60707).
+
     What is still there afterwards of what was to go is counted in the record's `left`."""
     kind = "delete"
     reversible = False
@@ -2128,9 +2131,11 @@ class DeleteFiles(Action):
 
     def __init__(self, root: Path, files: list[Path], label: str, display_root: str, prune: bool = True,
                  remove_root: bool = False, about: dict[Path, str] | None = None, whole: bool = False,
-                 records_of: Path | None = None, live: bool = False, looked: dict[Path, os.stat_result] | None = None):
+                 records_of: Path | None = None, live: bool = False, looked: dict[Path, os.stat_result] | None = None,
+                 begins: dict[Path, bytes] | None = None):
         self.root, self.files, self.label, self.display_root = root, files, label, display_root
         self.live = live
+        self.begins = begins or {}
         self.prune = prune              # remove subfolders the deletion leaves empty
         self.remove_root = remove_root  # and the root itself (an uninstalled app's folder)
         self.about = about or {}        # what a folder's files are, for the dry run (VS Code's: the file they copy)
@@ -2161,7 +2166,15 @@ class DeleteFiles(Action):
     def _same(self, f: Path, st: os.stat_result, name: str | Path, dir_fd: int | None = None) -> bool:
         """Whether what is there now (`st`, its own; `name` in the folder open as `dir_fd`) is the item that was listed."""
         return self.live or trees.stamp(st) == self.seen.get(f) and (
-            f not in self.inside or trees.survey(name, dir_fd).sign == self.inside[f].sign)
+            f not in self.inside or trees.survey(name, dir_fd).sign == self.inside[f].sign) and (
+            f not in self.begins or self._begins(name, dir_fd, self.begins[f]))
+
+    @staticmethod
+    def _begins(name: str | Path, dir_fd: int | None, first: bytes) -> bool:
+        try:
+            return trees.begins(name, len(first), dir_fd) == first
+        except OSError:                                         # can't be read any more: not known to be that one
+            return False
 
     def outdated(self, host: Host) -> str:
         changed = 0

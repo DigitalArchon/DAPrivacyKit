@@ -21,7 +21,7 @@ import os
 import stat
 import time
 from pathlib import Path
-from typing import Callable, Iterator, NamedTuple
+from typing import Callable, Iterator, NamedTuple, TypeVar
 
 KEPT = 32                                   # levels whose folder stays open on the way down
 # a folder opened as itself: never through a link, so what is done in it is done there and nowhere else
@@ -273,13 +273,11 @@ def stamp(st: os.stat_result) -> tuple[int, ...]:
     return (st.st_dev, stat.S_IFMT(st.st_mode), number(st), st.st_size, st.st_mtime_ns)
 
 
-def lstat(path: Path | str) -> os.stat_result:
-    """os.lstat, also for a path longer than the kernel takes at once (4,096 bytes): gone down to a folder at a time."""
-    try:
-        return os.lstat(path)
-    except OSError as e:
-        if e.errno != errno.ENAMETOOLONG:
-            raise
+T = TypeVar("T")
+
+
+def _at(path: Path | str, look: Callable[[str, int], T]) -> T:
+    """`look(name, the folder it is in, open)`, for a path however long: gone down to a folder at a time."""
     way, _, name = os.fspath(path).rpartition("/")
     flags = os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC
     fd = os.open("/" if way.startswith("/") else ".", flags)
@@ -288,9 +286,32 @@ def lstat(path: Path | str) -> os.stat_result:
             below = os.open(n, flags, dir_fd=fd)
             os.close(fd)
             fd = below
-        return os.stat(name, dir_fd=fd, follow_symlinks=False)
+        return look(name, fd)
     finally:
         os.close(fd)
+
+
+def lstat(path: Path | str) -> os.stat_result:
+    """os.lstat, also for a path longer than the kernel takes at once (4,096 bytes)."""
+    try:
+        return os.lstat(path)
+    except OSError as e:
+        if e.errno != errno.ENAMETOOLONG:
+            raise
+    return _at(path, lambda name, fd: os.stat(name, dir_fd=fd, follow_symlinks=False))
+
+
+def begins(path: Path | str, most: int, dir_fd: int | None = None) -> bytes:
+    """The first bytes of a file (a name in the folder open as `dir_fd`, when given), never through a link, nor waiting for what a pipe has to say."""
+    def look(name: str, fd: int | None) -> bytes:
+        with open(name, "rb", opener=lambda p, f: os.open(p, f | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)) as fh:
+            return fh.read(most)
+    try:
+        return look(os.fspath(path), dir_fd)
+    except OSError as e:
+        if e.errno != errno.ENAMETOOLONG or dir_fd is not None:
+            raise
+    return _at(path, look)
 
 
 class Survey(NamedTuple):

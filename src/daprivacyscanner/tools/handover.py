@@ -241,8 +241,7 @@ def _same_folders(p: Plan) -> bool:
 def _appledouble(name: str, dir_fd: int) -> bool | None:
     """Whether the file is macOS's, by its magic number; None where it can't be read."""
     try:
-        with open(name, "rb", opener=lambda p, f: os.open(p, f | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)) as fh:
-            return fh.read(4) == APPLEDOUBLE_MAGIC
+        return trees.begins(name, len(APPLEDOUBLE_MAGIC), dir_fd) == APPLEDOUBLE_MAGIC
     except OSError:
         return None
 
@@ -270,6 +269,7 @@ def plan(host: Host, mount: str, on: Rest | None = None) -> Plan:
     looked, until = 0, time.monotonic() + WALK_TIME
     uid = str(host.uid)
     singles: dict[str, list[Path]] = {}
+    begins: dict[Path, bytes] = {}                      # those listed for their first bytes, looked at again as each goes
     stats: dict[Path, os.stat_result] = {}              # each as it was when it was looked at: what the list is of
 
     def seen_before(way: list[str], n: str, at: Rest | None) -> bool:
@@ -406,6 +406,8 @@ def plan(host: Host, mount: str, on: Rest | None = None) -> Plan:
                 if ours is None:
                     p.unread.append("/".join([*way, n]))
                 gid = "mac" if ours else None
+                if ours:
+                    begins[path] = APPLEDOUBLE_MAGIC
             if gid is not None:
                 singles.setdefault(gid, []).append(path)
                 stats[path] = st
@@ -426,7 +428,7 @@ def plan(host: Host, mount: str, on: Rest | None = None) -> Plan:
         raise Refused(f"{drive.mount} can't be read: {e.strerror or e}") from None
     for gid, files in singles.items():
         groups[gid].actions.append(DeleteFiles(top, files, GROUPS[gid][0].lower(), drive.mount, prune=False,
-                                               looked=stats))
+                                               looked=stats, begins=begins))
     p.groups = [groups[g] for g in GROUPS if g in groups]          # in GROUPS' order
     if p.rest is not None:
         p.rest.drive = p.which
