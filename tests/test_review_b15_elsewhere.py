@@ -517,7 +517,8 @@ def test_a_service_that_includes_one_that_isnt_there(firewalld):  # noqa: F811
     said, cmds = firewalld({**SHUT, **corp, f"{MINE}home.xml": f'<zone>{SOME}<service name="corp"/></zone>'}, KNOWN)
     assert "22/tcp is let in for some alone, by its zone home" in said and cmds[-1] == MADE + ALONE
     # two that include each other
-    assert firewalld({CORP: '<service><include service="it"/></service>', CORP.replace("corp", "it"): '<service><include service="corp"/></service>'}, KNOWN) == ("", [])
+    round_ = {CORP: '<service><include service="it"/></service>', CORP.replace("corp", "it"): '<service><port port="22" protocol="tcp"/><include service="corp"/></service>'}
+    assert firewalld(round_, KNOWN) == firewalld({**round_, f"{MINE}public.xml": '<zone><service name="corp"/></zone>'}, KNOWN) == ("", [])
 
 
 def test_a_link_that_leads_nowhere(cat, tmp_path, monkeypatch):
