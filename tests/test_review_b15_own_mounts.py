@@ -342,6 +342,63 @@ def test_home_and_every_copy_of_it(cat, tmp_path, fmt, before):
     assert "[redacted] is needed" in out and str(h.home) not in out
 
 
+@pytest.mark.parametrize("top", ["HOME", "~", "HOME/.local/share/x", "HOME/.config/x", "/opt", "/mnt"])
+@pytest.mark.parametrize("folder", ["Old laptop (Jones)", "Backup [Jones]", "Jones 100%", "Jones!", "Jones who?", "Jones & Co (2)", "Jones…", "Jones 'n' Co", "The Joneses'"])
+@pytest.mark.parametrize("how", ["summary", "item", "value", "label"])
+def test_an_old_home_put_whole_into_a_folder(tmp_path, top, folder, how):
+    """Its folder's name went only up to the mark it ends in, home being a path's start after that. At /opt what the folder is called stays (nothing says that it is a drive's or the user's)."""
+    h = make_host(tmp_path)
+    p = f"{top.replace('HOME', str(h.home))}/{folder}{h.home}/Divorce/letter.odt"
+    r = {"id": "enc.x", "status": "fail", "summary": "x", "evidence": [], "notes": []}
+    r.update({"summary": {"summary": f"{p} can be read by every account."}, "item": {"items": [p]}, "value": {"evidence": [{"kind": "value", "label": "Files", "value": p}]},
+              "label": {"evidence": [{"kind": "value", "label": p, "value": "3"}]}}[how])
+    out = json.dumps(report.Redactor(h).report({"results": {"enc.x": r}}), ensure_ascii=False)
+    assert "Divorce" not in out and "letter" not in out and ("Jones" not in out or top == "/opt"), out
+
+
+@pytest.mark.parametrize("s, end", [("rm -r -- '{}/.cache/x' && echo done", "/.cache/x' && echo done"), ('"{}/.ssh/id_ed25519" can be read by every account.', '/.ssh/id_ed25519" can be read by every account.'),
+                                    ("'{}/a.txt' was changed since the scan", "/[redacted]' was changed since the scan"), ("Run 'x', then chmod 700 '{}/a.txt' then log out", "/[redacted]' then log out"),
+                                    ("Jones' folder {}/a.txt is there", "/[redacted] is there")])
+@pytest.mark.parametrize("folder", ["/srv/backup", "/srv/old backup"])
+def test_what_follows_a_quoted_copy_of_home_stays(tmp_path, folder, s, end):
+    h = make_host(tmp_path)
+    assert report.Redactor(h).text(s.format(folder + str(h.home))).endswith(end)
+
+
+@pytest.mark.parametrize("at", ["{home}/.local/share/x/Old files (2)", "/mnt/Backup/.config/x/Old files (2)", "/timeshift/localhost{home}/.config/x/Old files (2)"])
+def test_what_comes_after_a_path_that_is_known(tmp_path, at):
+    """Redacted whole first, it was then taken for one that goes on up to the next path's bracket, and what was left of that was no path any more."""
+    h = make_host(tmp_path)
+    p, q = at.format(home=h.home), f"{h.home}/Pictures/Divorce (Jones)/a.jpg"
+    red = report.Redactor(h)
+    red.add_paths({"results": {"x": {"evidence": [{"kind": "path", "label": "In", "value": p}]}}})
+    for quote in ("'", '"', "“"):
+        told = red.text(f"What is in {p} is kept. {quote}{q}{'”' if quote == '“' else quote} isn't")
+        assert "[redacted] is kept. " + quote + "~/[redacted]" in told and "Jones" not in told, told
+
+
+def test_a_drive_mounted_in_a_copy_of_home(tmp_path):
+    """It is that drive, in a list of what couldn't be read too."""
+    h = make_host(tmp_path)
+    at = f"/srv/backup{h.home}/Jones"
+    raw = {"results": {"enc.x": {"id": "enc.x", "status": "fail", "summary": f"{at}: not read", "items": [f"{at}: not read"], "notes": [], "evidence": [
+        {"kind": "path", "label": "Not encrypted", "value": at}, {"kind": "value", "label": f"{at}: not read", "value": "3"}]}}}
+    r = report.Redactor(h).report(raw)["results"]["enc.x"]
+    assert r["summary"] == r["items"][0] == r["evidence"][1]["label"] == "/srv/[drive]: not read" and r["evidence"][0]["value"] == "/srv/[drive]"
+
+
+@pytest.mark.parametrize("home", ["/", "//", "/root", "/home"])
+def test_a_home_that_is_no_accounts_own(cat, tmp_path, home):
+    """An account of a service's can have "/": the export never ended."""
+    h = make_host(tmp_path)
+    h.home, h.environ = Path(home), {**h.environ, "HOME": home}
+    red = report.Redactor(h)
+    for s in ("/etc/ssh/sshd_config is open", "In /var/lib/x, 3 items", "rm -r '/srv/a b'", "/", "//", "", "~/", "'"):
+        assert red.text(s) == s, s
+    raw = {"results": {"enc.root": {"id": "enc.root", "status": "fail", "summary": "/etc/x is open", "evidence": [{"kind": "path", "label": "In", "value": "/etc/x"}], "notes": []}}}
+    assert "/etc/x is open" in report.export_all(raw, cat, [], {}, "json", h, True)
+
+
 def test_what_programs_have_in_a_copy_of_home_stays_readable(tmp_path):
     """As in home itself; and one that begins like home isn't it."""
     red = report.Redactor(make_host(tmp_path))

@@ -331,8 +331,10 @@ _GOES_ON = re.compile(r" ?[()\[\]{}<>`|,;:][^/\n\"]{0,80}?(?<![\s~:='‘“])/(?
 _MORE_WORDS = re.compile(r" [^/\n\"]{0,80}?(?<![\s~:='‘“])/(?=[^/\s])")
 # where a name can end that a text gives: "notes" isn't what "notes.txt" names
 _NAME_ENDS = re.compile(r"""(?=/|[\s'"”’()\[\]{}<>|`,;:!?…]|\.(?:\W|\Z)|\Z)""")
-# the quote that what comes next in a text is in, when that is a path (one word up to there)
-_OPEN_QUOTE = re.compile(r"""(?<![^\s=:(\[{,])(["'])[^\s"']*\Z""")
+# the rest of a path that has been through path() before: nothing comes after its "[redacted]"
+_DONE = re.compile(r"(?:/[^\s/\[\]]+)*/\[redacted\]")
+# the quote that what comes next in a text is in: one that opens, and hasn't been closed
+_OPEN_QUOTE = re.compile(r"""(?<![^\s=:(\[{,])(["'])(?:(?!\1)[^\n])*\Z""")
 _IN_WORDS = re.compile(r"[^\W_]+(?:'[a-z]+)?")
 # the paths in a record of History's: a string that is one, what is in quotes, and what stands between spaces
 _NAMED_PATHS = re.compile(r"""(?:"(~?/(?:[^"\\\n]|\\.)*)"|'(~?/(?:[^'\\\n]|\\.)*)')(?![^\W_])|(?<![\w"'/~.-])(~?/[^\s"']+)(?=\s|\Z)""")
@@ -342,6 +344,9 @@ _AFTER = r"""(?=[\s'"”’()\[\]{}<>|`,;:.!?…]|\Z)"""
 
 # where a path can start: not in the middle of another ("/usr/share/data", "backup~/x"), and after the "-" that systemd's settings have before one ("=-/home/jo/x")
 _STARTS = r"(?:(?<==-)|(?<![\w.~-]))"
+# where home does: after what a path is put after, and no folder's name ends in ("~/Old laptop (Jones)/home/jo", "~/Who?/home/jo"). After anything else it counts as a copy of
+# home, and what is below it goes just the same (_below_copies)
+_HOME_STARTS = r"""(?:(?<==-)|(?<![^\s(\[{<>|=:;,/+@`„‚«‹“‘•→—–])|(?<=\A["'])|(?<=[\s(\[{<>|=:;,]["']))"""
 
 
 def _any_of(paths: Iterable[str]) -> re.Pattern:
@@ -484,6 +489,7 @@ class Redactor:
     # the patterns of `known` and of `_on_drives`, each made once for all texts: by the text, a long History took a minute
     _known_at: re.Pattern | None = None
     _on_drives_at: re.Pattern | None = None
+    _home: re.Pattern = re.compile(r"(?!)")
     _copy: re.Pattern = re.compile(r"(?!)")
     _no_start: tuple[str, ...] = ("[drive]", "[redacted]", "[profile]")          # what a path goes on after, as the drives do whose names end in what one can start after (_drives_known)
 
@@ -497,9 +503,10 @@ class Redactor:
         # not /home/user in /home/username; and where it really is, should it be a link (/home -> /var/home)
         self.disk = _Disk(host)
         homes = dict.fromkeys(p.rstrip("/") for p in (self.home, self.disk.real(self.home)[0]) if p.strip("/"))
-        # (where a path starts: a copy of home in another folder is _copy's, "/mnt/Backup/home/jo/x", "nas/home/jo/x")
-        self._home = re.compile(_STARTS + "(?:" + "|".join(map(re.escape, sorted(homes, key=len, reverse=True))) + r")(?![\w-]|\.\w)")
-        self._copy = re.compile("(?:" + "|".join(map(re.escape, homes)) + r")(?=/|\Z)")        # (a backup's, or home by another computer's name for it)
+        if homes:           # (none where home is "/", as an account of a service's can have it)
+            some = "|".join(map(re.escape, sorted(homes, key=len, reverse=True)))
+            self._home = re.compile(f"{_HOME_STARTS}(?:{some})" + r"(?![\w-]|\.\w)")
+            self._copy = re.compile(f"(?:{some})" + r"(?=/|\Z)")       # (a backup's, or on another computer: "/mnt/Backup/home/jo/x", "nas/home/jo/x")
         self._elsewhere: dict[str, str] = {}        # what stands for a folder of the user's own that is elsewhere, and where that is
         self._away = self._folders_away(host, list(homes))
         short = self.hostname.partition(".")[0]                 # ("jones-pc" of jones-pc.example.org is said by itself too)
@@ -554,7 +561,7 @@ class Redactor:
                 end = m.end() + same.end() - 1
             else:
                 quoted = _OPEN_QUOTE.search(s, i, m.start())
-                end = self._extent(s, m.end() - 1, quoted.group(1) if quoted else "", on_disk=False)
+                end = self._extent(s, m.end() - 1, quoted.group(1) if quoted else "")       # (a copy has the names that home has)
             out += [s[i:m.end()], self.path("~" + s[m.end():end])[1:]]
             i = end
         return "".join(out) + s[i:]
@@ -678,7 +685,8 @@ class Redactor:
 
     def _in_a_copy(self, p: str) -> int:
         """Where the names in a copy of home start in a path from start to end that is on no drive known here ("/timeshift/snapshots/…/localhost/home/jo/x"); 0 in any other."""
-        m = self._copy.search(p, 1) if p.startswith("/") and not self._drive_of(p) and not any(at.match(p) for at in (self._home, *(a for a, _ in self._away))) else None
+        known = (self._home, *(at for at, _ in self._away), *([self.drives] if self.drives else []))        # (a drive, and what is said of it: "/data/home/jo: not read")
+        m = self._copy.search(p, 1) if p.startswith("/") and not self._drive_of(p) and not any(at.match(p) for at in known) else None
         return m.end() if m and m.end() < len(p) else 0
 
     def _whole_on_a_drive(self, p: str) -> str:
@@ -732,6 +740,8 @@ class Redactor:
         not looked at for a drive, which may be a share that is gone); else up to the last word with a "/" in it (a
         folder's name can have spaces), and on through the words of its last name, up to a word a sentence goes on with
         (_STOP_WORDS), an option, or a name with an extension."""
+        if done := _DONE.match(s, i + 1):
+            return done.end()
         if before and before in "'\"":
             j = _closing(s, i, before)
             return j if j > 0 else len(s)
