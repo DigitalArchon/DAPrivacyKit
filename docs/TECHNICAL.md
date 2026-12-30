@@ -1124,7 +1124,8 @@ systemd-resolved has that address, as a global server or its link's, and where a
 that is on this computer judged by the program that answers there, whether resolv.conf names it or systemd-resolved asks it (`DNS=127.0.0.1:5353`): an encrypting one that is known (`local_dns_answerer`: the program at
 that address and port, or at a loopback address the only one that answers DNS here) is a pass, any other unknown, and one in a container or a virtual machine always unknown, for no process seen here is it. Each address and port has to be known: a program seen at one
 of them says nothing of who answers at another. One of these beside servers elsewhere that are asked with DNS over TLS is judged all the same, for what it sends on isn't what systemd-resolved sends. "Sent unencrypted" is said only of a
-server elsewhere. A VPN that carries some networks only and whose server systemd-resolved asks for every name has them in its tunnel, as where resolv.conf names it. Each section's servers count by themselves
+server elsewhere, by the settings of the sections that have one. Where none of a VPN's own servers can be reached, or which way one that could be in a container here is asked can't be told, that
+is unknown. A VPN that carries some networks only and whose server systemd-resolved asks for every name has them in its tunnel, as where resolv.conf names it. Each section's servers count by themselves
 (`_resolveds_ways`): 1.1.1.1 on the Wi-Fi and in a WireGuard file is asked through both, and a Wi-Fi's own server through the Wi-Fi, though a tunnel carries its address (since 248; measured with
 259 and 262). Servers that systemd-resolved
 read from resolv.conf are told as the file's own however either writes them (`file_servers`, `one_way`). A file that isn't there or can't be read is unknown, never

@@ -4,11 +4,14 @@ though the others are asked with DNS over TLS."""
 from __future__ import annotations
 
 import pytest
+import test_online
 from conftest import detect, make_scan
+from daprivacyscanner.host import CommandResult
 from daprivacyscanner.model import Status
 from daprivacyscanner.network import parse_ss
-from test_review_b15_asked_first import OWN, globally, running
-from test_review_b15_lookups import STUB
+from daprivacyscanner.online import FakeNet
+from test_review_b15_asked_first import OWN, ROUTER, WG_LINK, WIFI_LINK, globally, running, split_tunnel
+from test_review_b15_lookups import STUB, said
 
 TLS = OWN.replace("-DNSOverTLS", "+DNSOverTLS")
 
@@ -52,8 +55,9 @@ def test_one_known_program_doesnt_speak_for_another(cat, tmp_path, servers):
     (("0.0.0.0:53 dnscrypt-proxy",), ("unbound",), Status.PASS, "the program listening there"),
     (("0.0.0.0:53 dnscrypt-proxy", UNNAMED), ("unbound",), Status.UNKNOWN, "answers at 127.0.0.2 couldn't be seen"),
     # another port, or IPv6 alone, isn't it
-    (("127.0.0.1:53 dnscrypt-proxy", "127.0.0.2:5300 dnscrypt-proxy"), ("unbound",), Status.UNKNOWN, "answers at 127.0.0.2 couldn't be seen"),
-    ((KNOWN, "[::]:53 dnscrypt-proxy"), ("unbound",), Status.UNKNOWN, "answers at 127.0.0.2 couldn't be seen"),
+    (("127.0.0.1:53 dnscrypt-proxy", "127.0.0.2:5300 dnscrypt-proxy"), ("unbound",), Status.UNKNOWN, "nothing was seen listening at 127.0.0.2, so"),
+    ((KNOWN, "[::]:53 dnscrypt-proxy"), ("unbound",), Status.UNKNOWN, "nothing was seen listening at 127.0.0.2, so"),
+    (("127.0.0.1:5300",), ("unbound",), Status.UNKNOWN, "nothing was seen listening there, so"),
     ((), ("unbound",), Status.UNKNOWN, "which of dnscrypt-proxy, unbound answers there couldn't be seen")])
 def test_each_address_is_known_by_itself(cat, tmp_path, sockets, others, status, words):
     o = judged(cat, tmp_path, "127.0.0.1 127.0.0.2", sockets, others=others)
@@ -81,3 +85,59 @@ def test_beside_one_that_isnt_nothing_changed(cat, tmp_path):
     o = judged(cat, tmp_path, "127.0.0.1 192.168.1.1", program="unbound")
     assert o.status is Status.FAIL, o.summary
     assert judged(cat, tmp_path / "2", "192.168.1.1", own=TLS).status is Status.PASS
+
+
+# ------------------------------------------------------------------ what a fresh look at that found
+
+def over_tls(h) -> str:
+    """systemd-resolved set to DNS over TLS everywhere: what resolvectl then says of it."""
+    out = h.runner.outputs["resolvectl", "status"].stdout.replace("-DNSOverTLS", "+DNSOverTLS")
+    h.runner.outputs["resolvectl", "status"] = CommandResult(("resolvectl", "status"), 0, out)
+    return out
+
+
+def test_a_program_heres_section_says_nothing_of_how_others_are_asked(cat, tmp_path):
+    """dnscrypt-proxy in the global section, without DNS over TLS, and the Wi-Fi's own server asked opportunistically: "sent unencrypted"."""
+    wifi = WIFI_LINK.format("+", ROUTER).replace("-DNSOverTLS", "DNSOverTLS=opportunistic")
+    assert "opportunistic" in wifi
+    o = said(cat, split_tunnel(tmp_path / "a", wifi, top="       DNS Servers: 127.0.0.1\n"))[1]
+    assert o.status is Status.WARN and "opportunistic" in o.summary, o.summary
+    assert said(cat, split_tunnel(tmp_path / "b", WIFI_LINK.format("+", ROUTER), top="       DNS Servers: 127.0.0.1\n"))[1].status is Status.FAIL
+
+
+@pytest.mark.parametrize("way, status, words", [("docker0", Status.UNKNOWN, "it is in a container"), ("", Status.UNKNOWN, "Couldn't tell which way a DNS server is reached that lookups go to (172.17.0.2), "
+                                                                                                         "so not whether all of them are encrypted on their way."), ("wlp0s20f3", Status.PASS, "")])
+def test_one_that_can_be_here_isnt_passed_for_being_asked_over_tls(cat, tmp_path, way, status, words):
+    h = split_tunnel(tmp_path, "", {"172.17.0.2": way}, top="       DNS Servers: 172.17.0.2#adguard\n")
+    over_tls(h)
+    o = said(cat, h)[1]
+    assert o.status is status and words in o.summary, o.summary
+
+
+def test_a_containers_link_is_this_computer(cat, tmp_path):
+    links = WIFI_LINK.format("-", ROUTER) + WG_LINK.replace("wg0", "docker0").format("+", "172.17.0.2")
+    o = said(cat, split_tunnel(tmp_path, links, {"172.17.0.2": "docker0"}))[1]
+    assert o.status is Status.UNKNOWN and "it is in a container" in o.summary, o.summary
+
+
+@pytest.mark.parametrize("servers, words", [("fd42::1", "a DNS server is reached that lookups go to (fd42::1)"), ("fd42::1 fd42::2", "some DNS servers are reached that lookups go to (fd42::1, fd42::2)")])
+def test_a_tunnels_servers_none_of_which_can_be_reached(cat, tmp_path, servers, words):
+    links = WIFI_LINK.format("-", ROUTER) + WG_LINK.format("+", servers)
+    o = said(cat, split_tunnel(tmp_path, links, dict.fromkeys(servers.split(), "")))[1]
+    assert o.status is Status.UNKNOWN and words in o.summary and o.summary.endswith("encrypted on their way."), o.summary
+
+
+def test_what_is_said_where_nothing_listens_or_one_program_may(cat, tmp_path):
+    assert "nothing was seen listening at 127.0.0.1:5300, so" in judged(cat, tmp_path / "a", "127.0.0.1 127.0.0.1:5300", (KNOWN,), others=("unbound",)).summary
+    assert "at 127.0.0.1: unbound may answer there, which couldn't be seen, so" in judged(cat, tmp_path / "b", "127.0.0.1", ("127.0.0.1:53",), program="unbound").summary
+    o = judged(cat, tmp_path / "c", "127.0.0.1 127.0.0.2 127.0.0.3", (KNOWN, "127.0.0.2:53 dnscrypt-proxy", "127.0.0.3:53"), others=("unbound",))
+    assert "at 127.0.0.1, 127.0.0.2, 127.0.0.3: which of" in o.summary and "answers at 127.0.0.3 couldn't" in o.summary, o.summary
+
+
+def test_the_online_check_knows_a_links_own_server_too(cat, tmp_path):
+    """A router whose address is in the range of the containers here isn't one of them, for it is asked through the Wi-Fi."""
+    h = split_tunnel(tmp_path, WIFI_LINK.format("+", "172.17.0.9"), {"172.17.0.9": "docker0"})
+    status = over_tls(h)
+    answer = "x: 1.2.3.4\n\n-- Information acquired via protocol DNS in 1ms.\n-- Data is authenticated: no; Data was acquired via local or encrypted transport: yes\n-- Data from: network\n"
+    h.runner.handlers["resolvectl"] = lambda argv: CommandResult(argv, 0, answer if argv[1] == "query" else status)
+    assert test_online.run(cat, "net.dns_encryption_in_use", h, FakeNet()).status is Status.PASS

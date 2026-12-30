@@ -251,8 +251,7 @@ class DnsEncryptionInUse(OnlineCheck):
         return [f"your DNS server, for {settings['dot_probe']}"]
 
     def detect_online(self, scan: OnlineScan) -> Outcome:
-        from .network import _asked_by, lookups, resolved_destinations, resolved_links
-        from ..vpn import resolver_addresses
+        from .network import _resolveds_ways, lookups, resolved_destinations, resolved_links
         asks = lookups(scan.host)
         if asks.resolved is None:
             return unknown("Whether programs' lookups go to systemd-resolved, which would encrypt them, couldn't be told, so nothing was looked up.")
@@ -282,7 +281,7 @@ class DnsEncryptionInUse(OnlineCheck):
                                "may have come from this computer itself (this version of resolvectl doesn't say)")
                                + ", which says nothing of how lookups are sent.", *ev)
             asked = resolved_destinations(resolved_links(scan.host))
-            here = sorted({a for name, servers in resolver_addresses(scan.host).items() if name in asked for a in servers if _asked_by(scan.host, a) == "lo"})
+            here = sorted({a for a, via in _resolveds_ways(scan.host, asked) if via == "lo"})
             if here:
                 ev.append(Evidence.val("DNS servers that are programs on this computer", ", ".join(here[:4])))
                 return unknown("systemd-resolved asks a program on this computer: whether that one encrypts what it sends on can't be seen from here.", *ev)

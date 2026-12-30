@@ -531,7 +531,7 @@ class Redactor:
                            and _MOUNTED_AT.fullmatch(str(e.get("label"))))])
         gone = [m.group(1) for r in results for n in r.get("notes") or [] if (m := _GONE.match(str(n.get("text"))))]
         self.add_mounts(gone)
-        self._vaults |= {v for p in gone if (v := self._tilde(p)).startswith("~/")}
+        self._vaults = {*self._vaults, *(v for p in gone if (v := self._tilde(p)).startswith("~/"))}
         self.add_homes(gone)
 
     def add_drives(self, paths: Iterable[str]) -> None:

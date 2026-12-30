@@ -1569,6 +1569,14 @@ def _address(server: str) -> tuple[str, int]:
     return a.partition("%")[0], int(port) if port.isdigit() else 53
 
 
+def _of_a_private_kind(server: str) -> bool:
+    """Whether a DNS server's address is one that no server on the internet has."""
+    try:
+        return not ipaddress.ip_address(_address(server)[0]).is_global
+    except ValueError:
+        return False
+
+
 def _resolver_by(host: Host, server: str) -> str | None:
     """The interface a DNS server is asked through ("1.1.1.1", "192.168.1.1:5353", "[2001:db8::1]:53", "fe80::1%eth0", "fe80::1%2", "[fe80::1]:53%2"), None where that can't be told; "lo"
     for one on this computer, in a container or a virtual machine of its own too: whom that one asks in turn is in settings of its own, which aren't read."""
@@ -1884,12 +1892,12 @@ def command_lines(host: Host, name: str) -> list[list[str]]:
 
 
 def _links_server_by(host: Host, link: str, server: str) -> str | None:
-    """What a DNS server set on a link is asked through: "lo" for one at an address of this computer; else that link since systemd 248, whatever the route to it says (a Wi-Fi's
+    """What a DNS server set on a link is asked through: "lo" for one at an address of this computer, or on a container's link; else that link since systemd 248, whatever the route to it says (a Wi-Fi's
     server whose address a tunnel carries, or that is in the range of the containers here); by the route before, and on a VPN's link where that can't be told, None."""
     a, vpn = _address(server)[0], link in vpn_links(host)
     if vpn and a in TAILSCALES_DNS:
         return _asked_by(host, server)
-    if a.startswith("127.") or a == "::1" or route_link(host, a) == "lo":
+    if a.startswith("127.") or a == "::1" or net.HOST_ONLY_IFACES.match(link) or route_link(host, a) == "lo":
         return "lo"
     if vpn:
         via = _tunnels_server_by(host, link, server)
@@ -1914,7 +1922,7 @@ def local_dns_answerer(scan: Scan, servers: list[str], by_resolved: bool = False
     virtual machine is none of this computer's programs. `by_resolved`: systemd-resolved asks them, and isn't one of them itself."""
     if any(net.HOST_ONLY_IFACES.match(route_link(scan.host, _address(s)[0]) or "") for s in servers):
         return None, "it is in a container or a virtual machine of this computer"
-    wanted = [*dict.fromkeys(_address(s) for s in servers)]
+    wanted = {_address(s): s for s in reversed(servers)}
 
     def at(address: str, port: int) -> set[str | None]:
         """The programs listening there (None: one that ss doesn't name). A socket at the address itself comes before one at every address."""
@@ -1930,11 +1938,11 @@ def local_dns_answerer(scan: Scan, servers: list[str], by_resolved: bool = False
     named = {p for found in listening.values() for p in found if p}
     if len(named) > 1:
         return None, f"several programs listen on port {', '.join(map(str, sorted({port for _, port in wanted})))} ({', '.join(sorted(named))})"
-    unseen = [a for (a, _), found in listening.items() if not found or None in found]
+    unseen = [end for end, found in listening.items() if not found or None in found]
     if not unseen:
         return named.pop(), "the program listening there"
-    there = "there" if len(unseen) == len(wanted) else "at " + ", ".join(dict.fromkeys(unseen))
-    if not all(a.startswith("127.") or a == "::1" for a in unseen):
+    there = "there" if len(unseen) == len(wanted) else "at " + ", ".join(sorted(wanted[end] for end in unseen))
+    if not all(a.startswith("127.") or a == "::1" for a, _ in unseen):
         return None, f"which program answers {there} couldn't be seen"
     procs = processes(scan.host)
     encrypting = {p for p in procs & ENCRYPTING_RESOLVERS if p != "cloudflared"}
@@ -1943,8 +1951,12 @@ def local_dns_answerer(scan: Scan, servers: list[str], by_resolved: bool = False
     others = (procs & OTHER_DNS_SERVERS) - encrypting - ({"systemd-resolve"} if by_resolved else set())
     if len(encrypting) == 1 and not others and named <= encrypting:
         return next(iter(encrypting)), "the only DNS server running here"
-    if encrypting or others:
-        return None, "which of " + ", ".join(sorted(encrypting | others)) + f" answers {there} couldn't be seen"
+    if (silent := [wanted[end] for end in unseen if not listening[end]]) and scan.context.listeners:
+        return None, f"nothing was seen listening {'there' if len(silent) == len(wanted) else 'at ' + ', '.join(sorted(silent))}"
+    if len(may := sorted(encrypting | others)) == 1:
+        return None, f"{may[0]} may answer {there}, which couldn't be seen"
+    if may:
+        return None, f"which of {', '.join(may)} answers {there} couldn't be seen"
     return None, f"no program the app recognises answers {there}"
 
 
@@ -2205,19 +2217,20 @@ class DnsUnencrypted(Check):
                       "lookups, not other programs'. Chromium-based browsers have one too (Settings → Privacy and "
                       "security → Security → Use secure DNS), which the app doesn't read. Only the system's DNS, which "
                       "every program uses, decides this result.")]
-        def here(ways: list[tuple[str, str | None]], text: Callable[..., Outcome], over_tls: Collection[str] = ()) -> Outcome | None:
+        def here(ways: list[tuple[str, str | None]], text: Callable[..., Outcome], over_tls: Collection[str] = (), may_be: Collection[str] = ()) -> Outcome | None:
             """What becomes of lookups that go to programs on this computer (`ways`: each server, and what it is reached through); None where one of the servers is
-            elsewhere, or all are a VPN's. `text`: a pass, with what else there is to say. `over_tls`: the servers elsewhere that are asked encrypted, which say
-            nothing of the ones here."""
+            elsewhere, or all are a VPN's, or nothing is known of any. `text`: a pass, with what else there is to say. `over_tls`: the servers elsewhere that are
+            asked encrypted, which say nothing of the ones here. `may_be`: the ones that can be a VPN's or here, though which way they are reached couldn't be told."""
             own, vpns = [*dict.fromkeys(a for a, _ in ways)], vpn_links(host)
             theirs = [a for a in own if _address(a)[0] in TAILSCALES_DNS and (a, "lo") in ways]
             local = [a for a in own if (a, "lo") in ways and a not in theirs]
             unsure = [a for a, w in ways if w is None]
-            if any(w not in ("lo", None, *vpns) for _, w in ways) or len(unsure) == len(ways):
+            if any(w not in ("lo", None, *vpns) for _, w in ways) or len(unsure) == len(ways) and not {*may_be}.intersection(unsure):
                 return None
             if unsure:                  # (a VPN's second one, over IPv6 on a computer without it)
                 return unknown(f"Couldn't tell which way {'a DNS server is' if len(unsure) == 1 else 'some DNS servers are'} reached that lookups go to ({', '.join(unsure[:3])}), so "
-                               "not whether all of them are encrypted on their way: the others are in a VPN's tunnel or on this computer.", *ev, notes=notes)
+                               "not whether all of them are encrypted on their way" + (": the others are in a VPN's tunnel or on this computer." if len(unsure) < len(ways) else "."),
+                               *ev, notes=notes)
             if not theirs and not local:
                 return None
             if theirs == own:
@@ -2229,7 +2242,7 @@ class DnsUnencrypted(Check):
                                + (f", and to a VPN's server ({', '.join(inside)})" if inside else "") + ". Whom a program here asks, its own settings say, "
                                "so whether that is encrypted can't be told from here.", *ev, notes=notes)
             who, how = local_dns_answerer(scan, own, by_resolved=bool(asks.resolved and not asks.servers))
-            ev.append(Evidence.val("Answering at " + ", ".join(own[:2]), who or "couldn't be told"))
+            ev.append(Evidence.val("Answering at " + ", ".join(own[:3]), who or "couldn't be told"))
             goes, rest = "DNS goes", ""
             if over_tls:
                 ev.append(Evidence.val("Asked with DNS over TLS", ", ".join([*over_tls][:4])))
@@ -2243,7 +2256,7 @@ class DnsUnencrypted(Check):
                 return unknown(f"{goes} through a local resolver the app doesn't recognise ({who}).", *ev, notes=notes)
             if not asks.resolved and not servers:
                 return unknown(f"/etc/resolv.conf names no DNS server, so programs ask one on this computer ({own[0]}): {how}.", *ev, notes=notes)
-            return unknown(f"{goes} through a local resolver at {', '.join(own[:2])}: {how}, so whether it "
+            return unknown(f"{goes} through a local resolver at {', '.join(own[:3])}: {how}, so whether it "
                            "encrypts what it sends on isn't known.", *ev, notes=notes)
 
         def tailscales(asked: Iterable[str]) -> Outcome:
@@ -2316,14 +2329,20 @@ class DnsUnencrypted(Check):
                                   " unless the program there encrypts what it sends on" if all(a.startswith("127.") or a == "::1" for a in asks.servers) else "")
                               + ".", *ev, notes=notes)
             if not tunnel:                                  # (a program's here, sent on by that, or a tunnel's, on whose link it is asked)
-                vpns, found = vpn_links(host), [(a, w, dot[n] == "yes") for n in dest for a, w in _resolveds_ways(host, [n])]
-                # (one elsewhere that is asked with DNS over TLS is encrypted whichever way it goes; a program here sends lookups on as it is set to)
-                ways = [(a, w) for a, w, tls in found if not tls or w == "lo"] + [(a, _asked_by(host, a)) for a in asks.servers]
-                if judged := here(ways, encrypted, [*dict.fromkeys(a for a, w, tls in found if tls and w != "lo")]):
+                vpns, found = vpn_links(host), [(a, w, n) for n in dest for a, w in _resolveds_ways(host, [n])]
+                # (one elsewhere that is asked with DNS over TLS is encrypted whichever way it goes; a program here sends lookups on as it is set to. Where which
+                # way one is reached couldn't be told, it can be a VPN's on that one's link, and here, in a container say, at an address of a private kind)
+                may_be = set() if app_unsure(host) else {a for a, w, n in found if w is None and (dot[n] != "yes" if n in vpns else dot[n] == "yes" and _of_a_private_kind(a))}
+                asked_here = [(a, w) for a, w, n in found if dot[n] != "yes" or w == "lo" or a in may_be]
+                ways = asked_here + [(a, _asked_by(host, a)) for a in asks.servers]
+                if judged := here(ways, encrypted, [*dict.fromkeys(a for a, w, _ in found if (a, w) not in asked_here)], may_be):
                     return judged
                 if ways and values != {"yes"} and not carrying_vpn_links(host, vpns) and all(w in vpns for _, w in ways):
                     to = ", ".join([*dict.fromkeys(a for a, _ in ways)][:2])
                     return encrypted(f"DNS lookups go inside the VPN tunnel ({', '.join(dict.fromkeys(w for _, w in ways if w))}), encrypted on their way, to {to}", others=f"goes to {to}")
+                # (a section whose servers are all here or a VPN's says nothing of how the ones elsewhere are asked)
+                apart_from_these = {dot[n] for n in dest if any(w not in ("lo", *vpns) for _, w, m in found if m == n) or not any(m == n for _, _, m in found)}
+                values = apart_from_these if apart_from_these - {"yes"} else values
             if values == {"yes"}:
                 return encrypted("DNS is encrypted (DNS over TLS) on every link lookups go to")
             if "no" in values or values - {"yes", "opportunistic", None}:
