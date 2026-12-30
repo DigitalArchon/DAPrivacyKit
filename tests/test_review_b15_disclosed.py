@@ -10,9 +10,11 @@ import pytest
 from conftest import detect, ev, make_host, make_scan
 from daprivacyscanner import context, report, server
 from daprivacyscanner.checks import network as N
+from daprivacyscanner import fix as F
 from daprivacyscanner.history import LastReport
 from daprivacyscanner.model import Status
 from daprivacyscanner.paths import PathResolver
+from daprivacyscanner.remote import gone_note
 from daprivacyscanner.runner import Runner
 from daprivacyscanner.tools import metadata as M
 from daprivacyscanner.tools import transfer as T
@@ -297,7 +299,63 @@ def test_a_list_of_paths_and_what_is_in_one_are_paths_from_start_to_end(tmp_path
                        ("removable drives, /mnt/client files/jones, tax, /srv/x", "removable drives, /mnt/[drive]/[redacted], /srv/x"),
                        ("/mnt/x (ext4), /mnt/y", "/mnt/[drive], /mnt/[drive]"), ("3 items, 5 MB", "3 items, 5 MB")):
         assert red.evidence({"kind": "count", "label": words, "value": 3})["label"] == left
+        assert " in " in words or red.evidence({"kind": "value", "label": "Also", "value": words})["value"] == left
+    # what the app adds after a path stays, and so does a sentence that goes on after one
+    for words, left in (("/media/alice/Backup/a, b (3 files) and 2 more", "/media/[redacted]/[drive]/[redacted] (3 files) and 2 more"),
+                       ("30 days in /mnt/Shots/a; 7 days in /mnt/Shots/b", "30 days in /mnt/[drive]/[redacted]; 7 days in /mnt/[drive]/[redacted]"),
+                       ("/srv/x, /mnt/Bob and Al", "/srv/x, /mnt/[drive]")):
         assert red.evidence({"kind": "value", "label": "Also", "value": words})["value"] == left
+
+
+def a_change(record, check_id="enc.trash"):
+    return {"id": "e1", "check_id": check_id, "title": "It", "applied": 1.0, "state": "applied", "records": [record]}
+
+
+@pytest.mark.parametrize("where", ["/media/alice/Backup", "/media/alice/Bob's Jones disk", "/media/alice/O'Brien and Jones"])
+@pytest.mark.parametrize("mounted", [True, False])
+def test_what_a_change_says_after_a_path_is_exported(cat, tmp_path, where, mounted):
+    """"1 item changed or replaced since the list was made: left as it is" was gone from the export, with the whole sentence after the first path."""
+    import types
+    files = tmp_path / "files"
+    files.mkdir()
+    for n in "abc":
+        (files / n).write_text(n)
+    a = F.DeleteFiles(files, sorted(files.iterdir()), "trashed files", f"{where}/.Trash-1000/files", whole=True)
+    (files / "b").unlink()
+    (files / "b").write_text("another by its name")
+    host = nas(tmp_path / "h", *([where] if mounted else []))
+    text = report.export_all(None, cat, [a_change(a.apply(types.SimpleNamespace(host=host)))], {}, "text", host, redact=True)
+    assert "Deleted 2 items of trashed files in /media/[redacted]/[drive]/.Trash-1000/files. 1 item changed or replaced since the list was made: left as it is" in text
+    assert "Jones" not in text and "Brien" not in text
+
+
+@pytest.mark.parametrize("name", ["Bob's Jones disk", "O'Brien Jones", "Jones' \"old\" disk", "Jones"])
+@pytest.mark.parametrize("home", [False, True])
+def test_a_command_quotes_a_name_with_an_apostrophe_in_pieces(cat, tmp_path, name, home):
+    """shlex.quote: 'Bob'"'"'s Jones disk'. What was quoted ended at the first of them, and "s Jones disk/dotfiles" was in what is shared."""
+    top = str(tmp_path / "home/alice") if home else "/media/alice"
+    for i, mounted in enumerate([[], [f"{top}/{name}"]]):
+        host = nas(tmp_path / f"h{i}", *([] if home else mounted))
+        path = f"{host.home}/{name}/Jones tax/netrc" if home else f"{top}/{name}/Jones tax/netrc"
+        record = {"kind": "chmod", "path": path, "display": path, "before": 0o644, "after": 0o600, "text": f"{path}: mode 644 → 600"}
+        text = report.export_all(None, cat, [a_change(record, "auth.plaintext_credentials")], {}, "text", host, redact=True)
+        assert "chmod 600 '" in text and "Jones" not in text and "Brien" not in text and "disk" not in text and "netrc" not in text, text
+        said = report.Redactor(host).text(f"Couldn't open {path!r} just now: No such file")
+        assert "Jones" not in said and "disk" not in said and said.endswith(" just now: No such file"), said
+
+
+@pytest.mark.parametrize("label", ["Smith and Jones", "Mt. Jones school", "Jones Inc. Backup", "Photos of the Jones", "Jones"])
+def test_a_share_that_has_gone_is_named_by_a_note_alone(cat, tmp_path, label):
+    """Unmounted since the scan, and not in fstab: only the note's words have it."""
+    host = nas(tmp_path)
+    note = {"kind": "limitation", "title": "A network share didn't answer", "text": gone_note(f"/mnt/{label}"), "related": []}
+    results = {"enc.trash": {"status": "pass", "summary": f"The trash is empty, but for /mnt/{label}.", "effective_severity": 0, "evidence": [
+        {"kind": "count", "label": f"Unencrypted Déjà Dup volumes in /mnt/{label} two", "value": 3}], "notes": [note]}}
+    red = report.Redactor(host).report({"results": results})["results"]["enc.trash"]
+    assert "Jones" not in json.dumps(red) and "school" not in json.dumps(red) and red["notes"][0]["text"].startswith("/mnt/[drive] didn't answer within 10 seconds, so it was left out")
+    assert red["summary"] == "The trash is empty, but for /mnt/[drive]."
+    # and where nothing else has it, a name goes on over a small word
+    assert "Jones" not in report.Redactor(host).text(f"Look on /mnt/{label} for it")
 
 
 def test_an_odd_text_doesnt_take_long():

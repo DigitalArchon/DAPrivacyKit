@@ -49,8 +49,12 @@ _WHOLE_MOUNT = re.compile(rf"({MOUNT_ROOTS})(?!\[drive\])[^/,;:()]*[^/\s,;:()](/
 _IN_A_LABEL = r"(?:[^/\s,;:()]|\([^()/\n]*\)|[,;:()](?=[^/\s,;:()]))+"
 _LABEL_WORDS = re.compile(rf"(?:{_IN_A_LABEL})?(?: {_IN_A_LABEL})*")
 _MOUNT = re.compile(rf"({MOUNT_ROOTS})(?!\[drive\])(?=[^/\s,;:()]|\([^()/\n]*\)|[,;:()][^/\s,;:()])")
-# a value or label that is a drive's path, or a list of them, or says what is in one ("Unencrypted volumes in /mnt/x/Jones, Bob")
-_NEXT_PATH = re.compile(r"(, (?=~?/)|\A[^/~]* in (?=/))")
+# in evidence: a list of paths, a label that says what is in one ("Unencrypted volumes in /mnt/x/Jones, Bob"), and what the app adds after a path
+_NEXT_PATH = re.compile(r"(, (?=~?/))")
+_IS_IN = re.compile(r"([^/~]* in )(/.*)", re.S)
+_COUNTED = re.compile(r"(?: \([\d.,]+ (?:files?|items?|folders?|bytes|[kKMGT]?i?B)\))?(?: and (?:\d+ )?more)?\Z")
+# remote.gone_note's: the only place a share that has gone is named
+_GONE = re.compile(r"(/.+?) didn't answer within \d")
 _DRIVES_ROOT = re.compile(MOUNT_ROOTS)
 _BELOW = re.compile(rf"(?:{MOUNT_ROOTS}|/media/)\[drive\]/(?!\[)")
 # where a drive is, in what is a path from start to end: its label is all of the name, whatever is in it
@@ -184,8 +188,11 @@ _EXTENSION = re.compile(r"\.[A-Za-z0-9]{1,10}$")
 _SENTENCES = _STOP_WORDS | _LINKING | frozenset("""a an the this these those it its i we they he she you my your our their there here now then not no never
     nothing only also still already too again but so if when where while because since until before after by for about every each both all any some""".split())
 _SHELLS = frozenset({"&&", "||", "|", ">", ">>", "<", "&"})
-# a full stop in a name, not after it: "St. Mary's", "J. Jones"
-_SHORTENED = re.compile(r"(?:\A|[^\w])(?:St|Dr|Mr|Mrs|Ms|Prof|Jr|Sr|No|Nr|Vol|[A-Z])\.\Z")
+# a full stop in a name, not after it: "St. Mary's", "J. Jones", "Smith Inc. Backup"
+_SHORTENED = re.compile(r"""(?:\A|[^\w])(?:St|Mt|Ft|Dr|Mr|Mrs|Ms|Mme|Prof|Rev|Hon|Sen|Gen|Col|Capt|Sgt|Lt|Jr|Sr|Inc|Ltd|Co|Corp|Bros|Assoc|Dept|Univ|No|Nr|Vol|Ave|
+    Rd|Blvd|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec|[^\W\d_a-z])\.\Z""", re.X)
+# a small word in the middle of one: "Smith and Jones", "Photos of the House"
+_IN_NAMES = _LINKING | {"a", "an", "the", "for", "by", "of"}
 
 
 def _label_end(s: str, i: int, known: bool = False) -> int:
@@ -217,6 +224,11 @@ def _label_end(s: str, i: int, known: bool = False) -> int:
     n = 1
     while n < len(words) and not stops(words[n - 1]):
         w = words[n]
+        if not known and w in _IN_NAMES:
+            on = next((k for k in range(n, len(words)) if words[k] not in _IN_NAMES), 0)
+            if on and words[on][:1].isupper():
+                n = on + 1
+                continue
         if not w or sentences(w) or w[0] in "-=" and len(w) > 1 or known and (w[0].islower() or w[0] == "(" or not letters(w)):
             break
         n += 1
@@ -226,6 +238,22 @@ def _label_end(s: str, i: int, known: bool = False) -> int:
     if s[i + len(label):i + len(label) + 1] in ("", " ", "\n") and not _SHORTENED.search(label):
         label = label.rstrip(".!?…") or label
     return i + len(label)
+
+
+def _closing(s: str, i: int, quote: str) -> int:
+    """Where what is quoted from s[i] on ends (`quote`, the character before it): not at an apostrophe in a name ("Bob's disk"), nor at one as a shell
+    command has it (shlex.quote: 'Bob'"'"'s disk') or as Python shows it (\\'). -1 where it doesn't, or `quote` is no quote."""
+    end = {"'": "'", '"': '"', "“": "”", "‘": "’"}.get(quote)
+    j = s.find(end, i) if end else -1
+    while j >= 0:
+        if end == "'" and s.startswith("""'"'"'""", j):
+            j += 5
+        elif s[j - 1] == "\\" and j > i or s[j + 1:j + 2].isalnum():
+            j += 1
+        else:
+            break
+        j = s.find(end, j)
+    return j
 
 
 class Redactor:
@@ -299,10 +327,13 @@ class Redactor:
         """Each drive `drives` finds in a text, with its label up to where that ends (_label_end), or in quotes up to the closing one."""
         out, i = [], 0
         while m := drives.search(s, i):
-            quote = {"'": "'", '"': '"', "“": "”", "‘": "’"}.get(s[m.start() - 1:m.start()], "") if m.start() > i else ""
-            end = re.compile(rf"[^/\n{quote}]*(?=[/{quote}])").match(s, m.end()) if quote else None
+            end = _closing(s, m.end(), s[m.start() - 1:m.start()]) if m.start() > i else -1
             out += [s[i:m.start()], self._hidden_drive(m.group(1)) if known else m.group(1) + "[drive]"]
-            i = end.end() if end else _label_end(s, m.end(), known)
+            if end < 0 or "\n" in s[m.end():end]:
+                i = _label_end(s, m.end(), known)
+            else:
+                below = s.find("/", m.end(), end)
+                i = below if below >= 0 else end
         return "".join(out) + s[i:]
 
     def _drives_in(self, s: str) -> str:
@@ -361,9 +392,8 @@ class Redactor:
         not looked at for a drive, which may be a share that is gone); else up to the last word with a "/" in it (a
         folder's name can have spaces), and on through the words of its last name, up to a word a sentence goes on with
         (_STOP_WORDS), an option, or a name with an extension."""
-        quote = before if before and before in "'\"" else ""
-        if quote:
-            j = s.find(quote, i)
+        if before and before in "'\"":
+            j = _closing(s, i, before)
             return j if j > 0 else len(s)
         m = _PATH_END.search(s, i + 2)
         window = s[i:m.start() if m else len(s)]
@@ -420,8 +450,11 @@ class Redactor:
         are a path from start to end), so a sentence that names one is redacted exactly, however its names run."""
         found = set(self.known)
         shown = [*((report or {}).get("results") or {}).values(), *(((report or {}).get("context") or {}).get("values") or {}).values()]
-        self.add_drives([v for r in shown for e in r.get("evidence") or [] for v in (e.get("label"), e.get("value") if e.get("kind") == "path" else None)]
-                        + [i for r in shown for i in r.get("items") or []])
+        labels = [e["label"] for r in shown for e in r.get("evidence") or [] if isinstance(e.get("label"), str)]
+        self.add_drives([*labels, *(m.group(2) for v in labels if (m := _IS_IN.fullmatch(v))),
+                         *(e.get("value") for r in shown for e in r.get("evidence") or [] if e.get("kind") == "path"),
+                         *(m.group(1) for r in shown for n in r.get("notes") or [] if (m := _GONE.match(str(n.get("text"))))),
+                         *(i for r in shown for i in r.get("items") or [])])
         for r in shown:
             for e in r.get("evidence") or []:
                 for key in ("label", "value"):
@@ -435,7 +468,14 @@ class Redactor:
                     v = self._home.sub("~", v)
                     if self.whole_path(v):
                         found.add(v)
-        self.known = sorted((p for p in found if self.path(p) != p), key=len, reverse=True)
+        self._known_too(found)
+
+    def add_homes(self, paths: Iterable[str]) -> None:
+        """Those of `paths` that are under home, each a path from start to end: a sentence that names one is redacted exactly."""
+        self._known_too({v for p in paths if isinstance(p, str) and (v := self._home.sub("~", p)).startswith("~/")})
+
+    def _known_too(self, found: set[str]) -> None:
+        self.known = sorted({p for p in {*self.known, *found} if self.path(p) != p}, key=len, reverse=True)
 
     def add_profiles(self, report: dict | None, entries: Iterable[dict] = ()) -> None:
         # Browser checks use MozProfile.label as an evidence label. Learn the
@@ -506,11 +546,20 @@ class Redactor:
         run; anything else as prose."""
         if not isinstance(s, str) or not s:
             return s
-        # (each path on a drive, in a list of them or after "… in", is one from start to end: its names can have commas and brackets)
-        s = "".join(self._whole_on_a_drive(p) if (m := _DRIVE.match(p)) and len(p) > m.end() else p for p in _NEXT_PATH.split(s))
         s = _DRIVE_FIRST.sub(r"\1[drive]", self._without_drives(s))
         t = self._profile_names(self._home.sub("~", s))
         return self._rest(self.path(t)) if self.whole_path(t) else self.text(s)
+
+    def listed(self, s: str, label: bool = False) -> str:
+        """An evidence's value or label: each path on a drive in a list of them, or after a label's "… in", is one from start to end, for its names can
+        have commas and brackets. Not for what else can hold a sentence after one (History's "Deleted 2 items in /mnt/x/files. 1 item changed since")."""
+        def whole(p: str) -> str:
+            if not _DRIVE.match(p):
+                return p
+            tail = m.start() if (m := _COUNTED.search(p)) else len(p)
+            return self._whole_on_a_drive(p[:tail]) + p[tail:]
+        said, rest = m.groups() if label and (m := _IS_IN.fullmatch(s)) else ("", s)
+        return self.value(said + "".join(map(whole, _NEXT_PATH.split(rest))))
 
     def _rest(self, s: str) -> str:
         s = _ALIAS_COMMAND.sub(r"\1[redacted]", _ACCOUNT_LINE.sub(r"\1[redacted]", s))
@@ -530,9 +579,9 @@ class Redactor:
         elif isinstance(out.get("value"), str):
             v = self._profile_names(self._home.sub("~", out["value"] if e.get("kind") != "path" else self._whole_on_a_drive(out["value"])))
             # evidence of the kind path is a path whole, whatever is in its names
-            out["value"] = self._rest(self.path(v)) if e.get("kind") == "path" and v.startswith("~/") else self.value(v)
+            out["value"] = self._rest(self.path(v)) if e.get("kind") == "path" and v.startswith("~/") else self.listed(v)
         label = str(out["label"])
-        out["label"] = "[redacted]" if e.get("named") and 0 < len(label) < SHORT else self.value(label)
+        out["label"] = "[redacted]" if e.get("named") and 0 < len(label) < SHORT else self.listed(label, True)
         return out
 
     def result(self, r: dict) -> dict:
@@ -800,7 +849,9 @@ def export_all(report: dict | None, catalogue: Catalogue, entries: list[dict], a
         assert host is not None                     # refused above
         red = Redactor(host)
         # (what a step changed is a path from start to end where it is one: its words and commands name the same)
-        red.add_drives([v for e in entries for r in e.get("records", []) for k, v in r.items() if k != "text"])
+        named = [v for e in entries for r in e.get("records", []) for k, v in r.items() if k != "text"]
+        red.add_drives(named)
+        red.add_homes(named)
         if report:
             report = red.report(report, entries)
         else:

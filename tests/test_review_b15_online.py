@@ -166,7 +166,7 @@ def test_a_routers_own_address_is_told_by_the_number_of_its_link(cat, tmp_path, 
     if "]:" in server:
         return                                          # (not how /etc/resolv.conf writes one)
     out, plain = detect(cat, "net.vpn_leaks", make_scan(host)), detect(cat, "net.dns_unencrypted", make_scan(host))
-    assert dns_in_tunnel(host) == [] and plain.status is Status.FAIL and "VPN" not in plain.summary
+    assert dns_in_tunnel(host) == [] and plain.status is (Status.FAIL if via else Status.UNKNOWN) and (not via or "VPN" not in plain.summary)
     assert out.status is (Status.FAIL if via else Status.UNKNOWN) and (not via or bool(dns_outside_tunnel(host)))
 
 

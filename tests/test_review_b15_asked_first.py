@@ -537,3 +537,63 @@ def test_what_is_asked_after_systemd_resolved_is_rejected_by_the_app_too(cat, tm
     host = mullvad(tmp_path, leaks, files={"/etc/resolv.conf": f"nameserver {STUB}\nnameserver {ROUTER}\n", "/etc/nsswitch.conf": "hosts: files dns\n"},
                    commands={"ip route get 192.168.1.1": "192.168.1.1 dev wlp0s20f3 src 192.168.1.5\n"})
     assert N.lookups(host) == (True, (ROUTER,), False) and said(cat, host)[0].status is Status.PASS and N.dns_outside_tunnel(host) == []
+
+
+def test_tailscales_own_answers_for_others(cat, tmp_path):
+    """Without systemd-resolved, Tailscale writes its own address to resolv.conf. The route to it is its tunnel's, and what it sends on isn't in one:
+    "inside the VPN tunnel (tailscale0), encrypted on their way" was a pass."""
+    split = {"/proc/net/route": "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\nwlp0s20f3\t00000000\t0101A8C0\t0003\t0\t0\t0\t00000000\n"}
+    ways = {"ip route get 100.100.100.100": "100.100.100.100 dev tailscale0 table 52 src 100.101.102.103\n", "ip route get 192.168.1.1": "192.168.1.1 dev wlp0s20f3\n"}
+    alone = {"ip -4 route get 1.1.1.1": "1.1.1.1 dev wlp0s20f3 src 192.168.1.5\n", "ip -6 route get 2606:4700:4700::1111": ""}
+    for i, (conf, status, words) in enumerate([("100.100.100.100", Status.UNKNOWN, "Tailscale's program on this computer (100.100.100.100)"),
+                                               (f"100.100.100.100 {STUB}", Status.UNKNOWN, "Tailscale's program"), (f"100.100.100.100 {ROUTER}", Status.FAIL, "sent unencrypted")]):
+        for full in (False, True):              # (beside another VPN that carries the traffic: whether Tailscale's go into that one isn't known either)
+            host = tunnel_host(tmp_path / f"{i}{full}", LEAKS, files=({} if full else split) | {"/etc/resolv.conf": "".join(f"nameserver {a}\n" for a in conf.split()),
+                               "/etc/nsswitch.conf": "hosts: files dns\n", "/sys/class/net/tailscale0/tun_flags": "0x1001\n"}, commands=ways | ({} if full else alone))
+            vpns = N.vpn_links(host)
+            assert {*vpns} == {"wg0", "tailscale0"} and N.carrying_vpn_links(host, vpns) == (["wg0"] if full else []) and N.dns_ways(host)[0] == []
+            leaks, plain = said(cat, host)
+            assert plain.status is status and words in plain.summary, plain.summary
+            assert leaks.status is (Status.PASS if not full else Status.FAIL if " " in conf else Status.UNKNOWN), leaks.summary
+    # its tunnel carries all of it (an exit node): so are they
+    host = tunnel_host(tmp_path / "exit", GONE, files={"/etc/resolv.conf": "nameserver 100.100.100.100\n", "/sys/class/net/tailscale0/tun_flags": "0x1001\n"},
+                       commands=ways | {"ip -4 route get 1.1.1.1": "1.1.1.1 dev tailscale0 table 52 src 100.101.102.103\n", "ip -6 route get 2606:4700:4700::1111": "2606:4700:4700::1111 dev tailscale0\n"})
+    assert "tailscale0" in N.carrying_vpn_links(host, N.vpn_links(host)) and [o.status for o in said(cat, host)] == [Status.PASS] * 2
+
+
+@pytest.mark.parametrize("conf", [STUB, f"{ROUTER} {STUB}", f"{TUNNEL} {STUB}"])
+@pytest.mark.parametrize("known", [True, False])
+def test_the_server_an_app_set_is_the_one_that_has_to_be_known(cat, tmp_path, conf, known):
+    """The app told systemd-resolved a server of the user's own whose way couldn't be read. Only resolv.conf's were looked at, and with a router in it
+    from before three checks passed; where systemd-resolved couldn't be asked at all, that router was "its DNS server ... as its settings ask"."""
+    own = FOREIGN.replace("Link 5 (wg0)", "Link 5 (wg0-mullvad)").replace(TUNNEL, "192.168.1.9")
+    host = mullvad(tmp_path, "", files={"/etc/resolv.conf": "".join(f"nameserver {a}\n" for a in conf.split()), "/etc/nsswitch.conf": "hosts: files dns\n"},
+                   commands={"ip route get 192.168.1.1": "192.168.1.1 dev wlp0s20f3 src 192.168.1.5\n", f"ip route get {TUNNEL}": f"{TUNNEL} dev wg0-mullvad\n"})
+    host.runner.outputs["resolvectl", "status"] = CommandResult((), 0, own) if known else CommandResult((), 124, "", "")
+    if not known and conf == STUB:
+        with pytest.raises(N.NoAnswer):
+            said(cat, host)
+        return
+    leaks, plain = said(cat, host)
+    assert leaks.status is Status.UNKNOWN and ("192.168.1.9" if known else "which DNS server its app set couldn't be read") in leaks.summary, leaks.summary
+    assert plain.status is (Status.WARN if known and TUNNEL in conf else Status.UNKNOWN), plain.summary
+    assert N.dns_ways(host)[0] == [] and N.dns_outside_tunnel(host) is None
+
+
+def test_its_global_servers_can_be_the_files_own(cat, tmp_path):
+    """While resolv.conf isn't its own, systemd-resolved takes the servers in it for its global ones: with the file its own it would have none."""
+    head = "Global\n         Protocols: -LLMNR -mDNS -DNSOverTLS DNSSEC=no/unsupported\n  resolv.conf mode: foreign\n"
+    link = "\nLink 2 (eth0)\n    Current Scopes: DNS\n         Protocols: +DefaultRoute -LLMNR -mDNS -DNSOverTLS DNSSEC=no/unsupported\n"
+    for i, (status, there) in enumerate([(f"{head}Current DNS Server: {ROUTER}\n       DNS Servers: {ROUTER}\n{link}", False), (f"{head}       DNS Servers: {ROUTER} 9.9.9.9\n{link}", True),
+                                         (f"{head}       DNS Servers: {ROUTER}\n{link}       DNS Servers: {ROUTER}\n", True)]):
+        host = asking(tmp_path / str(i), f"{ROUTER} {STUB}", status=status)
+        assert (ALONE in [s.title for s in steps(cat, host)]) is there
+
+
+def test_a_file_that_names_none_isnt_said_to_name_one(cat, tmp_path):
+    host = asking(tmp_path / "1", "search lan\n", "files resolve dns")
+    assert N.lookups(host) == (True, (), False) and [o.status for o in said(cat, host)] == [Status.PASS] * 2
+    host = asking(tmp_path / "2", "127.0.0.1", "files resolve dns")            # (it does name one: whom that asks isn't known, and both say so)
+    assert [o.status for o in said(cat, host)] == [Status.UNKNOWN] * 2
+    step, = [s for s in steps(cat, asking(tmp_path / "3", "search lan\n", "files dns resolve", LEAKS)) if s.title == ALONE]
+    assert "/etc/resolv.conf names no DNS server: programs ask one on this computer (127.0.0.1) before systemd-resolved" in step.text

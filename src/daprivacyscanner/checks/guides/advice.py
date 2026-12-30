@@ -792,17 +792,21 @@ def vpn_leaks(check, scan, outcome):
 
 def order_steps(host) -> list[Step]:
     """What to do where programs ask another server before or after systemd-resolved (network.lookups), whatever that one is set to."""
-    from ..network import _resolved_runs, lookups, nm_connections, resolved_destinations, resolved_links
+    from ...vpn import resolver_addresses
+    from ..network import _resolved_runs, lookups, nameservers, nm_connections, resolved_destinations, resolved_links
     asks = lookups(host)
     # (only where it is known to run: a computer whose resolv.conf names it alone, and that doesn't have it, looks up nothing)
     if not asks.servers or asks.resolved is None or not (asks.resolved or asks.after) or not _resolved_runs(host):
         return []
     manager = nm_connections(host) is not None
-    if not manager and not resolved_destinations(resolved_links(host)):
-        return []                                               # (asked alone it had no server to ask, and nothing gave it one: no lookup worked)
+    if not manager:             # asked alone it has to have a server of its own: its global ones can be this file's, which it reads while the file isn't its own
+        asked = resolved_destinations(resolved_links(host))
+        if not any(a not in asks.servers or name != "Global" for name, found in resolver_addresses(host).items() if name in asked for a in found):
+            return []
     one = len(asks.servers) == 1
     return [Step("Have programs ask systemd-resolved alone",
-                 f"/etc/resolv.conf names {', '.join(asks.servers[:3])}: programs ask {'it' if one else 'them'} "
+                 (f"/etc/resolv.conf names {', '.join(asks.servers[:3])}: programs ask {'it' if one else 'them'} " if nameservers(host) else
+                  f"/etc/resolv.conf names no DNS server: programs ask one on this computer ({asks.servers[0]}) ")
                  + ("whenever systemd-resolved doesn't answer" if asks.resolved else "before systemd-resolved") + ", whatever systemd-resolved's own settings say. "
                  "The first command shows whether the file is a link; the second makes it systemd-resolved's own, which names it alone. "
                  + ("NetworkManager then hands it each network's DNS servers. " if manager else "") + "A program that writes the file itself (a VPN's app, resolvconf) may write it again.",

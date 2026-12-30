@@ -95,8 +95,9 @@ carried out.
    root may read is done without, never an error), another drive's whose name begins the same (`Backup 2024 Jones`, where `Backup` is known) goes to its end, and what
    somebody named below it goes as it does under the home, in a sentence too (a comma in a label had cut it short). Where a label ends in a sentence is
    `_label_end`'s: at a separator, a full stop (not "St." or an initial's) or a word a sentence goes on with, in quotes at the closing one, and past any
-   word when a folder follows (`/media/jo/my backup/jones`), so that "Kept on /mnt/backup. Nothing on it is encrypted" keeps its "Nothing". In a value,
-   each path of a list is one from start to end. One many computers have ("laptop",
+   word when a folder follows (`/media/jo/my backup/jones`), so that "Kept on /mnt/backup. Nothing on it is encrypted" keeps its "Nothing". An apostrophe
+   in a quoted name isn't the end of it, however a shell command or Python writes it (`_closing`). In evidence, each path of a list is one from start to
+   end (`listed`); History's words are sentences, and what they say after a path stays ("1 item changed since"). One many computers have ("laptop",
    "linux"), an ordinary word elsewhere, goes from the result that gives and quotes it. What the app keeps between runs
    is the least that does the job ([section 14](#14-what-the-app-stores)), and "Export everything" hands all of
    it over. An export is a file readable by the user alone (0600), whether `--export` writes it or the window's
@@ -1103,9 +1104,11 @@ doesn't answer or fails, never on "no such name", and none after the third; a li
 counts, and `#` in the middle of one begins no comment. A file that names no server has 127.0.0.1 asked. A stub in resolv.conf counts for nothing where systemd-resolved doesn't run. systemd-resolved is asked first where `resolve` comes before `dns` and it runs (Arch's has it as it comes), or where its stub is the first
 server: named anywhere in the file had been enough, and with the router first, three checks said that DNS was protected. Where the router or another server is asked beside it, that is
 said and never passes, and the guides have the step that makes systemd-resolved the only one (`order_steps`; only where it is known to run: without it, a
-resolv.conf that names it alone would leave no DNS, and so it would where it has no server and there is no NetworkManager to give it one). Where the VPN's own server comes first and systemd-resolved after it (the resolvconf package), systemd-resolved is
+resolv.conf that names it alone would leave no DNS, and so it would where it has no server but the file's own, which it reads while the file isn't its own, and there is no NetworkManager to give it one). Where the VPN's own server comes first and systemd-resolved after it (the resolvconf package), systemd-resolved is
 judged by its own settings for what the first doesn't answer: into the tunnel as well is a pass, to the Wi-Fi's router a leak, and the names with a server of their own are said there too. An app that rejects lookups to others' servers lets out those it set
-(`_let_out`: on its tunnel's link): a router resolv.conf still names from before the VPN is rejected, and systemd-resolved answers. A file that isn't there or can't be read is unknown, never
+(`_let_out`: on its tunnel's link; it is that one's way that has to be known, `app_servers_unsure`): a router resolv.conf still names from before the VPN is rejected, and
+systemd-resolved answers. Tailscale's own address (100.100.100.100, which it writes to resolv.conf where there is no systemd-resolved) is routed to its tunnel and answered on this
+computer, by a program that asks the network's servers for the rest: no lookup is in a tunnel for that, unless Tailscale carries the traffic (`_asked_by`). A file that isn't there or can't be read is unknown, never
 systemd-resolved. A `resolvectl status` that failed is no answer (unknown),
 not a computer without systemd-resolved: only where it says that the service isn't there, or can't be started (`NOT_RESOLVED`), or there is neither the command
 or a system bus (`NO_BUS`: a container) nor `/run/systemd/resolve`, and resolv.conf doesn't name the stub, is it one (what it said isn't repeated where a delegate's name is in it); a link or delegate that went as it was being listed is asked about again, once. A DNS delegate (systemd 258: a file in dns-delegate.d, listed by
