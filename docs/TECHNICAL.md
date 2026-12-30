@@ -79,7 +79,8 @@ carried out.
    and Retire a drive gives, and never runs, the commands that overwrite a whole hard disk.
 9. **Exports.** A report can be exported as text or JSON, redacted for sharing (`report.Redactor`: a path under the
    home folder goes whole, wherever it appears: one the report names as a path is replaced exactly, longest first; one
-   in a sentence is taken to its quote, to what is on the disk, or to the last word with a "/" and on through its last
+   in a sentence is taken to its quote, to what is on the disk (each name there by the whole of it, whatever is in it: `_Disk`, which never looks at a network share or
+   through a link to one, for a look at one that has gone doesn't come back, but for the share home itself is on), or to the last word with a "/" and on through its last
    name's words up to a word a sentence goes on with; in a folder of the user's own nothing after `~/` stays, in a
    dot-folder the programs' folders stay up to the first name with a space, a character beyond letters, digits and
    `._+@-`, or anything in a trash folder's files). A computer's, account's or network's name of one or two letters is
@@ -1107,12 +1108,16 @@ counts, and `#` in the middle of one begins no comment. A file that names no ser
 can't be read is no proof), for a program can answer it and send every name to the router. A stub in resolv.conf counts for nothing where systemd-resolved doesn't run. systemd-resolved is asked first where `resolve` comes before `dns` and it runs (Arch's has it as it comes), or where its stub is the first
 server: named anywhere in the file had been enough, and with the router first, three checks said that DNS was protected. Where the router or another server is asked beside it, that is
 said and never passes, and the guides have the step that makes systemd-resolved the only one (`order_steps`; only where it is known to run: without it, a
-resolv.conf that names it alone would leave no DNS, and so it would where it has no server but the file's own, which it reads while the file isn't its own, and there is no NetworkManager to give it one). Where the VPN's own server comes first and systemd-resolved after it (the resolvconf package), systemd-resolved is
+resolv.conf that names it alone would leave no DNS, and so it would where it has no server but the file's own, which it reads while the file isn't its own: with NetworkManager too, which has
+given it those of every network it manages already, or doesn't, with `systemd-resolved=false`, or ifupdown's card). Where the VPN's own server comes first and systemd-resolved after it (the resolvconf package), systemd-resolved is
 judged by its own settings for what the first doesn't answer: into the tunnel as well is a pass, to the Wi-Fi's router a leak, and the names with a server of their own are said there too. An app that rejects lookups to others' servers lets out those it set
 (`_let_out`: on its tunnel's link; it is that one's way that has to be known, `app_servers_unsure`): a router resolv.conf still names from before the VPN is rejected, and
 systemd-resolved answers. Tailscale's own address (100.100.100.100, which it writes to resolv.conf where there is no systemd-resolved) is routed to its tunnel and answered on this
 computer, by a program that asks the network's servers for the rest: no lookup is in a tunnel for that, unless Tailscale carries the traffic (`_asked_by`), and whether what that program asks is encrypted is unknown, never a finding; it is the same where
-systemd-resolved has that address, as a global server or its link's, and where another program on this computer is asked first and that one next. Servers that systemd-resolved
+systemd-resolved has that address, as a global server or its link's, and where another program on this computer or a VPN's server is asked beside it. So is any server
+that is on this computer judged by the program that answers there, whether resolv.conf names it or systemd-resolved asks it (`DNS=127.0.0.1:5353`): an encrypting one that is known (`local_dns_answerer`, by
+the port that is asked) is a pass, any other unknown, and one in a container or a virtual machine always unknown, for no process seen here is it. "Sent unencrypted" is said only of a
+server elsewhere. A VPN that carries some networks only and whose server systemd-resolved asks for every name has them in its tunnel, as where resolv.conf names it. Servers that systemd-resolved
 read from resolv.conf are told as the file's own however either writes them (`file_servers`, `one_way`). A file that isn't there or can't be read is unknown, never
 systemd-resolved. A `resolvectl status` that failed is no answer (unknown),
 not a computer without systemd-resolved: only where it says that the service isn't there, or can't be started (`NOT_RESOLVED`), or there is neither the command
@@ -3447,10 +3452,13 @@ is no lapse (`presentationBusy`), and isn't shown by What it changed… either (
   another, the nearest one's line decides what becomes of a file (`guides.rule_over`; tried with systemd-tmpfiles): so one taken out of the rule inside another that stays gets a
   line that keeps it (`x`), for without any the outer one's took it on; that line stays, whatever becomes of the outer one's. systemd-tmpfiles knows the folders inside by
   the words of their paths, so of a folder the rule has by two paths (`~/Pictures` a link to another drive's, and Spectacle saving by that one's) both lines reach the files, and the one that empties
-  it soonest wins: the check says what comes of that, and the rule is written with each folder by its one path (`guides.in_place`, `rule_in_place`; held against systemd-tmpfiles on
-  random rules). The line that keeps a folder taken out is written by those words too, whatever reaches the folder at the time: a link can be a folder again, a drive's mount be gone, and
-  the outer folder be put in the rule afterwards. A line of the user's own that keeps a pattern (`x ~/Pictures/Screenshots/keep-*.png`) can't be kept in what the app writes, so the guide
-  changes nothing while there is one, and says so (`kept_by_hand`). Files are counted by where they really are, once, and paths shown as the user knows them (`as_known`: by `~/Pictures`, not by
+  it soonest wins: the check says what comes of that. A change of one folder leaves every line the words it was written with (`guides.rule_with`; held against systemd-tmpfiles on random
+  rules, and on random sequences of options, undos, links and mounts): a link can be a folder again and a folder a link, and lines written anew by where they led just then lost what was to be
+  kept. The line that keeps a folder taken out is written by every path the folder is known by (`by_links`), whatever reaches it at the time, and one with a gentler line of its own inside
+  a folder the rule empties has that by the outer one's words too. What can't be foreseen is a link made afterwards, by another name, onto a folder that is kept, or away and back to where an
+  older line still names it: the check then says what comes of it, and "Stop deleting" names such a line. A desktop's own folder that was taken out isn't put back with the other ones; it has a step
+  of its own. A line that the app didn't write and can't judge (`by_hand`: `x ~/Pictures/Screenshots/keep-*.png`, another type such as `X` or `e!`, anything after the path, which systemd takes for
+  a mode, or an age that counts when a file was looked at) makes the check unknown, and the guide changes nothing while there is one, and says which. Files are counted by where they really are, once, and paths shown as the user knows them (`as_known`: by `~/Pictures`, not by
   what it is a link to). A folder of the rule that has become a link since is one it does nothing with, and can be taken out. The check says what a rule in place takes besides, one that reaches other folders, and one that isn't applied since its timer doesn't run.
 - **Before you travel** (`tools/travel.py`): the scan's own checks that matter on a trip, with their last
   results and buttons. No detection of its own.
