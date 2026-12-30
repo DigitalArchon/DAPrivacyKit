@@ -437,6 +437,37 @@ def test_a_folder_that_takes_longer_to_list_than_a_look_is_still_gone_through(ho
     assert p.rest is None and seen == [".Trash-1000/files/a", "Work/.DS_Store"]
 
 
+@skip_if_root
+def test_a_folder_that_isnt_known_to_be_empty_isnt_said_to_be(host, monkeypatch):  # noqa: F811
+    """Windows's bin can be read, and the one account's in it not: "(the folder, with everything in it)", which "holds no files any more"."""
+    top = host.root / STICK.lstrip("/")
+    fill(top, {"$RECYCLE.BIN/S-1-5-21-1/secret.docx": "x", ".Trash-1001/files/a": "x"})
+    shut = top / "$RECYCLE.BIN/S-1-5-21-1"
+    shut.chmod(0)
+    try:
+        group, = handover.plan(host, STICK).to_dict()["groups"]
+        assert {*group["folders"]} == {"$RECYCLE.BIN", ".Trash-1001"} and group["shut"] == ["$RECYCLE.BIN"]
+        assert not any("which holds no files" in s for s in handover.plan(host, STICK).to_dict()["steps"])
+        done = handover.clean(host, handover.plan(host, STICK))
+        assert done.deleted == 1 and done.to_dict()["left"] == [f"{STICK}/$RECYCLE.BIN"]
+    finally:
+        shut.chmod(0o700)
+
+
+def test_folders_that_are_still_there_are_named(host, monkeypatch):  # noqa: F811
+    """"Deleted 0 files", in green, of empty folders that couldn't be removed; and the same of those that were."""
+    top = host.root / STICK.lstrip("/")
+    fill(top, {})
+    (top / ".Trash-1001/files").mkdir(parents=True)
+    p = handover.plan(host, STICK)
+    (top / ".Trash-1001/files/new").write_text("x")
+    done = handover.clean(host, p)
+    assert (done.deleted, done.left) == (0, [f"{STICK}/.Trash-1001"]) and (top / ".Trash-1001/files/new").exists()
+    (top / ".Trash-1001/files/new").unlink()
+    done = handover.clean(host, handover.plan(host, STICK))
+    assert (done.deleted, done.left) == (0, []) and os.listdir(top) == []
+
+
 # ------------------------------------------------------------------ another drive at the same place
 
 def lsblk_says(host, uuid: str) -> None:  # noqa: F811

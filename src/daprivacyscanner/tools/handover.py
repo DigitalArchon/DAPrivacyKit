@@ -141,6 +141,7 @@ class Group:
     folders: list[str] = field(default_factory=list)      # folders removed whole (relative to the drive)
     part: str = ""                                        # the one of them this look didn't see all of
     since: str = ""                                       # the one an earlier look had begun with: what that saw isn't listed
+    shut: list[str] = field(default_factory=list)         # those of them with something that couldn't be looked into
     files: list[Path] = field(default_factory=list)       # every file to delete
     actions: list[DeleteFiles] = field(default_factory=list)
     bytes: int = 0
@@ -149,7 +150,7 @@ class Group:
         title, text = GROUPS[self.id]
         rel = [str(f.relative_to(top)) for f in self.files[:LIST_LIMIT]]
         return {"id": self.id, "title": title, "text": text, "count": len(self.files), "bytes": self.bytes,
-                "folders": self.folders, "part": self.part, "since": self.since, "files": rel, "more": max(0, len(self.files) - LIST_LIMIT)}
+                "folders": self.folders, "part": self.part, "since": self.since, "shut": self.shut, "files": rel, "more": max(0, len(self.files) - LIST_LIMIT)}
 
 
 @dataclass
@@ -192,7 +193,12 @@ class Plan:
                 "lost_found": self.lost_found,
                 "unreadable": self.unread[:LIST_UNREAD], "unreadable_count": len(self.unread),
                 "in_use": self.in_use,
-                "steps": [a.describe() for a in self.actions]}
+                "steps": [self._step(a) for a in self.actions]}
+
+    def _step(self, a: DeleteFiles) -> str:
+        if not a.files and a.root in {self.top / f for g in self.groups for f in (g.since, *g.shut) if f}:      # ("which holds no files" isn't known)
+            return f"Remove {a.display_root} ({a.label}) if nothing is left in it, and the empty folders and links in it"
+        return a.describe()
 
 
 def find(host: Host, mount: str) -> Drive:
@@ -313,7 +319,7 @@ def plan(host: Host, mount: str, on: Rest | None = None) -> Plan:
         """The folder `way`, the last of it in the folder open as `fd`: every file in it, however deep."""
         folder = top.joinpath(*way)
         files: list[Path] = []
-        size = 0
+        size, unread = 0, len(p.unread)
         at = on.within if on is not None and [*on.folder, on.name] == way else None
 
         def enter(sub: int, below: list[str]) -> list[str]:
@@ -344,6 +350,8 @@ def plan(host: Host, mount: str, on: Rest | None = None) -> Plan:
             g.folders.append("/".join(way))
             g.part = g.folders[-1] if full else g.part
             g.since = g.folders[-1] if at is not None else g.since
+            if len(p.unread) > unread:
+                g.shut.append(g.folders[-1])
             g.files += files
             g.bytes += size
             # the folder itself, and the links and empty folders in it, once all of it was seen: what is past this look's end
@@ -442,9 +450,10 @@ class Done:
     deleted: int = 0
     skipped: int = 0
     lines: list[str] = field(default_factory=list)
+    left: list[str] = field(default_factory=list)       # folders that were to go whole, and are still there
 
     def to_dict(self) -> dict:
-        return {"deleted": self.deleted, "skipped": self.skipped, "lines": self.lines}
+        return {"deleted": self.deleted, "skipped": self.skipped, "lines": self.lines, "left": self.left}
 
 
 def _holds_more(a: DeleteFiles) -> bool:
@@ -475,6 +484,7 @@ def clean(host: Host, p: Plan) -> Done:
     ctx = FixContext(host, Path(os.devnull))        # DeleteFiles keeps no backups
     out = Done()
     begun = {p.top / g.since for g in p.groups if g.since}
+    whole = [a for a in p.actions if a.remove_root]
     for a in p.actions:
         if a.root in begun and a.remove_root and _holds_more(a):       # what an earlier list had of it wasn't deleted
             a.remove_root = False
@@ -483,5 +493,6 @@ def clean(host: Host, p: Plan) -> Done:
         out.deleted += rec["deleted"]
         out.skipped += rec["skipped"]
         out.lines.append(rec["text"])
+    out.left = [a.display_root for a in whole if os.path.lexists(a.root)]
     os.sync()
     return out

@@ -597,15 +597,20 @@ def test_the_real_clean_up_goes_by_the_nearest_folders_line(tmp_path, lines, gon
     assert [f for f in files if not (tmp_path / f).exists()] == gone
 
 
-def test_a_folder_reached_through_a_link_or_a_mount_is_reached_by_no_line(tmp_path, monkeypatch):
+def test_a_folder_that_is_a_link_or_a_mount_is_reached_by_no_line_around_it(tmp_path, monkeypatch):
     from daprivacyscanner.checks.guides import rule_over
     (tmp_path / "a/b/c").mkdir(parents=True)
     (tmp_path / "a/link").symlink_to("b")
-    folders = {str(tmp_path / "a"): "e", str(tmp_path / "a/link/c"): "e"}
-    assert rule_over(folders, tmp_path / "a/b/c") == str(tmp_path / "a") and rule_over(folders, tmp_path / "a/link") is None
-    assert rule_over(folders, tmp_path / "a/link/c") == str(tmp_path / "a/link/c") and rule_over(folders, tmp_path) is None
+    a, linked = str(tmp_path / "a"), str(tmp_path / "a/link/c")
+    assert rule_over({a: "e"}, tmp_path / "a/b/c") == rule_over({a: "e"}, linked) == a       # (the same folder, by two paths)
+    assert rule_over({a: "e"}, tmp_path / "a/link") is None and rule_over({a: "e"}, tmp_path) is None
+    # a line for the folder by another path isn't known for the inner one's: both reach it, and the one that empties it soonest decides
+    for one, other, over in (("30", "7", linked), ("7", "30", a)):
+        folders = {a: f"e x - - - cmM:{one}d", linked: f"e x - - - cmM:{other}d"}
+        assert rule_over(folders, tmp_path / "a/b/c") == rule_over(folders, linked) == over
+    assert rule_over({a: "e", linked: "x"}, linked) == a and rule_over({linked: "x"}, tmp_path / "a/b/c") == linked
     monkeypatch.setattr(os.path, "ismount", lambda p: str(p) == str(tmp_path / "a/b"))
-    assert rule_over(folders, tmp_path / "a/b/c") is None and rule_over({str(tmp_path / "a/b"): "e"}, tmp_path / "a/b/c")
+    assert rule_over({a: "e"}, tmp_path / "a/b/c") is None and rule_over({str(tmp_path / "a/b"): "e"}, tmp_path / "a/b/c")
 
 
 def test_what_is_taken_out_of_the_rule_is_kept_though_the_folder_around_it_is_emptied(tmp_path, cat):
@@ -640,9 +645,15 @@ def test_one_the_rule_reaches_through_the_folder_around_it_is_said_and_can_be_ta
     step = next(s for s in guided(cat, h) if s.title.startswith("The folder Spectacle saves to"))
     assert step.text.endswith("The rule empties it now: ~/Pictures/Screenshots (after 30 days), which it is in.")
     assert go(h, opts[f"Stop deleting what is in ~/{INNER}"]).ok and rule(h).splitlines()[1:] == [OUTER_30, KEPT]
-    # and the outer one taken out as well: a line that keeps a folder has nothing to keep it from
+    # and the outer one taken out as well: the line that keeps the inner one stays, for when the outer one is emptied again
     assert go(h, looked(cat, h)[1]["Stop deleting what is in ~/Pictures/Screenshots"]).ok
-    assert rule(h).splitlines()[1:] == [] and looked(cat, h)[0].summary.startswith("3 screenshots")
+    o, opts = looked(cat, h)
+    assert rule(h).splitlines()[1:] == [KEPT] and o.summary.startswith("3 screenshots and screen recordings are kept; the oldest")
+    assert not [e for e in o.evidence if "rule" in e.label.lower()]                    # (a rule that deletes nothing)
+    h.runner.handlers["systemctl"] = FakeUserSystemctl({TMPFILES_TIMER: "disabled"})
+    assert "isn't applied" not in looked(cat, h)[0].summary
+    assert "What is in ~/" + INNER + " is still left alone." in opts["Keep screenshots for 30 days"].side_effects
+    assert go(h, opts["Keep screenshots for 30 days"]).ok and rule(h).splitlines()[1:] == [KEPT, OUTER_30]
 
 
 def test_a_folder_with_a_time_of_its_own_isnt_emptied_now_by_the_one_around_it(tmp_path, cat, monkeypatch):
@@ -668,3 +679,113 @@ def test_a_folder_left_alone_that_no_program_saves_to_has_a_step(tmp_path, cat):
     step = next(s for s in guided(cat, h) if s.title == f"A folder the rule leaves alone: ~/{INNER}")
     assert [o.label for o in step.options] == [f"Delete everything in ~/{INNER} after {n} days" for n in (30, 90)]
     assert not any("Another folder" in s.title for s in guided(cat, h))
+
+
+def test_what_was_to_be_kept_stays_though_the_folder_around_it_is_taken_out_and_put_back(tmp_path, cat, monkeypatch):
+    """The line that keeps it was dropped with the outer one's, and "Keep screenshots for 30 days", chosen again, deleted what "is kept from then on"."""
+    h = shots(tmp_path, NESTED, rule=f"{OUTER_30}\n{KEPT}\n")                         # (no program saves there now)
+    real = time.time
+    monkeypatch.setattr(time, "time", lambda: real() + 60 * 86400)
+    assert go(h, looked(cat, h)[1]["Stop deleting what is in ~/Pictures/Screenshots"]).ok
+    assert go(h, looked(cat, h)[1]["Keep screenshots for 30 days"]).ok
+    assert (h.home / INNER / "take.webm").exists() and (h.home / INNER / "more/b.webm").exists() and not (h.home / "Pictures/Screenshots/a.png").exists()
+
+
+def linked(tmp_path, saves: str, rule: str = ""):
+    """Pictures is a link to another drive's, say."""
+    h = shots(tmp_path, {"data/Pictures/Screenshots/a.png": "x", "data/Pictures/Screenshots/Recordings/take.webm": "x"}, saves, rule)
+    (h.home / "Pictures").symlink_to(h.home / "data/Pictures")
+    return h
+
+
+REC = "data/Pictures/Screenshots/Recordings"
+
+
+@pytest.mark.skipif(not shutil.which("systemd-tmpfiles"), reason="needs systemd-tmpfiles")
+@pytest.mark.parametrize("saves", [REC, "Pictures/Screenshots/Recordings"])
+@pytest.mark.parametrize("stopped", [False, True])
+def test_a_folder_by_two_paths_is_one_to_the_rule(tmp_path, cat, saves, stopped):
+    """Spectacle saves by the path that Pictures leads to. The inner folder's line had that one and the outer's the other: systemd took them for two folders,
+    and the recordings to be kept for 90 days, or for good, went with the screenshots after 30."""
+    h = linked(tmp_path, saves)
+    opts = looked(cat, h)[1]
+    assert go(h, opts[f"Delete everything in ~/{REC} after 90 days"]).ok
+    assert go(h, looked(cat, h)[1]["Keep screenshots for 30 days"]).ok
+    if stopped:
+        assert go(h, looked(cat, h)[1][f"Stop deleting what is in ~/{REC}"]).ok
+    outer = "e ~/data/Pictures/Screenshots - - - cmM:30d"
+    assert rule(h).splitlines()[1:] == [f"x ~/{REC}" if stopped else f"e ~/{REC} - - - cmM:90d", outer]
+    o, _ = looked(cat, h)
+    assert o.summary.startswith("1 screenshot or screen recording is kept for good outside" if stopped else "2 screenshots and screen recordings are kept, each for at most 90"), o.summary
+    copy = tmp_path / "copy.conf"
+    copy.write_text((h.home / RULE).read_text().replace(":30d", ":0"))
+    subprocess.run(["systemd-tmpfiles", "--user", "--clean", str(copy)], capture_output=True, timeout=60)
+    assert (h.home / REC / "take.webm").exists() and not (h.home / "data/Pictures/Screenshots/a.png").exists()
+
+
+@pytest.mark.skipif(not shutil.which("systemd-tmpfiles"), reason="needs systemd-tmpfiles")
+def test_a_rule_that_has_two_paths_for_one_is_said_as_it_works_and_put_right(tmp_path, cat):
+    """As 0.1.0b14 and before wrote it."""
+    h = linked(tmp_path, REC, rule=f"e ~/{REC} - - - cmM:90d\n{OUTER_30}\n")
+    o, opts = looked(cat, h)
+    assert o.status is Status.PASS and o.summary.startswith("2 screenshots") and "at most 30 days" in o.summary            # (both go after 30)
+    assert "90" not in " ".join(str(e.value) for e in o.evidence)
+    copy = tmp_path / "copy.conf"
+    copy.write_text((h.home / RULE).read_text().replace(":30d", ":0"))
+    (h.home / REC / "two.webm").write_text("x")
+    subprocess.run(["systemd-tmpfiles", "--user", "--clean", str(copy)], capture_output=True, timeout=60)
+    assert not (h.home / REC / "two.webm").exists()
+    assert go(h, opts["Keep screenshots for 90 days"]).ok
+    assert rule(h).splitlines()[1:] == [f"e ~/{REC} - - - cmM:90d", "e ~/data/Pictures/Screenshots - - - cmM:90d"]
+    # only the outer line: what is in the inner one goes by it too
+    h = linked(tmp_path / "2", REC, rule=OUTER_30 + "\n")
+    assert "at most 30 days" in looked(cat, h)[0].summary
+
+
+def test_one_folder_that_is_the_desktops_and_the_users_choice_counts_once(tmp_path, cat):
+    h = linked(tmp_path, "data/Pictures/Screenshots")
+    o, opts = looked(cat, h)
+    assert o.summary.startswith("2 screenshots") and [*opts] == ["Keep screenshots for 30 days", "Keep screenshots for 90 days"]
+
+
+def test_a_rules_lines_by_one_path_each(tmp_path):
+    from daprivacyscanner.checks.guides import rule_in_place
+    (tmp_path / "real/in it").mkdir(parents=True)
+    (tmp_path / "link").symlink_to("real")
+    a, b = f"{tmp_path}/link/in it", f"{tmp_path}/real/in it"
+    for one, other, left in ((f'e "{a}" - - - cmM:90d', f'e "{b}" - - - cmM:30d', f'e "{b}" - - - cmM:30d'), (f'e "{a}" - - - cmM:7d', f'e "{b}" - - - cmM:30d', f'e "{b}" - - - cmM:7d'),
+                             (f'e "{a}" - - - cmM:90d', f'x "{b}"', f'e "{b}" - - - cmM:90d'), (f'x "{a}"', "", f'x "{b}"')):
+        assert rule_in_place(tmpfiles_folders(f"{one}\n{other}\n")[0]) == rule_in_place(tmpfiles_folders(f"{other}\n{one}\n")[0]) == {b: left}
+
+
+def test_a_file_the_rule_leaves_alone_is_left_alone(tmp_path, cat, monkeypatch):
+    """A line somebody wrote for one file: "is still left alone", and the option deleted it."""
+    h = shots(tmp_path, {"Pictures/Screenshots/a.png": "x", "Pictures/Screenshots/best.png": "x", "Pictures/Screenshots/letter.odt": "x"},
+              rule=f"{OUTER_30}\nx ~/Pictures/Screenshots/best.png\nx ~/Pictures/Screenshots/letter.odt\n")
+    real = time.time
+    monkeypatch.setattr(time, "time", lambda: real() + 100 * 86400)
+    o, opts = looked(cat, h)
+    assert o.status is Status.PASS and "isn't screenshots" not in o.summary            # (nor does it take the letter)
+    assert "A file the rule leaves alone: ~/Pictures/Screenshots/best.png" in [s.title for s in guided(cat, h)]
+    assert go(h, opts["Keep screenshots for 90 days"]).ok
+    assert sorted(os.listdir(h.home / "Pictures/Screenshots")) == ["best.png", "letter.odt"]
+
+
+def test_a_line_with_a_slash_at_its_end_names_the_same_folder(tmp_path, cat):
+    """systemd takes it off. The warning of what else is deleted was gone, and the guide ended in an error."""
+    h = shots(tmp_path, {"Pictures/Screenshots/a.png": "x", "Pictures/Screenshots/letter.odt": "x"}, rule="e ~/Pictures//Screenshots/ - - - cmM:30d\n")
+    assert "also deletes 1 file in the same folder that isn't" in looked(cat, h)[0].summary
+    h = shots(tmp_path / "2", {"Pictures/Screenshots/a.png": "x", "Pictures/Old/b.png": "x"}, rule="e ~/Pictures/Old/ - - - cmM:30d\n")
+    assert go(h, looked(cat, h)[1]["Stop deleting what is in ~/Pictures/Old"]).ok and rule(h).splitlines()[1:] == []
+    # the first of two lines for one folder counts, but for one that keeps it, which keeps it from an outer one alone
+    assert tmpfiles_folders("e /a/b - - - cmM:30d\ne /a/b/ - - - cmM:7d\n")[0] == {"/a/b": "e /a/b - - - cmM:30d"}
+    assert tmpfiles_folders("x /a/b\ne /a/b - - - cmM:7d\nx /a/b\n")[0] == {"/a/b": "e /a/b - - - cmM:7d"}
+
+
+def test_a_folder_of_the_rule_that_is_a_link_by_now_can_be_taken_out(tmp_path, cat):
+    """"Still deletes what is in it", which it doesn't, with nothing to do about it."""
+    h = shots(tmp_path, {"Data/shots/a.png": "x", "Pictures/Screenshots/a.png": "x"}, rule=f"{OUTER_30}\ne ~/Pictures/Old - - - cmM:30d\n")
+    (h.home / "Pictures/Old").symlink_to(h.home / "Data/shots")
+    step = next(s for s in guided(cat, h) if "~/Pictures/Old" in s.title)
+    assert step.title == "A link the rule names: ~/Pictures/Old" and "nothing in the folder it leads to is deleted" in step.text
+    assert go(h, step.options[0].plan).ok and rule(h).splitlines()[1:] == [OUTER_30]

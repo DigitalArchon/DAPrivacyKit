@@ -243,7 +243,7 @@ def _label_end(s: str, i: int, known: bool = False) -> int:
 def _closing(s: str, i: int, quote: str) -> int:
     """Where what is quoted from s[i] on ends (`quote`, the character before it): not at an apostrophe in a name ("Bob's disk"), nor at one as a shell
     command has it (shlex.quote: 'Bob'"'"'s disk') or as Python shows it (\\'). -1 where it doesn't, or `quote` is no quote."""
-    end = {"'": "'", '"': '"', "“": "”", "‘": "’"}.get(quote)
+    end = {"'": "'", '"': '"', "“": "”", "‘": "’"}.get(quote, "")
     j = s.find(end, i) if end else -1
     while j >= 0:
         if end == "'" and s.startswith("""'"'"'""", j):

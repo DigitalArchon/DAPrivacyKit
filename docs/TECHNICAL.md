@@ -2743,8 +2743,9 @@ deletion needs confirmation and is refused while a program holds one, and only w
 be looked into, a folder closed to this user or a file that can't be read, is listed too (`Plan.unread`), never passed over, and a list of
 drives that failed is said, not "no removable drive". The walk is bounded (`WALK_LIMIT` entries, `WALK_TIME` seconds): then it says that
 there is more, and **Look at the rest of the drive** goes on from the folder and the name it had come to (`Rest`; the server keeps where, by the plan's id), whether or not
-what was found is deleted first. A folder deleted whole that one look didn't see to its end is said to be (`part`; `since`, what an earlier look had of it), and only the files
-listed go: the folder, with its links and empty folders, goes with the last part, and stays while files listed before are in it. Going on, and cleaning, are of the same drive
+what was found is deleted first. A folder deleted whole that one look didn't see to its end is said to be (`part`; `since`, what an earlier look had of it; `shut`, something in it couldn't be looked into), and only the files
+listed go: the folder, with its links and empty folders, goes with the last part, and stays while files listed before are in it. None of those is said to hold no files,
+and a folder that was to go and is still there after is named (`Done.left`), not passed over. Going on, and cleaning, are of the same drive
 (`_which`: the device number, the top's own number, the UUID and the size, for a stick put in where another was gets the same mount point and device number). An ext4 drive's `lost+found`, which only root may look into, is said for what it is. The walk runs, with what is made of it for the page, off the server's loop, as every look of a tool at a user's folder does
 (`server.looked_at`).
 
@@ -3425,7 +3426,8 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
   says it keeps recording. While on, what to put back is in
   `$XDG_STATE_HOME/daprivacyscanner/presentation.json` (0600), so a crash leaves a way back. That it is on is no proof that nothing
   shows: the status is what the desktop says now (`lapsed`: what turning it on would change again, `_back`), asked again every 20 seconds while
-  it is on, with what couldn't be read, and **Turn it on again** turns those off (`renew`), keeping what was there first. A Do Not Disturb that the desktop has
+  it is on, with what couldn't be read, and **Turn it on again** turns those off (`renew`), keeping what was there first. What a look sees while it is being turned on or off
+is no lapse (`presentationBusy`). A Do Not Disturb that the desktop has
   forgotten (plasmashell was restarted: the app's hold is there, and the notification server says it isn't inhibited; seen on Plasma 6.7) is one of those (`Inhibitor.forgotten`).
   Commands that turn a clipboard program or Xfce's banners off are read back, for up to two seconds (`READ_BACK`), and CopyQ isn't turned off
   unless it says just before what it was. One that was turned off and
@@ -3438,7 +3440,10 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
   recordings (`desktop.not_captures`), and a folder the user chose in Spectacle, which can hold anything, has a step of its own that says that everything in it
   goes. Each folder in the rule keeps its own number of days and its place, and one can be taken out of it by itself. Where one folder of the rule is inside
   another, the nearest one's line decides what becomes of a file (`guides.rule_over`; tried with systemd-tmpfiles): so one taken out of the rule inside another that stays gets a
-  line that keeps it (`x`), for without any the outer one's took it on. The check says what a rule in place takes besides, one that reaches other folders, and one that isn't applied since its timer doesn't run.
+  line that keeps it (`x`), for without any the outer one's took it on; that line stays, whatever becomes of the outer one's. systemd-tmpfiles knows the folders inside by
+  the words of their paths, so of a folder the rule has by two paths (`~/Pictures` a link to another drive's, and Spectacle saving by that one's) both lines reach the files, and the one that empties
+  it soonest wins: the check says what comes of that, and the rule is written with each folder by its one path (`guides.in_place`, `rule_in_place`; held against systemd-tmpfiles on
+  random rules). A folder of the rule that has become a link since is one it does nothing with, and can be taken out. The check says what a rule in place takes besides, one that reaches other folders, and one that isn't applied since its timer doesn't run.
 - **Before you travel** (`tools/travel.py`): the scan's own checks that matter on a trip, with their last
   results and buttons. No detection of its own.
 - **Folders kept in memory** (`mount_tmpfs`: `~/.cache/thumbnails`, `~/.local/share/gvfs-metadata`, and

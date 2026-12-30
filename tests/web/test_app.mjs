@@ -1819,6 +1819,22 @@ check(!partSeen.includes("Nothing to clean") && partSeen.includes("60 folders or
   const none = await seenOf({ groups: g({ count: 0, bytes: 0, files: [], part: "", since: "" }) });
   check(none.includes("STICK carries folders besides yours that hold no files any more") && none.includes("Remove the empty folders")
     && !none.includes("Delete 0"), "a trash folder with nothing in it: " + none.slice(0, 200));
+  // no file listed isn't none there: some were listed before and not deleted, or a folder in it couldn't be looked into
+  const after = await seenOf({ begun: "x", groups: g({ count: 0, bytes: 0, files: [], part: "", since: ".Trash-1000" }) });
+  check(!after.includes("hold no files") && after.includes("No more files found in the folders below"), "one gone on with: " + after.slice(0, 200));
+  const shut = await seenOf({ unreadable: ["a"], unreadable_count: 1, groups: g({ count: 0, bytes: 0, files: [], part: "", since: "", shut: [".Trash-1000"] }) });
+  check(!shut.includes("hold no files") && !shut.includes("with everything in it") && shut.includes("(the folder, but for what couldn't be looked into)"), "one with a folder nobody may read");
+  // what became of empty folders is said for what it is
+  const cleaned = routes["POST /api/tools/handover/clean"];
+  for (const [left, says] of [[[], "Removed the empty folders"], [["/media/a/STICK/<b>x</b>"], "Not removed: 1 folder still there"]]) {
+    await seenOf({ groups: g({ count: 0, bytes: 0, files: [], part: "", since: "" }) });
+    routes["POST /api/tools/handover/clean"] = () => ({ deleted: 0, skipped: 0, lines: [], left });
+    $(".modal .handover label.confirm input").click(); await tick();
+    $$(".modal .handover button").find(b => b.textContent === "Remove the empty folders").click(); await tick(); await tick();
+    const t = text(".modal .handover");
+    check(t.includes(says) && !t.includes("Deleted 0") && (!left.length || t.includes(left[0])), `${says}: ` + t.slice(0, 200));
+  }
+  routes["POST /api/tools/handover/clean"] = cleaned;
 }
 const cutShort = await seenOf({ truncated: true });
 check(!cutShort.includes("Nothing to clean") && cutShort.includes("only part of it was looked at"), "nor one that was looked at in part");
@@ -1983,6 +1999,24 @@ check(presCalls.at(-1) === "renew" && $("#presentation-chip").textContent.includ
   await looking; await tick();
   check($("#presentation-chip").classList.contains("hidden") && !says().includes("although Presentation mode is on."),
     "an answer from before it was turned off isn't what is so now");
+  { // a look that starts while it is being turned off, when CopyQ is on again and the rest isn't yet: no lapse
+    const off = routes["POST /api/tools/presentation/off"];
+    for (const late of [false, true]) {
+      let done;
+      routes["POST /api/tools/presentation/off"] = () => new Promise(r => { done = r; });
+      $$("#toasts .toast").forEach(x => x.remove());
+      window.presentationIs({ on: true, since: 1790000000, lapsed: [], notes: [] });
+      const turning = window.presentationOff(); await tick();
+      const between = window.presentationLook(); await tick();
+      const say = async () => { answer({ on: true, since: 1790000000, lapsed: ["CopyQ"], notes: ["CopyQ records what you copy, although Presentation mode is on."] }); await between; await tick(); };
+      if (!late) await say();
+      done({ on: false, since: null, lapsed: [], notes: [], plan: [], desktop: "GNOME", changed: [], undo: [], messages: [], kept: [], failed: [] });
+      await turning; await tick();
+      if (late) await say();
+      check(!says().includes("although") && $("#presentation-chip").classList.contains("hidden"), `turning it off isn't a lapse (${late}): ` + says());
+    }
+    routes["POST /api/tools/presentation/off"] = off;
+  }
   // the same, where turning it off or on again failed: its answer isn't used, and it is asked again all the same (nothing else asks)
   const later = window.setTimeout, waits = [];
   window.setTimeout = (f, ms) => { if (ms === 20000) { waits.push(f); return 0; } return later(f, ms); };
