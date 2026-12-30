@@ -14,6 +14,7 @@ from __future__ import annotations
 import errno
 import ipaddress
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -144,20 +145,41 @@ class _RootGuard:
         monkeypatch.setattr(subprocess.Popen, "__init__", init)
 
 
+class _HelperGuard:
+    """The helper answers a fault of its own ("TypeError") like a refusal, so that it goes on: a test that asks only
+    that something was refused held as well for code that fell over."""
+
+    def __init__(self):
+        self.fell: list[str] = []
+
+    def install(self, monkeypatch) -> None:
+        from daprivacyscanner import helper
+        real = helper.handle
+
+        def handle(line):
+            reply = real(line)
+            if not reply["ok"] and re.fullmatch(r"[A-Z][A-Za-z]*(Error|Exception|Expired|Iteration)", reply["error"]):
+                self.fell.append(f"{reply['error']}, asked {line[:300]}")
+            return reply
+
+        monkeypatch.setattr(helper, "handle", handle)
+
+
 @pytest.fixture(autouse=True)
 def _isolated(request, tmp_path_factory, monkeypatch):
     """Every test: a working directory of its own (litter lands there, not in the checkout), HOME, the XDG folders and
     GNUPGHOME in a temporary folder, none of the session's buses, displays, agents or proxies, no network beyond
-    loopback and no administrator access asked for. `@pytest.mark.real_environment` leaves the environment alone (both
-    guards stay)."""
+    loopback and no administrator access asked for. `@pytest.mark.real_environment` leaves the environment alone (the
+    guards stay). `@pytest.mark.helper_falls` is for a test in which the helper is made to."""
     from daprivacyscanner import no_telemetry, privileged
 
     # no_telemetry.user_environment() reads the environment as it was before seal() first ran: in tests (where nothing
     # seals this process) the test's own environment stands in for it
     monkeypatch.setattr(no_telemetry, "_BEFORE", None)
-    guard, root = _NetworkGuard(), _RootGuard()
+    guard, root, helpers = _NetworkGuard(), _RootGuard(), _HelperGuard()
     guard.install(monkeypatch)
     root.install(monkeypatch)
+    helpers.install(monkeypatch)
     base = tmp_path_factory.mktemp("isolated")
     # whether the administrator helper is installed was read from this computer's /usr/libexec (the page's state, the
     # helper started): a developer's machine with it installed gave other answers than one without
@@ -180,11 +202,14 @@ def _isolated(request, tmp_path_factory, monkeypatch):
         pytest.fail("the test tried to reach the network: " + ", ".join(guard.tried), pytrace=False)
     if root.tried:
         pytest.fail("the test tried to ask for administrator access: " + ", ".join(root.tried), pytrace=False)
+    if helpers.fell and request.node.get_closest_marker("helper_falls") is None:
+        pytest.fail("the helper fell over (its answer looks like a refusal): " + "; ".join(helpers.fell), pytrace=False)
 
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "real_environment: keep the developer's environment variables and working "
                                        "directory for this test (the guards stay)")
+    config.addinivalue_line("markers", "helper_falls: the helper is made to fall over in this test")
     # Each test runs in a folder of its own, so a relative PYTHONPATH (PYTHONPATH=src) would no longer reach the
     # programs a test starts: they would import an installed copy of the package instead (the dev venv's editable
     # install, which in a worktree is another checkout's code), or none at all.

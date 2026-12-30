@@ -251,13 +251,17 @@ REMOTE = use("5900/tcp", "", "", "")
     ("allow in on lo", True), ("allow in on docker0", True), ("allow in on virbr0", True), ("allow from 172.17.0.0/16", True), ("allow from 172.18.0.5", True),
     ("allow from 127.0.0.0/8", True), ("allow in on tailscale0", False), ("allow in on eth0", False), ("allow from 10.0.0.0/8", False), ("allow from 192.168.1.0/24", False), ("allow from 0.0.0.0/1", False),
     # a whole company's network, of which a container's here is a part; and what comes by another card
-    ("allow from 172.16.0.0/12", False), ("allow in on eth0 from 172.17.0.0/16", False), ("allow in on docker0 from 172.17.0.0/16", True)])
+    ("allow from 172.16.0.0/12", False), ("allow in on eth0 from 172.17.0.0/16", False), ("allow in on docker0 from 172.17.0.0/16", True),
+    # IPv6, whose networks here aren't looked up
+    ("allow from fd00::/8", False), ("allow from fd00:1::5", False), ("allow from ::1", True)])
 def test_what_runs_here_isnt_who_is_connected(ufw, root, rule, here):  # noqa: F811
     """`allow in on docker0`, as Docker's guides have it, and VNC in use by nobody knows whom: ufw wasn't turned on, for that rule may be what lets them in."""
     write(root, "/proc/net/route", ROUTES)
+    write(root, "/etc/default/ufw", "IPV6=yes\n" if ":" in rule else "IPV6=no\n")
     s = ufw(rules=[rule])
     r = request("ufw_enable", allow=["5900/tcp"], used=[REMOTE])
     assert r["ok"] is s.ufw_active is here and s.rules == [f"ufw {rule}", *["ufw allow 5900/tcp"] * here]
+    assert here or "none of ufw's rules is sure to let in" in r["error"], r
 
 
 def routes(*ways):
@@ -345,11 +349,11 @@ def test_once_it_is_turned_away_what_comes_after_says_nothing(ufw, root):  # noq
 def test_another_computers_rule_is_left_there(ufw, root):  # noqa: F811
     """ufw takes no second rule for one address and port, so the one there is taken out first: not one that is for somebody else, or for one of this computer's addresses."""
     said = {}
-    for whose in ("from 10.0.0.2 to any", "from 10.0.0.9 to any", "from 10.0.0.2 to 10.0.0.1"):
+    for whose in ("from 10.0.0.2 to any", "from 10.0.0.9 to any", "from 10.0.0.2 to 10.0.0.1", "out from 10.0.0.2 to any"):
         ufw(rules=["deny from 10.0.0.0/24", f"allow {whose} port 22 proto tcp"])
         said[whose] = request("ufw_enable", allow=["22/tcp"], used=[HERE])["error"]
         assert "sudo ufw prepend allow from 10.0.0.2 to any port 22 proto tcp" in said[whose]
-    assert ["sudo ufw delete allow" in x for x in said.values()] == [True, False, False]
+    assert ["sudo ufw delete allow" in x for x in said.values()] == [True, False, False, False]
 
 
 @pytest.mark.parametrize("lines, named, used", [
