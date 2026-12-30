@@ -616,6 +616,9 @@ await window.scan(); await tick();
   const shown = S.show;
   window.setShow("all"); window.toggle("tel.location"); await tick();
   check(text("#c-tel\\.location .details").includes("New since the last scan (1)"), "the details name the new entries");
+  S.report.changes.read_first = ["tel.location"]; window.renderChecks(); await tick();
+  check(text("#c-tel\\.location .details").includes("New since the last scan, or not readable until now (1)"),
+        "one that no scan before could have read may have been there: " + text("#c-tel\\.location .details").slice(0, 200));
   check($$("#c-tel\\.location .evidence .newtag").length === 1, "and tag the evidence line");
   window.toggle("tel.location"); window.setShow(shown); await tick();
   S.report.results["tel.location"].evidence = ev0;

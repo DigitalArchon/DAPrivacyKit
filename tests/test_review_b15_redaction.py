@@ -43,7 +43,7 @@ def test_a_short_name_takes_no_words_with_it(tmp_path):
 
 @pytest.mark.parametrize("said, shared", [
     ("sdb1 (exfat, at /run/media/jo/Taxes 2024)", "sdb1 (exfat, at /run/media/[redacted]/[drive])"),
-    ("/media/jo/Taxes/2024", "/media/[redacted]/[drive]/2024"), ("/run/media/jo", "/run/media/[redacted]"), ("/media/jo", "/media/[redacted]"),
+    ("/media/jo/Taxes/.config/2024", "/media/[redacted]/[drive]/.config/2024"), ("/run/media/jo", "/run/media/[redacted]"), ("/media/jo", "/media/[redacted]"),
     ("/home/qz/.ssh can be read, and /var/spool/cron/crontabs/qz.", "/home/[redacted]/.ssh can be read, and /var/spool/cron/crontabs/[redacted]."),
     ("/media/someone/Work", "/media/[redacted]/[drive]"), ("/media/cdrom", "/media/cdrom"), ("/home/qzz/x", "/home/qzz/x"),
     ("/home/qz.old and /usr/share/qz", "/home/qz.old and /usr/share/qz"), ("~/Media/jo is", "~/[redacted] is")])

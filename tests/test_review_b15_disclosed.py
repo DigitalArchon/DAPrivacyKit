@@ -4,10 +4,11 @@ shared ones do, and an address in the attribute that microdata has it in for tha
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 from conftest import detect, ev, make_host, make_scan
-from daprivacyscanner import context, report
+from daprivacyscanner import context, report, server
 from daprivacyscanner.checks import network as N
 from daprivacyscanner.history import LastReport
 from daprivacyscanner.model import Status
@@ -15,8 +16,10 @@ from daprivacyscanner.paths import PathResolver
 from daprivacyscanner.runner import Runner
 from daprivacyscanner.tools import metadata as M
 from daprivacyscanner.tools import transfer as T
+from fastapi.testclient import TestClient
 from test_browser_sandbox import host, installed_tor, old, own_locks  # noqa: F401 - the fixtures
 from test_context import devices
+from test_online import H
 from test_review_b15_authors import tools
 from test_review_b15_books import book, page
 from test_review_b15_lookups import CHECKS, STUB, domains, resolving, said
@@ -77,13 +80,78 @@ def test_and_what_isnt_one_stays(cat, tmp_path):
     host = make_host(tmp_path, files={"/proc/mounts": "/dev/sr0 /media/cdrom iso9660 ro 0 0\n/dev/sdb1 /mnt/My\\040old\\040disk ext4 rw 0 0\n",       # noqa: F811
                                       "/etc/fstab": "# /dev/sdz1 /mnt/never ext4\nUUID=1 /mnt/tax-2024,jones ext4 noauto 0 0\n"})
     red = report.Redactor(host)
-    assert red.text("/media/cdrom and /mnt/My old disk/x are read, /mnt/tax-2024,jones not") == "/media/cdrom and /mnt/[drive]/x are read, /mnt/[drive] not"
+    assert red.text("/media/cdrom and /mnt/My old disk/x are read, /mnt/tax-2024,jones not") == "/media/cdrom and /mnt/[drive]/[redacted] are read, /mnt/[drive] not"
     assert red.text("/mnt/a, /mnt/b and /mnt/c: 3 of them") == "/mnt/[drive], /mnt/[drive] and /mnt/[drive]: 3 of them"
     assert red.text("on /mnt/Tax 2024 is something") == "on /mnt/[drive] is something" and red.value("/mnt/a (b), /mnt/c") == "/mnt/[drive], /mnt/[drive]"
     assert red.value("/srv/data") == "/srv/data" and red.value("/mnt") == "/mnt"
     # below it, the names somebody gave go as they do under home, and what a program made is said
     for below, left in (("/Jones, Bob/taxes", "/[redacted]"), ("/.Trash-1000", "/.Trash-1000"), ("/.Trash-1000/files/Bob's", "/.Trash-1000/files/[redacted]")):
         assert red.evidence({"kind": "path", "label": "In", "value": f"/mnt/x (y){below}"})["value"] == f"/mnt/[drive]{left}"
+
+
+def nas(tmp_path, *points, fstab=""):
+    return make_host(tmp_path, files={"/proc/mounts": "".join(f"//nas/x {p.replace(' ', chr(92) + '040')} cifs rw 0 0\n" for p in points), "/etc/fstab": fstab})      # noqa: F811
+
+
+def test_a_share_in_a_folder_of_them_goes_whole(cat, tmp_path):
+    """/mnt/nas/PrivateClient: its first folder went, and its own name stayed, in every sentence that told of it."""
+    where = "/mnt/nas/PrivateClient"
+    host = nas(tmp_path, where, "/mnt/nas", "/media/Disks", "/media/Disks/PrivateClient", fstab=f"//nas/y {where} Two/ cifs 0 0\n//nas/y /mnt/disks/2/PrivateClient/ cifs 0 0\n")
+    red = report.Redactor(host)
+    for words, left in ((f"whether {where} is couldn't be told", "whether /mnt/[drive] is couldn't be told"),
+                       (f"the trash in {where}/.Trash-1000/files", "the trash in /mnt/[drive]/.Trash-1000/files"),
+                       ("/mnt/disks/2/PrivateClient: 3 items", "/mnt/[drive]: 3 items"),
+                       ("In /media/Disks/PrivateClient and /media/Disks", "In /media/[redacted]/[drive] and /media/[drive]")):
+        assert red.text(words) == left
+    assert red.evidence({"kind": "path", "label": "In", "value": where})["value"] == "/mnt/[drive]"
+    assert red.evidence({"kind": "path", "label": "In", "value": where + "/Jones/x"})["value"] == "/mnt/[drive]/[redacted]"
+    # emptied since, and not mounted any more: History's record has the path from start to end, its sentence is the same one
+    (tmp_path / "gone").mkdir()
+    gone = nas(tmp_path / "gone")
+    entries = [{"id": "e1", "check_id": "enc.trash", "title": "Empty the trash", "applied": 1.0, "state": "applied", "records": [
+        {"kind": "delete", "label": "the trash", "root": f"{where} & Son/.Trash-1000/files", "deleted": 3, "text": f"Deleted 3 items (1.2 MB) of the trash in {where} & Son/.Trash-1000/files"}]}]
+    for fmt in ("text", "json"):
+        out = report.export_all(None, cat, entries, {}, fmt, gone, True)
+        assert "PrivateClient" not in out and "Son" not in out and "of the trash in /mnt/[drive]/[redacted]" in out
+
+
+def test_another_drives_name_that_begins_the_same_goes_whole(tmp_path):
+    red = report.Redactor(nas(tmp_path, "/media/alice/Backup", "/mnt/backup"))
+    for words, left in (("The other, /media/alice/Backup PrivateClient 2024, is in the safe", "The other, /media/[redacted]/[drive], is in the safe"),
+                       ("the copy on /mnt/backup-privateclient is encrypted", "the copy on /mnt/[drive] is encrypted"),
+                       ("/mnt/backup.privateclient/x is", "/mnt/[drive]/[redacted] is"), ("in /mnt/backup2 PrivateClient", "in /mnt/[drive]"),
+                       ("see /media/alice/Backup (PrivateClient)/x", "see /media/[redacted]/[drive]/[redacted]"),
+                       # and what a sentence says of the drive itself stays
+                       ("/mnt/backup (ext4) isn't encrypted", "/mnt/[drive] (ext4) isn't encrypted"), ("/mnt/backup: 3 items", "/mnt/[drive]: 3 items"),
+                       ("/mnt/other (ext4) isn't encrypted", "/mnt/[drive] isn't encrypted"), ("(exfat, at /mnt/other)", "(exfat, at /mnt/[drive])")):
+        assert red.text(words) == left
+
+
+def test_the_names_below_a_drive_go_in_a_sentence_as_under_home(tmp_path):
+    red = report.Redactor(nas(tmp_path, "/media/alice/Backup"))
+    for words, left in (("Unencrypted Déjà Dup volumes in /media/alice/Backup/Jones family", "Unencrypted Déjà Dup volumes in /media/[redacted]/[drive]/[redacted]"),
+                       ("'/media/alice/Backup/Jones, Bob' and /mnt/x/Jones on /dev/sdb1", "'/media/[redacted]/[drive]/[redacted]' and /mnt/[drive]/[redacted] on /dev/sdb1"),
+                       ("Files in /mnt/x/.Trash-1000/files/jones.pdf are", "Files in /mnt/[drive]/.Trash-1000/files/[redacted] are"),
+                       ("/mnt/x/ and /mnt/x/.config/app/x.db", "/mnt/[drive]/ and /mnt/[drive]/.config/app/x.db"),
+                       # (two of them and nothing else: the second was taken for a folder on the first)
+                       ("/mnt/x and /mnt/Jones", "/mnt/[drive] and /mnt/[drive]"), ("/mnt/x Y/Bob to /mnt/Jones 2", "/mnt/[drive]/[redacted] to /mnt/[drive]")):
+        assert red.text(words) == left
+        assert red.text(left.replace("[redacted]/[drive]", "alice/[drive]")) == left        # (told twice, as a saved report's can be)
+    # a path the report names is known from start to end, whatever words are in it
+    red.add_drives(["/mnt/x/What Jones has and owes: 3"])
+    assert red.text("It is in /mnt/x/What Jones has and owes: 3, and stays.") == "It is in /mnt/[drive]/[redacted], and stays."
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads it all the same")
+def test_an_fstab_that_only_root_reads_stops_no_export(cat, tmp_path):
+    """It can hold a share's password, and be closed to everybody else for that: every redacted export was an error."""
+    host = nas(tmp_path, "/mnt/nas/PrivateClient", fstab="//nas/x /mnt/other cifs password=x 0 0\n")
+    host.sys_path("/etc/fstab").chmod(0)
+    with TestClient(server.create_app("t", cat, make_host=lambda: host)) as c:
+        c.post("/api/scan", headers=H).raise_for_status()
+        r = c.get("/api/export?redact=1", headers=H)
+        assert r.status_code == 200 and "(redacted)" in r.text
+    assert report.Redactor(host).text("/mnt/nas/PrivateClient") == "/mnt/[drive]"
 
 
 def test_a_drive_that_cant_be_told_of_is_said_by_itself():

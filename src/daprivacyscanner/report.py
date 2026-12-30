@@ -18,7 +18,7 @@ from typing import Any, Callable, Iterable
 
 from .catalogue import Catalogue
 from .history import NOT_KEPT_LABELS, NOT_KEPT_VALUE, undone_kept
-from .host import Host, unescape_mount
+from .host import Host, Unreadable, unescape_mount
 from .model import STATUS_WORD, severity_text
 
 # evidence labels whose values name networks, accounts or devices: replaced whole when redacting
@@ -42,11 +42,19 @@ MAC = re.compile(r"\b([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\b")
 UUID = re.compile(r"\b[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\b")
 # where drives are mounted: what follows is the drive's label ("Taxes 2024"), or the folder named for it
 MOUNT_ROOTS = r"(?:/run/media/[^/\s]+|/media/[^/\s]+|/mnt)/"
-_WHOLE_MOUNT = re.compile(rf"({MOUNT_ROOTS})[^/,;:()]+(/[^,;:()]*)?")    # a text that is a mount point: spaces and all
+# a text that is a mount point: spaces and all (" /" starts another path)
+_WHOLE_MOUNT = re.compile(rf"({MOUNT_ROOTS})(?!\[drive\])[^/,;:()]*[^/\s,;:()](/(?:(?! /)[^,;:()])*)?")
 # in a sentence: a label with spaces ("My Passport", "Taxes 2024") runs on while the next word doesn't start lower-case, and over a separator
-# with no space after it ("Backup,Jones"). Only for a drive the report doesn't name by itself (Redactor.drives)
-_IN_A_LABEL = r"(?:[^/\s,;:()]|[,;:()](?=[^/\s,;:()]))+"
-_MOUNT = re.compile(rf"({MOUNT_ROOTS})(?!\[drive\]){_IN_A_LABEL}(?: (?![a-z]){_IN_A_LABEL})*")
+# with no space after it ("Backup,Jones"), or a pair of brackets. Only for a drive the report doesn't name by itself (Redactor.drives)
+_IN_A_LABEL = r"(?:[^/\s,;:()]|\([^()/\n]*\)|[,;:()](?=[^/\s,;:()]))+"
+_GOES_ON = rf"(?: (?![a-z]){_IN_A_LABEL})*"
+_MOUNT = re.compile(rf"({MOUNT_ROOTS})(?!\[drive\]){_IN_A_LABEL}{_GOES_ON}")
+# after a drive the report does name, in a sentence: the rest of another one's label that begins the same ("Backup" is known,
+# and a note is about "Backup 2024 Jones" or "backup-jones"). What is in brackets is the sentence's (its filesystem), except
+# where a folder follows it
+_ANOTHERS = rf"(?:{_IN_A_LABEL})?(?: (?![a-z(]){_IN_A_LABEL}| \([^()/\n]*\)(?=/))*"
+_DRIVES_ROOT = re.compile(MOUNT_ROOTS)
+_BELOW = re.compile(rf"(?:{MOUNT_ROOTS}|/media/)\[drive\]/(?!\[)")
 # where a drive is, in what is a path from start to end: its label is all of the name, whatever is in it
 _DRIVE = re.compile(rf"(?:{MOUNT_ROOTS}[^/]+(?=/|\Z)|/media/(?!(?:cdrom|dvd|floppy|usb)\d*\Z)[^/]+\Z)", re.S)
 # a text that starts with one, and may go on: ", /" starts the next path, for no name has a "/" in it
@@ -131,7 +139,7 @@ def other_accounts(host: Host) -> list[str]:
     from .checks._util import GENERIC_NAMES
     try:
         lines = (host.read_sys("/etc/passwd") or "").splitlines()
-    except OSError:
+    except (OSError, Unreadable):
         return []
     names = []
     for f in (line.split(":") for line in lines):
@@ -162,7 +170,7 @@ def _names_network(e: dict) -> bool:
 #   letters, digits and . _ + @ -, or anything in a trash folder's files), which goes with everything after it:
 #   ~/.var/app/org.example.Notes/data/Client Jones/notes.txt -> ~/.var/app/org.example.Notes/data/[redacted].
 PLAIN_PART = re.compile(r"^\.?[A-Za-z0-9][A-Za-z0-9._+@-]*$")
-USER_CONTENT = {("Trash", "files"), ("Trash", "info"), ("Trash", "expunged")}
+USER_CONTENT = re.compile(r"(?:^|/)(?:Trash|\.Trash-\d+|\.Trash/\d+)/(?:files|info|expunged)$")      # (a drive's own has the account's number)
 # where a path in a sentence ends: a line's end, a bracket or a quote, a separator (":" ",", ";"), or the next path
 _PATH_END = re.compile(r"[\n()\[\]{}\"`<>|:,;]| (?=~/|/)")
 # words a sentence goes on with after a path ("~/x.kdbx is readable by every account"), as written: lower-case, so a
@@ -172,7 +180,7 @@ _PATH_END = re.compile(r"[\n()\[\]{}\"`<>|:,;]| (?=~/|/)")
 _STOP_WORDS = frozenset("""is isn't are aren't was wasn't were weren't has hasn't have haven't had hadn't holds keeps
     keep stays stay contains lists names says shows gets got can can't cannot could couldn't would wouldn't will won't
     should shouldn't may might must does doesn't do don't did didn't which that""".split())
-_LINKING = frozenset("and or to into from in as than nor".split())     # between two paths
+_LINKING = frozenset("and or to into from in as than nor on at with".split())     # between two paths
 _EXTENSION = re.compile(r"\.[A-Za-z0-9]{1,10}$")
 
 
@@ -190,7 +198,9 @@ class Redactor:
         self.known: list[str] = []          # whole paths a report names (add_paths), replaced first, longest first
         self.drives: re.Pattern | None = None       # where drives are (add_drives): "/mnt/Backup, Jones & Co (old)"
         self._drives: set[str] = set()
-        self.add_drives(self._mounted_here(host))
+        self._mounts: set[str] = set()              # the ones known to be mount points, however far down ("/mnt/nas/Jones")
+        self._on_drives: set[str] = set()           # whole paths below one that a report or History names
+        self.add_mounts(self._mounted_here(host))
         self.profiles: re.Pattern | None = None
         self._set_names(chosen)
 
@@ -203,31 +213,68 @@ class Redactor:
         for file in ("/proc/mounts", "/etc/fstab"):
             try:
                 lines = (host.read_sys(file) or "").splitlines()
-            except OSError:
+            except (OSError, Unreadable):   # (fstab can hold a share's password, and be root's to read: the export goes on)
                 continue
             out += [unescape_mount(f[1]) for f in (line.split() for line in lines) if len(f) > 1 and not f[0].startswith("#")]
         return out
 
+    def add_mounts(self, points: Iterable[str]) -> None:
+        """Mount points: each is a drive (or a share) whole, also one in a folder of them ("/mnt/nas/Jones", "/mnt/disks/2/Taxes")."""
+        self._mounts |= {p.rstrip("/") for p in points if _DRIVE.match(p)}
+        self._drives_known(self._mounts)
+
     def add_drives(self, paths: Iterable[str]) -> None:
-        """Each of `paths` is a path from start to end: the drive it is on goes from every text, whatever its label has in it ("Backup, Jones & Co")."""
-        found = {m.group(0) for p in paths if isinstance(p, str) and (m := _DRIVE.match(p))} - self._drives
-        if found:
-            self._drives |= found
-            # (/media/Backup is one itself, where /media/jo is jo's folder of them: what is in it is no other)
-            self._drives = {d for d in self._drives if d.rpartition("/")[0] not in self._drives}
-            self.drives = re.compile("(" + "|".join(map(re.escape, sorted(self._drives, key=len, reverse=True))) + r")(?!\w)")
+        """Each of `paths` is a path from start to end: the drive it is on goes from every text, whatever its label has in it ("Backup, Jones & Co"),
+        and so do the names below it."""
+        whole = [(p, m.group(0)) for p in paths if isinstance(p, str) and (m := _DRIVE.match(p))]
+        self._on_drives |= {p for p, d in whole if p.rstrip("/") != d}
+        self._drives_known({d for p, d in whole if not any(p == k or p.startswith(k + "/") for k in self._mounts)})
+
+    def _drives_known(self, found: set[str]) -> None:
+        if not found <= self._drives:
+            both = self._drives | found
+            # (/media/Backup is one itself, where /media/jo is jo's folder of them: what is in it is no other, unless mounted there)
+            self._drives = {d for d in both if d in self._mounts or d.rpartition("/")[0] not in both}
+            self.drives = re.compile("(" + "|".join(map(re.escape, sorted(self._drives, key=len, reverse=True))) + rf")(?!\w){_ANOTHERS}")
+
+    @staticmethod
+    def _hidden_drive(d: str) -> str:
+        """A drive as it is shown: "/mnt/[drive]", whatever folder of drives it is in."""
+        m = _DRIVES_ROOT.match(d)
+        return (m.group(0) if m else d.rpartition("/")[0] + "/") + "[drive]"
 
     def _without_drives(self, s: str) -> str:
-        return self.drives.sub(lambda m: m.group(1).rpartition("/")[0] + "/[drive]", s) if self.drives else s
+        """The drives known here, or named by the report, gone from a text, whatever is in their labels; the paths on them that it names
+        first, each exactly."""
+        if self._on_drives and "/" in s:
+            s = re.sub("(?<![\\w.~-])(" + "|".join(map(re.escape, sorted(self._on_drives, key=len, reverse=True))) + r")(?![/\w])",
+                       lambda m: self._whole_on_a_drive(m.group(1)), s)
+        if self.drives:
+            s = self.drives.sub(lambda m: self._hidden_drive(m.group(1)), s)
+        return s
+
+    def _drives_in(self, s: str) -> str:
+        """Every drive in a text, known or not, and the names somebody gave below it, as under home: each path up to where it ends in
+        a sentence (_extent)."""
+        s = self._without_drives(s)
+        whole = _WHOLE_MOUNT.fullmatch(s.strip())
+        s = f"{whole.group(1)}[drive]{whole.group(2) or ''}" if whole else _MOUNT.sub(r"\1[drive]", s)
+        out, i = [], 0
+        while m := _BELOW.search(s, i):
+            j = m.end() - 2                         # at "]/": where "~/" is for one under home
+            end = self._extent(s, j, s[m.start() - 1:m.start()], on_disk=False)
+            out += [s[i:j + 1], self.path("~" + s[j + 1:end])[1:]]
+            i = end
+        return "".join(out) + s[i:]
 
     def _whole_on_a_drive(self, p: str) -> str:
         """A path from start to end, on a drive or not: the drive's label, and the names somebody gave below it, as under home (path)."""
         m = _DRIVE.match(p)
         if m is None:
             return p
-        drive = next((d for d in self._drives if p.startswith(d + "/")), m.group(0))
+        drive = max((d for d in self._drives if p == d or p.startswith(d + "/")), key=len, default=m.group(0))
         rest = p[len(drive):]
-        return drive.rpartition("/")[0] + "/[drive]" + (self.path("~" + rest)[1:] if rest else "")
+        return self._hidden_drive(drive) + (self.path("~" + rest)[1:] if rest else "")
 
     # ------------------------------------------------------------------ paths under home
 
@@ -244,7 +291,7 @@ class Redactor:
             if part == "" and i == len(parts) - 1:          # a trailing slash
                 kept.append(part)
                 continue
-            if (part != _PROFILE_COMPONENT and not PLAIN_PART.match(part)) or tuple(kept[-2:]) in USER_CONTENT:
+            if (part != _PROFILE_COMPONENT and not PLAIN_PART.match(part)) or USER_CONTENT.search("/".join(kept)):
                 return "~/" + "/".join(kept + ["[redacted]"])
             kept.append(part)
         return p
@@ -256,19 +303,20 @@ class Redactor:
         except (OSError, ValueError):
             return False
 
-    def _extent(self, s: str, i: int) -> int:
-        """Where the path that starts at s[i] ("~/") ends in a sentence. A quoted one at its quote; else what is on
-        the disk (the longest stretch up to a word's end that names a file or folder there); else up to the last word
-        with a "/" in it (a folder's name can have spaces), and on through the words of its last name, up to a word a
-        sentence goes on with (_STOP_WORDS), an option, or a name with an extension."""
-        quote = s[i - 1] if i > 0 and s[i - 1] in "'\"" else ""
+    def _extent(self, s: str, i: int, before: str, on_disk: bool = True) -> int:
+        """Where the path that starts at s[i] ("~/") ends in a sentence. A quoted one (`before`, the character before it)
+        at its quote; else what is on the disk (the longest stretch up to a word's end that names a file or folder there;
+        not looked at for a drive, which may be a share that is gone); else up to the last word with a "/" in it (a
+        folder's name can have spaces), and on through the words of its last name, up to a word a sentence goes on with
+        (_STOP_WORDS), an option, or a name with an extension."""
+        quote = before if before and before in "'\"" else ""
         if quote:
             j = s.find(quote, i)
             return j if j > 0 else len(s)
         m = _PATH_END.search(s, i + 2)
         window = s[i:m.start() if m else len(s)]
         ends = [k for k, c in enumerate(window) if c == " "] + [len(window)]
-        for k in reversed(ends):
+        for k in reversed(ends) if on_disk else ():
             cand = window[:k].rstrip(" .")
             if len(cand) > 2 and self._exists(cand):
                 return i + len(cand)
@@ -303,7 +351,7 @@ class Redactor:
                 out.append(s[i:j + 2])
                 i = j + 2
                 continue
-            end = self._extent(s, j)
+            end = self._extent(s, j, s[j - 1:j] if j else "")
             out.append(s[i:j])
             out.append(self.path(s[j:end]))
             i = end
@@ -395,11 +443,11 @@ class Redactor:
             self._set_names(found)
 
     def text(self, s: str) -> str:
-        """Prose (a summary, a note, a command line): every path under home in it redacted (paths_in), then names,
-        hardware and network addresses, UUIDs, drive labels and browser profiles."""
+        """Prose (a summary, a note, a command line): the drives in it and every path under home redacted (_drives_in,
+        paths_in), then names, hardware and network addresses, UUIDs and browser profiles."""
         if not isinstance(s, str) or not s:
             return s
-        return self._rest(self.paths_in(self._profile_names(self._home.sub("~", self._without_drives(s)))))
+        return self._rest(self.paths_in(self._profile_names(self._home.sub("~", self._drives_in(s)))))
 
     def value(self, s):
         """A value or label: one that is a path from start to end is redacted as one (whole_path), however its names
@@ -419,8 +467,6 @@ class Redactor:
         s = MAC.sub("[mac]", s)
         s = UUID.sub("[uuid]", s)
         s = replace_addresses(s, "[ipv4]", "[ipv6]")
-        whole = _WHOLE_MOUNT.fullmatch(s.strip())
-        s = f"{whole.group(1)}[drive]{whole.group(2) or ''}" if whole else _MOUNT.sub(r"\1[drive]", s)
         return s.replace(_PROFILE_COMPONENT, "[profile]")
 
     def evidence(self, e: dict) -> dict:
@@ -512,9 +558,11 @@ def render_text(report: dict, catalogue: Catalogue, accepted: dict) -> str:
     if app["text"]:
         lines[3:3] = [app["text"]]
     lines += undone_text(report, catalogue)
-    for cid, items in ((report.get("changes") or {}).get("new_items") or {}).items():
+    changes = report.get("changes") or {}
+    for cid, items in (changes.get("new_items") or {}).items():
         spec = catalogue.checks.get(cid)
-        lines.append(f"New since the last scan in \"{spec.title if spec else cid}\":")
+        since = "New since the last scan" + (", or not readable until now," if cid in (changes.get("read_first") or ()) else "")
+        lines.append(f"{since} in \"{spec.title if spec else cid}\":")
         lines += [f"    + {i}" for i in items] + [""]
     ctx = report.get("context", {}).get("values", {})
     lines.append("Context: " + ", ".join(f"{k}={_v(c.get('value'))}" for k, c in ctx.items()))

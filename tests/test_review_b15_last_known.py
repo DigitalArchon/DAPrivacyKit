@@ -19,6 +19,7 @@ from test_uninstall_script import SCRIPT, _home, _run
 from daprivacyscanner import fix, helper
 from daprivacyscanner.history import Baseline
 from daprivacyscanner.host import CommandResult
+from daprivacyscanner.report import render_text
 from daprivacyscanner.runner import Runner
 from daprivacyscanner.undo import UndoLog
 
@@ -52,7 +53,9 @@ class Logins:
         """The entries said to be new."""
         report = Runner(self.cat, self.host).scan(only=[LOGIN]).to_dict()
         self.status = report["results"][LOGIN]["status"]
-        return ((self.baseline.record(report) or {}).get("new_items") or {}).get(LOGIN, [])
+        report["changes"] = self.baseline.record(report) or {}
+        self.first, self.text = report["changes"].get("read_first"), render_text(report, self.cat, {})
+        return (report["changes"].get("new_items") or {}).get(LOGIN, [])
 
     def no_answer(self, status="unknown") -> None:
         """The check ran out of time, or failed: a result without entries."""
@@ -123,6 +126,23 @@ def test_one_seen_in_part_isnt_new_again_after_a_scan_that_saw_nothing(logins):
     assert logins.scan() == []
     logins.crontab("")
     assert logins.scan() == []
+
+
+def test_one_that_no_scan_could_read_before_may_have_been_there(logins):
+    """The first scan couldn't read the crontab, the next one can: its line isn't said to be new, only that it may be."""
+    logins.add("old")
+    logins.crontab(None)
+    assert logins.scan() == []
+    added = logins.add("fixture")
+    assert logins.scan() == [added] and logins.first == [] and "New since the last scan in" in logins.text      # (read then too)
+    logins.crontab(CRON)
+    [line] = logins.scan()
+    assert line.startswith("crontab entry") and logins.first == [LOGIN]
+    assert 'New since the last scan, or not readable until now, in "What starts when you log in":' in logins.text
+    logins.crontab(None)
+    assert logins.scan() == []
+    logins.crontab(CRON + "@reboot /tmp/x\n")
+    assert len(logins.scan()) == 1 and logins.first == [] and "not readable until now" not in logins.text
 
 
 def test_a_scan_that_read_it_whole_and_found_none_clears_it(logins):

@@ -1046,7 +1046,9 @@ function details(spec, v) {
   const dev = S.state.dev;
   if (v.error) d.append(h("div", { class: "warnbox" }, v.error));
   const fresh = newItems(spec.id);
-  if (fresh.length) d.append(noteBox({ kind: "risk", title: `New since the last scan (${fresh.length})`, related: [],
+  // the first scan to have read all of them: one may have been there all along
+  const unread = S.report?.changes?.read_first?.includes(spec.id) ? ", or not readable until now" : "";
+  if (fresh.length) d.append(noteBox({ kind: "risk", title: `New since the last scan${unread} (${fresh.length})`, related: [],
     text: `${fresh.join(", ")}. If you didn't add ${fresh.length > 1 ? "these" : "this"} yourself, find out what `
       + `${fresh.length > 1 ? "they are" : "it is"} before you leave ${fresh.length > 1 ? "them" : "it"} running.` }));
   if (v.evidence?.length) d.append(h("div", {}, h("h4", {}, "Evidence"), h("ul", { class: "evidence" },

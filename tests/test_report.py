@@ -32,7 +32,7 @@ def test_drive_labels_uuids_and_profile_names_are_redacted(tmp_path):
         "thumbnails from /media/[redacted]/[drive] were found"
     assert r.text("sdb1 (exfat, at /media/user/Taxes_2024)") == "sdb1 (exfat, at /media/[redacted]/[drive])"
     assert r.text("/run/media/user/My Passport") == "/run/media/[redacted]/[drive]"
-    assert r.text("/mnt/clientwork/sub") == "/mnt/[drive]/sub"
+    assert r.text("/mnt/clientwork/sub") == "/mnt/[drive]/[redacted]"      # (what is below it, as under home)
     assert r.text("encrypted (luks-3f2a9c1e-1b2c-4d5e-8f90-0a1b2c3d4e5f)") == "encrypted (luks-[uuid])"
     assert r.text("Firefox profile k3j9x2ab.Work, Project Orchid") == "Firefox profile [profile]"
     assert r.text("~/.mozilla/firefox/k3j9x2ab.Work, Project Orchid/prefs.js") == \
