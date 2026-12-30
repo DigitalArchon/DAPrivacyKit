@@ -89,7 +89,10 @@ carried out.
    saved report does: a name isn't looked for in the words shown, where one of two letters, or of a network forgotten
    since the scan, was missed. The computer's other accounts go too (`report.other_accounts`: their login and full
    names, wherever a line is about an account), who is logged in by itself, and the host and Bluetooth names a scan or
-   a fix found before they were changed: the names now say nothing of those. One many computers have ("laptop",
+   a fix found before they were changed: the names now say nothing of those. A drive's label goes whole, whatever is in
+   it: where drives are mounted is known from what the report names as paths, from what a change recorded and from this
+   computer's mounts and fstab (`Redactor.add_drives`), and what somebody named below it goes as it does under the home
+   (in a sentence, a comma in a label had cut it short). One many computers have ("laptop",
    "linux"), an ordinary word elsewhere, goes from the result that gives and quotes it. What the app keeps between runs
    is the least that does the job ([section 14](#14-what-the-app-stores)), and "Export everything" hands all of
    it over. An export is a file readable by the user alone (0600), whether `--export` writes it or the window's
@@ -337,7 +340,9 @@ use (/proc/fs/jbd2) and the name of the filesystem's own journal thread do, and 
 list alone, as far as it goes. A journal thread there is (`journal_task` in /sys/fs/ext4) says there is a journal: where neither
 says on which device (`hidepid`, `subset=pid`), that is unknown, never "within the filesystem". An LVM snapshot's own area, which
 the volume it was taken of copies its old blocks into, counts as that volume's too (`blockdev._copied_to`, and lsblk's own tree): on an unencrypted
-drive, it holds what the encrypted one had, and where /sys can't be read for one, whether it does is unknown. A filesystem that isn't encrypted itself isn't "partly" encrypted for having one.
+drive, it holds what the encrypted one had, and where /sys can't be read for one, whether it does is unknown. /sys lists block devices in two
+places (`/sys/block` and `/sys/class/block`, `blockdev.BLOCK_LISTS`), and a container or a sandbox can lack either: they are read together, and a mapped volume lsblk
+knows and neither shows can't be told, never "has no snapshot" (the review of 43020bf). A filesystem that isn't encrypted itself isn't "partly" encrypted for having one.
 Mount points come from the kernel's table where lsblk gave none (`blockdev.add_mount_points`). A drive that encrypts itself (Opal) can't be seen: the
 finding says so. `multi_user` counts systemd-homed's accounts (UIDs 60001–60513) and is unknown, with a note, where
 nsswitch.conf takes accounts from SSSD, LDAP, winbind or NIS (they aren't listed) and only one local account is found.
@@ -390,7 +395,7 @@ Secure Boot checking the boot loader and keys of the machine's own). A system fo
 of a `sys_path` in the check modules), and a command's output is taken with `_util.output`, None when it failed. A
 command that timed out, or one that couldn't reach what it asks, raises `host.NoAnswer` where an empty answer would
 read as harmless: `systemctl_state` (its 45 callers compared "" with "active" or "enabled", so Bluetooth passed and
-whoopsie and abrtd read as off) and `resolved_links` (an empty answer read as nothing announced; without a system bus there is no systemd-resolved, unless it was
+whoopsie and abrtd read as off; an error in place of a state, "Access denied", is no answer either) and `resolved_links` (an empty answer read as nothing announced; without a system bus there is no systemd-resolved, unless it was
 running or resolv.conf names it: a container's may be the computer's); the runner makes it
 couldn't check ("something it asks didn't answer"), never a pass. The online VPN IPv6 test is couldn't tell, not a
 pass, when the IPv6 address service times out, answers with an error or can't be asked (a reset, its certificate, its name):
@@ -398,6 +403,13 @@ only an error that says IPv6 goes nowhere (`_cant_leave`), or no route for it at
 to host" are also what a router further on makes the kernel say, and count only while IPv6 has no way out beside the tunnel; a route into the tunnel shows neither that nor that it goes through. An answer counts as an address a website
 sees only when IANA's registries of special addresses call it reachable globally (`_address`; the lists are written out, as
 Python's own differ between versions): not one set aside for documentation or measuring.
+
+The same goes for every source a check rests on: what isn't there, what is there and empty, and what couldn't be read
+are three answers (the review of 43020bf found seven checks that had two). No list of listening sockets isn't "no remote
+desktop server is running"; `zfs list` that failed with ZFS here isn't "no snapshots"; a crontab that didn't answer is
+named as not read, and never among what is clean; no `/sys/power/state` isn't "can't suspend"; and the drop-in folders of
+login screens, getty units, GRUB, zram and mkinitcpio go through one listing that tells a folder that isn't there from
+one it may not open (`_util.listed`). What is found counts all the same, with a note of what is missing.
 
 **Files that can't be read.** `_util.read_text` still answers None for one, as for one that isn't there, and most
 checks take that as "nothing here"; `children`, `tally`, `files_under`, `isdir` and `isfile` see a folder that can't be
@@ -484,7 +496,10 @@ above that; until then it is in none of what changed since the last scan (new, r
 again: `acceptedHidden` on the page, `history.hidden` for the terminal's line), and "accepted", never "to do",
 in Before you travel. A problem that a later scan couldn't check (no administrator access that time, an online test
 not run) is never resolved: the baseline carries what it was when last checked (`last`), the page and the
-text report say so on its row ("not checked again"), and it isn't new when a scan finds it again.
+text report say so on its row ("not checked again"), and it isn't new when a scan finds it again. An inventory (what
+starts at login) that couldn't be read, or only in part (the crontab didn't answer), is likewise compared with the last scan
+that read it whole, whose hashes the baseline goes on carrying (`whole`) beside those of the entries last seen: an entry added in
+between was listed and not said to be new. A whole scan that finds none clears them.
 
 ---
 
@@ -513,7 +528,13 @@ deletes each listed entry whole (a trashed folder, a link as a link, never throu
 what the app itself puts in a folder it made, removed with it. A file write that would leave the file as it is
 (`WriteFile.noop`, an option applied before) is no
 step: the plan leaves it out, so a guide doesn't offer it again and History doesn't record a change that
-changed nothing. A `WriteFile` may name a command run after writing and again after reverting (`then`):
+changed nothing. What a program answered isn't what happened: each of these settings is read again once it is set, and
+once it is put back, and compared as values, not as text (`300` is read as `uint32 300`: `_gvariant`). One that didn't take
+(locked by the administrator, or put back by a program) fails the step with what it is now; one that didn't go back
+isn't "reverted" and can be tried again. `UserUnitSet` records whether a unit was enabled and whether it ran, two
+things (`--now` made them one: Undo started an Outbox that had been stopped), changes nothing where systemctl doesn't say,
+and puts each back by itself. The checks of what a unit does (the Outbox, the daily clean-up) want it enabled *and*
+running (`_util.user_unit_off`), and their guides start one that stopped. A `WriteFile` may name a command run after writing and again after reverting (`then`):
 `bus_reload` has the session bus read its service files again, which dbus-broker needs before it sees a user
 service file (an override starting `/bin/false`) in a folder made since it started. KDE settings are compared
 with the value the program reads, the user's file over the distribution's in `/etc/xdg` (`kset`), as the
@@ -536,7 +557,9 @@ would give, changing nothing; the server keeps the plan, so it can be applied on
 
 What a plan was made on is read again too (`Action.outdated`, for every step, after the prechecks and before the
 first change): a program's database that changed since the dry run, a saved network given other settings, or one of
-them that can't be read any more. The plan is refused with the reason and dropped, for waiting doesn't help: the fix
+them that can't be read any more, a file that writing would now change in another way than was shown (`WriteFile`: an edit
+that leaves the same lines to come and go doesn't matter, one to the app's own rule does), an item of a deletion that was replaced
+or written to, and what a firewall or SSH's settings were judged by. The plan is refused with the reason and dropped, for waiting doesn't help: the fix
 opened again shows what it would do now. Earlier steps, and the History entry, come between that look and a step's own
 turn, so such a step looks again as the last thing before its change; when it is no longer so, the step fails, and the
 steps before it are put back. `NmSet(seen=…)` carries the settings the network was judged by, and reads them and the
@@ -545,6 +568,13 @@ one it changes in a single `nmcli` answer. What is left is the time from that an
 history tables of a database that also holds what the user made (Zathura's `bookmarks.sqlite`, with their bookmarks),
 in one transaction, never deleting the file. It carries the identity, size and times of the database and of its
 write-ahead log, and compares them inside the transaction, when nothing else can write: what goes is what was shown.
+
+What `DeleteFiles` deletes is what was listed: each item is known by its filesystem, kind, inode, size and time of
+writing (`trees.stamp`), and a folder that goes whole by all that is in it, however deep (`trees.survey`). A plan with one that
+changed isn't begun, and one that changes between that look and its own turn stays, with its record in the trash: a file
+restored from the trash and another trashed under its name was deleted for it (the review of 43020bf). A program's own store
+(`live=True`: a history, an index, a cache) is cleared of whatever it holds by then, as the program writes it all the time;
+there the names are what was agreed to.
 
 `DeleteFiles` deletes from descriptors: the root folder is opened one name at a time without following a link (from
 the home's real path, or from /), each folder below it opened the same way and checked to be on the root's
@@ -710,7 +740,12 @@ take that out first, and say what that means, but in a rule it is the user's to 
 port can't be told refuses both firewalls. What `ss` says is another program's socket is never taken for one of these, whatever its port
 (`_may_be`): xrdp's named socket comes first, else what listens on the port in xrdp.ini, and where 3389 listens too, or instead, xrdp may not have been started
 again since that was changed, so the port isn't known (but for a second remote desktop, which has 3389 by right); SSH's is the
-named one's, else those of sshd_config, 22 without one (`_ssh_ports`). Saved Wi-Fi networks someone set to the hardware address are an option
+named one's, else those of sshd_config, 22 without one (`_ssh_ports`). Such a file says where a server listens only where that server was
+started since the file, or a folder of it, was last changed (`_read_as_it_is`: the process's start against the file's ctime); else the port isn't known: xrdp was on 3390, its file
+said 3391, which another program had, and that one was let in. All of this is asked again before the plan's first step and right before the start: who is connected and
+through what, what firewalld's files and ufw's rules do with it, what listens. A plan lasts 15 minutes, and a zone changed meanwhile shut out the session it was made for.
+Where that would cut it off by now, or can't be told, the step isn't done, and the guide opened again says what it would do. A service of firewalld's counts only for the
+addresses of this computer it is for (`<destination>`), with the whole protocols it names (`<protocol>`), and those of the services it includes, each by its own. Saved Wi-Fi networks someone set to the hardware address are an option
 of their own in net.mac_permanent's guide, never part of its Easy fix.
 
 An online test's guide is never built by running the test: `Runner.plan_fix(stored=…)` takes the result the
@@ -1003,7 +1038,9 @@ keeps, gives the commands for all of them, and refuses an option that would leav
 
 A scan never uses the network. Online tests (`scope: online`) run only when the user starts them, after
 the page has listed every host each one contacts (`contacts` in the YAML; endpoints configurable in
-`~/.config/daprivacyscanner/online.json`). All network access goes through `online.Net`, which opens https
+`~/.config/daprivacyscanner/online.json`). What the dialog listed is what is contacted: it is given a digest of the
+settings its hosts came from (`online.shown`) and sends it back with the tests chosen; where online.json names others
+by then, nobody is contacted (409, `changed`) and the dialog is shown again. All network access goes through `online.Net`, which opens https
 addresses only, plain http only to this computer or the local network (an address in 127.0.0.0/8, 10.0.0.0/8,
 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, ::1, fc00::/7 or fe80::/10, read whole; `localhost`, a `.local`,
 `.localhost` or `.onion` name written as DNS writes one: the router's UPnP description), never `file:`, `ftp:` or
@@ -1030,6 +1067,12 @@ decompressed, so each cap counts what the answer holds. JSON in an answer (and i
 also through `online.Net`, and only when the user starts it. Check for updates… (below) is the app's only look at
 a newer version of itself, also only when the user clicks it.
 
+What a test says follows from what it saw. DNSSEC is checked where the resolver itself says that it refused the signature (RFC 8914's
+extended errors 6 to 12), or, where it only fails, gives the name when it is asked not to check (`Net.dns_ask`, a query of the app's own with the CD bit; `dns_reply` reads the answer within
+bounds): a lookup that only failed had been taken for proof. DNS is encrypted in use only where `resolvectl query` says that the answer came from the network, over an encrypted connection, from a
+server that isn't on this computer (that one's own lookups aren't seen) and with no other server asked beside it: its "local or encrypted" is also what a cached or local answer says. The traffic
+test contacts nobody with administrator access only; without it, or where it is declined, it looks up the phone-home hosts it knows, which the dialog says.
+
 An odd answer says nothing by itself. In the DNS leak test a resolver in the network the test saw this computer in is the
 VPN's only when that network is a VPN company's own (the one in use here, or the one the exit is in) that doesn't answer anybody's lookups (Mullvad's does:
 `public_dns` in vpn-providers.yaml), or when this computer's DNS settings all go into the tunnel: a hosting network
@@ -1045,8 +1088,13 @@ those it is unknown (`_leaking`). A server set on a VPN's own link is asked thro
 (`_tunnels_server_by`): a WireGuard file's `DNS = 192.168.1.1` stays in the tunnel, and was asked on the local network only by older ones. Such a
 server in an app that rejects other lookups is judged by its route: Mullvad's firewall lets it be asked outside the tunnel alone.
 Unknown too is a server set in such an app whose route can't be read, unless it is the provider's own in the tunnel
-(`app_servers_unsure`; `resolvers` in vpn-providers.yaml), in net.vpn_leaks, net.dns_unencrypted and net.dns_leak alike. `resolve` in nsswitch.conf says that
-systemd-resolved answers only where it runs (`resolved_answers`): Arch's has it as it comes. A `resolvectl status` that failed is no answer (unknown),
+(`app_servers_unsure`; `resolvers` in vpn-providers.yaml), in net.vpn_leaks, net.dns_unencrypted and net.dns_leak alike. Who is asked first is decided in one place (`network.lookups`), from /etc/resolv.conf and the `hosts:` line of
+nsswitch.conf read as the C library reads them (measured with glibc 2.39 in a network namespace): the first `nameserver` line is asked, the next only where it
+doesn't answer or fails, never on "no such name", and none after the third; a line that is indented or in capitals, or an address with `#` right after it, is no server; the last `hosts:` line
+counts, and `#` in the middle of one begins no comment. systemd-resolved is asked first where `resolve` comes before `dns` and it runs (Arch's has it as it comes), or where its stub is the first
+server: named anywhere in the file had been enough, and with the router first, three checks said that DNS was protected. Where the router or another server is asked beside it, that is
+said and never passes, and the guides have the step that makes systemd-resolved the only one (`order_steps`). A file that isn't there or can't be read is unknown, never
+systemd-resolved. A `resolvectl status` that failed is no answer (unknown),
 not a computer without systemd-resolved: only where the command isn't there, or it says that the service isn't, or can't be started (`NOT_RESOLVED`), or there is
 neither a system bus (`NO_BUS`: a container) nor `/run/systemd/resolve`, is it one (what it said isn't repeated where a delegate's name is in it); a link or delegate that went as it was being listed is asked about again, once. A DNS delegate (systemd 258: a file in dns-delegate.d, listed by
 `resolvectl status` after the links) is a section of its own (`network.resolved_section`), whose servers are asked by the route to each, as the global ones are;
@@ -1061,7 +1109,8 @@ asked there, and is a router whose list couldn't be read, not "no router"; so is
 searching or for routing, and "~." is the shortest there is: a VPN that takes "every" lookup doesn't take those under a domain the Wi-Fi's router gave out.
 That can be meant (a company's split DNS, a home router's `lan`), or be a network's way to have them, so what is claimed is cut to what the
 tunnel takes, in net.vpn_leaks, net.dns_unencrypted and net.dns_leak alike. An ending no internet site has (`LOCAL_NAMES`, private addresses looked up
-backwards) leaves the pass standing, with the exception in it: nearly every home network has one. An ending sites of all kinds have (`com`, `co.uk`) is a
+backwards) leaves the pass standing, with the exception in it: nearly every home network has one. An ending sites of all kinds have (`com`, `co.uk`; of those of two words, the ones in `_SHARED`, taken from the Public Suffix List of 2026-12-23: `go.de` and
+`go.fi` were taken for ones, so a company's own name stayed in a shared report) is a
 finding, and any other a risk, with the domain named so that the user can tell whether it is theirs. A domain that may be an employer's (one of its own that ends in `.local` or `.internal` too: `somebodys`; a delegate's own
 name, its file's, isn't shown at all: `shown_section`) is a name (`named` evidence), left out of a report that hides names, all through: so each of those is in the evidence, however many there are (`apart_evidence`). The
 commands that take a domain off a connection also keep it from being asked every name where it wasn't (`resolvectl default-route LINK no`: without a
@@ -2376,8 +2425,9 @@ network isn't passed on.
    What the user says yes to is one of them too: the page sends back which one it showed (`Status.which`, `ramdisk.seen_as`), and it is
    compared through the descriptor that is then wiped, before anything is touched. Asked of an empty one, "Close and overwrite"
    was answered once another window had closed that one, opened the next and saved a draft in it, which was overwritten (the review
-   of 90f51be). Before Linux 5.13 what is in it stands in for the id (`whats_in`): the same files, or it is asked again; how many files and how much where
-   there is too much to go through, and where it differs because a program is writing in it, that program is named.
+   of 90f51be). Before Linux 5.13 what is in it stands in for the id (`whats_in`): the same files, or it is asked again; where
+   there is too much for the helper's way of looking, or it is too deep, the app goes through all of it (`trees.survey`: how many files and how much was the
+   same of two disks with other files in them, the review of 43020bf); and where it differs because a program is writing in it, that program is named.
    A count of the files that isn't all of them is said to be one ("at least 3 files"): a folder with its rights taken away was "0 files".
 2. `ramdisk.wipe` walks the tree with `trees.descend` (section 4: however deep it is, never through a link), only on
    the tmpfs's own device (links and other filesystems mounted inside are skipped). Each regular file is opened `O_RDWR |
@@ -2674,7 +2724,11 @@ the system's, the home's or a read-only one. Leftovers are found by exact names,
 or entering other filesystems: trash folders (`.Trash-UID`, `.Trash/UID`, `.Trashes`, `$RECYCLE.BIN`,
 `RECYCLER`), thumbnails, `.directory`, `.DS_Store`, AppleDouble `._` files (by magic number), macOS
 system folders, `System Volume Information`, and lock files that name the user. Every file is listed;
-deletion needs confirmation and is refused while a program holds one.
+deletion needs confirmation and is refused while a program holds one, and only what was listed goes (section 4). What couldn't
+be looked into, a folder closed to this user or a file that can't be read, is listed too (`Plan.unread`), never passed over, and a list of
+drives that failed is said, not "no removable drive". The walk is bounded (`WALK_LIMIT` entries, `WALK_TIME` seconds: then it says that
+there is more) and runs, with what is made of it for the page, off the server's loop, as every look of a tool at a user's folder does
+(`server.looked_at`).
 
 **Retire a drive** (`tools/retire.py`; helper `erase_facts`): every whole drive with its kind, transport,
 serial, SMR status, LUKS and plain partitions, and what is mounted or open. Drives holding the running
@@ -2852,7 +2906,7 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
   such data (Turtle and the like) that have the word in them. In microdata and RDFa a publisher's name is read inside the tag that says so
   (`itemscope`, `typeof`, a `rel` around it, each thing in it by what it says it is, and a company's own publisher in that company's); who is told about in another place of the page (`itemref`, `itemid`, `resource` and `about`,
   a `<link>` too, a list in a `rel`) isn't followed, and where a name that isn't shown, or such an address of theirs, is in that place, in what the book is about as well, the part counts as not read; so it does where
-  one says of itself what it made (`rev="author"`). A name in a tag that says it is a company's is that company's, but where that part of it is somebody else's as well (`itemref`). Two places are taken for the same by the end of their
+  one says of itself what it made (`rev="author"`). A value is looked for where microdata has it for each element, `value` of a `<data>` and `data` of an `<object>` too: an address in either was left in a copy called clean. A name in a tag that says it is a company's is that company's, but where that part of it is somebody else's as well (`itemref`). Two places are taken for the same by the end of their
   addresses that way, but for the ones that reach somebody (`_REACHES`: `mailto:`, `tel:`, `skype:` and the like, a telephone number said to be one, in the words of some other languages too (`Tél.`, `Telefax`), or written with its country, but no book's 13 digits, a mail address, `jane [at] example.org` too, not every @: a picture is called
   logo@2x.min.png; and the page of an account, `_HANDLE`, `/@jane`, but no package's file, which has a path after the name, nor a place on a map, and `_ACCOUNT`, wa.me, ORCID and the like, among
   other words too; an account written as any page is, `twitter.com/jane`, can't be told from a company's, and `/@longbooks` is listed though it may be one's). They are looked for without accents,
@@ -3351,7 +3405,17 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
   by the app's connection and Klipper turned off through Plasma 6's system tray, Xfce, GPaste, CopyQ), each a
   reversible action; where Klipper can't be reached (Plasma 5, a Clipboard widget, Plasma not running) a note
   says it keeps recording. While on, what to put back is in
-  `$XDG_STATE_HOME/daprivacyscanner/presentation.json` (0600), so a crash leaves a way back.
+  `$XDG_STATE_HOME/daprivacyscanner/presentation.json` (0600), so a crash leaves a way back. That it is on is no proof that nothing
+  shows: the status is what the desktop says now (`lapsed`: what turning it on would change again, `_back`), asked again every 20 seconds while
+  it is on, with what couldn't be read, and **Turn it on again** turns those off (`renew`), keeping what was there first. One that was turned off and
+  couldn't put everything back says so (`ending`) until it has. plasmashell saves its settings a while after a change, so Klipper's isn't judged
+  in the first 30 seconds.
+- **Screenshots that expire** (desk.screenshots, and the thumbnails' rule): a user tmpfiles.d rule of the app's own
+  (`~/.config/user-tmpfiles.d/60-daprivacyscanner-*.conf`) that systemd's daily clean-up applies. An `e` line's path is a pattern, so the folder's
+  name is written so that it can mean no other (`guides.tmpfiles_path`; tried with systemd-tmpfiles itself): `~/Project[12]/Screenshots` cleaned
+  `~/Project1/Screenshots`. The rule goes by age and takes whatever is in the folder, so it is offered only for one that holds nothing but screenshots and
+  recordings (`desktop.not_captures`), and a folder the user chose in Spectacle, which can hold anything, has a step of its own that says that everything in it
+  goes. The check says what a rule in place takes besides, one that reaches other folders, and one that isn't applied since its timer doesn't run.
 - **Before you travel** (`tools/travel.py`): the scan's own checks that matter on a trip, with their last
   results and buttons. No detection of its own.
 - **Folders kept in memory** (`mount_tmpfs`: `~/.cache/thumbnails`, `~/.local/share/gvfs-metadata`, and
@@ -3372,7 +3436,7 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
 |---|---|---|
 | `$XDG_STATE_HOME/daprivacyscanner/` (0700) | `last-report.json`, `last-scan.json` (baseline), `accepted.json`, `undo.json` and file backups (an `undo.json` or `accepted.json` that couldn't be read, kept aside under its name, `.unreadable-` and the time), and `.lock`, the folder's lock file; each written to a temporary file, synced, renamed into place, its folder synced | Never holds deleted paths or Wi-Fi network names, in a step under way, failed or in nmcli's own error either (`Action.describe_kept`); the last report is saved without the entries of what starts at login (the baseline keeps hashes of them), without the addresses and lookup names the online tests saw, wherever in the result they stand, and without the Wi-Fi networks a check, or a fix changed back, names, nor the names of what starts at login that couldn't be read. What versions before 0.1.0b15 left in either file is taken out at the next start (`history.py`, `UndoLog.forget_names`) |
 | `$XDG_CONFIG_HOME/daprivacyscanner/` (0700) | `ui.json` (welcome dismissed; written as the state files are), `online.json` (endpoints, the user's) | |
-| `/var/lib/daprivacyscanner/changes` | The helper's journal of root changes | Root-owned |
+| `/var/lib/daprivacyscanner/changes` | The helper's journal of root changes | Root-owned; one for every account of the computer, each record with the account it is of. `packaging/uninstall.sh` takes out the ones of the account that runs it, and says how many of others stay: they are all that can undo those |
 | `/run/daprivacyscanner/` | RAM disk state, swap state | Gone at reboot |
 | `/run/systemd/system/<unit>.d/50-daprivacyscanner.conf` | `LogLevelMax=notice` for an open RAM disk's mount unit; for ~/TempBrowser's also `BindsTo=`/`Before=user@UID.service` (unmounted when the session has ended) | Root-owned; removed at the close, gone at reboot |
 | `~/TempBrowser`, `~/RAMDisk` | Tool data | In memory only |
@@ -3390,6 +3454,11 @@ file the app keeps (the state files above, `ui.json`, Presentation mode's `prese
 the rebuild's recovery note) is written whole or not at all: a temporary file of that write's own (0600), synced,
 renamed into place, its folder synced (`history.write_json`), never one temporary name shared by every writer. The
 AppImage Check for updates… puts in place is synced before it is renamed in.
+
+`packaging/uninstall.sh` removes all of this for one account, and works without the app. Before it removes History it says how
+many changes can still be undone, counted as the app does (`UndoLog.can_undo`; a test keeps its list of kinds equal to the
+app's): those in place, and those of a fix that failed, stopped or was put back only in part. History that can't be read, or an
+older one kept aside, is said: never "none".
 
 ---
 

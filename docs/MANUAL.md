@@ -195,7 +195,8 @@ is well. So does a check whose system service didn't answer.
 The app opens on your last report next time, marked as saved until you scan again. The saved report
 leaves out names and addresses that are only worth showing while the app runs (what starts at login, saved Wi-Fi
 networks, the addresses the online tests saw): scan again to see them. Each new scan says
-what is **new**, **resolved** or **changed** since the last one.
+what is **new**, **resolved** or **changed** since the last one. What starts at login is compared with the last scan that
+could read all of it, so an entry added while one couldn't is still marked new.
 
 ---
 
@@ -371,7 +372,8 @@ where the disk keeps permissions (the app says when it doesn't).
 
 Some problems only show from the network: DNS leaking around your VPN, your router forwarding ports to
 this computer, encrypted connections being intercepted, and similar. **Online tests…** lists each test and
-every server it contacts, before anything runs. Nothing about your computer is sent beyond what each test
+every server it contacts, before anything runs. Only those are contacted: if you change the servers in `online.json`
+while the dialog is open, it shows them to you first. Nothing about your computer is sent beyond what each test
 needs, and the results never leave your computer. The tests connect directly, never through a proxy set in
 your environment (`ALL_PROXY`, `https_proxy`): if one is set, the dialog says so, since the servers then see
 this computer's own address rather than the proxy's.
@@ -762,7 +764,8 @@ reuses the space: only disk encryption protects against someone who reads the ch
 
 Before you give someone a USB stick, SD card or external disk: **Choose a drive…** lists what it carries
 besides your files (trash, thumbnails, files other systems leave, lock files with your name). You see
-every file before anything is deleted. Deleting doesn't erase; to erase, see *Retire a drive*.
+every file before anything is deleted, and only those are: one that changed since stays. Folders and files the app
+couldn't look into are listed, so you know what it can't say anything about. Deleting doesn't erase; to erase, see *Retire a drive*.
 
 ### Retire a drive
 
@@ -800,6 +803,9 @@ reach it, it says so). **Presentation mode · Turn off** in the top bar puts eve
 the window that turned it on. Closing that window puts everything back too; closing another window of the app (one
 the right-click entries opened, say) leaves it on. While it is on, **What it changed…** lists each setting it
 changed, the commands that did it, and how each goes back by hand. It isn't a fix: nothing of it is in History.
+The app looks again every 20 seconds: if banners show again (somebody turned them back on in the desktop's menu) or a
+clipboard program was started since, the bar at the top says so and offers **Turn it on again**. Look at the bar before you share
+your screen.
 
 ### Camera and microphone
 
@@ -882,7 +888,8 @@ History can forget its entries and the last report.
 
 **To remove the app completely**, first revert in History any fix you want undone: the fixes you applied
 don't need the app and stay in place, but once History is gone they can only be undone by hand (**Export
-everything** in History writes down how, for each). Then run the uninstall script from the project's
+everything** in History writes down how, for each). The script below says how many there are, those of a fix that failed part
+way too. Then run the uninstall script from the project's
 repository, [packaging/uninstall.sh](../packaging/uninstall.sh):
 
 ```sh
@@ -892,14 +899,16 @@ bash uninstall.sh               # asks before each part
 
 It turns off scheduled scans, removes the Outbox's watcher and the file manager's right-click entries (they
 run the app, and would be left pointing at nothing), the two folders above, and, with your password, the
-helper and its record of root changes. It leaves your own files (~/Outbox and what is in it, ~/Ephemeral)
+helper and its record of the root changes made from your account (what other accounts of this computer changed stays on
+record, so they can still undo it). It leaves your own files (~/Outbox and what is in it, ~/Ephemeral)
 and every setting a fix changed, and lists the files in `/etc` that fixes wrote. `--keep-data` keeps History
 and your settings for a later reinstall. It works without the app, so also after the AppImage is deleted.
 Last, delete the AppImage itself.
 
 By hand, the same is: remove the helper (History, or `--uninstall-helper`), turn off scheduled scans
 (`--schedule off`), revert the Outbox and the right-click entries in History, delete the two folders above
-and `/var/lib/daprivacyscanner`, and delete the AppImage.
+and, unless another account of this computer uses the app, `/var/lib/daprivacyscanner` (it holds what is needed to undo
+their root changes too), and delete the AppImage.
 
 ---
 

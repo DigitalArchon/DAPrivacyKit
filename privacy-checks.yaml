@@ -2931,12 +2931,15 @@ checks:
       - 'The folder names Spectacle translates into the user''s language: spectaclerc [ImageSave]
         translatedScreenshotsFolder and [VideoSave] translatedScreencastsFolder (Plasma 6.7, tested); its
         videoSaveLocation when named like a screenshots or recordings folder'
-      - '~/.config/user-tmpfiles.d/60-daprivacyscanner-screenshots.conf: whether they already expire'
+      - '~/.config/user-tmpfiles.d/60-daprivacyscanner-screenshots.conf: whether they already expire, whether the timer
+        that applies the rule runs, and what else than screenshots and recordings is in the folders it empties'
     fix: >
       Report count and age; offer review. Optionally let them expire: a user tmpfiles.d rule of the app's own
-      deleting screenshots in the Screenshots folder (never loose files elsewhere in Pictures) once they are older
+      deleting everything in the Screenshots folder (never loose files elsewhere in Pictures) once it is older
       than 30 or 90 days (by modification and change time, so looking at one doesn't keep it), applied by systemd's
-      daily user clean-up timer, which is enabled if it isn't. Where gnome-screenshot (Cinnamon) saves straight into
+      daily user clean-up timer, which is enabled if it isn't. Not offered for a folder that holds anything but
+      screenshots and recordings; a folder the user chose in Spectacle is asked for by itself, and says that all
+      in it goes. Where gnome-screenshot (Cinnamon) saves straight into
       Pictures, it is first pointed at a Screenshots folder (org.gnome.gnome-screenshot auto-save-directory, and the
       folder is created), since a rule can't expire loose files safely.
     remedy: >
