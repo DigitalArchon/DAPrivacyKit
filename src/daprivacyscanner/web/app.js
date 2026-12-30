@@ -3167,7 +3167,7 @@ function handoverPlan(p, back, goOn) {
     try {
       const r = await api("POST", "/api/tools/handover/clean", { plan_id: p.plan_id, confirm: true });
       const left = r.left || [];
-      fill(out, h("div", { class: `verdict ${left.length || (r.skipped && !r.deleted) ? "warn" : "ok"}` }, h("div", { class: "vtitle" }, p.files || r.deleted || r.skipped
+      fill(out, h("div", { class: `verdict ${left.length || r.skipped ? "warn" : "ok"}` }, h("div", { class: "vtitle" }, p.files || r.deleted || r.skipped
         ? `Deleted ${plural(r.deleted, "file")}` + (r.skipped ? `; ${r.skipped} couldn't be (another account's, or gone already)` : "")
         : left.length ? `Not removed: ${plural(left.length, "folder")} still there` : "Removed the empty folders"),
         left.length ? h("p", { class: "small" }, "Still on the drive, with something in it or not yours to delete: ",

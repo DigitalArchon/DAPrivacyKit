@@ -1824,6 +1824,17 @@ check(!partSeen.includes("Nothing to clean") && partSeen.includes("60 folders or
   check(!after.includes("hold no files") && after.includes("No more files found in the folders below"), "one gone on with: " + after.slice(0, 200));
   const shut = await seenOf({ unreadable: ["a"], unreadable_count: 1, groups: g({ count: 0, bytes: 0, files: [], part: "", since: "", shut: [".Trash-1000"] }) });
   check(!shut.includes("hold no files") && !shut.includes("with everything in it") && shut.includes("(the folder, but for what couldn't be looked into)"), "one with a folder nobody may read");
+  // files it couldn't delete are still on the drive: that isn't a drive that is clean
+  for (const [skipped, tone] of [[0, "ok"], [1, "warn"]]) {
+    await seenOf({ files: 3, bytes: 10, groups: g({ count: 3 }) });
+    const whole = routes["POST /api/tools/handover/clean"];
+    routes["POST /api/tools/handover/clean"] = () => ({ deleted: 3 - skipped, skipped, left: [], lines: [] });
+    $(".modal .handover label.confirm input").click(); await tick();
+    $$(".modal .handover button").find(b => b.textContent === "Delete 3 files").click(); await tick(); await tick();
+    routes["POST /api/tools/handover/clean"] = whole;
+    const box = $$(".modal .handover .verdict").find(v => v.textContent.includes(`Deleted ${3 - skipped} file`));
+    check(box?.classList.contains(tone) && box.textContent.includes("1 couldn't be") === !!skipped, `${skipped} not deleted: ${box?.className}`);
+  }
   // what became of empty folders is said for what it is
   const cleaned = routes["POST /api/tools/handover/clean"];
   for (const [left, says] of [[[], "Removed the empty folders"], [["/media/a/STICK/<b>x</b>"], "Not removed: 1 folder still there"]]) {
