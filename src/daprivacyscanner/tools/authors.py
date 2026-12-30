@@ -200,7 +200,7 @@ _REACHES = re.compile(r"""^\s*""" + _SCHEMES + r"""|(?<![\w./+-])""" + _SCHEMES 
     |(?:(?<![\w./+-])|(?<=\btel/)|(?<=\btel\./)|(?<=\bfax/)|(?<=phone/))
     (?:(?:tel(?:e(?:ph|f)on[eo]?|efoon|efax|ecopie)?|tlf|phone|fax|movil|fon|celular|cellulare)""" + _NUMBER + r"""(?=(?:[\s()./+-]{0,9}\d){4})
     # (a journal called Cell, a mob of 1920-1933, an acid's pH: a number as long as one's own, and no volume with its year and pages. Without a colon, no years either)
-    |(?:ph|mob(?:ile?)?|cell|handy)""" + _NUMBER + r"""(?=(?:[\s()./+-]{0,3}\d){6})(?!\d{1,3}\s?\((?:1[5-9]|20)\d\d\)[\s,:]{0,2}\d{1,5}\s?-\s?\d{1,5}\b(?![\s-]{0,2}\d))(?:(?<=:)|(?<=:\s)
+    |(?!cell\W{1,3}\d{1,3}\s?\((?:1[5-9]|20)\d\d\)[\s,:]{0,2}\d{1,5}\s?-\s?\d{1,5}\b(?![\s-]{0,2}\d))(?:ph|mob(?:ile?)?|cell|handy)""" + _NUMBER + r"""(?=(?:[\s()./+-]{0,5}\d){6})(?:(?<=:)|(?<=:\s)
     |(?!(?:1[5-9]|20)\d\d\s?[/-]\s?(?:(?:1[5-9]|20)\d\d|\d\d)\b(?![\s-]{0,2}\d)|\d{1,3}\s?\((?:1[5-9]|20)\d\d\))))\+?[(\d][\d\s()./-]{6,}
     |(?:^|[\s:("',;/\u2014])\+\d{1,3}[\s()./-]{0,3}(?:\d[\s()./-]{0,3}){6,13}(?!\d)
     |(?:(?<=[\w.+%-])|(?<=[^"\n]"))(?:@|%40|\s?[([{]\s?at\s?[)\]}]\s?)(?!v?\d+\.(?:\d|x\b)|\d(?:\.\d)?x\.(?:ai|mov|zip)\b)

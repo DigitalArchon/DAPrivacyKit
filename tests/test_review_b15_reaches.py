@@ -320,7 +320,7 @@ def test_a_tag_at_every_letter_doesnt_keep_stop_waiting(tmp_path, letters):
     # ... and one that ends there, or is none
     "jane.doe@longbooks.example\u2014rights and permissions", "jane.doe@longbooks.example\u2013Jane Doe", "jane@longbooks.example\u20140400 123 456", "Write to jane@longbooks.example\u2014or call",
     "Books@Work\u2014Tel: 555-123-4567", "Follow @longbooks\u2014Tel: 555 123 4567", "Long@Books\u2014+44 20 7946 0123", "@longbooks\u2014mailto:jane", "Books@Tel\u2014020 7946 0123",
-    "Ph: 44 (1923) 123456", "Mobile: 123 456", "Phone\u20140400 123 456", "Room 12\u2014Tel: 555-123-4567"])
+    "Ph: 44 (1923) 123456", "Mobile: 123 456", "Mobil: (0170) - 1234567", "Mobil: (0170) / 12 34 56", "Mobile: +49 (0) - 170 - 1234567", "Ph: 44 (1923) 123-456", "Mobile: 55 (2012) 1234-5678", "Phone\u20140400 123 456", "Room 12\u2014Tel: 555-123-4567"])
 def test_a_long_dash_and_other_words_for_a_telephone(tmp_path, text):
     assert found(tmp_path, published(text)) == ([text], "") and found(tmp_path, page("", f'<div itemprop="publisher" itemscope=""><meta itemprop="sameAs" content="{text}"/></div>')) == ([text], "")
 
