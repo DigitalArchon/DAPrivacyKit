@@ -2732,6 +2732,7 @@ LOCAL_SOURCES = ("/etc/ca-certificates/trust-source", "/etc/pki/ca-trust/source"
 ROOT_SUFFIXES = (".crt", ".pem", ".cer", ".p11-kit")
 # update-ca-certificates takes only *.crt from /usr/local/share/ca-certificates (update-ca-certificates(8))
 DEBIAN_LOCAL = "/usr/local/share/ca-certificates"
+ROOTS_SHOWN = 20                # how many of the added ones the evidence names, and the guides give commands for
 
 
 def _added_file(host: Host, p: Path) -> Path | None:
@@ -2857,7 +2858,7 @@ class LocalRootCerts(Check):
         if not roots:
             return passed("No root certificate was added to this computer's store.", notes=[limit])
         ev = []
-        for path in roots[:20]:
+        for path in roots[:ROOTS_SHOWN]:
             who = root_subject(scan, path)
             ev.append(Evidence.val(path, f"issued to {who}" if who else "a certificate file", named=True))
         n = len(roots)

@@ -633,6 +633,23 @@ def test_local_root_certs_how_to_removes_them_the_distributions_way(cat, tmp_pat
     assert g.steps[1].commands == ["sudo rm '/etc/pki/ca-trust/source/anchors/corp root.crt' && sudo update-ca-trust"]
 
 
+def test_local_root_certs_how_to_says_what_it_leaves_out(cat, tmp_path):
+    """The guide gave commands for the first six and none on a distribution it doesn't know, and said neither."""
+    from daprivacyscanner.checks.network import ROOTS_SHOWN
+    from test_guides import build
+    folder = "/usr/local/share/ca-certificates/"
+    files = {f"{folder}{n:02}.crt": PEM for n in range(ROOTS_SHOWN + 3)}
+    see, remove = build(cat, make_host(tmp_path, files={**files, "/etc/os-release": "ID=debian\n"}), "net.local_root_certs").steps[:2]
+    assert len(see.commands) == len(remove.commands) == ROOTS_SHOWN
+    assert all(f"the first {ROOTS_SHOWN} of the {len(files)} added here" in s.text for s in (see, remove))
+    few = {**dict(list(files.items())[:7]), "/etc/os-release": "ID=debian\n"}
+    see, remove = build(cat, make_host(tmp_path / "few", files=few), "net.local_root_certs").steps[:2]
+    assert len(see.commands) == len(remove.commands) == 7 and "of the 7" not in see.text + remove.text
+    other = {f"{folder}corp.crt": PEM, "/etc/os-release": "ID=gentoo\n"}
+    see, remove = build(cat, make_host(tmp_path / "other", files=other), "net.local_root_certs").steps[:2]
+    assert see.commands and not remove.commands and "not for this one: its documentation says how" in remove.text
+
+
 # ------------------------------------------------------------------ HTTPS-Only Mode
 
 def test_https_only(cat, tmp_path):

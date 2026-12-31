@@ -439,22 +439,27 @@ REMOVE_ROOT = {"debian": "sudo rm {f} && sudo update-ca-certificates --fresh",
 @guide("net.local_root_certs")
 def local_root_certs(check, scan, outcome):
     """What each added root certificate is, and the commands that remove one and rebuild the store."""
-    from ..network import local_roots
+    from ..network import ROOTS_SHOWN, local_roots
     roots = local_roots(scan)
     remove = REMOVE_ROOT.get(family(scan) or "")
+    more = (f" These are for the first {ROOTS_SHOWN} of the {len(roots)} added here; the same command does for another, "
+            "with its own file.") if len(roots) > ROOTS_SHOWN else ""
     steps = [
         Step("See what each one is",
              "The subject and issuer name who made it, the dates say for how long it counts. Ones you may know: a "
              "workplace's or school's (their proxy reads your HTTPS traffic by design), an antivirus or \"web "
-             "protection\" product's, a developer tool's (mitmproxy, Charles, mkcert), or one you made yourself.",
-             commands=[f"openssl x509 -noout -subject -issuer -dates -in {shlex.quote(f)}" for f in roots[:6]]
+             "protection\" product's, a developer tool's (mitmproxy, Charles, mkcert), or one you made yourself." + more,
+             commands=[f"openssl x509 -noout -subject -issuer -dates -in {shlex.quote(f)}" for f in roots[:ROOTS_SHOWN]]
              or ["trust list --filter=ca-anchors"]),
         Step("Remove the ones you don't know or no longer need",
-             "The command deletes the file and rebuilds the store, so programs stop trusting it from their next "
-             "start. If a program on this computer installed it (an antivirus, a proxy tool), turn off its HTTPS "
+             ("Each command deletes one file and rebuilds the store, so programs stop trusting it from their next "
+              "start: run only those for the ones you want gone." + more if remove else
+              "The app knows the commands for Debian, Ubuntu, Linux Mint, Fedora, Arch, openSUSE and systems made from "
+              "them, not for this one: its documentation says how to remove a certificate from the system's store.")
+             + " If a program on this computer installed it (an antivirus, a proxy tool), turn off its HTTPS "
              "scanning or uninstall it first, or it puts the certificate back. One your workplace installed on its "
              "own computer is theirs to remove.",
-             commands=[remove.format(f=shlex.quote(f)) for f in roots[:6]] if remove else []),
+             commands=[remove.format(f=shlex.quote(f)) for f in roots[:ROOTS_SHOWN]] if remove else []),
         Step("Look in the browsers too",
              "Firefox: Settings → Privacy & Security → Certificates → View Certificates → Authorities; entries you "
              "added show under their own name and can be deleted there. Chromium-based browsers: "
@@ -1517,6 +1522,7 @@ def tls_interception(check, scan, outcome):
     where the sites' own were verified by it (online.ADDED_ROOT, told by the certificate itself): names tell nothing (two
     can have the same, and one site's issuer says nothing of another's), and a command with a name to fill in is one that
     can be run as it is. With none, the guide shows how to find out which it is."""
+    from ..network import ROOTS_SHOWN
     from ..online import ADDED_ROOT, INTERCEPTOR, PUBLIC_CA, local_roots
     seen = [(e.label, m.group(1)) for e in outcome.evidence if (m := re.match(r"issued by (.+)$", str(e.value or "")))]
     known = [(site, who) for site, who in seen if INTERCEPTOR.search(who)]
@@ -1562,10 +1568,10 @@ def tls_interception(check, scan, outcome):
                  "openssl command shows who it was issued to.")
         commands += [f"openssl x509 -noout -subject -issuer -dates -in {shlex.quote(f)}" for f in added]
     elif site and roots:
-        listed_here = roots[:20]
+        listed_here = roots[:ROOTS_SHOWN]
         text += (f"{len(roots)} certificate{'s were' if len(roots) > 1 else ' was'} added to this computer, and the app "
                  "couldn't tell that one of them makes the certificates seen trusted. The openssl commands say who "
-                 + ("each" if len(roots) <= 20 else "each of the first 20") + f" was issued to; the last one connects to "
+                 + ("each" if len(roots) <= ROOTS_SHOWN else f"each of the first {ROOTS_SHOWN}") + f" was issued to; the last one connects to "
                  f"{site} once for each, with that one alone trusted: \"0 (ok)\" marks one that vouches for the certificate "
                  "it shows. If none is marked, it is none of these.")
         commands += [f"openssl x509 -noout -subject -in {shlex.quote(f)}" for f in listed_here]
@@ -1580,8 +1586,9 @@ def tls_interception(check, scan, outcome):
                  + (" with the command below" if remove else " (how to depends on the distribution)"))
     elif site and roots:
         which = ("; then remove the certificate it added to this computer. The app doesn't know which that is, so it gives "
-                 "no command for it here: once the steps above have shown it, the guide of net.local_root_certs has the "
-                 "commands")
+                 "no command for it here: once the steps above have shown it, "
+                 + ("the guide of net.local_root_certs has the command" if remove else
+                    "see your distribution's documentation for how"))
     elif site:
         which = "; no certificate was found where this computer keeps those added to it, so there is none to remove there"
     else:

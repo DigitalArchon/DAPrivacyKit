@@ -1837,11 +1837,14 @@ checks:
         p11-kit object), and anything but *.crt in /usr/local/share/ca-certificates, the only files
         update-ca-certificates takes from there'
       - 'Not read: certificates added inside a browser (Firefox and Chromium keep stores of their own)'
-    fix: Advice only; How to… gives the commands that remove one and rebuild the store.
+    fix: >
+      Advice only; How to… gives the commands that remove one and rebuild the store, for the first 20 (ROOTS_SHOWN, those
+      named in the evidence) and the four families of distribution it knows; it says so where there are more, or another.
     remedy: >
       Someone with the key of an added root certificate can read and change what you send to any
       website without a warning. Keep the ones you know and need (a workplace's, a tool you use);
-      How to… shows what each is and gives the commands that remove them: run only those for the rest.
+      How to… shows how to see what each is, for the first 20, and the commands that remove one on Debian, Ubuntu,
+      Linux Mint, Fedora, Arch, openSUSE and systems made from them: run only those for the rest.
     related: [net.tls_interception]
     verify: >
       That a distribution's own package never puts files in these folders (they are the administrator's);
