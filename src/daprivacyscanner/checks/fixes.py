@@ -202,9 +202,16 @@ def _screen_lock_page(scan: Scan, family: str | None) -> str:
     return "Settings → Privacy & Security → Screen Lock" if not major or major >= 46 else "Settings → Privacy → Screen Lock"
 
 
+def _delay_kept(seconds: int) -> list[str]:
+    """Said of a lock delay (KDE's grace period) the fix leaves, up to a minute (auth.ScreenLock passes that): the screen
+    locks, or asks for the password, that much later than the time the fix names. Not of the few seconds that are the default."""
+    return [f"The lock delay your desktop has now ({seconds} seconds) stays: until it is over, the screen opens again without "
+            "your password."] if seconds > 5 else []
+
+
 @fix("auth.screen_lock", can=_screen_lock_can)
 def screen_lock(check, scan, outcome):
-    a, effects = [], []
+    a, effects, kept = [], [], 0
     family = _gnome_family(scan)
     if not scan.context.desktop.is_kde and family is None and _xfce(scan):
         from .auth import XFCE_SAVER, xfconf_get
@@ -220,7 +227,8 @@ def screen_lock(check, scan, outcome):
         if delay and delay > 1:
             a.append(XfconfSet(XFCE_SAVER, "/lock/saver-activation/delay", "int", "0"))
         return FixPlan(check.id, "Lock the screen after 5 minutes idle and on suspend", a,
-                       side_effects=["The screensaver starts after 5 minutes without input, and locks the screen."])
+                       side_effects=["The screensaver starts after 5 minutes without input, and locks the screen."]
+                       + _delay_kept(60 if delay == 1 else 0))
     if scan.context.desktop.is_kde:
         # Timeout 0 is "never" (the check's "never locks when idle"); a value set in /etc/xdg counts as the user's
         timeout = int(scan.kde.get("kscreenlockerrc", "Daemon", "Timeout") or 5)
@@ -234,6 +242,8 @@ def screen_lock(check, scan, outcome):
             a += kset(scan, "kscreenlockerrc", "Daemon", "Timeout", "5", then=reload)
         if grace > 60:
             a += kset(scan, "kscreenlockerrc", "Daemon", "LockGrace", "5", then=reload)
+        else:
+            kept = grace
         if a:
             effects.append("The screen locker uses the new settings at once, and the old ones again at once if the fix "
                            "is reverted." if reload else
@@ -248,6 +258,8 @@ def screen_lock(check, scan, outcome):
         delay = scan.gnome.gsettings("org.mate.screensaver", "lock-delay")          # minutes
         if delay is not None and delay > 1:
             a += gset(scan, "org.mate.screensaver", "lock-delay", "0")
+        else:
+            kept = 60 * (delay or 0)
     elif family:
         saver = "org.cinnamon.desktop.screensaver" if family == "cinnamon" else "org.gnome.desktop.screensaver"
         session = "org.cinnamon.desktop.session" if family == "cinnamon" else "org.gnome.desktop.session"
@@ -262,6 +274,8 @@ def screen_lock(check, scan, outcome):
         delay = scan.gnome.gsettings(saver, "lock-delay")
         if delay is not None and delay > 60:
             a += gset(scan, saver, "lock-delay", "uint32 0")
+        else:
+            kept = delay or 0
         if family == "cinnamon":
             a += gset(scan, "org.cinnamon.settings-daemon.plugins.power", "lock-on-suspend", "true")
         else:
@@ -270,6 +284,7 @@ def screen_lock(check, scan, outcome):
         # the lockdown setting the check reads first (auth.ScreenLock): with it on nothing locks, whatever else is set
         a += gset(scan, {"mate": "org.mate.lockdown", "cinnamon": "org.cinnamon.desktop.lockdown"}.get(
             family, "org.gnome.desktop.lockdown"), "disable-lock-screen", "false")
+    effects += _delay_kept(kept)
     if not a:
         # an empty plan isn't offered, and this is shown as the reason
         effects = [f"The settings Fix… changes already have its values here. Set the screen lock in "

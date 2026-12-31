@@ -836,8 +836,8 @@ checks:
       revert). The side effects are the desktop's own (GNOME blanks the screen at its idle delay, Cinnamon and MATE
       start the screensaver); a plan with nothing left to change names the desktop's settings page.
     remedy: >
-      Fix… locks the screen after 5 minutes idle (a shorter time you set is kept) and, where the desktop has a setting
-      for it, when the computer sleeps.
+      Fix… locks the screen after 5 minutes idle (a shorter time you set is kept), plus any lock delay of up to a minute
+      your desktop already has, and, where the desktop has a setting for it, when the computer sleeps.
     verify: >
       KDE defaults are not written to the file; treat a missing key as the default. xfce4-screensaver's
       property names and defaults (lock on, lock with the saver on after 0 minutes, lock on sleep, saver after

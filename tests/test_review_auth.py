@@ -100,6 +100,28 @@ def test_screen_lock_side_effects_are_the_desktops_own(cat, tmp_path):
     assert len(plan.actions) == 1 and plan.side_effects == []
 
 
+def test_a_lock_delay_the_screen_lock_fix_leaves_is_said(cat, tmp_path):
+    """The check passes a lock delay of up to a minute and the fix leaves it: 5 minutes idle was promised, and the screen
+    locked after 6."""
+    kept = "The lock delay your desktop has now (60 seconds) stays"
+    for i, (saver, session, desktop) in enumerate((
+            ("org.gnome.desktop.screensaver", "org.gnome.desktop.session", ("ubuntu", "gnome")),
+            ("org.cinnamon.desktop.screensaver", "org.cinnamon.desktop.session", ("x-cinnamon",)))):
+        gs = FakeGSettings({(saver, "lock-enabled"): "true", (session, "idle-delay"): "uint32 0", (saver, "lock-delay"): "uint32 60"})
+        host = make_host(tmp_path / str(i))
+        host.runner.handlers["gsettings"] = gs
+        check, _, plan = _plan(cat, host, "auth.screen_lock", desktop=desktop)
+        assert plan.side_effects[-1].startswith(kept), desktop
+        apply(host, plan)
+        assert gs.values[(saver, "lock-delay")] == "uint32 60"
+        assert check.detect(make_scan(host, desktop=desktop)).status is Status.PASS
+    for grace, said in (("60", True), ("5", False), ("300", False)):               # 5 s: the default; 300: the fix sets 5
+        host, _ = _kde_host(tmp_path / f"k{grace}", home_files={".config/kscreenlockerrc":
+                                                               f"[Daemon]\nAutolock=false\nLockGrace={grace}\n"})
+        _, _, plan = _plan(cat, host, "auth.screen_lock", **KDE)
+        assert any(x.startswith(kept) for x in plan.side_effects) is said, grace
+
+
 def test_an_empty_screen_lock_plan_names_the_settings_page(cat, tmp_path):
     """The check fails while the keys the fix changes already hold its values (a value it can't see, a lock): the
     reason given is where to set it, not a side effect."""
