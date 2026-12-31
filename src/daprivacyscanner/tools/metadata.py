@@ -1611,8 +1611,8 @@ def outbox_folder_in_the_way(folder: Path, names: tuple[str, ...] = (CLEANED, OR
 
     def leads(name: str) -> bool:
         return kinds.get(name) == "link" or name in kinds and mount_point(folder / name)
-    # (one that isn't asked for, where Cleaned may lead to it: what can't be cleaned is there)
-    for name in (*names, *(n for n in OWN_FOLDERS if n not in names and n in kinds and leads(CLEANED))):
+    # (one that isn't asked for, where Cleaned may lead to it: what can't be cleaned is there. Not what leads elsewhere itself, which can be a share that is gone)
+    for name in (*names, *(n for n in OWN_FOLDERS if n not in names and n in kinds and not leads(n) and leads(CLEANED))):
         if why := _in_the_way(folder / name, kinds.get(name), ids):
             if why == "same" and not leads(name) and leads(CLEANED):
                 name = CLEANED                          # (the link, or what is mounted, is what to take away)
@@ -1999,7 +1999,11 @@ def _outbox_one(host: Host, folder: Path, entry: Path, st: os.stat_result) -> tu
         except NoAnswer as e:
             raise _Unsure(at, e) from None
         except OSError as e:
-            if e.errno not in _NOT_DONE:
+            try:
+                refused = e.errno in _NOT_DONE and _paced(_there, entry)
+            except (OSError, NoAnswer):
+                refused = False
+            if not refused:
                 raise _Unsure(at, e) from None
             out = True
             return "not_cleaned", f"It couldn't be put in {ORIGINALS} ({_problem(e)}), so its clean copy wasn't left in {CLEANED}."
@@ -2161,8 +2165,8 @@ def run_outbox(host: Host, folder: Path | None = None, settle: float = 2.0,
                 with contextlib.suppress(OSError, NoAnswer):
                     _paced(_take_out, unsure)
         except (OSError, NoAnswer) as e:
-            if isinstance(e, OSError) and not no_place and not still(entry):        # it isn't in the Outbox any more, whatever the answer was
-                if unsure and isinstance(e, FileNotFoundError):     # (nor was it then: it is in Originals)
+            if isinstance(e, OSError) and (unsure or not no_place) and not still(entry):        # it isn't in the Outbox any more, whatever the answer was
+                if unsure and (no_place or isinstance(e, FileNotFoundError)):       # (nor was it then: it is in Originals)
                     run.cleaned.append(name)
                 else:
                     run.not_cleaned.append((name, why))

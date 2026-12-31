@@ -208,10 +208,12 @@ def renamed(monkeypatch):
 
 
 @pytest.mark.parametrize("remembered", [False, True])
-@pytest.mark.parametrize("e", [errno.EIO, errno.ETIMEDOUT, errno.ESTALE, errno.EHOSTDOWN, errno.ENOENT])
+@pytest.mark.parametrize("e", [errno.EIO, errno.ETIMEDOUT, errno.ESTALE, errno.EHOSTDOWN, errno.ENOENT, errno.EACCES, errno.EROFS])
 def test_an_original_that_was_put_away_though_its_share_said_otherwise(box, renamed, monkeypatch, e, remembered):  # noqa: F811
     """The whole Outbox on one share: its clean copy was taken out for the error, the original was in Originals as if it had been cleaned, and nothing was said. (`remembered`: the
     kernel goes on saying that it is where it was, until something is done with it.)"""
+    if remembered and e in M._NOT_DONE:
+        return                                          # (who says no, and is believed)
     put_in(box.at, pic_jpg="one")
     renamed(M.ORIGINALS, e, True)
     if remembered:
@@ -228,6 +230,33 @@ def test_an_original_that_was_put_away_though_its_share_said_otherwise(box, rena
         monkeypatch.setattr(os, "lstat", lambda p, **k: was[0] if was and str(p) == str(pic) else real(p, **k))
     run = settled(box)
     assert told(box.at) == {M.CLEANED: {"pic.jpg": "clean:one"}, M.ORIGINALS: {"pic.jpg": "one"}} and run.cleaned == ["pic.jpg"] and not run.not_cleaned
+
+
+@pytest.mark.parametrize("not_cleaned", ["shut", "leads nowhere", "is Cleaned"])
+def test_one_that_is_in_originals_isnt_said_to_be_in_the_outbox(box, renamed, not_cleaned):  # noqa: F811
+    """Whatever is wrong with "Not cleaned": it needn't go there."""
+    d = box.at / M.NOT_CLEANED
+    if not_cleaned == "shut":
+        d.mkdir(0o500)
+    else:
+        d.symlink_to(M.CLEANED if not_cleaned == "is Cleaned" else "nowhere")
+    put_in(box.at, pic_jpg="one")
+    renamed(M.ORIGINALS, errno.EIO, True)
+    run = settled(box)
+    assert run.cleaned == ["pic.jpg"] and not run.not_cleaned and not run.stayed
+    assert names(box.at / M.CLEANED) == names(box.at / M.ORIGINALS) == ["pic.jpg"]
+
+
+def test_a_share_that_goes_as_it_is_asked_what_it_did(box, renamed, monkeypatch):  # noqa: F811
+    """Whether a refusal is to be believed can't be told then: the clean copy stays, and it is said."""
+    put_in(box.at, pic_jpg="one")
+    renamed(M.ORIGINALS, errno.EACCES, True)
+
+    def there(p, pace):
+        raise OSError(errno.EIO, "gone")
+    monkeypatch.setattr(M, "_there", there)
+    run = M.run_outbox(box.h)
+    assert told(box.at) == {M.CLEANED: {"pic.jpg": "clean:one"}, M.ORIGINALS: {"pic.jpg": "one"}} and [n for n in run.skipped + run.cleaned] == ["pic.jpg"]
 
 
 @pytest.mark.parametrize("e", [errno.EIO, errno.ENOSPC, errno.EACCES])
@@ -534,8 +563,10 @@ def test_clean_copies_never_go_to_not_cleaned(cat, box, monkeypatch, how, comman
 
 
 @pytest.mark.parametrize("state", ["shut", "gone"])
-def test_cleaned_elsewhere_and_not_cleaned_that_cant_be_used(box, tmp_path, dead, state):  # noqa: F811
-    """It is asked whether Cleaned leads there, and what else is wrong with it stops nothing."""
+def test_cleaned_elsewhere_and_not_cleaned_that_cant_be_used(box, tmp_path, dead, monkeypatch, state):  # noqa: F811
+    """What is wrong with it stops nothing; and one on a share of its own isn't waited for to find out whether Cleaned leads there (the page, which waits for 2 s in all, said that
+    the Outbox doesn't clean)."""
+    monkeypatch.setattr(remote, "SHARE_WAIT", 3.0)
     (tmp_path / "nas").mkdir()
     (box.at / M.CLEANED).symlink_to(tmp_path / "nas")
     d = box.at / M.NOT_CLEANED
@@ -544,7 +575,8 @@ def test_cleaned_elsewhere_and_not_cleaned_that_cant_be_used(box, tmp_path, dead
     else:
         d.mkdir(0o500)
     put_in(box.at, pic_jpg="one")
-    assert M.outbox_folder_in_the_way(box.at) is None and M.run_outbox(box.h).cleaned == ["pic.jpg"]
+    at = time.monotonic()
+    assert M.outbox_folder_in_the_way(box.at) is None and M.run_outbox(box.h).cleaned == ["pic.jpg"] and time.monotonic() - at < 2.5
     dead(d, None)
     os.chmod(d, 0o700)
 

@@ -350,8 +350,8 @@ def test_a_quote_that_closes_after_a_b_opens_none(h):
 
 
 def after_home(h, out):
-    """Without the tests' own folder, whose random name can have anything in it."""
-    return out.replace(str(h.home.parent), "")
+    """Without the tests' own folder, whose name can have anything in it, and is itself taken for a computer's number."""
+    return out.rpartition("/home/")[2]
 
 
 FRACTIONS = ["Jones, CD 1/02 Smith.mp3", "The Joneses, Season 1/01 - Smith.mkv", "Rome, 5/12/Jones.jpg", "Smith (Live) 1/02 Jones.mp3", "Tax, part 1/2 Jones.pdf", "Jones, CD 1/02 the last song.mp3",
