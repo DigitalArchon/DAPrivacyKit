@@ -2509,7 +2509,8 @@ checks:
       it to your everyday ones, and files you save or upload through it are listed in your desktop's recent files,
       because its package starts it without the browser's own start script. Fix… gives it a menu entry of your own
       that starts it through that script, with the profile it uses now. Downloads then go to the browser's own folder
-      unless you choose one in its settings, as with its makers' own package.
+      unless you choose one in its settings, as with its makers' own package. If the browser is closed, Fix… also deletes
+      the cache it had kept in your own cache folder; that can't be undone.
     related: [br.shader_cache, desk.recent_files]
     verify: >
       Other packages that start the browser without its script (the check names only what it reads: a script that
