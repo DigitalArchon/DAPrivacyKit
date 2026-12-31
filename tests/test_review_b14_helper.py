@@ -1,4 +1,4 @@
-"""What the general review of 0.1.0b14 found in the root helper: a change that was made and recorded as failed, one that
+"""What the general review of 2026-12-28 found in the root helper: a change that was made and recorded as failed, one that
 took the user's own rule or policies with it, and an answer read from the wrong place."""
 
 from __future__ import annotations

@@ -1,4 +1,4 @@
-"""The review of 0.1.0b14, the smaller findings: a firewall's rules for a VPN's or a virtual machine's interface read as
+"""The review of 2026-12-28, the smaller findings: a firewall's rules for a VPN's or a virtual machine's interface read as
 open to everyone, deleted files said to be protected by an encryption nothing had seen, and Flatseal's access to every
 app's permissions."""
 

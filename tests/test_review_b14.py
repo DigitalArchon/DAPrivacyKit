@@ -1,4 +1,4 @@
-"""The review of 0.1.0b14's fixes (2026-12-27): each finding as it was reproduced, then what the correction holds to."""
+"""The review of 2026-12-27 of the fixes before it: each finding as it was reproduced, then what the correction holds to."""
 
 from __future__ import annotations
 

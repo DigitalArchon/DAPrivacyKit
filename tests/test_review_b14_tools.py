@@ -1,4 +1,4 @@
-"""What the general review of 0.1.0b14 found in the file tools: a cleaned copy called clean that still said where the
+"""What the general review of 2026-12-28 found in the file tools: a cleaned copy called clean that still said where the
 video was made, a drive list taken for empty, a keyring not read."""
 
 from __future__ import annotations

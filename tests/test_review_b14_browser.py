@@ -1,4 +1,4 @@
-"""What the general review of 0.1.0b14 found in the browser and app checks: settings read from a file the browser
+"""What the general review of 2026-12-28 found in the browser and app checks: settings read from a file the browser
 doesn't use, a policy's or a default's part left out, and a database that couldn't be read taken for an empty one."""
 
 from __future__ import annotations

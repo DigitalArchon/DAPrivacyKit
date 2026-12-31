@@ -1,4 +1,4 @@
-"""The review of 0.1.0b14, sandboxes: folders thousands deep and folders no one may open (a wipe, a discard and closing
+"""The review of 2026-12-28, sandboxes: folders thousands deep and folders no one may open (a wipe, a discard and closing
 ~/TempBrowser gave up part of the way), what /proc still said of the computer, and a trial's memory going to swap."""
 
 from __future__ import annotations

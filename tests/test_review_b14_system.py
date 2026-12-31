@@ -1,4 +1,4 @@
-"""What the general review of 0.1.0b14 found in the system checks and the online tests: an answer that never came, a
+"""What the general review of 2026-12-28 found in the system checks and the online tests: an answer that never came, a
 file that couldn't be read, or a part left out, read as nothing found."""
 
 from __future__ import annotations

@@ -1,4 +1,4 @@
-"""The review of 0.1.0b14: View offline… with no room left for the viewer's own files leaves no copy of the download, and no
+"""The review of 2026-12-28: View offline… with no room left for the viewer's own files leaves no copy of the download, and no
 display of its own running."""
 
 from __future__ import annotations

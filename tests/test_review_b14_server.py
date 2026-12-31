@@ -1,4 +1,4 @@
-"""The server's part of the review of 0.1.0b14: what the app says when its records are held by another copy just as a
+"""The server's part of the review of 2026-12-28: what the app says when its records are held by another copy just as a
 change is made or put back, an update overtaken by another copy, and Stop while a download is checked."""
 
 from __future__ import annotations

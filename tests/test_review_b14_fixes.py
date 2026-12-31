@@ -1,4 +1,4 @@
-"""The review of 0.1.0b14, reports and fixes: what a redacted report still named (another account, the computer's old
+"""The review of 2026-12-28, reports and fixes: what a redacted report still named (another account, the computer's old
 name, its old Bluetooth name, a network an old version saved), and fixes that acted on a link or a comment instead of
 the file or the setting."""
 
