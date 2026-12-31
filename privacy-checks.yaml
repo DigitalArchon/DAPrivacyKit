@@ -2314,9 +2314,10 @@ checks:
         profile''s compatibility.ini (LastVersion), and where it isn''t known, the answer only where both agree.
         Older releases (ESR 153) ignore ClearOnShutdown'
     fix: >
-      Offer clear-on-exit for cookies, cache and history, with exceptions for sites the user wants to stay logged
-      in to. Chromium-based browsers, for every user by policy: DefaultCookiesSetting=4 (site data kept only until
-      the browser closes), or ClearBrowsingDataOnExitList including browsing_history. From 115, Chromium's own code
+      Firefox: clear on exit, history always and the other kinds as the profile has them ticked (cookies, site data and
+      the cache by default), or history alone; exceptions for sites to stay logged in to are the user's to add.
+      Chromium-based browsers, for every user by policy: DefaultCookiesSetting=4 (site data kept only until the browser
+      closes), or ClearBrowsingDataOnExitList including browsing_history. From 115, Chromium's own code
       stops syncing the types it clears, so the list alone does, judged by the version where Last Version is Chromium's
       (Chrome, Chromium, ungoogled-chromium, Cromite, Helium); 89 to 114, and the browsers numbered their own way
       (Brave, Edge, Vivaldi), need SyncDisabled with it. A policy forbidding deletion takes precedence.

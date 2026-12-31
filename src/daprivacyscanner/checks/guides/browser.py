@@ -59,9 +59,14 @@ def history_retention(check, scan, outcome):
         else:
             locked.append(p.label)
         return False
-    opts = ff_prefs(check, scan, "Clear history, cookies and site data when Firefox closes",
+    # history always; the other kinds as the profile has them (_ff_clearing changes no other pref)
+    opts = ff_prefs(check, scan, "Clear history, and the other data ticked in its settings, when Firefox closes",
                     _ff_clearing({}), want=keeping,
-                    side_effects=["You're logged out of sites each time; keep the ones you want under Settings → "
+                    side_effects=["Which other data goes is what is ticked in Firefox's settings for clearing it as it "
+                                  "closes: cookies, site data and the cache, unless you unticked them there; this option "
+                                  "leaves those ticks as they are.",
+                                  "With cookies and site data ticked, you're logged out of sites each time; keep the ones "
+                                  "you want under Settings → "
                                   "Privacy & Security → Cookies and Site Data → Manage Exceptions.", SESSION_LOST],
                     recommended=True)
     opts += ff_prefs(check, scan, "Clear history only, stay logged in",

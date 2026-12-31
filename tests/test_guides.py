@@ -357,7 +357,7 @@ def test_history_retention_two_choices(cat, tmp_path):
     prof = firefox(host.home)
     g = build(cat, host, "br.history_retention")
     labels = list(options(g))
-    assert len(labels) == 2 and labels[0].startswith("Clear history, cookies")
+    assert len(labels) == 2 and labels[0].startswith("Clear history, and the other data ticked")
     apply(host, options(g)[labels[1]])
     assert '"privacy.clearOnShutdown_v2.cookiesAndStorage", false' in (prof / "prefs.js").read_text()
     # history is cleared at exit (cookies kept on purpose), so the profile no longer keeps it
@@ -373,11 +373,24 @@ def test_history_retention_turns_on_the_history_pref_firefox_reads(cat, tmp_path
                    + pref("privacy.clearOnShutdown_v2.browsingHistoryAndDownloads", False)
                    + pref("privacy.sanitize.clearOnShutdown.hasMigratedToNewPrefs3", True))
     g = build(cat, host, "br.history_retention")
-    plan = next(p for k, p in options(g).items() if k.startswith("Clear history, cookies"))
+    plan = next(p for k, p in options(g).items() if k.startswith("Clear history, and the other data ticked"))
     assert [a.key for a in plan.actions] == ["privacy.clearOnShutdown_v2.browsingHistoryAndDownloads"]
     apply(host, plan)
     assert '"privacy.clearOnShutdown_v2.browsingHistoryAndDownloads", true' in (prof / "prefs.js").read_text()
     assert build_status(cat, host, "br.history_retention") is Status.PASS
+
+
+def test_history_retention_promises_no_cookies_cleared_where_they_are_unticked(cat, tmp_path):
+    """The recommended option leaves the profile's own ticks for cookies and the cache, and said that it clears cookies
+    and site data and logs you out, with them unticked too."""
+    host = make_host(tmp_path)
+    prof = firefox(host.home, prefs=pref("privacy.clearOnShutdown_v2.cookiesAndStorage", False))
+    label, plan = next(iter(options(build(cat, host, "br.history_retention")).items()))
+    assert "cookies" not in label and [a.key for a in plan.actions] == ["privacy.sanitize.sanitizeOnShutdown"]
+    said = " ".join(plan.side_effects)
+    assert "this option leaves those ticks as they are" in said and "With cookies and site data ticked, you're logged out" in said
+    apply(host, plan)
+    assert '"privacy.clearOnShutdown_v2.cookiesAndStorage", false' in (prof / "prefs.js").read_text()
 
 
 def test_firefox_blocker_names_the_program_that_is_running(cat, tmp_path):
