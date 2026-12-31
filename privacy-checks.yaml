@@ -23,6 +23,18 @@
 #               guided   = needs user decisions, root, or has side effects; walk the user through it
 #               advice   = explain only; the app must not attempt the change
 #               feature  = not a pass/fail check; an optional tool the app offers
+#
+#   What tier and scope can't say of a fix, and the card says from these four (all optional; a test reads what each
+#   fix and guide does in the source, and holds them to it):
+#   deletes     auto checks: the fix deletes something, which can't be undone.
+#                 only = it does nothing else; also = it changes settings or files too, which can be undone.
+#               Omitted = it deletes nothing.
+#   undo_days   auto checks that delete nothing: what the fix does can be undone for this many days only.
+#   root_fixes  auto and guided checks: what needs administrator access to change, where scope says only how the check
+#               runs. all = every change; some = some of a guide's do, or a fix does on some computers.
+#               Required on a `scope: user` check with such a change; omitted there = none does.
+#   by_hand     true on a guided check whose guide only gives instructions: the user makes every change.
+#
 #   applies_to  Optional list of distros / desktops / apps. Omitted = everywhere.
 #   why         What leaks and to whom.
 #   detect      Ordered hints for detection: commands, files, keys. Hints, not final code.
@@ -226,6 +238,7 @@ checks:
         severity: 9
     scope: user
     tier: guided
+    root_fixes: all
     why: >
       Decrypted data from encrypted volumes (documents, passwords, keys) is paged out
       in plain text. Without disk encryption it matters as much: swap is where passwords and keys
@@ -254,6 +267,7 @@ checks:
     severity: 9
     scope: user
     tier: guided
+    root_fixes: all
     why: >
       The hibernation image is a copy of all RAM, including LUKS master keys for other
       volumes, open documents and unlocked password manager contents. Without disk encryption
@@ -280,6 +294,7 @@ checks:
     severity: 2
     scope: user
     tier: guided
+    root_fixes: all
     why: >
       Old swapped-out data stays on the disk after a reboot. Encrypted under a key unlocked at every boot,
       it is still readable by anyone with administrator access while the machine is unlocked (or malware
@@ -311,6 +326,7 @@ checks:
     severity: 5
     scope: system
     tier: guided
+    by_hand: true
     why: >
       LUKS1 and PBKDF2 keyslots are much cheaper to brute-force than Argon2id. Common on
       installs that encrypt /boot for GRUB.
@@ -335,6 +351,7 @@ checks:
         severity: 10
     scope: system
     tier: guided
+    by_hand: true
     why: >
       The disk unlocks automatically at boot (from the TPM chip without a PIN, or with a key file
       anyone holding the disk can read), so protection depends entirely on the login screen.
@@ -373,6 +390,7 @@ checks:
     severity: 7
     scope: user
     tier: guided
+    by_hand: true
     why: Backups often outlive the original data and are stored on easily lost drives.
     detect:
       - 'Timeshift: /etc/timeshift/timeshift.json (Timeshift has no encryption)'
@@ -514,6 +532,7 @@ checks:
     kind: hygiene
     scope: user
     tier: auto
+    deletes: also
     detect:
       - '$XDG_DATA_HOME/Trash/{files,info}'
       - 'For each mount: <mount>/.Trash-$UID and <mount>/.Trash/$UID'
@@ -593,6 +612,7 @@ checks:
         severity: 1
     scope: user
     tier: guided
+    root_fixes: all
     detect:
       - 'findmnt -n -o FSTYPE /tmp'
       - 'tmp.mount: installed (systemctl show), or shipped but not installed (/usr/share/systemd/tmp.mount, Debian,
@@ -677,6 +697,7 @@ checks:
         severity: 3
     scope: user
     tier: guided
+    root_fixes: all
     why: >
       An SSD keeps the data of deleted files, readable to anyone who has the drive (with the encryption key, on an
       encrypted disk), until the space is reused or trimmed. TRIM tells the drive the space is free, and most drives
@@ -735,6 +756,7 @@ checks:
         severity: 10
     scope: user
     tier: guided
+    root_fixes: all
     why: >
       Anyone who powers on the device (after LUKS unlock, if any) gets the full session.
       Usually also leads to a keyring or wallet with a blank password. With the disk encrypted and
@@ -779,6 +801,7 @@ checks:
     severity: 8
     scope: system
     tier: guided
+    by_hand: true
     detect:
       - 'passwd -S <user>  -> status "NP"  (root)'
     fix: Set a password with passwd.
@@ -847,6 +870,7 @@ checks:
         severity: 6
     scope: user
     tier: guided
+    by_hand: true
     why: Saved Wi-Fi, email, browser and app secrets are readable by anyone with file access.
     detect:
       - 'GNOME Keyring: $XDG_DATA_HOME/keyrings/*.keyring; encrypted files begin with the binary magic "GnomeKeyring\n\r\0\n", unencrypted ones are plain-text INI starting with "[keyring]"'
@@ -903,6 +927,7 @@ checks:
     severity: 7
     scope: user
     tier: guided
+    root_fixes: some
     detect:
       - 'GNOME: grdctl status (Status: enabled under RDP or VNC); its daemon and user service run on every GNOME desktop
         with sharing off, so their running proves nothing'
@@ -929,6 +954,7 @@ checks:
         severity: 5
     scope: user
     tier: guided
+    by_hand: true
     detect:
       - 'For each private key in ~/.ssh: "ssh-keygen -y -P \"\" -f <key>" succeeds = no passphrase'
       - 'ssh-keygen refuses a key others can read ("bad permissions"): then read the key itself (openssh-key-v1
@@ -995,6 +1021,7 @@ checks:
     severity: 6
     scope: user
     tier: guided
+    by_hand: true
     why: Lets malware running as the user escalate silently.
     detect:
       - 'sudo -n -l: the commands that run without a password: a NOPASSWD tag (among the other tags, LOG_OUTPUT: and
@@ -1022,6 +1049,7 @@ checks:
         severity: 4
     scope: user
     tier: guided
+    by_hand: true
     detect:
       - 'Profiles: ~/.mozilla/firefox, ~/.var/app/org.mozilla.firefox/.mozilla/firefox, ~/snap/firefox/common/.mozilla/firefox, ~/.thunderbird and Flatpak/Snap equivalents; where the dot folder isn''t there, the XDG ones new profiles go to: ~/.config/mozilla/firefox, ~/.config/thunderbird, ~/.config/librewolf/librewolf; and a profile group''s other profiles (StoreID= in profiles.ini: Profile Groups/<StoreID>.sqlite, table Profiles, path)'
       - 'If logins.json is non-empty, use NSS on key4.db: PK11_NeedLogin on the internal key slot'
@@ -1098,6 +1126,7 @@ checks:
         severity: 3
     scope: user
     tier: guided
+    by_hand: true
     detect:
       - '~/.gnupg/private-keys-v1.d/*.key: "(protected-private-key" = protected, "(private-key" = unprotected'
     fix: gpg --edit-key <id> passwd.
@@ -1149,6 +1178,7 @@ checks:
         severity: 1
     scope: user
     tier: guided
+    root_fixes: some
     detect:
       - 'umask  (0022 = new files readable by other users)'
       - 'Home directory mode: when others can''t enter it (no o+x), the umask only matters outside it (/tmp, shared
@@ -1173,6 +1203,7 @@ checks:
         severity: 2
     scope: user
     tier: auto
+    undo_days: 7
     why: >
       ~/.ssh/known_hosts names every server this account has ever connected to. Hashed entries
       still verify servers but don't show them to whoever reads the file; a guessed name or IP address can
@@ -1289,6 +1320,7 @@ checks:
         severity: 0
     scope: user
     tier: guided
+    root_fixes: all
     why: >
       /var/log/wtmp and /var/log/lastlog record when, and from which address, every account
       logged in; the `last` and `lastlog` commands show them to any user.
@@ -1328,6 +1360,7 @@ checks:
         severity: 4
     scope: user
     tier: guided
+    root_fixes: some          # a service or program of the user's own is stopped without it
     detect:
       - 'ss -tulpnH; flag local addresses 0.0.0.0, [::], *, and any address of this computer''s but loopback and the
         host-only bridges of containers and virtual machines (docker0, br-*, virbr*, lxcbr*, podman*: `ip -o addr
@@ -1369,6 +1402,7 @@ checks:
     severity: 7
     scope: user
     tier: guided
+    by_hand: true
     why: Docker inserts its own iptables/nftables rules ahead of ufw (and often firewalld zones).
     detect:
       - 'docker ps --format "{{.Names}} {{.Ports}}"; flag 0.0.0.0: or :::'
@@ -1426,6 +1460,7 @@ checks:
         severity: 2
     scope: user
     tier: guided
+    root_fixes: some          # NetworkManager's default needs it, the saved networks don't
     why: Lets public networks and their operators recognise the device across visits.
     detect:
       - 'nmcli -t -f 802-11-wireless.cloned-mac-address connection show <uuid>'
@@ -1471,6 +1506,7 @@ checks:
     warn_lower: 2
     scope: user
     tier: guided
+    root_fixes: some          # the saved networks don't, all there is before NetworkManager 1.52
     detect:
       - 'hostnamectl hostname; compare with the user''s name from getent passwd (GECOS)'
       - 'A hostname made of anything but common words (the distributions'' names, localhost, pc, laptop...) is one
@@ -1661,6 +1697,7 @@ checks:
     severity: 3
     scope: user
     tier: auto
+    root_fixes: some          # NetworkManager's default needs it, the saved networks don't
     detect:
       - 'use_tempaddr of each physical interface that is up with a global IPv6 address (with NetworkManager: others
         take the connection''s setting when they connect, so an unplugged port''s kernel value says nothing; without
@@ -1736,6 +1773,7 @@ checks:
         severity: 5
     scope: user
     tier: guided
+    by_hand: true
     why: >
       Every saved network keeps the time it was last used, so together they are a history of
       places; their passwords sit in /etc/NetworkManager/system-connections, readable from a
@@ -1896,6 +1934,7 @@ checks:
     warn_lower: 2
     scope: user
     tier: auto
+    root_fixes: some          # GeoClue's settings need it, GNOME's own switch doesn't
     why: GeoClue sends nearby Wi-Fi access points, and the computer's internet address, to an online lookup service.
     detect:
       - 'GNOME: gsettings get org.gnome.system.location enabled'
@@ -2085,6 +2124,7 @@ checks:
     kind: hygiene
     scope: user
     tier: auto
+    deletes: only
     why: Minidumps can contain memory fragments, including URLs and content from incognito windows.
     detect:
       - '<profile root>/Crash Reports/{pending,completed}, for google-chrome, chromium, BraveSoftware/Brave-Browser, microsoft-edge, vivaldi'
@@ -2106,6 +2146,7 @@ checks:
     severity: 5
     scope: user
     tier: guided
+    root_fixes: some
     detect:
       - 'Chromium: <profile>/Extensions/<id>/<version>/manifest.json permissions, host_permissions and content_scripts matches containing <all_urls>, *://*/*, http://*/*, https://*/*; skipped when disabled (extensions.settings.<id> in Preferences / Secure Preferences: disable_reasons, state 0), a component (location 5, 10), or limited to "on click" or chosen sites (withholding_permissions, then only runtime_granted_permissions count)'
       - 'Chromium, a manifest that can''t be read: what the browser records as granted (active_permissions) stands for it;
@@ -2135,6 +2176,7 @@ checks:
         severity: 8
     scope: user
     tier: guided
+    root_fixes: some
     why: >
       A VPN extension sees every page you open. Some have been caught harvesting what their users do
       (Urban VPN's captured conversations with AI chatbots) or selling their users' connections (Hola).
@@ -2246,6 +2288,7 @@ checks:
     kind: hygiene
     scope: user
     tier: guided
+    root_fixes: some
     detect:
       - 'Firefox: privacy.sanitize.sanitizeOnShutdown and related clearOnShutdown prefs'
       - 'Firefox''s history: privacy.clearOnShutdown_v2.browsingHistoryAndDownloads, which its shutdown sanitizer
@@ -2286,6 +2329,7 @@ checks:
     warn_lower: 2
     scope: user
     tier: guided
+    root_fixes: some
     detect:
       - 'Firefox: browser.contentblocking.category (standard / strict / custom)'
       - 'Chromium: BlockThirdPartyCookies policy (default allows third-party cookies)'
@@ -2355,6 +2399,7 @@ checks:
         severity: 6
     scope: user
     tier: auto
+    deletes: also
     easy:
       cost: ""
     why: >
@@ -2422,6 +2467,7 @@ checks:
         severity: 8
     scope: user
     tier: auto
+    deletes: also
     why: >
       Tor Browser and Mullvad Browser start through a script of their own, which keeps what the desktop's libraries
       write away from your files: it gives the browser a home folder of its own, so the caches it makes stay in it;
@@ -2468,6 +2514,7 @@ checks:
     severity: 2
     scope: user
     tier: guided
+    root_fixes: some
     why: >
       Browsers no longer show a website this computer's local addresses through WebRTC: it gets a made-up name instead
       (Chromium since 2019, Firefox's obfuscate_host_addresses), and only the default route is used until a site is
@@ -2527,6 +2574,7 @@ checks:
         severity: 6
     scope: user
     tier: guided
+    root_fixes: some
     why: >
       A site you once allowed can turn on the camera or microphone, or read your location, whenever you
       have it open again, without asking; a browser set to allow every site does it for any page, ads and
@@ -2612,6 +2660,7 @@ checks:
     severity: 3
     scope: user
     tier: guided
+    root_fixes: some
     why: >
       Chrome's "Make searches and browsing better" sends Google the address of every page you
       visit; search suggestions send every keystroke in the address bar to the search engine;
@@ -2662,6 +2711,7 @@ checks:
         severity: 6
     scope: user
     tier: guided
+    root_fixes: some
     why: >
       Thumbnails survive deletion of the original, and each PNG embeds Thumb::URI (the full
       original path). Browsing an open encrypted container or USB stick leaves images and
@@ -2736,6 +2786,7 @@ checks:
     kind: hygiene
     scope: user
     tier: auto
+    deletes: also
     applies_to: [KDE Plasma]
     why: Users report that the activity database keeps recording even when history is turned off.
     detect:
@@ -2824,6 +2875,7 @@ checks:
         severity: 4
     scope: user
     tier: auto
+    deletes: also
     why: Copied passwords and sensitive text persist across reboots.
     detect:
       - 'Klipper (Plasma 6): a library in plasmashell, loaded by the Clipboard applet of the system tray
@@ -2888,6 +2940,7 @@ checks:
         severity: 3
     scope: user
     tier: auto
+    deletes: also
     detect:
       - '$XDG_DATA_HOME/zeitgeist/activity.sqlite; pgrep zeitgeist-daemon'
     fix: >
@@ -2910,6 +2963,7 @@ checks:
     kind: hygiene
     scope: user
     tier: guided
+    root_fixes: some
     why: >
       Per-file notes kept by the file manager and document viewers (Evince, Xreader: the page each document
       was left on), including for files on removable drives and in encrypted containers.
@@ -2963,6 +3017,7 @@ checks:
     kind: hygiene
     scope: user
     tier: auto
+    deletes: also
     applies_to: [GNOME]
     detect:
       - 'gsettings get org.gnome.desktop.privacy remember-app-usage'
@@ -2979,6 +3034,7 @@ checks:
     kind: hygiene
     scope: user
     tier: auto
+    deletes: also
     detect:
       - 'KDE: ksmserverrc [General] loginMode'
       - 'GNOME: org.gnome.SessionManager auto-save-session; Cinnamon: org.cinnamon.SessionManager; MATE: org.mate.session'
@@ -3002,6 +3058,7 @@ checks:
     kind: hygiene
     scope: user
     tier: auto
+    deletes: also
     detect:
       - 'Dolphin: $XDG_DATA_HOME/dolphin/view_properties; .directory files on removable drives'
       - 'Dolphin 24.08 and later (26.08 tested) keep a folder''s view settings in its extended attribute
@@ -3172,6 +3229,7 @@ checks:
     kind: hygiene
     scope: user
     tier: auto
+    deletes: also
     detect:
       - 'mpv: $XDG_STATE_HOME/mpv/watch_later (newer) or ~/.config/mpv/watch_later (older)'
       - 'VLC: ~/.config/vlc/vlc-qt-interface.conf [RecentsMRL]; vlcrc qt-recentplay'
@@ -3221,6 +3279,7 @@ checks:
     kind: hygiene
     scope: user
     tier: auto
+    deletes: only
     detect:
       - 'Okular: $XDG_DATA_HOME/okular/docdata/ (where each document was left); native and Flatpak. Its Open Recent
         list is app.kde_recent_files''s'
@@ -3285,6 +3344,7 @@ checks:
     kind: hygiene
     scope: user
     tier: auto
+    deletes: only
     detect:
       - '~/.config/<App>/{Cache,Code Cache,GPUCache,IndexedDB,Service Worker}'
     fix: Clear only while the app is not running.
@@ -3543,6 +3603,7 @@ checks:
     kind: hygiene
     scope: user
     tier: auto
+    deletes: only
     why: Cleaners that only look at native paths miss everything under ~/.var/app.
     detect:
       - '~/.var/app/<id>/{cache,config,data,.local/state}'
@@ -3801,6 +3862,7 @@ checks:
         severity: 5
     scope: system
     tier: auto
+    root_fixes: all
     why: >
       The kernel log records every USB device plugged in (with serial numbers), drives mounted, and
       Wi-Fi and Bluetooth activity: a record of what was done with the machine, readable by every
@@ -3926,6 +3988,7 @@ checks:
     kind: hygiene
     scope: user
     tier: guided
+    root_fixes: some          # systemd's settings need it; Plasma's and Cinnamon's own, for the lid, don't
     why: A stolen sleeping laptop has its keys in memory, exposed to DMA or cold-boot attacks.
     detect:
       - 'Informational for laptops with FDE'

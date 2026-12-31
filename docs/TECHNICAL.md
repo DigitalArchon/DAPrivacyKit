@@ -66,7 +66,9 @@ carried out.
    `guided`: step by step, each step
    explained with its side effects and confirmed on its own. `advice`: explained, with the commands for this
    machine where that helps; the app never makes the change. `feature`: an optional set-up, not a finding
-   ([section 4](#4-fixes-guides-and-the-undo-log)).
+   ([section 4](#4-fixes-guides-and-the-undo-log)). The tier doesn't say what one fix deletes, nor the scope what it
+   needs administrator access for: the catalogue does, check by check, and a card promises no more than that
+   ([section 3](#3-the-scan-engine)).
 6. **The value before is kept.** Before a setting or a file is changed, what was there goes into the undo log, so
    every applied fix can be reverted from History. The entry is written, and on the disk, before the first step and
    added to as each step completes, so a fix cut short (a crash, a power cut) is still in History. Reverts go newest
@@ -323,6 +325,15 @@ telemetry, browser, desktop, apps, sandbox, kernel), of which 11 are online test
 `feature`), a `kind` (`finding`, `hygiene`, `info`), plain-language `why` and `remedy`, and developer notes
 (`detect`, `fix`, `verify`). `catalogue.py` loads and validates it; a test enforces that every entry has an
 implementation.
+
+What the card says of a fix comes from four more fields, where the tier and the scope can't tell: `deletes` (`only` or
+`also`: a one-step fix that deletes, alone or beside changes that can be undone), `undo_days` (one that can be undone for
+that many days only), `root_fixes` (`all` or `some`: what needs administrator access to change, where `scope` says only
+how the check runs) and `by_hand` (a guide that only gives instructions). `tests/test_fix_flags.py` reads what each fix
+and guide does in the source, so one that comes to delete, or to go through the helper, can't be left without its flag.
+The page (`tierTitle`, `scopeTitle`, `rootFixes`) words them, with the tier's and the scope's own sentence where there is
+none. "Needs admin" is on the row where every change needs it: `some` is only said in the details, but a one-step fix is
+planned with the scan, so its result's `fix_root` says which it is on this machine.
 
 ### Context first
 

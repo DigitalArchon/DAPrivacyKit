@@ -153,6 +153,11 @@ class CheckSpec:
     # a warning (a Risk on the page: possible, partial or not yet happened) is this much lower than the
     # same check failing (a Problem) in the same context, never below 1 (as_warning)
     warn_lower: int = 2
+    # what the card says of the fix, where tier and scope can't tell (_fix_flags); a test holds them to the source
+    deletes: str = ""                        # auto: "only" (it does nothing else) | "also"; "" = it deletes nothing
+    undo_days: int = 0                       # auto: it can be undone for this many days only; 0 = no such limit
+    root_fixes: str = ""                     # auto, guided: "all" | "some" of the changes need administrator access
+    by_hand: bool = False                    # guided: the guide only gives instructions
 
     @property
     def finding_names(self) -> frozenset[str]:
@@ -174,6 +179,7 @@ class CheckSpec:
             "verify": self.verify, "contacts": list(self.contacts), "kind": self.kind,
             "easy": self.easy.to_dict() if self.easy else None,
             "meanwhile": self.meanwhile.to_dict() if self.meanwhile else None,
+            "deletes": self.deletes, "undo_days": self.undo_days, "root_fixes": self.root_fixes, "by_hand": self.by_hand,
         }
 
 
@@ -310,7 +316,9 @@ def modifier_states(spec: CheckSpec, values: Mapping[str, Any]) -> list[bool | N
 
 _ID = re.compile(r"^([a-z]+)\.([a-z0-9_]+)$")
 _REQUIRED = ("id", "title", "category", "severity", "scope", "tier", "detect", "fix", "remedy")
-_OPTIONAL = ("modifiers", "applies_to", "why", "related", "verify", "contacts", "kind", "easy", "meanwhile", "warn_lower")
+_FIX_FLAGS = ("deletes", "undo_days", "root_fixes", "by_hand")
+_OPTIONAL = ("modifiers", "applies_to", "why", "related", "verify", "contacts", "kind", "easy", "meanwhile", "warn_lower",
+             *_FIX_FLAGS)
 _KEY = re.compile(r"^[a-z0-9_]+$")
 
 
@@ -441,8 +449,33 @@ def _parse_check(e: Any) -> CheckSpec:
         modifiers=tuple(modifiers), applies_to=tuple(_text(a) for a in _list(e.get("applies_to"), "applies_to")),
         why=_text(e.get("why") or ""), related=tuple(_list(e.get("related"), "related")),
         verify=_text(e.get("verify") or ""), contacts=contacts, kind=kind, easy=easy, meanwhile=meanwhile,
-        warn_lower=warn_lower,
+        warn_lower=warn_lower, **_fix_flags(e, tier),
     )
+
+
+def _fix_flags(e: dict, tier: Tier) -> dict[str, Any]:
+    """What the card says of a check's fix beyond its tier and scope: each only where it can hold."""
+    flags = {k: e[k] for k in _FIX_FLAGS if k in e}
+    if flags.get("deletes", "only") not in ("only", "also"):
+        raise CatalogueError(f"deletes must be only or also, not {flags['deletes']!r}")
+    days = flags.get("undo_days", 1)
+    if not isinstance(days, int) or isinstance(days, bool) or days < 1:
+        raise CatalogueError(f"undo_days must be a whole number of days, at least 1, not {days!r}")
+    if flags.get("root_fixes", "all") not in ("all", "some"):
+        raise CatalogueError(f"root_fixes must be all or some, not {flags['root_fixes']!r}")
+    if flags.get("by_hand", True) is not True:
+        raise CatalogueError("by_hand is true or left out")
+    if tier is not Tier.AUTO and flags.keys() & {"deletes", "undo_days"}:
+        raise CatalogueError("deletes and undo_days are for auto checks only")
+    if tier not in (Tier.AUTO, Tier.GUIDED) and "root_fixes" in flags:
+        raise CatalogueError("root_fixes is for auto and guided checks only")
+    if tier is not Tier.GUIDED and "by_hand" in flags:
+        raise CatalogueError("by_hand is for guided checks only")
+    if flags.keys() >= {"deletes", "undo_days"}:
+        raise CatalogueError("undo_days is for a fix that deletes nothing")
+    if flags.keys() >= {"by_hand", "root_fixes"}:
+        raise CatalogueError("by_hand is for a guide that changes nothing: it takes no root_fixes")
+    return flags
 
 
 def _easy(v: Any, tier: Tier) -> Easy | None:
