@@ -537,7 +537,32 @@ def test_deny_mode_step_reads_as_a_sentence(cat, tmp_path):
     from test_opensnitch import installed_host
     text = next(s.text for s in _os_guide(cat, installed_host(tmp_path)).steps if s.title == DENY_MODE)
     assert "about included)" not in text and text.count("(") == text.count(")")
-    assert "Three kinds of connection are let through" in text
+    assert "Let through without an answer from you: " in text
+
+
+ASKED, CLOSED = "a connection whose question you don't answer", "any connection while OpenSnitch's window isn't running"
+
+
+@pytest.mark.parametrize("daemon,window,said,not_said", [
+    ("allow", "1", [ASKED, CLOSED], ["already"]),
+    ("allow", "0", [CLOSED, "A question you don't answer is denied already."], [ASKED]),
+    ("deny", "1", [ASKED, "While OpenSnitch's window isn't running, connections are blocked already."], [CLOSED]),
+])
+def test_what_allow_mode_lets_through_is_told_by_the_default_that_decides_it(cat, tmp_path, daemon, window, said, not_said):
+    """Deny mode is both defaults together: with one of them at deny, all three kinds of connection were still said to
+    be let through."""
+    from daprivacyscanner.checks.guides.network import DENY_MODE
+    from test_opensnitch import CONFIG_172, WINDOW_172, installed_host
+    host = installed_host(tmp_path, config=CONFIG_172.replace('"DefaultAction": "allow"', f'"DefaultAction": "{daemon}"'),
+                          window=WINDOW_172.replace("default_action=0", f"default_action={window}"))
+    text = next(s.text for s in _os_guide(cat, host).steps if s.title == DENY_MODE)
+    assert "Now: allow mode." in text and all(x in text for x in said) and not any(x in text for x in not_said), text
+
+
+def test_what_the_starter_rules_let_through_is_said_before_opensnitch_is_installed(cat, tmp_path):
+    from daprivacyscanner.checks.guides.network import DENY_MODE
+    text = next(s.text for s in _os_guide(cat, make_host(tmp_path)).steps if s.title == DENY_MODE)
+    assert "The starter rules leave OpenSnitch in allow mode." in text and ASKED in text and CLOSED in text
 
 
 def _os_guide(cat, host):

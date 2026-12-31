@@ -1837,6 +1837,22 @@ def _os_window_setting(scan, key: str, value: str, label: str, by_hand: str, gro
         InUse("OpenSnitch's window", test=lambda pc: "opensnitch-ui" in pc.processes(own=False)))
 
 
+def _os_let_through(s) -> str:
+    """What allow mode lets through without an answer: by the two defaults that decide it (the window's and the daemon's),
+    as they are set here; not installed, as the starter rules leave them. All of it was said whichever was at allow."""
+    question = ("a connection whose question you don't answer, and anything new that connects while a question is open (the "
+                "program it asks about included, trying another address)")
+    closed = "any connection while OpenSnitch's window isn't running"
+    if s.daemon and s.window_action == "deny":
+        return (f"Let through without an answer from you: {closed}"
+                + ("" if s.daemon_action else " (unless its settings, which couldn't be read, say otherwise)")
+                + ". A question you don't answer is denied already.")
+    if s.daemon and s.daemon_action in ("deny", "reject"):
+        return (f"Let through without an answer from you: {question}. While OpenSnitch's window isn't running, connections "
+                "are blocked already.")
+    return f"Let through without an answer from you: {question}; and {closed}."
+
+
 def _os_close_window(s) -> list[str]:
     return ["Close OpenSnitch's window first: right-click its icon in the system tray and choose Close (or run: "
             "pkill -x opensnitch-ui). It reads this setting when it starts: start it again afterwards."] \
@@ -2150,11 +2166,8 @@ def outgoing_firewall(check, scan, outcome):
                       ("Deny mode is on: nothing without a rule gets out unless you allow it. Undo it from History to go "
                        "back to allow mode." if s.deny_mode else
                        ("Now: allow mode." if s.daemon else "The starter rules leave OpenSnitch in allow mode.")
-                       + " Three kinds of connection are let through: one whose question you don't answer, anything "
-                       "new that connects while a question is open (the program it asks about included, trying "
-                       "another address), and any connection while OpenSnitch's window isn't running. "
-                       "Deny mode blocks them instead. Turn it on once questions have become rare: a week or two of "
-                       "normal use, answering forever for what you use every day."),
+                       + f" {_os_let_through(s)} Deny mode blocks them instead. Turn it on once questions have become rare: "
+                       "a week or two of normal use, answering forever for what you use every day."),
                       options=[option(check, "Turn on deny mode", acts, blockers=blockers, side_effects=[
                           "Until OpenSnitch's window is running after you log in, every connection without a rule is "
                           "blocked: your browser, mail, anything you haven't made a rule for."
@@ -2198,8 +2211,8 @@ def outgoing_firewall(check, scan, outcome):
 
     state = ("" if not s.daemon else
              " It is in deny mode now." if s.deny_mode else
-             " It is in allow mode now: what you don't answer for is let through, until you turn on deny mode (the "
-             "step near the end).")
+             " It is in allow mode now: some connections are let through without an answer from you, until you turn on "
+             "deny mode (the step near the end, which says which).")
     return Guide(check.id, "Set up OpenSnitch, an outgoing firewall",
                  "OpenSnitch asks you before a program on this computer connects out. This guide explains it as it goes, "
                  "part by part. The app installs nothing itself (the commands are yours to run), and what it changes "
