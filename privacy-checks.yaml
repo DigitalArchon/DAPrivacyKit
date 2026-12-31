@@ -3998,7 +3998,7 @@ checks:
         severity: 1
       - when: "fde == 'none'"
         severity: 0
-    kind: hygiene
+    kind: info
     scope: user
     tier: guided
     root_fixes: some          # systemd's settings need it; Plasma's and Cinnamon's own, for the lid, don't
