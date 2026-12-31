@@ -739,7 +739,9 @@ def cups_spool(check, scan, outcome):
     # cupsd works out each finished job's expiry from the limits when it loads it (load_job_cache,
     # cupsdLoadJob), so jobs kept under the old ones expire at the restart (cupsdCleanJobs)
     from ..apps import cups_seconds
-    effects = ["CUPS restarts to apply it; a job printing at that moment may be interrupted."]
+    effects = ["CUPS restarts to apply it; a job printing at that moment may be interrupted.",
+               "What CUPS no longer keeps of finished jobs, every account's, is deleted as it restarts: reverting puts "
+               "back the settings, not those."]
     # what is set now (the check's evidence: "No", "1d", "86400 (default: one day)"): an option already in place, or
     # one that would keep more than now, isn't offered (applied again, it was an empty History entry: live on Mint)
     now = {k: cups_seconds(str(v).split()[0]) for k in ("PreserveJobFiles", "PreserveJobHistory")

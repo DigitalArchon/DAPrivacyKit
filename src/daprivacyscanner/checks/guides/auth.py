@@ -669,9 +669,9 @@ def umask(check, scan, outcome):
                   default="027")
     value = Input.read(scan.params, "umask", "choice", default, choices=tuple(c for c, _ in UMASK_CHOICES))
     pick = Input("umask", "New files are readable by", "choice", value, default, choices=list(UMASK_CHOICES),
-                 help="Other accounts can't read your new files either way. 027 keeps files readable by your own "
-                      "group, which on most systems has only you in it; 077 is stricter and can trouble programs "
-                      "that share files through a group.")
+                 help="027 lets your group read new files: on most systems only you are in it, but a shared group can "
+                      "hold other accounts. 077 keeps them private to you, and can trouble programs that share files "
+                      "through a group.")
     line = f"umask {value}"
     shells = [WriteFile(f, _with_umask(line), f"Set {line} at login", host.display(f)) for f in files
               if not _as_strict(have[f], value)]

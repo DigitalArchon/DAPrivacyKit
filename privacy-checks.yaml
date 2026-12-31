@@ -836,7 +836,8 @@ checks:
       revert). The side effects are the desktop's own (GNOME blanks the screen at its idle delay, Cinnamon and MATE
       start the screensaver); a plan with nothing left to change names the desktop's settings page.
     remedy: >
-      Fix… locks the screen after 5 minutes idle, and when the computer sleeps or the lid closes.
+      Fix… locks the screen after 5 minutes idle (a shorter time you set is kept) and, where the desktop has a setting
+      for it, when the computer sleeps.
     verify: >
       KDE defaults are not written to the file; treat a missing key as the default. xfce4-screensaver's
       property names and defaults (lock on, lock with the saver on after 0 minutes, lock on sleep, saver after
@@ -920,7 +921,7 @@ checks:
     remedy: >
       This browser keeps passwords and cookies under a key built into the browser, which anything that
       reads your files can use. Guide… removes the setting that forces this, so the system keyring
-      protects them.
+      protects what is saved from then on, and shows how to save again what is there already.
 
   - id: auth.remote_desktop
     title: Remote desktop or screen sharing server enabled
@@ -1013,8 +1014,8 @@ checks:
       - 'Patterns: password=, passwd, -p<value>, token, secret, Authorization:, Bearer, AKIA[0-9A-Z]{16}, ghp_[A-Za-z0-9]{36}, xox[bp]-'
     fix: Offer per-line redaction; suggest HISTCONTROL=ignorespace (bash) or setopt HIST_IGNORE_SPACE (zsh).
     remedy: >
-      Your shell history has lines that look like passwords or tokens. Guide… shows them masked,
-      removes the ones you choose, and shows how to keep commands out of history.
+      Your shell history has lines that look like passwords or tokens. Guide… counts them and removes them all at once
+      (this can't be undone), and can keep commands you type with a space in front out of your history.
 
   - id: auth.sudo_nopasswd
     title: Passwordless sudo
@@ -1114,7 +1115,8 @@ checks:
       account owns are listed with the chown command for an administrator.
     remedy: >
       Other accounts on this computer can change files that run as you when you log in or type a command,
-      and so make you run their commands. Fix… takes their write permission away; you keep yours.
+      and so make you run their commands. Fix… takes away their permission to change files you own; you keep yours.
+      Files another account owns need an administrator: the fix names them, with the command.
     related: [auth.home_world_readable, auth.umask]
     easy: true
 
@@ -1922,8 +1924,8 @@ checks:
       - 'KDE: DrKonqi asks before sending; User Feedback has its own check (tel.kde_feedback)'
     fix: Disable or set to ask before sending.
     remedy: >
-      Crash reports can include parts of your documents. Guide… turns automatic reporting off, or
-      makes it ask first.
+      Crash reports can include parts of your documents. Guide… turns automatic crash reports and usage surveys off,
+      or gives the command that does.
     related: [tel.kde_feedback]
     easy:
       option: turn_off
@@ -2002,7 +2004,8 @@ checks:
         pulls in on Omarchy) sends no telemetry'
     fix: Set opt-out env vars in ~/.config/environment.d/*.conf and the VS Code setting.
     remedy: >
-      Developer tools here send usage data. Fix… opts out of all of them.
+      Developer tools here send usage data. Fix… opts out of them, except JetBrains IDEs, which you turn off in their
+      own settings. A VS Code settings file it can't read is left alone.
     verify: The JetBrains usage.statistics.xml layout, and which tools honour DO_NOT_TRACK.
     easy:
       cost: "Takes effect from your next login."
@@ -2320,8 +2323,9 @@ checks:
       deleted at exit, the cache can still be recovered from the disk (snapshots, SSD spare blocks); a cache that
       never reaches the disk avoids that, which is a small gain on top of clearing.
     remedy: >
-      Guide… makes the browser clear history, cookies and cache when it closes, with exceptions for
-      sites you want to stay signed in to.
+      Guide… makes the browser clear data when it closes. In Firefox, check in its settings which kinds of data are
+      ticked, and add exceptions there for sites you want to stay signed in to. In Chromium-based browsers, clearing
+      site data signs you out of every site: the guide sets no exceptions.
     verify: How Brave and Vivaldi apply the exit policy alongside sync.
 
   - id: br.tracking_protection
@@ -2805,7 +2809,7 @@ checks:
       NoApplications, which stops events, titles and file types being written; the daemon reloads the
       setting when it changes, and System Settings' Recent Files page writes the same key.
     remedy: >
-      KDE records which files and apps you use. Fix… clears that record and stops it.
+      KDE records which files and apps you use. Clean… clears that record and stops it.
     verify: The ResourceEvent and ResourceScoreCache table names on the target Plasma version.
 
   - id: desk.indexers
@@ -2926,7 +2930,9 @@ checks:
     remedy: >
       Everything you copy is kept on disk, passwords included, where it outlasts a restart. Fix… deletes it and
       stops it being saved where the clipboard manager has a setting for it: KDE's Klipper is turned off, CopyQ is
-      set to keep its history in memory only, and GPaste and Clipman stop saving theirs.
+      set to keep its history in memory only, and GPaste and Clipman stop saving theirs. On Plasma, log out and back
+      in, then run Fix… once more to delete what Klipper kept until then. Some managers have to be cleared yourself,
+      from their own menu or command: the fix names them.
       If you want a clipboard history, CopyQ set up that way is the one to use.
     verify: >
       Plasma 5: whether Klipper writes history2.lst during a session with KeepClipboardContents off, and a way
@@ -3026,7 +3032,7 @@ checks:
       - '$XDG_DATA_HOME/gnome-shell/application_state'
     fix: Disable and clear. Outside GNOME, only the record a GNOME session left is deleted.
     remedy: >
-      GNOME keeps a count of how often you use each app, for its Frequent list. Fix… clears it and
+      GNOME keeps a count of how often you use each app, for its Frequent list. Clean… clears it and
       stops it.
 
   - id: desk.session_restore
@@ -3050,7 +3056,7 @@ checks:
       and logout screenshots deleted. Tested against the real xfconf (xfce4-session 4.20.4 on CachyOS, run as Xfce).
     remedy: >
       The desktop saves which apps and documents were open when you logged out, and reopens them
-      at the next login; Xfce also keeps a screenshot of your screen from each logout. Fix… makes it
+      at the next login; Xfce also keeps a screenshot of your screen from each logout. Clean… makes it
       start fresh instead.
 
   - id: desk.folder_view_records
@@ -3069,7 +3075,8 @@ checks:
     fix: Informational; offer cleanup.
     remedy: >
       Dolphin keeps view settings for each folder you've opened, USB drives included: a list of
-      folders you've looked at. Clean… deletes them.
+      folders you've looked at. Clean… deletes the list kept in your home folder and makes Dolphin use one view for
+      every folder. What it saved with the folders themselves stays, on USB drives included.
 
   - id: desk.file_manager_actions
     title: Verify and Remove metadata in the file manager's right-click menu
@@ -3155,8 +3162,8 @@ checks:
       - 'gThumb: native and Flatpak (org.gnome.gThumb) cache directories'
     fix: Inform; offer to clear caches and face data.
     remedy: >
-      Photo apps keep databases of your photos, face recognition data included. Guide… clears their
-      caches and face data.
+      Photo apps keep databases of your photos, face recognition data included. Guide… clears gThumb's and
+      Shotwell's caches, and shows how to remove face data in digiKam and Shotwell.
 
   - id: app.messengers_mail
     title: Messenger and email local stores
@@ -3222,7 +3229,7 @@ checks:
       Clear history via the app (editing registrymodifications.xcu directly is fragile); clear backup copies; delete
       the list ONLYOFFICE 9 left behind once 10 keeps its own.
     remedy: >
-      Guide… clears LibreOffice's recent documents and leftover backup copies.
+      Guide… deletes LibreOffice's leftover backup copies, and shows how to clear its recent documents list.
 
   - id: app.media_players
     title: Media player history and resume data
@@ -3248,7 +3255,8 @@ checks:
       positions (tested); it still notes the last file played, which no setting stops; from 1.9 its saved default
       playlist is deleted too (it saves it again as it is used, and no setting stops that).
     remedy: >
-      Clean… clears media players' recent lists and turns them off where possible.
+      Clean… deletes media players' recent lists, where you stopped in each file, SMPlayer's per-file settings and
+      Haruna's default playlist, and turns the lists off where possible.
 
   - id: app.cups_spool
     title: Print jobs and history retained by CUPS
@@ -3271,8 +3279,8 @@ checks:
         saying "keeps printed documents")'
     fix: Set PreserveJobFiles No and PreserveJobHistory to No or a short time; purge completed jobs.
     remedy: >
-      Copies of documents you've printed are kept. Guide… stops keeping them and deletes completed
-      jobs.
+      Copies of documents you've printed are kept. Guide… changes what CUPS keeps, for every account. What it no
+      longer keeps of finished jobs is deleted for good as CUPS restarts: only the settings can be put back.
 
   - id: app.pdf_readers
     title: PDF reader document history
@@ -3681,7 +3689,8 @@ checks:
       - '~/snap/<name>/<rev> per-revision data copies'
     fix: Remove disabled revisions; inform about classic snaps.
     remedy: >
-      Guide… removes old snap versions, which keep copies of app data.
+      Old snap versions keep copies of app data. Guide… deletes your data kept for them, and gives the commands that
+      remove the versions themselves.
 
   - id: sbx.appimages
     title: AppImages run without a sandbox
@@ -3748,8 +3757,8 @@ checks:
         stays, with a note that more may be'
     fix: Prompt to update (and restart for a new kernel); offer automatic security updates where the distro supports them; fwupdmgr update for firmware.
     remedy: >
-      Guide… shows how to install the waiting updates and turns on automatic security updates. Restart
-      afterwards if the kernel was updated.
+      Guide… shows how to install the waiting updates and, on systems based on Debian, Ubuntu or Fedora, turns on
+      automatic updates or shows how. Restart afterwards if the kernel was updated.
     verify: Kernel and microcode package names on each distro; dnf -C updateinfo output (dnf4 and dnf5); zypper list-patches table; fwupdmgr's JSON with updates waiting on real hardware (Devices[].Releases[], Urgency); zypper's raw cache times as the date of its last refresh.
 
   - id: kern.release_unsupported
@@ -3876,7 +3885,8 @@ checks:
         warning (the fix then has nothing of its own to do, and says which file to change)'
     fix: sysctl kernel.dmesg_restrict=1 now and a sysctl.d drop-in for boot (root, reversible).
     remedy: >
-      Fix… makes the kernel log readable by administrators only.
+      Fix… lets only administrators read the kernel log with dmesg. Accounts that can read the system journal (members
+      of adm, wheel or systemd-journal) can still see the kernel's messages there.
     related: [kern.proc_hidepid]
     easy: true
 

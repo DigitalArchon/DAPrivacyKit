@@ -359,7 +359,8 @@ class AppImages(Check):
             t += tally(d, pattern=re.compile(r"\.appimage$", re.I), max_depth=2, limit=5000)
         if not t.files:
             return absent("No AppImages were found in the usual folders.")
-        return warned(f"{t.files} AppImage{'s' if t.files > 1 else ''} installed; they run with full access to your files.",
+        return warned(f"{t.files} AppImage {'files' if t.files > 1 else 'file'} found. Started normally, "
+                      f"{'they' if t.files > 1 else 'it'} can read the files you can.",
                       Evidence.val("AppImages", t.describe()),
                       notes=[Note("info", "Nothing confines an AppImage",
                                   "Unlike a Flatpak, an AppImage is an ordinary program: it can read every file you "
