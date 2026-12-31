@@ -355,7 +355,9 @@ def after_home(h, out):
 
 
 FRACTIONS = ["Jones, CD 1/02 Smith.mp3", "The Joneses, Season 1/01 - Smith.mkv", "Rome, 5/12/Jones.jpg", "Smith (Live) 1/02 Jones.mp3", "Tax, part 1/2 Jones.pdf", "Jones, CD 1/02 the last song.mp3",
-             "Jones, CD 2/11 Smith", "Jones; 3/4 Smith/x.pdf", "Jones, 24/12.pdf", "Jones, Disc 1/02-Smith.mp3", "Jones, vol 3/10 élodie", "Jones CD 1/02 Smith.mp3", "Jones CD 1/02 the last song.mp3", "Jones CD 1/the last song"]
+             "Jones, CD 2/11 Smith", "Jones; 3/4 Smith/x.pdf", "Jones, 24/12.pdf", "Jones, Disc 1/02-Smith.mp3", "Jones, vol 3/10 élodie", "Jones CD 1/02 Smith.mp3", "Jones CD 1/02 the last song.mp3", "Jones CD 1/the last song",
+             "Rome, 5/12 Smith", "Rome, 5/12 - Smith", "Rome, 5/12-Smith", "Rome, 5/12 the last song.mp3", "Jones part 1/02 the last song.mp3", "Jones part 1/02 - the last song",
+             "Rome, 5/12 old/Jones", "Rome, 5/12 old/Jones.jpg", "Rome, 5/12–Jones.jpg", "Rome, 5/12'Jones.jpg", "Rome, 5/12+Jones.jpg", "Rome, 5/12. Jones.mp3", "Rome, 5/12. the last song.mp3"]
 
 
 @pytest.mark.parametrize("name", FRACTIONS)
@@ -406,7 +408,14 @@ def test_a_name_that_is_there_with_a_separator_in_it_and_a_mark_after_it(h, mark
     (h.home / "Documents/Letters, Jones").mkdir()
     for known in ([], [f"{h.home}/Documents/Letters"]):
         for out in told(h, f"Mounted ~/Documents/Letters, Jones{mark}", known):
-            assert out.startswith("Mounted ~/[redacted]") and "Jones" not in out and "Letters" not in out, out
+            assert out == "Mounted ~/[redacted]", out
+
+
+def test_a_name_that_is_there_ends_no_word_of_a_sentence(h):
+    (h.home / "Documents/Trip, m").mkdir()
+    (h.home / "Documents/Trip").mkdir()
+    for out in told(h, "Look in ~/Documents/Trip, more is there"):
+        assert out == "Look in ~/[redacted], more is there", out
 
 
 def test_a_line_of_words_with_slashes_takes_little_time(h):

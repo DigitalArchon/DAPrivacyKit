@@ -384,8 +384,9 @@ _BEFORE_A_PATH = re.compile(r"(?:--?[\w.-]+=|[\w-]+://)?(?=~?/)")
 # a path goes on after what looks like its end ("/mnt/Backup/Jones, Zed/Shots once ..."): what comes next is a name with a "/" after it, and no other path's start
 # Not the next path's, nor "read/write", or "Input/output error"
 _TO_A_SLASH = r"[^/\n\"]{0,80}?(?<![\s~:='‘“„‚«‹(\[{<`])(?!(?<=\bread)/write\b|(?<=\band)/or\b|(?<=\b[Ii]nput)/output\b|(?<=\bI)/O\b)/(?=[^/\s])"
-# nor "3/4 of it": right after the separator, or after words in small letters, and with nothing after it that is a name's ("Jones, CD 1/02 Smith.mp3", "Rome, 5/12/Jones.jpg")
-_A_FRACTION = r"""\d\d?/\d\d?\b(?!/|\.\w| ?-|[ ][^\W\d_a-z]|[ ][^\n/:;,"]{0,80}\.\w)"""
+# nor "3/4 of it": right after the separator, or after words in small letters, and with nothing after it that is a name's ("Jones, CD 1/02 Smith.mp3", "Rome, 5/12/Jones.jpg",
+# "Rome, 5/12–Jones.jpg", "Rome, 5/12. Jones.mp3"), nor more of the path ("Rome, 5/12 old/Jones")
+_A_FRACTION = r"""\d\d?/\d\d?\b(?!/|\.\w| ?[-–—]|['’+&]\w|[ ][^\W\d_a-z]|\.?[ ][^\n/:;,"]{0,80}(?:\.\w|(?<=[^\W_])/[^/\s]))"""
 _GOES_ON = re.compile(rf" ?[()\[\]{{}}<>`|,;:](?! ?{_A_FRACTION})" + _TO_A_SLASH)
 # the same after what is there on the disk, or named: more words, up to a "/" (a name that begins as another one's does, and is gone)
 _MORE_WORDS = re.compile(rf" (?!(?:[a-z]+[,;:]? ){{0,8}}{_A_FRACTION})" + _TO_A_SLASH)
