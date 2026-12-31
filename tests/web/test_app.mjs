@@ -1420,13 +1420,20 @@ check(text(".modal .browser-tool").includes("Before you start: file search is on
       && text(".modal .browser-tool").includes("Baloo can't be trusted to forget")
       && $$(".modal .browser-tool button").some(b => b.textContent === "File search…"),
       "file search is named, with what it would keep of the browser's files, and that Baloo isn't trusted to forget");
-routes["POST /api/fix/desk.indexers/plan"] = () => ({ guide: { check_id: "desk.indexers", title: "File search", intro: "", steps: [
+// the index there (as whenever Baloo has run): its deletion is in the plan, and the server refuses one not confirmed. The
+// dialog had no tick and always sent "not confirmed", so neither of the panel's buttons could delete an index
+const balooPlan = (index) => () => ({ guide: { check_id: "desk.indexers", title: "File search", intro: "", steps: [
   { title: "Baloo", text: "", commands: [], side_effects: [], done: false, inputs: [], options: [
     { label: "Turn indexing off and delete the index", detail: "", recommended: true, key: "baloo_off", dry_run: "",
-      plan: { id: "off", check_id: "desk.indexers", title: "off", blockers: [], side_effects: [], needs_root: false, irreversible_files: 0,
+      plan: { id: "off", check_id: "desk.indexers", title: "off", blockers: [], side_effects: [], needs_root: false, irreversible_files: index ? 1 : 0,
               steps: [{ kind: "kconfig", text: "kwriteconfig6 --file baloofilerc --group Basic Settings --key Indexing-Enabled --notify false",
-                        reversible: true, irreversible: false, needs_root: false }] } }] }] }, dry_run: "" });
-routes["POST /api/fix/apply"] = (body) => { toolBodies.applied = body; toolBodies.baloo_off = true; return { ok: true, entry_id: "u9",
+                        reversible: true, irreversible: false, needs_root: false },
+                      ...(index ? [{ kind: "delete", text: "Delete Baloo's index in ~/.local/share/baloo (1 file)", reversible: false,
+                                     irreversible: true, needs_root: false }] : [])] } }] }] }, dry_run: "" });
+routes["POST /api/fix/desk.indexers/plan"] = balooPlan(true);
+routes["POST /api/fix/apply"] = (body) => { toolBodies.applied = body;
+  if (!body.confirm_irreversible) return { __status: 400, data: { error: "This fix deletes files permanently; confirm that first." } };
+  toolBodies.baloo_off = true; return { ok: true, entry_id: "u9",
   entry: { id: "u9", check_id: "desk.indexers", title: "Turn indexing off and delete the index", applied: 1790000000, state: "applied",
     can_revert: true, needs_root: false, via_text: "From the guide “File search”, step 1 (Baloo)", steps: [
       { text: "baloofilerc [Basic Settings] Indexing-Enabled: (default) → false", reversible: true, reverted: false, as_root: false,
@@ -1436,15 +1443,24 @@ routes["POST /api/fix/apply"] = (body) => { toolBodies.applied = body; toolBodie
 $$(".modal .browser-tool button").find(b => b.textContent === "Turn Baloo off and delete its index…").click(); await tick(); await tick();
 check($$(".modal").at(-1).textContent.includes("Indexing-Enabled --notify false"), "turning Baloo off shows its dry run first");
 { const real = routes["POST /api/fix/apply"], btn = $$(".modal").at(-1).querySelectorAll(".buttons button")[1];
+  const tickBox = $$(".modal").at(-1).querySelector("label.confirm input");
+  check(tickBox && !tickBox.checked && btn.textContent === "Apply and delete" && btn.disabled,
+        "deleting the index is confirmed with a tick first: " + btn.textContent);
+  tickBox?.click(); await tick();
+  check(!btn.disabled, "ticked, it can be applied");
+  tickBox?.click(); await tick();
+  check(btn.disabled, "and not once the tick is taken away");
+  tickBox?.click(); await tick();
   routes["POST /api/fix/apply"] = () => ({ __status: 409, data: { error: "A scan or fix is already running." } });
   btn.click(); await tick(); await tick();
-  check(btn.isConnected && btn.textContent === "Apply" && !btn.disabled
+  check(btn.isConnected && btn.textContent === "Apply and delete" && !btn.disabled
         && $$("#toasts .toast").at(-1)?.textContent === "Nothing was changed: A scan or fix is already running.",
         "refused while a scan or fix runs, the option can be applied again: " + btn.textContent);
   routes["POST /api/fix/apply"] = real; }
 $$(".modal").at(-1).querySelectorAll(".buttons button")[1].click(); await tick(); await tick(); await tick();
-check(toolBodies.applied?.plan_id === "off" && !text(".modal .browser-tool").includes("file search is on here"),
-      "then applies just that option, and the panel's box goes: " + JSON.stringify(toolBodies.applied));
+check(toolBodies.applied?.plan_id === "off" && toolBodies.applied.confirm_irreversible === true
+      && !text(".modal .browser-tool").includes("file search is on here"),
+      "then applies just that option, its deletion confirmed, and the panel's box goes: " + JSON.stringify(toolBodies.applied));
 { const done = $$(".modal").at(-1);
   check(done.querySelector("h2")?.textContent === "Done: Turn indexing off and delete the index"
         && done.textContent.includes("From the guide “File search”, step 1 (Baloo)")
@@ -1455,9 +1471,16 @@ check(toolBodies.applied?.plan_id === "off" && !text(".modal .browser-tool").inc
         "then says exactly what it did, the commands open, with the way to History: " + done.textContent.slice(0, 120));
   [...done.querySelectorAll(".buttons button")].at(-1).click(); await tick(); }
 { const real = routes["POST /api/fix/apply"];             // already so: nothing in History to revert
-  routes["POST /api/fix/apply"] = () => ({ ok: true, entry_id: null, applied: [], entry: null, undone: [] });
+  let sent;
+  routes["POST /api/fix/apply"] = (body) => { sent = body; return { ok: true, entry_id: null, applied: [], entry: null, undone: [] }; };
+  routes["POST /api/fix/desk.indexers/plan"] = balooPlan(false);
   await window.openGuideOption("desk.indexers", "baloo_off", null); await tick();
-  $$(".modal").at(-1).querySelectorAll(".buttons button")[1].click(); await tick(); await tick();
+  const btn = $$(".modal").at(-1).querySelectorAll(".buttons button")[1];
+  check(!$$(".modal").at(-1).querySelector("label.confirm") && btn.textContent === "Apply" && !btn.disabled,
+        "with no index there is nothing to confirm: " + btn.textContent);
+  btn.click(); await tick(); await tick();
+  check(sent?.confirm_irreversible === false, "and nothing is said to be confirmed: " + JSON.stringify(sent));
+  routes["POST /api/fix/desk.indexers/plan"] = balooPlan(true);
   check($$("#toasts .toast").at(-1)?.textContent
         === "Turn indexing off and delete the index: nothing needed changing, it was already so. Nothing was added to History.",
         "the option, already so, says nothing needed changing: " + $$("#toasts .toast").at(-1)?.textContent);

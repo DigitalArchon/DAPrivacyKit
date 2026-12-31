@@ -1459,24 +1459,31 @@ async function openGuideOption(id, key, after) {
   } catch (e) { toast(e.message, "error"); return; }
   if (!opt) { toast("Nothing needs changing any more.", "ok"); await after?.(); return; }
   const plan = opt.plan;
+  const irreversible = plan.steps.some(st => st.irreversible);
+  const label = irreversible ? "Apply and delete" : "Apply";
+  let applyBtn;
+  const confirm = irreversible ? h("input", { type: "checkbox" }) : null;
   modal({ title: opt.label, wide: true,
     body: [h("p", { class: "muted small" }, "Nothing has been changed yet. This is exactly what it will do:"),
-           opt.detail ? h("p", { class: "small" }, opt.detail) : null, ...planBody(plan, null)],
-    buttons: [{ label: "Cancel" }, { label: "Apply", kind: "primary", disabled: !plan.steps.length || plan.blockers.length > 0,
+           opt.detail ? h("p", { class: "small" }, opt.detail) : null, ...planBody(plan, confirm)],
+    buttons: [{ label: "Cancel" }, { label, kind: irreversible ? "danger" : "primary",
+      disabled: !plan.steps.length || plan.blockers.length > 0 || irreversible, ref: (el) => { applyBtn = el; },
       onclick: async (close, el) => {
         el.disabled = true; el.textContent = "Applying…";
         try {
-          const r = await applyPlan(plan, false);
+          const r = await applyPlan(plan, !!confirm?.checked);
           close();
           toast(r.entry_id ? `Done: ${opt.label}.${revertHint(plan)}` : nothingNeeded(opt.label), "ok");
           doneDialog([r.entry]);
           await after?.();
         } catch (e) {
-          el.textContent = applyAgain(e) ? "Apply" : "Failed"; el.disabled = !applyAgain(e);
+          el.textContent = applyAgain(e) ? label : "Failed"; el.disabled = !applyAgain(e);
           toast(applyFailed(e), "error", 10000);
           if (e.data?.entry) doneDialog([e.data.entry], e.message);
         }
       } }] });
+  // as in openFix: the tick confirms the deletions, and doesn't lift a blocker
+  if (confirm) confirm.addEventListener("change", () => { applyBtn.disabled = plan.blockers.length > 0 || !confirm.checked; });
 }
 
 // after: what opened it brings itself up to date once the dialog is closed (a panel that shows the check's state)

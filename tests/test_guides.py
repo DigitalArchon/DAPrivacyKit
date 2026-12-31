@@ -574,6 +574,23 @@ def test_baloo_off_and_index_deleted(cat, tmp_path):
     assert not (host.home / ".config/baloofilerc").exists()                   # the fix made it: it goes
 
 
+def test_an_index_left_with_baloo_off_is_deleted_once_confirmed(cat, tmp_path):
+    """The browser panel's "Delete Baloo's index…" applies the same option (baloo_off): the plan is then the deletion
+    alone, and is refused, with nothing done, until it is confirmed."""
+    host = make_host(tmp_path, home_files={".local/share/baloo/index": "x" * 100,
+                                           ".config/baloofilerc": "[Basic Settings]\nIndexing-Enabled=false\n"})
+    host.runner.handlers["kwriteconfig6"] = FakeKwriteconfig(host.home / ".config")
+    host.runner.handlers["balooctl6"] = lambda argv: CommandResult(argv, 0, "")
+    index = host.home / ".local/share/baloo/index"
+    g = build(cat, host, "desk.indexers", desktop=("kde",), plasma_major=6, fde=ContextValue("fde", "none", [], ""))
+    [plan] = [o.plan for s in g.steps for o in s.options if o.key == "baloo_off"]
+    assert [a.kind for a in plan.actions] == ["command", "delete"] and plan.irreversible
+    res = apply_plan(plan, host, UndoLog(host.home / ".local/state/daprivacyscanner"))
+    assert not res.ok and "confirm that first" in res.error and index.exists()
+    apply(host, plan)
+    assert not index.exists()
+
+
 def test_localsearch_no_folders_and_database_deleted(cat, tmp_path):
     host = make_host(tmp_path, home_files={".cache/localsearch/meta.db": "x" * 100},
                      commands={"localsearch status": "Currently indexed: 10 files\n"})
