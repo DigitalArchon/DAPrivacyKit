@@ -434,8 +434,8 @@ function scopeTitle(spec, v) {
     : "Runs as you; some of its fixes need administrator access";
 }
 const KIND_TITLE = {
-  hygiene: "Hygiene: residue of normal use (caches, histories). Listed and cleaned, not counted as a finding",
-  info: "Information: an inventory worth knowing about, neither a pass nor a fail",
+  hygiene: "Hygiene: residue of normal use (caches, histories). Listed, not counted as a finding",
+  info: "Information: worth knowing about. Shown separately from the findings count",
 };
 
 function band(sev) {
@@ -1391,7 +1391,8 @@ function doneDialog(entries, failed = null) {
         + "was, as the steps below say. It may belong to another account, or have something mounted in it.") : null,
       failed ? [h("div", { class: "warnbox bad" }, failed),
         h("p", { class: "small" }, entries[0].failed_step ? ["It failed at: ", h("code", {}, entries[0].failed_step), ". "] : null,
-          "What had been changed before that was put back, as listed below; the attempt is kept in History.")] : null,
+          "What could be put back was, as listed below; anything already deleted stays deleted. The attempt is kept in "
+            + "History.")] : null,
       failed ? null : h("p", { class: "small muted" }, "This is exactly what it did. It is kept in History, with "
         + (entries.some(en => en.steps.some(st => st.reversible)) ? "a Revert button" : "what it did") + "."),
       entries.map(en => h("div", { class: "entry" },
@@ -1400,12 +1401,16 @@ function doneDialog(entries, failed = null) {
           h("span", { class: `badge state-${en.state.replace(" ", "-")}` }, en.state)),
         en.via_text ? h("div", { class: "small muted" }, en.via_text) : null,
         en.state === "failed" && !failed ? h("div", { class: "small errmsg" }, `Failed: ${en.error}`
-          + (en.failed_step ? ` (at: ${en.failed_step})` : "") + ". What had run was put back, as listed.") : null,
+          + (en.failed_step ? ` (at: ${en.failed_step})` : "") + ". What could be put back was, as listed; anything "
+          + "already deleted stays deleted.") : null,
         entrySteps(en, true)))].flat(3),
     buttons: [{ label: "Open History", onclick: (close) => { close(); void openHistory(); } }, { label: "Close", kind: "primary" }] });
 }
 
 const ROOT_NOTE = "Asks for administrator access (your password) when applied, unless it is already granted.";
+// History's Revert: the helper asks again for a remote-access service that was on (helper._revert_consent)
+const REVERT_NOTE = "Asks for administrator access (your password) when reverted, unless it is already granted. Turning "
+  + "remote access back on asks for your password again, even with administrator access.";
 
 function planBody(plan, confirm) {
   const irreversible = plan.steps.some(st => st.irreversible);
@@ -1430,7 +1435,8 @@ function planBody(plan, confirm) {
 const applyAgain = (e) => e.declined || e.status === 409;
 function applyFailed(e) {
   if (e.declined) return e.message;                       // "Administrator access was declined, so nothing was changed."
-  return e.data?.entry || e.data?.rolled_back?.length ? `The fix failed and was rolled back: ${e.message}`
+  return e.data?.entry || e.data?.rolled_back?.length
+    ? `The fix failed (History shows what was put back, and what couldn't be): ${e.message}`
     : `Nothing was changed: ${e.message}`;
 }
 // A fix that was applied, but left some of what it was to delete where it was (a folder of another account's, a drive
@@ -1617,7 +1623,8 @@ async function openEasy() {
           h("span", { class: "spacer" }), fixButtons(first, view(first).result)),
         meanwhileBox(first, () => m?.close())) : null,
       h("p", {}, "These fixes cost you nothing, or next to nothing: what little they do cost is said beside each. Untick "
-        + "any you don't want. Each one is applied on its own and can be reverted from History."),
+        + "any you don't want. Each one is applied on its own. Settings can be reverted from History; what is deleted "
+        + "can't be brought back."),
       data.items.length ? h("ul", { class: "elist" }, data.items.map(item))
         : h("div", { class: "empty" }, "No Easy fixes are left to apply here."),
       blocked ? h("p", { class: "small muted" }, "Greyed out: can't be applied now, for the reason given. "
@@ -1664,17 +1671,20 @@ async function openEasy() {
       bad.length ? "failed" : "done");
     if (bad.length) {
       modal({ title: "Some Easy fixes weren't applied", body: [
-        ok.length ? h("p", {}, `${plural(ok.length, "fix was", "fixes were")} applied; revert any of them from History.`) : null,
+        ok.length ? h("p", {}, `${plural(ok.length, "fix was", "fixes were")} applied. The settings changed can be reverted `
+          + "from History; what was deleted can't be brought back.") : null,
         ok.filter(x => x.left?.length).map(x => h("p", {}, notAllDeleted(x.title))),
         h("ul", {}, bad.map(x => h("li", {}, h("b", {}, x.title), ": ", x.error))),
-        h("p", { class: "small muted" }, "A fix that failed was rolled back; nothing of it was left half done. "
-          + "One that had changed something first is in History, with what was put back.")],
+        h("p", { class: "small muted" }, "When a fix fails, the settings it had changed are put back, but anything it had "
+          + "already deleted stays deleted. One that had changed something first is in History, with what was put back "
+          + "and what couldn't be.")],
         buttons: [{ label: "What was done", onclick: (close) => { close(); doneDialog(r.results.map(x => x.entry)); } },
                   { label: "Close", kind: "primary" }] });
     } else {
       const left = ok.filter(x => x.left?.length);
       if (left.length) toast(notAllDeleted(left.map(x => x.title).join(", ")), "error", 10000);
-      else toast(`Done: ${plural(ok.length, "Easy fix", "Easy fixes")} applied. Revert any of them from History if you need to.`, "ok", 10000);
+      else toast(`Done: ${plural(ok.length, "Easy fix", "Easy fixes")} applied. The settings changed can be reverted from `
+        + "History; what was deleted can't be brought back.", "ok", 10000);
       doneDialog(r.results.map(x => x.entry));
     }
   };
@@ -1774,8 +1784,8 @@ async function refreshAfterApply(refresh, say) {
 
 // The helper's actions that ask for the password again, each time, whatever access is held (helper.CONSENT): said
 // before, where a plan has one, so the second prompt isn't a surprise (asks_again on the step, from the server)
-const ASKS_AGAIN = "It asks for your password again for this, even if administrator access is held: deleting what can't be "
-  + "had back, or reaching beyond your own account, is confirmed each time.";
+const ASKS_AGAIN = "It asks for your password again for this, even if administrator access is held: deleting the system's "
+  + "records or snapshots for good, or seeing what other accounts do, is confirmed each time.";
 const asksAgain = (plan) => plan.steps.some(st => st.asks_again);
 
 // A guide's step, drawn from `ui` (the guide's state: the option chosen, the deletions confirmed, a step being
@@ -1917,7 +1927,7 @@ function openWelcome() {
         + "advises for yourself."),
       h("p", {}, "Nothing it does should leave your system with a problem you can't undo. It shows every change before "
         + "making it, the settings it changes can be reverted from History, and the clean-ups that delete files (caches, "
-        + "histories), which can't be undone, each ask you separately first. ", h("b", {}, "But it isn't risk-free: "),
+        + "histories), which can't be undone, always ask you first. ", h("b", {}, "But it isn't risk-free: "),
         "several of its fixes and tools run commands with administrator rights (it asks for your password first), and a "
         + "bug in one of those can affect the whole system. Keep backups, as you always should."),
       h("p", {}, "If you find a bug, please report it. The app has no crash or error reporting, so the project only "
@@ -2194,12 +2204,12 @@ function historyEntry(en, rerender) {
       en.undone_since ? h("span", { class: "badge undone", title: "What this fixed is a problem again: something changed it back" },
         `changed back (found ${new Date(en.undone_since * 1000).toLocaleDateString([], { dateStyle: "medium" })})`) : null,
       h("span", { class: "spacer" }),
-      en.can_revert ? h("button", { class: "small", title: en.needs_root ? ROOT_NOTE : "", onclick: () => revert({}) },
+      en.can_revert ? h("button", { class: "small", title: en.needs_root ? REVERT_NOTE : "", onclick: () => revert({}) },
         en.needs_root && !S.adminActive ? "Revert (as administrator)" : "Revert") : null),
     en.via_text ? h("div", { class: "small muted" }, en.via_text) : null,
     en.state === "failed" ? h("div", { class: "small errmsg" }, `Failed: ${en.error || "the fix couldn't be applied"}`
-      + (en.failed_step ? ` (at: ${en.failed_step})` : "") + ". The steps that had run were put back, as listed."
-      + (en.can_revert ? " One couldn't be: revert it from here." : "")) : null,
+      + (en.failed_step ? ` (at: ${en.failed_step})` : "") + ". What could be put back was, as listed; anything already "
+      + "deleted stays deleted." + (en.can_revert ? " One step couldn't be put back: revert it from here." : "")) : null,
     en.state === "interrupted" ? h("div", { class: "small errmsg" }, "The app stopped while this was being applied (it "
       + "was closed, ran out of memory, or the computer lost power). The steps listed were made"
       + (en.can_revert ? ", and can be reverted from here" : "") + "; one marked “not known” may or may not have been: "
@@ -2434,7 +2444,8 @@ async function openTools() {
         h("div", { class: `toolgrid cols-${g.tools.length % 2 === 0 ? 2 : 3}`, role: "list" },
           g.tools.map(t => toolCard(t, d, reload, redraw))))),
       h("h3", { class: "group-head", key: "features-head" }, "Set-ups that last"),
-      h("p", { class: "muted small", key: "features-about" }, "Each is set up step by step, and can be undone from History."),
+      h("p", { class: "muted small", key: "features-about" }, "Each is set up step by step, and can be undone from History, "
+        + "except what you choose to delete."),
       h("div", { class: "features", key: "features", role: "list" }, d.features.map(id => featureRow(id, reload))));
   };
   const m = modal({ title: "Tools", wide: true, body, buttons: [{ label: "Close", kind: "primary" }],

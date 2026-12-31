@@ -882,7 +882,7 @@ check(details.length === 3, "each step that did something exact has its details,
   check(entries[0].textContent.includes("From the guide “Encrypted DNS”, step 2 (Turn it on), the option “DNS over TLS”"),
         "an entry says where the change came from");
   check(entries[1].textContent.includes("Failed: gsettings get org.gnome.system.location enabled failed: no dconf (at: gsettings set")
-        && entries[1].textContent.includes("The steps that had run were put back")
+        && entries[1].textContent.includes("What could be put back was, as listed; anything already deleted stays deleted.")
         && entries[1].querySelector(".badge.state-failed") && entries[1].querySelector(".step.reverted")
         && details[2].textContent.includes("Putting it back did:") && details[2].textContent.includes("cp /home/a/"),
         "a failed attempt says what failed, and shows what was put back: " + entries[1].textContent.slice(0, 200)); }
@@ -1020,8 +1020,10 @@ delete routes["POST /api/undo/forget"];
         "a plan the server let go can't be applied again, and nothing was changed: " + said());
   $$(".modal").at(-1).querySelector(".buttons button").click(); await tick();          // Cancel
   apply = await tryIt();
-  check(said() === "The fix failed and was rolled back: sysctl failed" && $$(".modal").at(-1).querySelector("h2").textContent === "Failed: Restrict SysRq",
-        "one that had changed something says it was rolled back, and shows what was put back: " + said());
+  check(said() === "The fix failed (History shows what was put back, and what couldn't be): sysctl failed"
+        && $$(".modal").at(-1).querySelector("h2").textContent === "Failed: Restrict SysRq"
+        && $$(".modal").at(-1).textContent.includes("anything already deleted stays deleted"),
+        "one that had changed something says where to see what was put back, and that deletions stay: " + said());
   [...$$(".modal").at(-1).querySelectorAll(".buttons button")].at(-1).click(); await tick();    // the failure's Close
   $$(".modal").at(-1).querySelector(".buttons button").click(); await tick();                  // the fix's Cancel
   check(!$$(".modal").length, "(closed)");
