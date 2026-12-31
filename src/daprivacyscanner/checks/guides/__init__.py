@@ -107,9 +107,9 @@ def firefox_policy_start(scan: Scan) -> str:
     return f", beginning with your distribution's policies ({where}): Firefox reads only one of the two" if where else ""
 
 
-def dropin(name: str, settings: dict[str, str], path: str) -> RootChange:
+def dropin(name: str, settings: dict[str, str], path: str, phase: int = 0) -> RootChange:
     shown = ", ".join(f"{k}={v}" for k, v in settings.items())
-    return RootChange("write_dropin", {"name": name, "settings": settings}, f"Write {path} with {shown}")
+    return RootChange("write_dropin", {"name": name, "settings": settings}, f"Write {path} with {shown}", phase=phase)
 
 
 def os_release(scan: Scan) -> tuple[str, set[str]]:

@@ -233,9 +233,11 @@ def journal(check, scan, outcome):
         def keep(label: str, value: str, days: int, **kw):
             # journald applies the limit as it restarts: the files whose newest entry is older are deleted at once
             # (live on Mint: 42 files, 218 MB, went to 19, 116 MB). Said, and deleted as a step of its own, which
-            # can't be undone and is confirmed apart, never as a side effect of a setting that looks reversible
+            # can't be undone and is confirmed apart, never as a side effect of a setting that looks reversible. That
+            # step goes first (phase 3 is after the deletions): it asks for the password again, and with the limit
+            # written before it, the files were gone by then, whatever the answer
             old, size = journal_usage(host.sys_path("/var/log/journal"), older_than=days * 86400)
-            acts: list[Action] = [dropin("journald", {"MaxRetentionSec": value}, path)]
+            acts: list[Action] = [dropin("journald", {"MaxRetentionSec": value}, path, phase=3)]
             if old:
                 acts.append(RootClear("vacuum_journal", {"time": f"{days // 7}weeks"},
                                       f"Delete the journal files older than {plain_span(days * 86400)} now "

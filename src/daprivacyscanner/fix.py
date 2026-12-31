@@ -3581,7 +3581,8 @@ class RootChange(Action):
         """`still`: why this is no longer what was shown, "" while it is, for what the helper can't know: a firewall was started as it had been offered, minutes
         after the zone that let SSH in was taken away (the review of 43020bf, 1)."""
         self.request, self.args, self.text = request, args, text
-        self.phase = phase              # 3: only after the plan's deletions (a mount over a folder hides its files)
+        # 3: only after the plan's deletions (a mount over a folder hides its files; a journal limit deletes by itself)
+        self.phase = phase
         self.still = still
         # the id the helper journals the change under, made here (under_way) and recorded before the helper is asked:
         # a change whose answer never came is still known by it, and settled later (UndoLog.reconcile)
