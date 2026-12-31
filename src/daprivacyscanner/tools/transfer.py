@@ -363,16 +363,12 @@ def _copy(src_fd: int, dst_dir: int, name: str, mode: int) -> str:
                           dir_fd=dst_dir)
         except FileExistsError:
             continue
-        with os.fdopen(out, "wb") as w:
-            try:
-                with os.fdopen(os.dup(src_fd), "rb") as r:
-                    r.seek(0)
-                    shutil.copyfileobj(r, w, 1024 * 1024)
-                w.flush()
-                os.fsync(w.fileno())
-            except BaseException:
-                trees.drop_own(w.fileno(), target, dst_dir)
-                raise
+        with trees.own_or_none(out, target, dst_dir), os.fdopen(out, "wb") as w:
+            with os.fdopen(os.dup(src_fd), "rb") as r:
+                r.seek(0)
+                shutil.copyfileobj(r, w, 1024 * 1024)
+            w.flush()
+            os.fsync(w.fileno())
         return target
     raise TransferError(f"{name} couldn't be given a free name there.")
 

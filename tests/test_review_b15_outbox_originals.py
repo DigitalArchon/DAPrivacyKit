@@ -331,16 +331,16 @@ def test_a_look_that_comes_back_late_changes_nothing(box, other_disk, monkeypatc
     name = "_free_name" if where == "the name" else "_still"
     real = getattr(M, name)
 
-    def look(a, b):
+    def look(a, *b):
         if where != "the name" or a.name == M.ORIGINALS:
             looks.append(1)
             if len(looks) == nth:
                 release.wait(10)
                 try:
-                    return real(a, b)
+                    return real(a, *b)
                 finally:
                     back.set()
-        return real(a, b)
+        return real(a, *b)
     monkeypatch.setattr(M, name, look)
     run = M.run_outbox(box.h)
     then = told(box.at)
@@ -453,8 +453,8 @@ def test_a_file_saved_again_is_cleaned_in_the_next_pass(box, dead, monkeypatch, 
         meanwhile(M, "_nothing_cleaned", True)
     else:
         real_put = M._put
-        monkeypatch.setattr(M, "_put", lambda src, folder, name, was, pace: (
-            folder.name == M.NOT_CLEANED and not done and (done.append(1), saved_again(box.at / file)), real_put(src, folder, name, was, pace))[1])
+        monkeypatch.setattr(M, "_put", lambda host, src, folder, name, was, pace: (
+            folder.name == M.NOT_CLEANED and not done and (done.append(1), saved_again(box.at / file)), real_put(host, src, folder, name, was, pace))[1])
     run = settled(box)
     dead(box.at / M.CLEANED, None)
     now = told(box.at)

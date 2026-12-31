@@ -14,6 +14,7 @@ which mount something is on, it is left alone."""
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import functools
 import hashlib
@@ -376,13 +377,28 @@ def changed(st: os.stat_result) -> tuple[int, int]:
     return (0, 0) if stat.S_ISDIR(st.st_mode) else (st.st_mtime_ns, st.st_size)
 
 
-def drop_own(fd: int, name: str, dir_fd: int) -> None:
-    """A file that couldn't be written to its end gone again, `fd` being open on it: not what another program has put there by its name since."""
+@contextlib.contextmanager
+def own_or_none(fd: int, name: str, dir_fd: int) -> Iterator[None]:
+    """For a new file, open as `fd`, that is written and closed in here: gone again after an error, that of closing it too (a share can refuse what it was sent only then). Not what
+    another program has put there by its name since."""
+    def gone(fd: int) -> None:
+        with contextlib.suppress(OSError):
+            if os.path.samestat(os.fstat(fd), os.stat(name, dir_fd=dir_fd, follow_symlinks=False)):
+                os.unlink(name, dir_fd=dir_fd)
     try:
-        if os.path.samestat(os.fstat(fd), os.stat(name, dir_fd=dir_fd, follow_symlinks=False)):
-            os.unlink(name, dir_fd=dir_fd)
+        own = os.dup(fd)
     except OSError:
-        pass
+        gone(fd)
+        os.close(fd)
+        raise
+    try:
+        yield
+    except BaseException:
+        gone(own)
+        raise
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(own)
 
 
 def empty(folder: int, dev: int | None = None, only: dict[int, tuple[int, int]] | None = None) -> None:

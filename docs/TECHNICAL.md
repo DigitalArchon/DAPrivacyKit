@@ -3088,19 +3088,20 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
   the worker, and a disk that is busy is slow; `CLEAN_WAIT` for the programs that clean), and which starts no other step, should it come back: a look and the change that follows from it are two steps, never one. After one it asks what has gone, and
   doesn't try the other files there. A file is put away by one function (`_put`): renamed, or, where the folder is on another disk (a link to one, or a mount), copied under a hidden name,
   written out, renamed, and only then taken away here, as long as it is still the file that was cleaned; one that was replaced or written to meanwhile is cleaned next (another pass is made
-  wherever a file's name is still there).
+  wherever a file's name is still there). What is copied is held against that file as it is opened, and once more after its last byte (`_copied_to`): an editor that can't save puts its backup back, and the name has the right file
+  before and after a copy of the wrong one. A file that was written to since the pass was begun, while those before it were cleaned, waits for the next pass.
   **Nothing is deleted by a name that others can see**: by the time that something goes wrong, another program can have saved a file over it, written to it, or what is mounted there can have
   changed. The worker deletes by hidden names of its own alone (`HIDDEN`). So a clean copy is brought to `Cleaned` under one (`_ready`), where a full disk or a folder that can't be used shows
   before the original is touched, and gets the file's name once the original is put away (`_shown`); where that can't be, it is dropped, and nobody has seen it. A copy in `Originals` is never
   taken back: where the original can't be taken out of the Outbox it is in both, which is said (`OutboxRun.both`). And the original is given a hidden name before it is deleted
-  (`_taken_away`), so that what goes is what was looked at; it gets its name back where it isn't the file that was copied, where a program has it open to write to (asked by a lease,
-  `_being_written`: on the computer's own disks, for NFSv4 and SMB say the same of a file that nobody writes to), or where it can't be deleted. A share can go through with that hidden
+  (`_taken_away`), so that what goes is what was looked at; it gets its name back where it isn't the file that was copied, where a program has it open to write to (asked first, for
+  one that wrote and closed it between a look and that question lost what it wrote: by a lease, or, where the "no" of NFSv4 and SMB says nothing or there are none, by what the user's programs have open: `_being_written`), or where it can't be deleted. A share can go through with that hidden
   name long after the step was let go of, on what is another program's file by then: this step and the one that gives a clean copy its name are ended whenever they come back
   (`_ToTheEnd`), by giving the name back, never by deleting late. Where the worker itself has ended by then, the next pass finds the hidden file in the Outbox and gives it its name
   (`_given_back`): a hidden name ends with the file's own, or with the end of a long one, which also shows a name that the disk refuses (":" on FAT) before anything is moved.
   It isn't taken out at all where its copy can't be seen by its name any more, or its folder couldn't be written out. An original whose clean
   copy couldn't be put in place stays in `Originals`, and is said to be there (`OutboxRun.put_away`). A download saved out of the browser's disk and an exported report, which are written
-  under the name they get, are taken away again after an error only where that name is still theirs (`trees.drop_own`).
+  under the name they get, are taken away again after an error, that of closing them too, only where that name is still theirs (`trees.own_or_none`).
   Nothing is ever deleted or replaced on the strength of an error, for a share can do what it was asked and lose the answer. A name is free only where the system says that nothing has it
   (`_is_there`; `lexists` is False for every error), and a rename never replaces (`_rename`: `RENAME_NOREPLACE`, where the filesystem has that). Where putting the original away took too
   long, or gave an error that doesn't say that it wasn't done (any but `_NOT_DONE`), its clean copy is kept until it is known where the original is (`_Unsure`), and gets its name unless that is `Not cleaned`: a rename that is under way in the

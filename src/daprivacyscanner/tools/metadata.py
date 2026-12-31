@@ -1765,13 +1765,18 @@ def _copied(src, out, pace: _Pace, sync: bool = False) -> None:
             return
 
 
-def _still(p: Path, was: os.stat_result) -> bool:
+def _as_it_was(now: os.stat_result, was: os.stat_result, changed: bool = False) -> bool:
+    """Whether they are of the same file, with nothing written to it in between; `changed`: by its ctime too, which shows what put its size and date back, and that it was renamed."""
+    return ((now.st_dev, now.st_ino, now.st_size, now.st_mtime_ns) == (was.st_dev, was.st_ino, was.st_size, was.st_mtime_ns)
+            and (not changed or now.st_ctime_ns == was.st_ctime_ns))
+
+
+def _still(p: Path, was: os.stat_result, changed: bool = False) -> bool:
     """Whether `p` is the file that it was, as it was."""
     try:
-        now = os.lstat(p)
+        return _as_it_was(os.lstat(p), was, changed)
     except FileNotFoundError:
         return False
-    return (now.st_dev, now.st_ino, now.st_size, now.st_mtime_ns) == (was.st_dev, was.st_ino, was.st_size, was.st_mtime_ns)
 
 
 def _named(src: Path, folder: Path, name: str, was: os.stat_result | None, pace: _Pace) -> Path | None:
@@ -1823,13 +1828,25 @@ def _drop(hidden: Path, pace: _Pace | None = None) -> None:
         os.unlink(hidden)
 
 
-def _copied_to(src: Path, folder: Path, name: str, pace: _Pace) -> Path:
-    """A copy of `src` in a folder on another disk, whole and written out, by a hidden name."""
+class _Changed(OSError):
+    """What was copied isn't the file that it was."""
+
+
+def _copied_to(src: Path, folder: Path, name: str, was: os.stat_result | None, pace: _Pace) -> tuple[Path, os.stat_result]:
+    """A copy of `src` in a folder on another disk, whole and written out, by a hidden name; and what it is a copy of. _Changed where that isn't the file it `was`, or was written to
+    meanwhile: an editor renames a file to a backup, begins a new one by its name, and puts the backup back where that fails, so the name can have the right file before and after."""
     pace.step()
     fd, made = tempfile.mkstemp(prefix=HIDDEN, suffix=_hidden_end(name), dir=folder)
     try:
         with os.fdopen(fd, "wb") as out, os.fdopen(os.open(src, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC), "rb") as f:
+            read = os.fstat(f.fileno())
+            if was is not None and not _as_it_was(read, was):
+                raise _Changed(errno.ESTALE, "another file has its name")
             _copied(f, out, pace, sync=True)
+            if not _as_it_was(os.fstat(f.fileno()), read, True):
+                raise _Changed(errno.ESTALE, "it was written to as it was copied")
+            if out.tell() < read.st_size:               # (a share that ended it early)
+                raise OSError(errno.EIO, "it couldn't be read to its end")
         pace.step()
         with contextlib.suppress(OSError):              # (its date and permissions: not every filesystem has them)
             shutil.copystat(src, made, follow_symlinks=False)
@@ -1837,7 +1854,7 @@ def _copied_to(src: Path, folder: Path, name: str, pace: _Pace) -> Path:
     except BaseException:
         _drop(Path(made))
         raise
-    return Path(made)
+    return Path(made), read
 
 
 def _written_out(folder: Path) -> None:
@@ -1855,25 +1872,30 @@ def _written_out(folder: Path) -> None:
         os.close(top)
 
 
-def _being_written(p: Path) -> bool:
-    """Whether a program has the file open for writing, by what the kernel says as it is asked for a lease; False where the filesystem has none. A share's says the same (EAGAIN) of
-    a file that nobody writes to, where the server gave it no right to answer for it: NFSv4, SMB. There it is what open_for_writing said that counts."""
+_NO_WORD = ("nfs", "nfs4", "cifs", "smb3", "smbfs")     # where the kernel's "no" to a lease says nothing of who writes to the file: the server gave it no right to grant one
+
+
+def _being_written(host: Host | None, p: Path) -> bool:
+    """Whether a program has the file open for writing. The kernel grants a lease on it only where none has. Where its "no" says nothing (_NO_WORD), or it has no leases for the
+    filesystem, what the user's programs have open is looked through instead."""
     from .. import remote
-    if remote.is_remote(os.path.realpath(p.parent)):
-        return False
+    from .transfer import open_for_writing
     fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     try:
+        st = os.fstat(fd)
         fcntl.fcntl(fd, fcntl.F_SETSIG, signal.SIGURG)  # (which does nothing, where SIGIO would end the worker: it can be opened by another name, if it has one)
         fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_RDLCK)
         fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_UNLCK)
+        return False
     except OSError as e:
-        return e.errno == errno.EAGAIN
+        if e.errno == errno.EAGAIN and remote.mount_of(os.path.realpath(p.parent))[1].lower() not in _NO_WORD:
+            return True
     finally:
         os.close(fd)
-    return False
+    return host is None or bool(open_for_writing(host, {(st.st_dev, st.st_ino)}))
 
 
-def _taken_away(src: Path, was: os.stat_result, pace: _Pace) -> None:
+def _taken_away(host: Host | None, src: Path, was: os.stat_result, pace: _Pace) -> None:
     """The original gone from the Outbox, once a copy of it is whole where it belongs. It is given a hidden name first, for what is deleted to be what was looked at, and not what
     another program saved in its place in between. What isn't that file, as it was copied, or is being written to, gets its name back; so does one that can't be deleted. Where it
     can't be renamed it stays as it is: the copy isn't taken back, which could be somebody else's file by now. A share can rename it long after it was asked to, and by then it can be
@@ -1881,13 +1903,14 @@ def _taken_away(src: Path, was: os.stat_result, pace: _Pace) -> None:
     aside, then = _hidden(src.parent, src.name), _ToTheEnd(pace)
     pace.step()
     with contextlib.suppress(OSError):                  # (refused; or done, and the answer lost)
-        if not _still(src, was):
+        if not _still(src, was, True):
             return
         pace.step()
         _rename(src, aside)
     then.step()
     with contextlib.suppress(OSError):
-        if _still(aside, was) and not _being_written(aside):
+        # who writes to it first: one that wrote and closed it after a look, and before that question, lost what it wrote. Once nobody has it, by a name that nobody knows, the look holds
+        if not _being_written(host, aside) and _still(aside, was):
             then.step()
             if not then.late:
                 os.unlink(aside)
@@ -1907,7 +1930,7 @@ def _given_back(folder: Path, hidden: list[str], pace: _Pace) -> list[str]:
     return out
 
 
-def _put(src: Path, folder: Path, name: str, was: os.stat_result | None, pace: _Pace) -> Path | None:
+def _put(host: Host | None, src: Path, folder: Path, name: str, was: os.stat_result | None, pace: _Pace) -> Path | None:
     """`src` put in one of the Outbox's folders, made where it isn't there, by its name or the next free one: where it is now. With `was`, `src` is one of the user's: None where it
     isn't that file any more, which is left as it is. Where the folder is on another disk (by a link, or mounted there) the file is copied, and taken away here only once the
     copy is whole, written out and there by its name. It can be in both then: where it can't be taken away, or another has its name here."""
@@ -1918,9 +1941,14 @@ def _put(src: Path, folder: Path, name: str, was: os.stat_result | None, pace: _
     except OSError as e:
         if e.errno != errno.EXDEV:
             raise
-    copy = _copied_to(src, folder, name, pace)
     try:
-        if was is not None and not _still(src, was):
+        copy, read = _copied_to(src, folder, name, was, pace)
+    except _Changed:
+        if was is None:
+            raise
+        return None
+    try:
+        if was is not None and not _still(src, read, True):
             return None
         pace.step()
         made = os.lstat(copy)
@@ -1934,7 +1962,7 @@ def _put(src: Path, folder: Path, name: str, was: os.stat_result | None, pace: _
         now = os.lstat(at)
         if not os.path.samestat(now, made) or now.st_size != made.st_size:
             raise OSError(errno.ESTALE, "its copy isn't there any more")
-        _taken_away(src, was, pace)
+        _taken_away(host, src, read, pace)
     return at
 
 
@@ -1949,7 +1977,7 @@ def _ready(src: Path, folder: Path, name: str, pace: _Pace) -> Path:
         pace.step()                                     # (let go of meanwhile: nobody asks for it any more)
     except (OSError, HostStopped) as e:
         if isinstance(e, OSError) and e.errno == errno.EXDEV:
-            return _copied_to(src, folder, name, pace)
+            return _copied_to(src, folder, name, None, pace)[0]
         _drop(at)                                       # (done after all)
         raise
     return at
@@ -1975,7 +2003,7 @@ def _named_in(copy: Path, output: Path, name: str, pace: _Pace) -> None:
         pace.step()
         if not _is_there(output):
             raise
-        _put(output, folder, name, None, pace)
+        _put(None, output, folder, name, None, pace)
 
 
 def _shown(copy: Path, output: Path, name: str) -> OSError | NoAnswer | None:
@@ -2106,10 +2134,11 @@ def _outbox_clean(host: Host, folder: Path, entry: Path, st: os.stat_result, hel
     first = os.fstat(fd)
     if first.st_ino != st.st_ino or not stat.S_ISREG(first.st_mode):
         return "gone", "", entry, st
+    if not _as_it_was(first, st):                       # written to while the files before it were cleaned: it can be half of what it is to be
+        return "settling", "", entry, first
 
     def unchanged() -> bool:
-        now = os.fstat(fd)
-        return (now.st_size, now.st_mtime_ns, now.st_ctime_ns) == (first.st_size, first.st_mtime_ns, first.st_ctime_ns)
+        return _as_it_was(os.fstat(fd), first, True)
     where = _outbox_work(host, folder, first.st_size)
     if where is None:
         return "not_cleaned", (f"There isn't room to clean it: it is {first.st_size // (1024 * 1024)} MB, and "
@@ -2122,9 +2151,12 @@ def _outbox_clean(host: Host, folder: Path, entry: Path, st: os.stat_result, hel
     with os.fdopen(os.dup(fd), "rb") as src, open(work, "xb") as out:
         src.seek(0)
         _copied(src, out, pace, sync=not memory)        # (on the Outbox's own disk, which can be a share: written out as it goes, not all of it as it is closed)
+        short = out.tell() < first.st_size
     os.chmod(work, 0o600)                           # its owner's to write, as _working_copy's (mat2 copies the mode)
     if not unchanged():
         return "settling", "", entry, first
+    if short:
+        return "not_cleaned", "It couldn't be read to its end.", entry, first
     pace.step(CLEAN_WAIT)
     res = clean(host, work)
     pace.step()
@@ -2155,7 +2187,7 @@ def _outbox_one(host: Host, folder: Path, entry: Path, st: os.stat_result, box: 
             return "not_cleaned", f"Its clean copy couldn't be put in {CLEANED} ({_problem(e)})."
         drop = False
         try:
-            at = _paced(_put, entry, folder / ORIGINALS, entry.name, first)
+            at = _paced(_put, host, entry, folder / ORIGINALS, entry.name, first)
             if at is None and _paced(_there, entry, box):    # (replaced, or changed, meanwhile: what is there now is cleaned next)
                 drop = True
                 return "settling", ""
@@ -2357,7 +2389,7 @@ def run_outbox(host: Host, folder: Path | None = None, settle: float = 2.0,
                             "nothing can be put there" if at else "")
             if no_place:
                 raise OSError(errno.EIO, no_place)
-            if _paced(_put, entry, folder / NOT_CLEANED, name, st) is None:
+            if _paced(_put, host, entry, folder / NOT_CLEANED, name, st) is None:
                 if still(entry):                        # replaced, or written to, meanwhile
                     again(name)
                     all_the_same(unsure, name)          # (what it was can be in Originals)

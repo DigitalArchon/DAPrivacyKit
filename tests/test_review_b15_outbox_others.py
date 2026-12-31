@@ -3,9 +3,9 @@ was taken back by its name when something failed later, and by then that name co
 from __future__ import annotations
 
 import errno
+import io
 import os
 import threading
-import time
 from pathlib import Path
 
 import pytest
@@ -202,14 +202,115 @@ def test_a_file_that_a_program_opened_to_write_to_stays(box, filesystem, monkeyp
     assert told(box.at) == {".": {"pic.jpg": "two"}, M.CLEANED: {"pic.jpg": "clean:one"}, M.ORIGINALS: {"pic.jpg": "one"}} and run.cleaned == ["pic.jpg"]
 
 
+def test_what_a_program_writes_as_it_is_asked_about(box, filesystem, monkeypatch):  # noqa: F811
+    """It had the file open, wrote to it once it had been looked at, and closed it before the question who has it open."""
+    filesystem(box.at, (M.ORIGINALS,), "")
+    put_in(box.at, pic_jpg="one")
+    real = M._being_written
+
+    def being_written(host, p):
+        p.write_text("two")
+        return real(host, p)
+    monkeypatch.setattr(M, "_being_written", being_written)
+    run = M.run_outbox(box.h)
+    assert told(box.at) == {".": {"pic.jpg": "two"}, M.CLEANED: {"pic.jpg": "clean:one"}, M.ORIGINALS: {"pic.jpg": "one"}} and run.cleaned == ["pic.jpg"]
+
+
+# ------------------------------------------------------------------ what is copied is the file that was cleaned, and all of it
+
+@pytest.mark.parametrize("after", [1, 2, 3, 5, 8])
+@pytest.mark.parametrize("fails, disks", [f for f in FAILS if f[1]] + [("", (M.NOT_CLEANED,))])
+def test_an_editor_that_cant_save_and_puts_its_backup_back(box, filesystem, monkeypatch, fails, disks, after):  # noqa: F811
+    """As vim and Emacs save: the file renamed to a backup, a new one written, and the backup renamed back where that fails. What was copied in between was the new one, and the look
+    before the original was deleted found the right file."""
+    filesystem(box.at, disks, fails)
+    monkeypatch.setattr(M._Pace, "step", lambda self, *a, real=M._Pace.step: (step(), real(self, *a))[1])
+    at, backup = box.at / "pic.jpg", box.at / "pic.jpg~"
+    if M.NOT_CLEANED in disks:
+        monkeypatch.setattr(M, "clean", lambda host, p: M.CleanResult(p, False, message="no"))
+
+    def step():
+        steps[0] += 1
+        if steps[0] == nth and at.exists():
+            os.rename(at, backup)
+            at.write_text("half")
+            os.utime(at, (OLD, OLD))
+        if steps[0] == nth + after and backup.exists():
+            os.rename(backup, at)
+    nth = did = 0
+    while True:
+        nth, steps = nth + 1, [0]
+        put_in(box.at, pic_jpg="one")
+        M.run_outbox(box.h)
+        if steps[0] < nth:
+            break
+        there = everything(box.at, *(box.at / d for d in disks))
+        did += "half" in there or backup.exists()
+        assert "one" in there and not any(hidden(d) for d in (box.at, *(box.at / d for d in disks))), f"step {nth}: {there}"
+        for paths in there.values():
+            for p in paths:
+                p.unlink(missing_ok=True)
+    assert nth > 15 and did
+
+
+@pytest.mark.parametrize("when", ["as it is copied", "before it is taken away"])
+def test_what_is_written_with_the_same_size_and_date(box, filesystem, monkeypatch, when):  # noqa: F811
+    """(ExifTool can edit a file where it is, and keep its date.)"""
+    filesystem(box.at, (M.ORIGINALS,), "")
+    put_in(box.at, pic_jpg="one")
+    did, name = [], "_copied" if when == "as it is copied" else "_written_out"
+    real = getattr(M, name)
+
+    def edits(first, *a, **k):
+        real(first, *a, **k)
+        if not did and M.ORIGINALS in (os.readlink(f"/proc/self/fd/{a[0].fileno()}") if a else first.name):
+            did.append(1)
+            with open(box.at / "pic.jpg", "r+") as f:
+                f.write("two")
+            os.utime(box.at / "pic.jpg", (OLD, OLD))
+    monkeypatch.setattr(M, name, edits)
+    M.run_outbox(box.h)
+    assert did and told(box.at)["."] == {"pic.jpg": "two"}
+
+
+@pytest.mark.parametrize("disks", [(), (M.ORIGINALS,)])
+def test_one_that_is_written_anew_while_those_before_it_are_cleaned(box, filesystem, monkeypatch, disks):  # noqa: F811
+    """`cp` over a file that waits, from a source that stalls: the half that was there was cleaned, and said to be. Who writes to what was asked as the pass began."""
+    filesystem(box.at, disks, "")
+    put_in(box.at, a_jpg="first", b_jpg="second, as it was")
+    copy = []
+
+    def clean(host, p, real=M.clean, **k):
+        if p.name == "a.jpg":
+            copy.append(open(box.at / "b.jpg", "w"))
+            copy[0].write("half")
+            copy[0].flush()
+        return real(host, p, **k)
+    monkeypatch.setattr(M, "clean", clean)
+    run = M.run_outbox(box.h)
+    with copy[0] as f:
+        f.write(" and half")
+    assert run.cleaned == ["a.jpg"] and run.skipped == ["b.jpg"] and told(box.at)["."] == {"b.jpg": "half and half"} and told(box.at)[M.CLEANED] == {"a.jpg": "clean:first"}
+
+
+@pytest.mark.parametrize("which", ["the working copy", "the original's copy"])
+def test_a_share_that_ends_a_file_early(box, filesystem, monkeypatch, which):  # noqa: F811
+    filesystem(box.at, (M.ORIGINALS, M.NOT_CLEANED), "")
+    put_in(box.at, pic_jpg="one, whole")
+
+    def copied(src, out, pace, sync=False, real=M._copied):
+        if (box.at.name in os.readlink(f"/proc/self/fd/{src.fileno()}")) and (M.ORIGINALS in os.readlink(f"/proc/self/fd/{out.fileno()}")) == (which != "the working copy"):
+            out.write(src.read(3))
+            out.flush()
+        else:
+            real(src, out, pace, sync)
+    monkeypatch.setattr(M, "_copied", copied)
+    run = M.run_outbox(box.h)
+    there = told(box.at)
+    assert not run.cleaned and "one, whole" in {**there.get(".", {}), **there.get(M.NOT_CLEANED, {})}.values() and M.ORIGINALS not in there and not hidden(box.at)
+
+
 # ------------------------------------------------------------------ an original that has its hidden name, and a share that takes its time
-
-def until(what, seconds: float = 5) -> bool:
-    end = time.monotonic() + seconds
-    while not what() and time.monotonic() < end:
-        time.sleep(.01)
-    return what()
-
 
 @pytest.mark.parametrize("meanwhile", ["nothing", "another is saved"])
 def test_a_rename_that_answers_late_hides_nothing(box, filesystem, monkeypatch, meanwhile):  # noqa: F811
@@ -217,26 +318,28 @@ def test_a_rename_that_answers_late_hides_nothing(box, filesystem, monkeypatch, 
     filesystem(box.at, (M.ORIGINALS,), "")
     monkeypatch.setattr(M, "STEP_WAIT", .3)
     put_in(box.at, pic_jpg="one")
-    real, asked, release = M._rename, threading.Event(), threading.Event()
+    real, asked, release, back = M._rename, threading.Event(), threading.Event(), threading.Event()
 
     def rename(a, b):
         if Path(a).name == "pic.jpg" and Path(b).name.startswith(M.HIDDEN) and Path(a).parent == box.at:
             asked.set()
-            release.wait(10)
+            release.wait(30)
         real(a, b)
+        if Path(a).name.startswith(M.HIDDEN) and Path(a).parent == Path(b).parent == box.at:
+            back.set()
     monkeypatch.setattr(M, "_rename", rename)
     # (the share answers nothing else either, until it answers that)
     monkeypatch.setattr(M, "_nothing_cleaned", lambda *a, real=M._nothing_cleaned: "It doesn't answer." if asked.is_set() else real(*a))
-    monkeypatch.setattr(M, "_is_there", lambda p, real=M._is_there: (asked.is_set() and Path(p).parent == box.at and release.wait(10), real(p))[1])
-    monkeypatch.setattr(M, "_still", lambda p, was, real=M._still: (asked.is_set() and Path(p) == box.at / "pic.jpg" and release.wait(10), real(p, was))[1])
+    monkeypatch.setattr(M, "_is_there", lambda p, real=M._is_there: (asked.is_set() and Path(p).parent == box.at and release.wait(30), real(p))[1])
+    monkeypatch.setattr(M, "_still", lambda p, *was, real=M._still: (asked.is_set() and Path(p) == box.at / "pic.jpg" and release.wait(30), real(p, *was))[1])
     M.run_outbox(box.h)
     assert asked.is_set()
     if meanwhile != "nothing":
         (box.h.home / "new").write_text(OTHERS)
         os.replace(box.h.home / "new", box.at / "pic.jpg")
     release.set()
-    assert until(lambda: not hidden(box.at) and (OTHERS if meanwhile != "nothing" else "one") in everything(box.at))
-    assert told(box.at)[M.ORIGINALS] == {"pic.jpg": "one"}
+    assert back.wait(30) and not hidden(box.at)
+    assert told(box.at) == {".": {"pic.jpg": OTHERS if meanwhile != "nothing" else "one"}, M.CLEANED: {"pic.jpg": "clean:one"}, M.ORIGINALS: {"pic.jpg": "one"}}
 
 
 @pytest.mark.parametrize("name", ["pic.jpg", "no ending", "a-b - c.tar.gz", "ü" * 120 + ".jpg"])
@@ -255,16 +358,22 @@ def test_a_file_that_a_run_left_by_its_hidden_name_gets_its_own_back(box, name):
     assert (folder / "x").exists()
 
 
-@pytest.mark.parametrize("fstype, stays", [("ext4", True), ("nfs4", False), ("cifs", False), ("fuse.sshfs", False)])
-def test_only_a_disk_of_the_computers_says_who_writes_to_a_file(box, filesystem, monkeypatch, fstype, stays):  # noqa: F811
-    """NFSv4 and SMB answer "try again" where the server gave them no right to say: every original stayed in the Outbox, and was cleaned once more by each run."""
+@pytest.mark.parametrize("no", [errno.EAGAIN, errno.EINVAL])
+@pytest.mark.parametrize("writes", [False, True])
+@pytest.mark.parametrize("fstype", ["ext4", "fuse.gocryptfs", "nfs4", "cifs"])
+def test_who_writes_to_a_file_on_a_share(box, filesystem, monkeypatch, fstype, writes, no):  # noqa: F811
+    """NFSv4 and SMB answer "try again" where the server gave them no right to say: every original stayed in the Outbox, and was cleaned once more by each run. There, and where the
+    kernel has no such answer, it is what the user's programs have open that says."""
+    stays = writes or no == errno.EAGAIN and fstype in ("ext4", "fuse.gocryptfs")
+    asked = []
+    monkeypatch.setattr(transfer, "open_for_writing", lambda host, wanted: (asked.append(1), wanted if writes and len(asked) > 1 else set())[1])
     filesystem(box.at, (M.ORIGINALS,), "")
     monkeypatch.setattr(remote, "mounts", lambda mountinfo=None: [("/", "ext4"), (os.path.realpath(box.at), fstype)])
     real = M.fcntl.fcntl
 
     def fcntl(fd, cmd, *a):
         if cmd == M.fcntl.F_SETLEASE:
-            raise BlockingIOError(errno.EAGAIN, "Resource temporarily unavailable")
+            raise OSError(no, os.strerror(no))
         return real(fd, cmd, *a)
     monkeypatch.setattr(M.fcntl, "fcntl", fcntl)
     put_in(box.at, pic_jpg="one")
@@ -471,11 +580,11 @@ def test_the_worker_isnt_ended_by_one_that_opens_the_file(tmp_path):
     t.start()
     try:
         for _ in range(3000):
-            n += M._being_written(f)
+            n += M._being_written(None, f)
     finally:
         stop.set()
         t.join()
-    assert not M._being_written(f)
+    assert not M._being_written(None, f)
 
 
 # ------------------------------------------------------------------ the other places that take back what they couldn't write to its end
@@ -502,3 +611,39 @@ def test_a_copy_that_isnt_finished_takes_its_own_away(tmp_path, monkeypatch, wha
         os.close(src)
         os.close(folder)
     assert names(d) == (["a.txt"] if saved else []) and (not saved or at.read_text() == OTHERS)
+
+
+@pytest.mark.parametrize("what", ["a download", "a report"])
+@pytest.mark.parametrize("fails", ["as it is closed", "before it is begun"])
+def test_a_copy_that_a_share_refuses_isnt_left(tmp_path, monkeypatch, what, fails):
+    """SMB, rclone and davfs can send a file, and have it refused, only as it is closed."""
+    (tmp_path / "from").write_text("a download")
+    d, real, real_dup = tmp_path / "to", os.fdopen, os.dup
+    d.mkdir()
+
+    class Refused(io.BufferedWriter):
+        def close(self):
+            was = self.closed
+            super().close()
+            if not was:
+                raise OSError(errno.EDQUOT, "Disk quota exceeded")
+
+    def dup(fd):
+        if str(d) in os.readlink(f"/proc/self/fd/{fd}"):
+            raise OSError(errno.EMFILE, "Too many open files")
+        return real_dup(fd)
+    src, folder = os.open(tmp_path / "from", os.O_RDONLY), os.open(d, os.O_RDONLY)
+    before = len(os.listdir("/proc/self/fd"))
+    try:
+        with monkeypatch.context() as m:
+            if fails == "as it is closed":
+                m.setattr(os, "fdopen", lambda fd, mode="r", *a, **k: Refused(io.FileIO(fd, "w")) if mode == "wb" else real(fd, mode, *a, **k))
+            else:
+                m.setattr(os, "dup", dup)
+            with pytest.raises(OSError, match="quota|Too many"):
+                transfer._copy(src, folder, "a.txt", 0o600) if what == "a download" else report.save(d, "a.txt", "a report")
+        assert len(os.listdir("/proc/self/fd")) == before
+    finally:
+        os.close(src)
+        os.close(folder)
+    assert names(d) == []

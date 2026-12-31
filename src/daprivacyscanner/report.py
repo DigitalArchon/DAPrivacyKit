@@ -1526,15 +1526,11 @@ def save(folder: Path, name: str, text: str) -> tuple[str, int]:
                              dir_fd=dfd)
             except FileExistsError:
                 continue
-            with os.fdopen(fd, "wb") as f:
-                try:
-                    f.write(data)
-                    f.flush()
-                    os.fsync(f.fileno())
-                    mode = stat.S_IMODE(os.fstat(f.fileno()).st_mode)
-                except BaseException:
-                    trees.drop_own(f.fileno(), target, dfd)
-                    raise
+            with trees.own_or_none(fd, target, dfd), os.fdopen(fd, "wb") as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+                mode = stat.S_IMODE(os.fstat(f.fileno()).st_mode)
             return target, mode
     finally:
         os.close(dfd)
