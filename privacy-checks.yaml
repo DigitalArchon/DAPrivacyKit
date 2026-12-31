@@ -1535,7 +1535,7 @@ checks:
       --version, else by the -1 a connection shows; Fedora 44's 1.56 shows -1).
     remedy: >
       This computer's name is announced on every network you join, and names often identify their
-      owner. Guide… sets a generic name and stops sending it.
+      owner. Guide… stops sending it, and shows how to give this computer a generic name.
 
   - id: net.kdeconnect
     title: KDE Connect / GSConnect enabled
@@ -1727,8 +1727,9 @@ checks:
       - 'nmcli -t -f 802-11-wireless.hidden connection show <uuid>'
     fix: Suggest making the network visible on the router, or removing the saved profile.
     remedy: >
-      To find hidden networks, this computer calls out their names wherever it is. Guide… lists them:
-      make the network visible on its router, or forget it here.
+      To find hidden networks, this computer calls out their names wherever it is. Guide… lists them. Once a
+      network is made visible on its router, the guide can stop this computer calling out its name; for one you no
+      longer use, it gives the command that forgets it (its saved password goes too).
 
   - id: net.bluetooth
     title: Bluetooth always on, discoverable, or named after the user
@@ -1783,7 +1784,7 @@ checks:
     fix: Only networks unused for 90 days or more are a finding. Forget networks not used for months (nmcli connection delete); the app lists which ones in the guide.
     remedy: >
       Saved Wi-Fi networks are a record of places you've been. Guide… lists the ones not used for
-      months and forgets those you choose.
+      months, with the command that forgets each (its saved password goes too).
     related: [net.hidden_ssid, enc.fde_missing]
 
   - id: net.open_autoconnect
@@ -1836,7 +1837,7 @@ checks:
     remedy: >
       Someone with the key of an added root certificate can read and change what you send to any
       website without a warning. Keep the ones you know and need (a workplace's, a tool you use);
-      How to… shows what each is and removes the rest.
+      How to… shows what each is and gives the commands that remove them: run only those for the rest.
     related: [net.tls_interception]
     verify: >
       That a distribution's own package never puts files in these folders (they are the administrator's);
@@ -4313,9 +4314,10 @@ checks:
       - 'Also note root certificates added locally (/usr/local/share/ca-certificates, /etc/pki/ca-trust/source/anchors, ...)'
     fix: Find the product doing it (the issuer names it) and turn off its HTTPS scanning, or remove its root certificate.
     remedy: >
-      Something is decrypting your HTTPS connections. Find the product named as the issuer (often
-      antivirus or a workplace proxy) and turn off its HTTPS scanning, or remove its certificate: How to…
-      names the issuer seen and gives the commands that find and remove it on this computer.
+      Some websites' certificates weren't the ones expected. Something may be decrypting your HTTPS
+      connections, or a Wi-Fi sign-in page may be in the way. If the issuer names a product (often antivirus or
+      a workplace proxy), turn off its HTTPS scanning. How to… names the issuer seen and lists the root
+      certificates added to this computer: check which one belongs to the product before you remove it.
     contacts:
       - 'www.wikipedia.org, www.mozilla.org, letsencrypt.org, www.debian.org: a TLS connection to each (they see your IP address).'
     verify: The lists of public and intercepting issuers.

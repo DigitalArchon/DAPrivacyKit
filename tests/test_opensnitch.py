@@ -228,6 +228,9 @@ def test_allow_mode_is_warned_about_with_the_log(cat, tmp_path, system):
     e = ev(o)
     # the window's 0 is deny; the daemon's allow applies while it isn't running: allow mode either way
     assert e["A question nobody answers"] == "deny" and e["A connection while the window isn't running"] == "allow"
+    # and says which of the two lets connections through: a question left unanswered is denied here
+    assert "what you don't answer for is let through" not in o.summary
+    assert "window's default (deny now)" in o.notes[0].text and "daemon's default (allow now)" in o.notes[0].text
     assert e["Rules of your own"] == 1 and e["Log level"] == 2
     assert "secret" not in json.dumps([x.to_dict() for x in o.evidence] + [n.to_dict() for n in o.notes])
 
@@ -265,6 +268,16 @@ def test_guide_on_a_machine_without_opensnitch(cat, tmp_path):
     starter = step(g, "Start with rules").options[0].plan
     assert any("Install OpenSnitch first" in b for b in starter.blockers)
     assert all(o.plan.blockers for s in g.steps for o in s.options)
+    assert step(g, "Delete what the log").text == "OpenSnitch isn't installed, and no log of it was found."
+
+
+def test_logs_an_earlier_installation_left_are_said_and_offered(cat, tmp_path):
+    """The step said the log "holds nothing yet" whenever the daemon was gone, beside its offer to delete what was there."""
+    g = guide(cat, make_host(tmp_path, files={"/etc/os-release": "ID=arch\n", "/var/log/opensnitchd.log": "Added new rule\n",
+                                              "/var/log/opensnitchd.log.1": "x"}))
+    s = step(g, "Delete what the log")
+    assert "an earlier installation left" in s.text and "1 older copy" in s.text and not s.done
+    assert not any("keeps writing" in x for x in s.options[0].plan.side_effects)
 
 
 def test_starter_rules_and_allow_mode_applied_and_reverted(cat, tmp_path, system, monkeypatch):

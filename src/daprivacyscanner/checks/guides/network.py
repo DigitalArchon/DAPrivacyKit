@@ -2057,12 +2057,14 @@ def outgoing_firewall(check, scan, outcome):
     steps.append(Step("Delete what the log already holds",
                       (f"OpenSnitch has {what}, written before the log level was raised: they can name websites and "
                        "programs you answered for." if held else "OpenSnitch's log is empty.") if s.daemon else
-                      "OpenSnitch isn't installed: its log holds nothing yet.",
+                      f"OpenSnitch isn't installed, but an earlier installation left {what}: they can name websites and "
+                      "programs you answered for." if held else "OpenSnitch isn't installed, and no log of it was found.",
                       options=[option(check, "Empty the log and delete its older copies", [RootClear(
                           "clear_opensnitch_log", {}, "Empty /var/log/opensnitchd.log and delete its older copies")],
                           side_effects=(["Set the log level to 3 first (the step above), or the log fills again."]
-                                        if low else []) + ["OpenSnitch keeps writing to the same file; at log level 3 "
-                                                           "it stays empty."])] if held else [],
+                                        if low else []) + (["OpenSnitch keeps writing to the same file: at log level 3, "
+                                                            "only warnings and errors."] if s.daemon else []))]
+                      if held else [],
                       done=not held))
 
     # 8. the window's list of connections
@@ -2201,4 +2203,4 @@ def outgoing_firewall(check, scan, outcome):
     return Guide(check.id, "Set up OpenSnitch, an outgoing firewall",
                  "OpenSnitch asks you before a program on this computer connects out. This guide explains it as it goes, "
                  "part by part. The app installs nothing itself (the commands are yours to run), and what it changes "
-                 "here, rule files and two settings, is undone from History." + state, steps)
+                 "here is undone from History, except emptying OpenSnitch's log." + state, steps)

@@ -2709,12 +2709,16 @@ class OutgoingFirewall(Check):
         if s.deny_mode:
             return passed("OpenSnitch is on, in deny mode: nothing without a rule gets out unless you allow it.",
                           *ev, notes=notes)
+        # allow mode is either default not being deny: which connections get through depends on which of the two it is
         notes.insert(0, Note("risk", "Allow mode",
-                             "Three kinds of connection are allowed: one whose question you don't answer, anything new "
-                             "that connects while a question is open, and any connection while OpenSnitch's window "
-                             "isn't running. Good while you learn what your programs do; once questions have become "
-                             "rare, turn on deny mode in the guide (Set up…)."))
-        return warned("OpenSnitch is on, in allow mode: what you don't answer for is let through.", *ev, notes=notes)
+                             "Two settings decide what happens without an answer from you. The window's default "
+                             f"({s.window_action} now) is for a question you don't answer, and for anything new that "
+                             f"connects while a question is open. The daemon's default ({s.daemon_action or 'unknown'} "
+                             "now) is for any connection while OpenSnitch's window isn't running. Deny mode needs both "
+                             "to deny. Allowing is good while you learn what your programs do; once questions have "
+                             "become rare, turn on deny mode in the guide (Set up…)."))
+        return warned("OpenSnitch is on, in allow mode: some connections are let through without an answer from you.",
+                      *ev, notes=notes)
 
 
 # ------------------------------------------------------------------ root certificates added to the system's store
