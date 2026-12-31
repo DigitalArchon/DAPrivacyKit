@@ -1484,6 +1484,18 @@ check(toolBodies.applied?.plan_id === "off" && toolBodies.applied.confirm_irreve
   check($$("#toasts .toast").at(-1)?.textContent
         === "Turn indexing off and delete the index: nothing needed changing, it was already so. Nothing was added to History.",
         "the option, already so, says nothing needed changing: " + $$("#toasts .toast").at(-1)?.textContent);
+  // some of the index is still there: it said "Done" all the same
+  const step = { text: "Deleted 0 files of Baloo's index. 1 file couldn't be deleted", reversible: false, left: 1 };
+  routes["POST /api/fix/apply"] = () => ({ ok: true, entry_id: "u10", applied: [step.text], left: [step.text], undone: [],
+    entry: { id: "u10", check_id: "desk.indexers", title: "Delete the index", applied: 1, state: "applied", steps: [step] } });
+  await window.openGuideOption("desk.indexers", "baloo_off", null); await tick();
+  $$(".modal").at(-1).querySelector("label.confirm input").click(); await tick();
+  $$(".modal").at(-1).querySelectorAll(".buttons button")[1].click(); await tick(); await tick();
+  check($$("#toasts .toast").at(-1)?.textContent
+        === "Turn indexing off and delete the index: not everything could be deleted. What is left is said in what it did."
+        && $$("#toasts .toast").at(-1).classList.contains("error"),
+        "an option that left some of what it was to delete isn't said to be done: " + $$("#toasts .toast").at(-1)?.textContent);
+  [...$$(".modal").at(-1).querySelectorAll(".buttons button")].at(-1).click(); await tick();
   routes["POST /api/fix/apply"] = real; }
 {
   const soundBox = $$(".modal .browser-tool label").find(l => l.textContent.includes("Allow sound"))?.querySelector("input");

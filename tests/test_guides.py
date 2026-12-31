@@ -585,8 +585,11 @@ def test_an_index_left_with_baloo_off_is_deleted_once_confirmed(cat, tmp_path):
     host.runner.handlers["balooctl6"] = lambda argv: CommandResult(argv, 0, "")
     index = host.home / ".local/share/baloo/index"
     g = build(cat, host, "desk.indexers", desktop=("kde",), plasma_major=6, fde=ContextValue("fde", "none", [], ""))
-    [plan] = [o.plan for s in g.steps for o in s.options if o.key == "baloo_off"]
+    [(label, plan)] = [(o.label, o.plan) for s in g.steps for o in s.options if o.key == "baloo_off"]
     assert [a.kind for a in plan.actions] == ["command", "delete"] and plan.irreversible
+    # it said that reverting turns the setting back on: this plan changes none
+    assert label == "Delete the index" and "nothing to revert from History" in plan.side_effects[0]
+    assert not any("Reverting from History" in x for x in plan.side_effects)
     res = apply_plan(plan, host, UndoLog(host.home / ".local/state/daprivacyscanner"))
     assert not res.ok and "confirm that first" in res.error and index.exists()
     apply(host, plan)

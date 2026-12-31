@@ -1475,7 +1475,8 @@ async function openGuideOption(id, key, after) {
         try {
           const r = await applyPlan(plan, !!confirm?.checked);
           close();
-          toast(r.entry_id ? `Done: ${opt.label}.${revertHint(plan)}` : nothingNeeded(opt.label), "ok");
+          if (r.left?.length) toast(notAllDeleted(opt.label), "error", 10000);              // as in applyFix
+          else toast(r.entry_id ? `Done: ${opt.label}.${revertHint(plan)}` : nothingNeeded(opt.label), "ok");
           doneDialog([r.entry]);
           await after?.();
         } catch (e) {

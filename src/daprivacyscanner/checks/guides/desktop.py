@@ -108,18 +108,21 @@ def indexers(check, scan, outcome):
         stop = [Command([tool, "disable"], "stop the indexer, which holds the index open", check_ok=False,
                         wait_gone=BALOO_PROCESS)]
         off = kset(scan, "baloofilerc", "Basic Settings", "Indexing-Enabled", "false", default="true")
-        opts = [option(check, "Turn indexing off and delete the index", off + (stop + delete if off or delete else []),
+        again = ("Turned back on (System Settings → Search → File Search), it reads every document again to rebuild the "
+                 "index, which takes a while.")
+        opts = [option(check, "Delete the index" if delete and not off else "Turn indexing off and delete the index",
+                       off + (stop + delete if off or delete else []),
                        recommended=True, key="baloo_off", side_effects=[
                            "Dolphin still finds files by name, more slowly, but no longer by what's inside them; KRunner "
                            "and the application launcher stop listing your files.",
                            # VERIFY (catalogue): tags:/ and Elisa without Baloo
                            "Dolphin's Tags place and searches by tag or rating stop working; the tags stay on the files.",
                            "Elisa, KDE's music player, may show no music until it is set to scan your music folders "
-                           "itself, in its settings.",
-                           "Turned back on (System Settings → Search → File Search), it reads every document again "
-                           "to rebuild the index, which takes a while.",
+                           "itself, in its settings.", again,
                            f"Reverting from History turns the setting back on; Baloo starts again at your next login "
-                           f"(or now: {tool} enable)."])]
+                           f"(or now: {tool} enable)."] if off else [
+                           "Indexing is off already, so no setting is changed: only the index it left is deleted, and "
+                           "there is nothing to revert from History.", again])]
         if state.startswith("file contents"):
             names = kset(scan, "baloofilerc", "General", "only basic indexing", "true", default="false")
             # what it has indexed stays in the index until it is rebuilt, without contents this time. Stopped without
