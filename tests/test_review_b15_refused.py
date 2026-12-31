@@ -226,12 +226,13 @@ def test_with_few_descriptors_left(tmp_path, depth):
             there.mkdir(parents=True, exist_ok=True)
             (there / "draft").write_bytes(b"private")
             seen = os.open(there / "draft", os.O_RDONLY)
-            while os.dup(seen) < 200:                           # (whatever is open below that: none is free but these)
-                pass
+            mine = [os.dup(seen)]
+            while mine[-1] < 200:                               # (whatever is open below that: none is free but these)
+                mine.append(os.dup(seen))
             try:
                 resource.setrlimit(resource.RLIMIT_NOFILE, (200, limits[1]))
-                for n in range(200 - free, 200):
-                    os.close(n)
+                for _ in range(free):
+                    os.close(mine.pop(-2))
                 try:
                     w = R.wipe(fd, name="RAMDisk")
                     why, failed = w.left.why, w.failed
@@ -239,7 +240,8 @@ def test_with_few_descriptors_left(tmp_path, depth):
                     why, failed = str(e), []
             finally:
                 resource.setrlimit(resource.RLIMIT_NOFILE, limits)
-                os.closerange(seen + 1, 201)
+                for n in mine:                                  # (these alone: a number below the folder's can have become free, by what another test left)
+                    os.close(n)
             overwritten = os.pread(seen, 7, 0) == bytes(7)
             os.close(seen)
             assert overwritten or ((there / "draft").exists() and why), (free, why, failed)
