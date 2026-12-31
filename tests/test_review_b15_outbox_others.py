@@ -5,10 +5,11 @@ from __future__ import annotations
 import errno
 import os
 import threading
+import time
 from pathlib import Path
 
 import pytest
-from daprivacyscanner import report
+from daprivacyscanner import remote, report
 from daprivacyscanner.tools import metadata as M
 from daprivacyscanner.tools import transfer
 from test_review_b15_outbox_gone import box  # noqa: F401
@@ -110,7 +111,7 @@ def test_what_another_program_saves_is_there_afterwards(box, filesystem, monkeyp
         nth += 1
         other = Other(box, how, folder, nth)
         put_in(box.at, pic_jpg="one")
-        M.run_outbox_settled(box.h, sleep=lambda s: None)
+        M.run_outbox(box.h)
         there = everything(box.at, *(box.at / d for d in disks), other.aside)
         case = f"step {nth}: {there}"
         if other.did:
@@ -132,7 +133,8 @@ def test_what_another_program_saves_is_there_afterwards(box, filesystem, monkeyp
             for p in other.aside.iterdir():
                 p.unlink()
             other.aside.rmdir()
-    assert nth > 20 and (did or (how == "writes to it" and folder and fails in ("full", "refused", "no answer")))
+    # (nothing is there to write to, where nothing is put there; and that a copy gets its name after a lost answer is the last thing done)
+    assert nth > 15 and (did or (how == "writes to it" and folder and (fails in ("full", "refused", "no answer") or fails == "answer lost" and folder == M.CLEANED)))
 
 
 @pytest.mark.parametrize("fails, disks", [("full", (M.ORIGINALS,)), ("refused", ()), ("no answer", ())])
@@ -200,7 +202,175 @@ def test_a_file_that_a_program_opened_to_write_to_stays(box, filesystem, monkeyp
     assert told(box.at) == {".": {"pic.jpg": "two"}, M.CLEANED: {"pic.jpg": "clean:one"}, M.ORIGINALS: {"pic.jpg": "one"}} and run.cleaned == ["pic.jpg"]
 
 
+# ------------------------------------------------------------------ an original that has its hidden name, and a share that takes its time
+
+def until(what, seconds: float = 5) -> bool:
+    end = time.monotonic() + seconds
+    while not what() and time.monotonic() < end:
+        time.sleep(.01)
+    return what()
+
+
+@pytest.mark.parametrize("meanwhile", ["nothing", "another is saved"])
+def test_a_rename_that_answers_late_hides_nothing(box, filesystem, monkeypatch, meanwhile):  # noqa: F811
+    """It went through on what another program had saved there by then, and nobody looked any more: that was in a hidden file alone."""
+    filesystem(box.at, (M.ORIGINALS,), "")
+    monkeypatch.setattr(M, "STEP_WAIT", .3)
+    put_in(box.at, pic_jpg="one")
+    real, asked, release = M._rename, threading.Event(), threading.Event()
+
+    def rename(a, b):
+        if Path(a).name == "pic.jpg" and Path(b).name.startswith(M.HIDDEN) and Path(a).parent == box.at:
+            asked.set()
+            release.wait(10)
+        real(a, b)
+    monkeypatch.setattr(M, "_rename", rename)
+    # (the share answers nothing else either, until it answers that)
+    monkeypatch.setattr(M, "_nothing_cleaned", lambda *a, real=M._nothing_cleaned: "It doesn't answer." if asked.is_set() else real(*a))
+    monkeypatch.setattr(M, "_is_there", lambda p, real=M._is_there: (asked.is_set() and Path(p).parent == box.at and release.wait(10), real(p))[1])
+    monkeypatch.setattr(M, "_still", lambda p, was, real=M._still: (asked.is_set() and Path(p) == box.at / "pic.jpg" and release.wait(10), real(p, was))[1])
+    M.run_outbox(box.h)
+    assert asked.is_set()
+    if meanwhile != "nothing":
+        (box.h.home / "new").write_text(OTHERS)
+        os.replace(box.h.home / "new", box.at / "pic.jpg")
+    release.set()
+    assert until(lambda: not hidden(box.at) and (OTHERS if meanwhile != "nothing" else "one") in everything(box.at))
+    assert told(box.at)[M.ORIGINALS] == {"pic.jpg": "one"}
+
+
+@pytest.mark.parametrize("name", ["pic.jpg", "no ending", "a-b - c.tar.gz", "ü" * 120 + ".jpg"])
+def test_a_file_that_a_run_left_by_its_hidden_name_gets_its_own_back(box, name):  # noqa: F811
+    """(The run was ended in between.) By the end of it, where it is long. What isn't a file of the worker's is left alone."""
+    left = M._hidden(box.at, name)
+    left.write_text("one")
+    os.utime(left, (OLD, OLD))
+    assert len(os.fsencode(left.name)) <= M.HIDDEN_LONGEST
+    folder = box.at / f"{M.HIDDEN}work"
+    folder.mkdir()
+    (folder / "x").write_text("x")
+    run = M.run_outbox_settled(box.h, sleep=lambda s: None)
+    [at] = names(box.at / M.ORIGINALS) or names(box.at / M.NOT_CLEANED)
+    assert name.endswith(at) and at.endswith(name[-10:]) and len(run.cleaned) + len(run.not_cleaned) == 1 and (at == name or len(name) > 100)
+    assert (folder / "x").exists()
+
+
+@pytest.mark.parametrize("fstype, stays", [("ext4", True), ("nfs4", False), ("cifs", False), ("fuse.sshfs", False)])
+def test_only_a_disk_of_the_computers_says_who_writes_to_a_file(box, filesystem, monkeypatch, fstype, stays):  # noqa: F811
+    """NFSv4 and SMB answer "try again" where the server gave them no right to say: every original stayed in the Outbox, and was cleaned once more by each run."""
+    filesystem(box.at, (M.ORIGINALS,), "")
+    monkeypatch.setattr(remote, "mounts", lambda mountinfo=None: [("/", "ext4"), (os.path.realpath(box.at), fstype)])
+    real = M.fcntl.fcntl
+
+    def fcntl(fd, cmd, *a):
+        if cmd == M.fcntl.F_SETLEASE:
+            raise BlockingIOError(errno.EAGAIN, "Resource temporarily unavailable")
+        return real(fd, cmd, *a)
+    monkeypatch.setattr(M.fcntl, "fcntl", fcntl)
+    put_in(box.at, pic_jpg="one")
+    run = M.run_outbox(box.h)
+    assert run.cleaned == ["pic.jpg"] and run.both == (["pic.jpg"] if stays else []) and (box.at / "pic.jpg").exists() == stays
+
+
+def test_an_outbox_whose_drive_has_gone_isnt_one_that_the_file_was_moved_out_of(box, filesystem, monkeypatch):  # noqa: F811
+    """It "was cleaned", and "the originals are in Originals": it was on the drive, as it had been. (The folder under the drive leads to the same Cleaned.)"""
+    filesystem(box.at, (M.CLEANED,), "")
+    put_in(box.at, pic_jpg="one")
+    drive, real = box.h.home / "drive", M._ready
+
+    def ready(*a):
+        copy = real(*a)
+        box.at.rename(drive)
+        box.at.mkdir()
+        (box.at / M.CLEANED).symlink_to((drive / M.CLEANED).readlink())
+        return copy
+    monkeypatch.setattr(M, "_ready", ready)
+    run = M.run_outbox(box.h)
+    assert not run.cleaned and not run.put_away and (drive / "pic.jpg").read_text() == "one" and not hidden(box.at / M.CLEANED)
+
+
 # ------------------------------------------------------------------ a clean copy that couldn't be put in its place
+
+def test_cleaned_that_goes_as_the_copy_gets_its_name(box, filesystem, monkeypatch):  # noqa: F811
+    """The rename gave an error, and the copy wasn't there: so it had been done, and it wasn't. It is put where Cleaned is now."""
+    filesystem(box.at, (M.CLEANED,), "")
+    real, gone = M._rename, []
+
+    def rename(a, b):
+        if Path(a).name.startswith(M.HIDDEN) and Path(b).parent.name == M.CLEANED and not gone:
+            gone.append(1)
+            os.rename((box.at / M.CLEANED).resolve(), box.h.home / "drive")
+            (box.at / M.CLEANED).resolve().mkdir()
+            raise OSError(errno.EIO, "Input/output error")
+        real(a, b)
+    monkeypatch.setattr(M, "_rename", rename)
+    put_in(box.at, pic_jpg="one")
+    run = M.run_outbox(box.h)
+    assert gone and run.cleaned == ["pic.jpg"] and told(box.at) == {M.CLEANED: {"pic.jpg": "clean:one"}, M.ORIGINALS: {"pic.jpg": "one"}}
+
+
+@pytest.mark.parametrize("disk", [M.CLEANED, M.ORIGINALS])
+def test_a_name_that_the_disk_refuses_is_found_before_anything_is_moved(box, filesystem, monkeypatch, disk):  # noqa: F811
+    """":" on FAT: the clean copy was refused its name once the original was in Originals."""
+    filesystem(box.at, (disk,), "")
+    real, real_mkstemp = M._rename, M.tempfile.mkstemp
+
+    def refuses(at):
+        if ":" in Path(at).name and Path(at).parent.name == disk:
+            raise OSError(errno.EINVAL, "Invalid argument")
+
+    def rename(a, b):
+        if os.path.realpath(os.path.dirname(a)) == os.path.realpath(os.path.dirname(b)):    # (from another disk it is told that first)
+            refuses(b)
+        real(a, b)
+    monkeypatch.setattr(M, "_rename", rename)
+    monkeypatch.setattr(M.tempfile, "mkstemp", lambda **k: (refuses(Path(k["dir"]) / (k["prefix"] + k.get("suffix", ""))), real_mkstemp(**k))[1])
+    (box.at / "at 10:30.jpg").write_text("one")
+    os.utime(box.at / "at 10:30.jpg", (OLD, OLD))
+    run = M.run_outbox(box.h)
+    assert told(box.at) == {M.NOT_CLEANED: {"at 10:30.jpg": "one"}} and disk in run.not_cleaned[0][1] and not run.put_away
+
+
+def test_a_folder_that_takes_long_to_be_written_out_has_the_copy(box, monkeypatch):  # noqa: F811
+    """It "couldn't be put in Cleaned", and was there."""
+    monkeypatch.setattr(M, "STEP_WAIT", .2)
+    release, real = threading.Event(), M._written_out
+    monkeypatch.setattr(M, "_written_out", lambda d: (d.name == M.CLEANED and release.wait(10), real(d))[1])
+    put_in(box.at, pic_jpg="one")
+    run = M.run_outbox(box.h)
+    release.set()
+    assert run.cleaned == ["pic.jpg"] and not run.not_cleaned
+
+
+def test_a_clean_copy_of_what_wasnt_cleaned_is_said(box, monkeypatch):  # noqa: F811
+    """Neither folder's answer came: the original is in one of them, and its clean copy in Cleaned."""
+    real = M._rename
+
+    def rename(a, b):
+        if Path(b).parent.name == M.NOT_CLEANED:
+            real(a, b)
+        if Path(b).parent.name in (M.ORIGINALS, M.NOT_CLEANED):
+            raise OSError(errno.EIO, "Input/output error")
+        real(a, b)
+    monkeypatch.setattr(M, "_rename", rename)
+    put_in(box.at, pic_jpg="one")
+    run = M.run_outbox(box.h)
+    assert told(box.at) == {M.CLEANED: {"pic.jpg": "clean:one"}, M.NOT_CLEANED: {"pic.jpg": "one"}}
+    assert run.not_cleaned == [("pic.jpg", "It couldn't be put in Originals (Input/output error). A clean copy of it is in Cleaned.")]
+
+
+def test_a_copy_that_was_brought_there_though_the_share_said_otherwise_isnt_left(box, monkeypatch):  # noqa: F811
+    real = M._rename
+
+    def rename(a, b):
+        real(a, b)
+        if Path(b).name.startswith(M.HIDDEN) and Path(b).parent.name == M.CLEANED:
+            raise OSError(errno.EIO, "Input/output error")
+    monkeypatch.setattr(M, "_rename", rename)
+    put_in(box.at, pic_jpg="one")
+    M.run_outbox(box.h)
+    assert not hidden(box.at) and told(box.at) == {M.NOT_CLEANED: {"pic.jpg": "one"}}
+
 
 @pytest.mark.parametrize("done", [False, True])
 @pytest.mark.parametrize("moved", [False, True])
@@ -233,7 +403,7 @@ def test_a_clean_copy_that_couldnt_get_its_name(box, monkeypatch, done, moved): 
 
 def test_one_that_got_to_originals_after_all_and_has_no_clean_copy(box, filesystem, monkeypatch):  # noqa: F811
     filesystem(box.at, (), "answer lost")
-    monkeypatch.setattr(M, "_shown", lambda *a: (_ for _ in ()).throw(OSError(errno.EIO, "Input/output error")))
+    monkeypatch.setattr(M, "_shown", lambda *a: OSError(errno.EIO, "Input/output error"))
     put_in(box.at, pic_jpg="one")
     run = M.run_outbox(box.h)
     assert run.not_cleaned == [("pic.jpg", "Its clean copy couldn't be put in Cleaned (Input/output error). The original should be in Originals.")] and run.put_away == ["pic.jpg"]
@@ -245,9 +415,7 @@ DISKS = """
 import json, os, subprocess, sys, threading, time
 from pathlib import Path
 from daprivacyscanner.host import Host, SystemRunner
-from daprivacyscanner import report
 from daprivacyscanner.tools import metadata as M
-from daprivacyscanner.tools import transfer
 
 top, how = Path(sys.argv[1]), sys.argv[2]
 home = top / "home"; box = home / "Outbox"; cleaned, originals = box / "Cleaned", box / "Originals"

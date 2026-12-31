@@ -3094,13 +3094,18 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
   before the original is touched, and gets the file's name once the original is put away (`_shown`); where that can't be, it is dropped, and nobody has seen it. A copy in `Originals` is never
   taken back: where the original can't be taken out of the Outbox it is in both, which is said (`OutboxRun.both`). And the original is given a hidden name before it is deleted
   (`_taken_away`), so that what goes is what was looked at; it gets its name back where it isn't the file that was copied, where a program has it open to write to (asked by a lease,
-  `_being_written`), or where it can't be deleted. It isn't taken out at all where its copy can't be seen by its name any more, or its folder couldn't be written out. An original whose clean
+  `_being_written`: on the computer's own disks, for NFSv4 and SMB say the same of a file that nobody writes to), or where it can't be deleted. A share can go through with that hidden
+  name long after the step was let go of, on what is another program's file by then: this step and the one that gives a clean copy its name are ended whenever they come back
+  (`_ToTheEnd`), by giving the name back, never by deleting late. Where the worker itself has ended by then, the next pass finds the hidden file in the Outbox and gives it its name
+  (`_given_back`): a hidden name ends with the file's own, or with the end of a long one, which also shows a name that the disk refuses (":" on FAT) before anything is moved.
+  It isn't taken out at all where its copy can't be seen by its name any more, or its folder couldn't be written out. An original whose clean
   copy couldn't be put in place stays in `Originals`, and is said to be there (`OutboxRun.put_away`). A download saved out of the browser's disk and an exported report, which are written
   under the name they get, are taken away again after an error only where that name is still theirs (`trees.drop_own`).
   Nothing is ever deleted or replaced on the strength of an error, for a share can do what it was asked and lose the answer. A name is free only where the system says that nothing has it
   (`_is_there`; `lexists` is False for every error), and a rename never replaces (`_rename`: `RENAME_NOREPLACE`, where the filesystem has that). Where putting the original away took too
   long, or gave an error that doesn't say that it wasn't done (any but `_NOT_DONE`), its clean copy is kept until it is known where the original is (`_Unsure`), and gets its name unless that is `Not cleaned`: a rename that is under way in the
-  kernel can't be called back, and may go through minutes later. An original that isn't in the Outbox any more is never said to be there still.
+  kernel can't be called back, and may go through minutes later. An original that isn't in the Outbox any more is never said to be there still, and "not there" is believed only
+  while the Outbox is the folder that it was as the pass began (`_there`): its drive can have been unplugged, with the file on it.
   The worker runs in a process of its own, which the unit's leaves behind should it be unable to end (`app.apart`; the scheduled scan too): a thread that waits in the kernel for a FUSE share
   outlives even SIGKILL, and systemd starts the unit again only once the one before is through. It waits for what is left in the unit four times `TimeoutStopSec`, so the unit has 2 s
   (`integration.STOPS_SOON`; six minutes with systemd's own 90 s, and a file put in the Outbox meanwhile is noticed only with the next one). A unit written before 0.1.0b14 has none, and is

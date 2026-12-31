@@ -254,7 +254,7 @@ def test_a_share_that_goes_as_it_is_asked_what_it_did(box, renamed, monkeypatch)
     put_in(box.at, pic_jpg="one")
     renamed(M.ORIGINALS, errno.EACCES, True)
 
-    def there(p, pace):
+    def there(p, box, pace):
         raise OSError(errno.EIO, "gone")
     monkeypatch.setattr(M, "_there", there)
     run = M.run_outbox(box.h)

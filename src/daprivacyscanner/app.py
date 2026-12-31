@@ -595,8 +595,10 @@ def outbox_cli() -> int:
                 print(f"cleaned: {name}")
             for name, why in run.not_cleaned:
                 print(f"not cleaned: {name} ({why})")
+            for name in run.both:
+                print(f"still in ~/Outbox too, it couldn't be taken out: {name}")
         elif run.cleaned or run.not_cleaned:
-            print(f"Outbox: {len(run.cleaned)} cleaned, {len(run.not_cleaned)} not cleaned.")
+            print(f"Outbox: {len(run.cleaned)} cleaned, {len(run.not_cleaned)} not cleaned." + (f" Still in ~/Outbox too: {len(run.both)}." if run.both else ""))
     try:
         run = metadata.run_outbox_settled(host)    # stays until what just landed has settled and is cleaned
     except Exception as e:  # noqa: BLE001 - its kind only: an error about a file names it (a path)

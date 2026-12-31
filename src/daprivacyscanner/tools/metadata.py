@@ -45,6 +45,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import fcntl
+import itertools
 import json
 import math
 import os
@@ -59,7 +60,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
-from typing import NamedTuple
+from typing import Iterator, NamedTuple
 
 from .. import trees
 from ..host import CANT_RUN, CommandResult, Host, NoAnswer, Stopped as HostStopped
@@ -1675,15 +1676,22 @@ def _is_there(p: Path) -> bool:
     return True
 
 
-def _free_name(folder: Path, name: str) -> Path:
-    """`name` in `folder`, or "name (2).ext" and so on when it is taken: nothing is overwritten."""
-    target = folder / name
+def _names(folder: Path, name: str) -> Iterator[Path]:
+    """`name` in `folder`, then "name (2).ext" and so on."""
     stem, ext = os.path.splitext(name)
-    n = 2
-    while _is_there(target):
-        target = folder / f"{stem} ({n}){ext}"
-        n += 1
-    return target
+    yield folder / name
+    for n in itertools.count(2):
+        yield folder / f"{stem} ({n}){ext}"
+
+
+def _free_name(folder: Path, name: str) -> Path:
+    """The first of its names that nothing in `folder` has: nothing is overwritten."""
+    return next(at for at in _names(folder, name) if not _is_there(at))
+
+
+def _has(folder: Path, name: str, st: os.stat_result) -> bool:
+    """Whether a file is in `folder` by one of its names."""
+    return any(os.path.samestat(os.lstat(at), st) for at in itertools.takewhile(_is_there, _names(folder, name)))
 
 
 def _rename(src: Path, at: Path) -> None:
@@ -1716,6 +1724,19 @@ class _Pace:
         with self._lock:
             self._over = self._over or time.monotonic() > self._until
             return self._over
+
+
+class _ToTheEnd(_Pace):
+    """For what is to be ended once it has begun, though it is let go of meanwhile (`late`): its steps have their time as any, and it goes on after them."""
+
+    def __init__(self, pace: _Pace) -> None:
+        self.pace, self.late = pace, False
+
+    def step(self, seconds: float | None = None) -> None:
+        try:
+            self.pace.step(seconds)
+        except HostStopped:
+            self.late = True
 
 
 def _paced(fn, *args):
@@ -1781,6 +1802,19 @@ _CANT_SYNC = (errno.EINVAL, errno.ENOTSUP, errno.ENOSYS, errno.EBADF, errno.EPER
 # written to it, or what is mounted there can have changed, and the worker deleted what it found (the review of 7da1677). So it deletes by these names alone, which nobody else uses:
 # what isn't sure to stay has no other yet, and an original is given one before it goes (_taken_away).
 HIDDEN = ".daprivacyscanner-outbox-"
+HIDDEN_LONGEST = 140                    # bytes: eCryptfs has names of 143 at most
+
+
+def _hidden_end(name: str) -> str:
+    """What a hidden name of a file ends with: "-" and its own name, or the end of it. A disk that refuses the one (":" on FAT) refuses the other, before anything was moved; and
+    a file that was left with it can be given its name back (_given_back)."""
+    while len(os.fsencode(name)) > HIDDEN_LONGEST - len(HIDDEN) - 17:
+        name = name[1:]
+    return "-" + name.lstrip(".")
+
+
+def _hidden(folder: Path, name: str) -> Path:
+    return folder / (HIDDEN + secrets.token_hex(8) + _hidden_end(name))
 
 
 def _drop(hidden: Path, pace: _Pace | None = None) -> None:
@@ -1789,10 +1823,10 @@ def _drop(hidden: Path, pace: _Pace | None = None) -> None:
         os.unlink(hidden)
 
 
-def _copied_to(src: Path, folder: Path, pace: _Pace) -> Path:
+def _copied_to(src: Path, folder: Path, name: str, pace: _Pace) -> Path:
     """A copy of `src` in a folder on another disk, whole and written out, by a hidden name."""
     pace.step()
-    fd, made = tempfile.mkstemp(prefix=HIDDEN, dir=folder)
+    fd, made = tempfile.mkstemp(prefix=HIDDEN, suffix=_hidden_end(name), dir=folder)
     try:
         with os.fdopen(fd, "wb") as out, os.fdopen(os.open(src, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC), "rb") as f:
             _copied(f, out, pace, sync=True)
@@ -1822,7 +1856,11 @@ def _written_out(folder: Path) -> None:
 
 
 def _being_written(p: Path) -> bool:
-    """Whether a program has the file open for writing, by what the kernel says as it is asked for a lease; False where the filesystem has none."""
+    """Whether a program has the file open for writing, by what the kernel says as it is asked for a lease; False where the filesystem has none. A share's says the same (EAGAIN) of
+    a file that nobody writes to, where the server gave it no right to answer for it: NFSv4, SMB. There it is what open_for_writing said that counts."""
+    from .. import remote
+    if remote.is_remote(os.path.realpath(p.parent)):
+        return False
     fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     try:
         fcntl.fcntl(fd, fcntl.F_SETSIG, signal.SIGURG)  # (which does nothing, where SIGIO would end the worker: it can be opened by another name, if it has one)
@@ -1838,22 +1876,35 @@ def _being_written(p: Path) -> bool:
 def _taken_away(src: Path, was: os.stat_result, pace: _Pace) -> None:
     """The original gone from the Outbox, once a copy of it is whole where it belongs. It is given a hidden name first, for what is deleted to be what was looked at, and not what
     another program saved in its place in between. What isn't that file, as it was copied, or is being written to, gets its name back; so does one that can't be deleted. Where it
-    can't be renamed it stays as it is: the copy isn't taken back, which could be somebody else's file by now."""
-    aside = src.with_name(HIDDEN + secrets.token_hex(8))
+    can't be renamed it stays as it is: the copy isn't taken back, which could be somebody else's file by now. A share can rename it long after it was asked to, and by then it can be
+    another's: it is looked at whenever that is, and given back; or by the next run (_given_back), where this one has ended."""
+    aside, then = _hidden(src.parent, src.name), _ToTheEnd(pace)
     pace.step()
     with contextlib.suppress(OSError):                  # (refused; or done, and the answer lost)
         if not _still(src, was):
             return
         pace.step()
         _rename(src, aside)
-    pace.step()
+    then.step()
     with contextlib.suppress(OSError):
         if _still(aside, was) and not _being_written(aside):
-            pace.step()
-            os.unlink(aside)
-            return
+            then.step()
+            if not then.late:
+                os.unlink(aside)
+                return
     with contextlib.suppress(OSError):                  # (it isn't there: never renamed, or deleted after all)
-        _named(aside, src.parent, src.name, None, pace)
+        _named(aside, src.parent, src.name, None, then)
+
+
+def _given_back(folder: Path, hidden: list[str], pace: _Pace) -> list[str]:
+    """The files that a run which ended before it was through left in the Outbox by a hidden name (_taken_away), by their own again: each is an original whose copy is where it
+    belongs, or what another program saved in its place. What they are called now."""
+    out = []
+    for name in hidden:
+        with contextlib.suppress(OSError):
+            if at := _named(folder / name, folder, name[len(HIDDEN):].partition("-")[2] or "file", None, pace):
+                out.append(at.name)
+    return out
 
 
 def _put(src: Path, folder: Path, name: str, was: os.stat_result | None, pace: _Pace) -> Path | None:
@@ -1867,7 +1918,7 @@ def _put(src: Path, folder: Path, name: str, was: os.stat_result | None, pace: _
     except OSError as e:
         if e.errno != errno.EXDEV:
             raise
-    copy = _copied_to(src, folder, pace)
+    copy = _copied_to(src, folder, name, pace)
     try:
         if was is not None and not _still(src, was):
             return None
@@ -1887,51 +1938,69 @@ def _put(src: Path, folder: Path, name: str, was: os.stat_result | None, pace: _
     return at
 
 
-def _ready(src: Path, folder: Path, pace: _Pace) -> Path:
+def _ready(src: Path, folder: Path, name: str, pace: _Pace) -> Path:
     """A clean copy brought to the folder that it is for, by a hidden name: nobody is shown it before its original is put away (_shown), and until then it can be dropped."""
     pace.step()
     folder.mkdir(mode=0o700, exist_ok=True)
-    at = folder / (HIDDEN + secrets.token_hex(8))
+    at = _hidden(folder, name)
     pace.step()
     try:
         _rename(src, at)
-    except OSError as e:
-        if e.errno != errno.EXDEV:
-            raise
-        return _copied_to(src, folder, pace)
-    try:
         pace.step()                                     # (let go of meanwhile: nobody asks for it any more)
-    except HostStopped:
-        _drop(at)
+    except (OSError, HostStopped) as e:
+        if isinstance(e, OSError) and e.errno == errno.EXDEV:
+            return _copied_to(src, folder, name, pace)
+        _drop(at)                                       # (done after all)
         raise
     return at
 
 
-def _shown(copy: Path, output: Path, name: str, pace: _Pace) -> None:
+def _named_in(copy: Path, output: Path, name: str, pace: _Pace) -> None:
     """The clean copy that is `_ready` by its own name, or the next free one; gone, where that can't be. What is mounted on the folder can have changed since, and has it: `output`,
-    which it was copied from, is put there then."""
+    which it was copied from, is put there then. It gets there, however long a share takes: it is clean, and its original is put away."""
+    folder, pace = copy.parent, _ToTheEnd(pace)
+    pace.step()
+    made = None
     try:
-        _named(copy, copy.parent, name, None, pace)
-    except (FileNotFoundError, NotADirectoryError):
+        made = os.lstat(copy)
+        _named(copy, folder, name, None, pace)
+    except OSError:
+        pace.step()
+        if _is_there(copy):
+            _drop(copy)
+            raise
+        pace.step()
+        if made is not None and _has(folder, name, made):       # (it was done, and the answer lost)
+            return
         pace.step()
         if not _is_there(output):
             raise
-        _put(output, copy.parent, name, None, pace)
-    except OSError:
-        pace.step()
-        if _is_there(copy):                             # (else it was done, and the answer lost)
-            _drop(copy)
-            raise
-    except HostStopped:                                 # (let go of meanwhile: it was said that there is none)
-        _drop(copy)
-        raise
-    pace.step()
-    with contextlib.suppress(OSError):
-        _written_out(copy.parent)
+        _put(output, folder, name, None, pace)
 
 
-def _there(p: Path, pace: _Pace) -> bool:
-    return _is_there(p)
+def _shown(copy: Path, output: Path, name: str) -> OSError | NoAnswer | None:
+    """The clean copy in its place, or why it couldn't be put there."""
+    try:
+        _paced(_named_in, copy, output, name)
+    except (OSError, NoAnswer) as e:
+        return e
+    with contextlib.suppress(OSError, NoAnswer):        # (it is there, whatever this says)
+        _paced(lambda pace: _written_out(copy.parent))
+    return None
+
+
+def _which(folder: Path, pace: _Pace) -> tuple[int, int]:
+    st = os.stat(folder)
+    return st.st_dev, st.st_ino
+
+
+def _there(p: Path, box: tuple[int, int], pace: _Pace) -> bool:
+    """Whether something has that name in the Outbox, which is `box`. An error where that has gone, with the drive that it was on: the file is on it still."""
+    if _is_there(p):
+        return True
+    if _which(p.parent, pace) != box:
+        raise OSError(errno.ESTALE, "the Outbox isn't there any more")
+    return False
 
 
 class _Unsure(Exception):
@@ -2069,7 +2138,7 @@ def _outbox_clean(host: Host, folder: Path, entry: Path, st: os.stat_result, hel
     return "cleaned", "", Path(res.output), first
 
 
-def _outbox_one(host: Host, folder: Path, entry: Path, st: os.stat_result) -> tuple[str, str]:
+def _outbox_one(host: Host, folder: Path, entry: Path, st: os.stat_result, box: tuple[int, int]) -> tuple[str, str]:
     """One file of the Outbox: ("cleaned", ""), ("not_cleaned", why), ("settling", "") when it changed while it was
     copied or cleaned (looked at again later), or ("gone", "") when it was moved away or replaced meanwhile. Its clean
     copy is brought to Cleaned first, by a hidden name, and gets its own once the original is put away: where that
@@ -2081,20 +2150,20 @@ def _outbox_one(host: Host, folder: Path, entry: Path, st: os.stat_result) -> tu
         if outcome != "cleaned":
             return outcome, why
         try:
-            copy = _paced(_ready, output, folder / CLEANED)
+            copy = _paced(_ready, output, folder / CLEANED, entry.name)
         except OSError as e:
             return "not_cleaned", f"Its clean copy couldn't be put in {CLEANED} ({_problem(e)})."
         drop = False
         try:
             at = _paced(_put, entry, folder / ORIGINALS, entry.name, first)
-            if at is None and _paced(_there, entry):    # (replaced, or changed, meanwhile: what is there now is cleaned next)
+            if at is None and _paced(_there, entry, box):    # (replaced, or changed, meanwhile: what is there now is cleaned next)
                 drop = True
                 return "settling", ""
         except NoAnswer as e:
             raise _Unsure(copy, e) from None
         except OSError as e:
             try:
-                drop = e.errno in _NOT_DONE and _paced(_there, entry)
+                drop = e.errno in _NOT_DONE and _paced(_there, entry, box)
             except (OSError, NoAnswer):
                 pass
             if not drop:
@@ -2104,20 +2173,19 @@ def _outbox_one(host: Host, folder: Path, entry: Path, st: os.stat_result) -> tu
             if drop:
                 with contextlib.suppress(NoAnswer):
                     _paced(_drop, copy)
-        try:
-            _paced(_shown, copy, output, entry.name)
-        except (OSError, NoAnswer) as e:
-            if at is None:                              # moved away meanwhile, which was the user's to do
-                return "gone", ""
-            raise _NotShown(e) from None
-        return "cleaned", ""
+        if (failed := _shown(copy, output, entry.name)) is None:
+            return "cleaned", ""
+        if at is None:                                  # moved away meanwhile, which was the user's to do
+            return "gone", ""
+        raise _NotShown(failed)
     finally:
         with contextlib.suppress(OSError, NoAnswer):
             _paced(held.let_go)
 
 
 def _files_in(folder: Path, pace: _Pace) -> dict[str, os.stat_result]:
-    """The files put directly in the Outbox, those in its own folders' way first. As its list has them: what is mounted on a folder in it isn't asked."""
+    """The files put directly in the Outbox, those in its own folders' way first. As its list has them: what is mounted on a folder in it isn't asked. Those that a run left
+    there by a hidden name get their own back."""
     def file(e: os.DirEntry) -> bool:
         try:
             return e.is_file(follow_symlinks=False)
@@ -2126,7 +2194,9 @@ def _files_in(folder: Path, pace: _Pace) -> dict[str, os.stat_result]:
     from .. import remote
     pace.step(remote.SHARE_WAIT)
     with os.scandir(folder) as entries:
-        names = sorted((e.name for e in entries if not SKIP_NAMES.search(e.name) and file(e)), key=lambda n: (n not in OWN_FOLDERS, n))
+        there = [e.name for e in entries if (e.name.startswith(HIDDEN) or not SKIP_NAMES.search(e.name)) and file(e)]
+    back = _given_back(folder, [n for n in there if n.startswith(HIDDEN)], pace)
+    names = sorted([*(n for n in there if not n.startswith(HIDDEN)), *back], key=lambda n: (n not in OWN_FOLDERS, n))
     out = {}
     for name in names:
         pace.step(remote.SHARE_WAIT)
@@ -2179,6 +2249,7 @@ def run_outbox(host: Host, folder: Path | None = None, settle: float = 2.0,
         return run
     if state == "gone":
         raise NoAnswer("the Outbox didn't answer")
+    box: tuple[int, int] = _paced(_which, folder)
     ready: dict[Path, os.stat_result] = {}
     seen: dict[str, tuple[int, int, int]] = {}
     for name, st in _paced(_files_in, folder).items():
@@ -2217,7 +2288,7 @@ def run_outbox(host: Host, folder: Path | None = None, settle: float = 2.0,
     def still(entry: Path) -> bool:
         """Whether something has that name in the Outbox yet, or it can't be told."""
         try:
-            return _paced(_there, entry)
+            return _paced(_there, entry, box)
         except (OSError, NoAnswer):
             return True
 
@@ -2232,21 +2303,17 @@ def run_outbox(host: Host, folder: Path | None = None, settle: float = 2.0,
         if there is not False and looks is not None:
             looks.gave_up.add(key)
 
-    def show(copy: Path, name: str) -> Exception | None:
-        """A clean copy that was kept back put in Cleaned, or why it couldn't be."""
-        try:
-            _paced(_shown, copy, copy, name)
-        except (OSError, NoAnswer) as e:
-            return e
-        return None
-
     def got_there(copy: Path, name: str) -> None:
         """The original is in Originals after all."""
-        if (e := show(copy, name)) is None:
+        if (e := _shown(copy, copy, name)) is None:
             run.cleaned.append(name)
         else:
             run.put_away.append(name)
             run.not_cleaned.append((name, _not_shown(e, False)))
+
+    def all_the_same(copy: Path | None, name: str) -> str:
+        """A clean copy that was kept back, where the original isn't sure to be in "Not cleaned": put in Cleaned, and what is said of that."""
+        return f" A clean copy of it is in {CLEANED}." if copy and _shown(copy, copy, name) is None else ""
     for entry, st in ready.items():
         name, key = entry.name, (st.st_ino, st.st_size, st.st_mtime_ns)
         if (st.st_dev, st.st_ino) in writing:
@@ -2254,7 +2321,7 @@ def run_outbox(host: Host, folder: Path | None = None, settle: float = 2.0,
             continue
         unsure: Path | None = None                      # its clean copy (_ready), where it isn't known whether the original is in Originals
         try:
-            outcome, why = ("not_cleaned", in_the_way) if in_the_way else _outbox_one(host, folder, entry, st)
+            outcome, why = ("not_cleaned", in_the_way) if in_the_way else _outbox_one(host, folder, entry, st, box)
         except Exception as e:  # noqa: BLE001 - one file's trouble (a full disk, a file moved away) never stops the rest
             cause: Exception = e
             outcome, why = "not_cleaned", f"It couldn't be cleaned ({_problem(e)})."
@@ -2293,8 +2360,7 @@ def run_outbox(host: Host, folder: Path | None = None, settle: float = 2.0,
             if _paced(_put, entry, folder / NOT_CLEANED, name, st) is None:
                 if still(entry):                        # replaced, or written to, meanwhile
                     again(name)
-                    if unsure:                          # (what it was can be in Originals)
-                        show(unsure, name)
+                    all_the_same(unsure, name)          # (what it was can be in Originals)
                 elif unsure:                            # it got to Originals after all
                     got_there(unsure, name)
                 continue
@@ -2307,13 +2373,10 @@ def run_outbox(host: Host, folder: Path | None = None, settle: float = 2.0,
                 if unsure and (no_place or isinstance(e, FileNotFoundError)):       # (nor was it then: it is in Originals)
                     got_there(unsure, name)
                 else:
-                    if unsure:
-                        show(unsure, name)
-                    run.not_cleaned.append((name, why))
+                    run.not_cleaned.append((name, why + all_the_same(unsure, name)))
                 continue
             why += (f" It couldn't be moved to {NOT_CLEANED} either ({_problem(e)}), so it is" if not state else " It is") + " still in the Outbox."
-            if unsure and show(unsure, name) is None:   # (it can get to Originals yet)
-                why += f" A clean copy of it is in {CLEANED}."
+            why += all_the_same(unsure, name)           # (it can get to Originals yet)
             run.stayed.append(name)
             if isinstance(e, NoAnswer):
                 no_place = "it doesn't answer"

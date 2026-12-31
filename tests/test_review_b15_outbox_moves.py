@@ -176,8 +176,8 @@ def test_cleaned_goes_once_the_original_is_put_away(box, goes):  # noqa: F811
     assert names(box.at / M.ORIGINALS) == ["0.jpg"] and names(box.at / M.NOT_CLEANED) == [f"{i}.jpg" for i in range(1, 8)]
 
 
-def test_a_clean_copy_whose_name_comes_too_late_isnt_left_there(box, monkeypatch):  # noqa: F811
-    """The share answers again: it was said that there is no clean copy, and one stayed under its hidden name."""
+def test_a_clean_copy_gets_its_name_however_late(box, monkeypatch):  # noqa: F811
+    """The share answers again: it stayed under its hidden name, and nothing would have cleaned that file again."""
     put_in(box.at, pic_jpg="one")
     release, real = threading.Event(), M._free_name
 
@@ -190,9 +190,9 @@ def test_a_clean_copy_whose_name_comes_too_late_isnt_left_there(box, monkeypatch
     assert M.run_outbox(box.h).put_away == ["pic.jpg"] and len(names(box.at / M.CLEANED)) == 1
     release.set()
     end = time.monotonic() + 5
-    while names(box.at / M.CLEANED) and time.monotonic() < end:
+    while names(box.at / M.CLEANED) != ["pic.jpg"] and time.monotonic() < end:
         time.sleep(.01)
-    assert not names(box.at / M.CLEANED) and names(box.at / M.ORIGINALS) == ["pic.jpg"]
+    assert names(box.at / M.CLEANED) == names(box.at / M.ORIGINALS) == ["pic.jpg"]
 
 
 def test_the_folder_for_what_cant_be_cleaned_goes(box, goes):  # noqa: F811
@@ -546,6 +546,16 @@ def test_what_was_done_is_said_when_the_next_look_fails(box, monkeypatch, capsys
     out = capsys.readouterr()
     assert out.out == "Outbox: 2 cleaned, 0 not cleaned.\n" and "NoAnswer" in out.err and "a.jpg" not in out.out + out.err
     assert [s[0] for s in said(h)] == ["Outbox: 2 cleaned, in ~/Outbox/Cleaned", "Outbox: files couldn't be cleaned"]
+
+
+@pytest.mark.parametrize("tty", [False, True])
+def test_a_file_that_is_still_in_the_outbox_too_is_said_by_the_worker(box, monkeypatch, capsys, tty):  # noqa: F811
+    monkeypatch.setattr(M, "run_outbox_settled", lambda host: M.OutboxRun(["a.jpg"], both=["a.jpg"]))
+    monkeypatch.setattr("daprivacyscanner.host.Host.local", classmethod(lambda cls: box.h))
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: tty, raising=False)
+    assert app.outbox_cli() == 0
+    assert capsys.readouterr().out == ("cleaned: a.jpg\nstill in ~/Outbox too, it couldn't be taken out: a.jpg\n" if tty else
+                                       "Outbox: 1 cleaned, 0 not cleaned. Still in ~/Outbox too: 1.\n")
 
 
 @pytest.mark.parametrize("e", [errno.EACCES, errno.EIO])
