@@ -382,12 +382,13 @@ _SHELL_WORD = re.compile(r"""~/'[^'\n]*'(?:"'"'[^'\n]*')*|'[^'\n]*'(?:"'"'[^'\n]
 # what an argument can have before its path: --file=~/x, file:///mnt/x, +e /x
 _BEFORE_A_PATH = re.compile(r"(?:--?[\w.-]+=|[\w-]+://)?(?=~?/)")
 # a path goes on after what looks like its end ("/mnt/Backup/Jones, Zed/Shots once ..."): what comes next is a name with a "/" after it, and no other path's start
-# Not the next path's, nor "read/write", "Input/output error", or "3/4"
-_TO_A_SLASH = (r"[^/\n\"]{0,80}?(?<![\s~:='‘“„‚«‹(\[{<`])(?!(?<=\bread)/write\b|(?<=\band)/or\b|(?<=\b[Ii]nput)/output\b|(?<=\bI)/O\b|(?<=\b\d)/\d\d?\b|(?<=\b\d\d)/\d\d?\b)"
-               r"/(?=[^/\s])")
-_GOES_ON = re.compile(r" ?[()\[\]{}<>`|,;:]" + _TO_A_SLASH)
+# Not the next path's, nor "read/write", or "Input/output error"
+_TO_A_SLASH = r"[^/\n\"]{0,80}?(?<![\s~:='‘“„‚«‹(\[{<`])(?!(?<=\bread)/write\b|(?<=\band)/or\b|(?<=\b[Ii]nput)/output\b|(?<=\bI)/O\b)/(?=[^/\s])"
+# nor "3/4 of it": right after the separator, or after words in small letters, and with nothing after it that is a name's ("Jones, CD 1/02 Smith.mp3", "Rome, 5/12/Jones.jpg")
+_A_FRACTION = r"""\d\d?/\d\d?\b(?!/|\.\w| ?-|[ ][^\W\d_a-z]|[ ][^\n/:;,"]{0,80}\.\w)"""
+_GOES_ON = re.compile(rf" ?[()\[\]{{}}<>`|,;:](?! ?{_A_FRACTION})" + _TO_A_SLASH)
 # the same after what is there on the disk, or named: more words, up to a "/" (a name that begins as another one's does, and is gone)
-_MORE_WORDS = re.compile(" " + _TO_A_SLASH)
+_MORE_WORDS = re.compile(rf" (?!(?:[a-z]+[,;:]? ){{0,8}}{_A_FRACTION})" + _TO_A_SLASH)
 # where a name can end that a text gives: "notes" isn't what "notes.txt" names. At some marks whatever comes next, at others where no letter or digit does: "2023–2024 Jones",
 # "O’Brien", "日記、田中" ("Bob's" is the sentence's as often: _longer_to)
 _WHOSE = r"['’]s(?!\w)"
@@ -395,6 +396,8 @@ _ENDS = rf"(?:[\s\"“”„‘‚«»‹›()\[\]{{}}<>|`」』】》）]|['’
 _NAME_ENDS = re.compile(rf"(?=/|{_ENDS}|\.(?:\W|\Z)|\Z)")
 # the rest of a path that has been through path() before: nothing comes after its "[redacted]"
 _DONE = re.compile(r"(?:/[^\s/\[\]]+)*/\[redacted\]")
+_TRACK = re.compile(r"/\d{1,3}\.?\Z")
+PATH_MAX = 4096                         # no path is longer than this: a line of thousands of words, each with a "/" in it, took half a minute
 _IN_WORDS = re.compile(r"[^\W_]+(?:'[a-z]+)?")
 # one more word, with no mark in it that ends a path (_PATH_END)
 _A_WORD = re.compile(r"[ \u00a0]{1,3}([^\s/()\[\]{}\"`<>|:,;]+)")
@@ -566,8 +569,11 @@ class _Disk:
         return self._names[folder]
 
     def along(self, folder: str, s: str, i: int) -> int:
-        """How far s, from s[i] on, names what is in `folder`, what is in that, and so on, each by the whole of its name."""
-        while name := next((n for n in self.names(folder).get(s[i:i + 1], ()) if s.startswith(n, i) and _NAME_ENDS.match(s, i + len(n))), ""):
+        """How far s, from s[i] on, names what is in `folder`, what is in that, and so on, each by the whole of its name. (One with a separator in it, up to any mark: "Letters, Jones:Z"
+        would end at the "," else.)"""
+        def whole(n: str) -> bool:
+            return s.startswith(n, i) and bool(_NAME_ENDS.match(s, i + len(n)) or _PATH_END.search(n) and not s[i + len(n)].isalnum())
+        while name := next((n for n in self.names(folder).get(s[i:i + 1], ()) if whole(n)), ""):
             i += len(name)
             if s[i:i + 1] != "/":
                 break
@@ -793,7 +799,7 @@ class Redactor:
         if named > end:
             end = self._stretch(s, named - 1, False) if _GOES_INTO.match(s, named) else named
         if home and (there := self._on_disk(s, i)) > end:
-            end = self._stretch(s, there - 2, False) if s[there - 1] == "/" else there
+            end = self._stretch(s, there - 2, False) if s[there - 1] == "/" else self._stretch(s, there - 1, False) if _GOES_INTO.match(s, there) else there
         return self._on_to(s, end)
 
     def _on_to(self, s: str, end: int) -> int:
@@ -927,6 +933,8 @@ class Redactor:
         there = self._on_disk(s, i) if on_disk else i + 2
         if there > i + 2 and s[there - 1] == "/":               # the folder is there, what it names in it isn't
             end = self._stretch(s, there - 2, False)
+        elif there > i + 2 and _GOES_INTO.match(s, there):
+            end = self._stretch(s, there - 1, False)
         elif there > i + 2:
             return self._on_to(s, there)
         else:
@@ -946,7 +954,7 @@ class Redactor:
             last, m = another.start(), None
         window = s[i:last]
         ends = [k for k, c in enumerate(window) if c == " "] + [len(window)]
-        for k in reversed(ends) if on_disk else ():
+        for k in reversed([k for k in ends if k < PATH_MAX]) if on_disk else ():
             cand = window[:k].rstrip(" .")
             if len(cand) > 2 and self._exists(cand):
                 return i + len(cand)
@@ -954,9 +962,12 @@ class Redactor:
         if m is not None and m.group(0) == " " and len(words) > 1 and words[-1] in _LINKING:
             words.pop()                                 # "~/x and ~/y": the word between two paths is the sentence's
         n = max((k for k, w in enumerate(words) if "/" in w), default=0) + 1
-        while n < len(words) and (not words[n - 1].endswith(".") or _SHORTENED.search(words[n - 1])) and not _EXTENSION.search(words[n - 1]):
+        # ("02. Smith.mp3", "02 - the last song.mp3", as a disc's tracks are called: no sentence ends there)
+        track = n < len(words) and bool(_TRACK.search(words[n - 1])) and ("/0" in words[n - 1] or any(_EXTENSION.search(w.rstrip(".!?")) for w in words[n:n + 12]))
+        first = n
+        while n < len(words) and (not words[n - 1].endswith(".") or _SHORTENED.search(words[n - 1]) or track and n == first) and not _EXTENSION.search(words[n - 1]):
             w = words[n]
-            if not w or w.strip(".!?") in _STOP_WORDS or w == "&&" or w[0] in "-'\"=[" and not (w == "-" and words[n + 1:] and _a_names(words[n + 1])):
+            if not w or w.strip(".!?") in _STOP_WORDS or w == "&&" or w[0] in "-'\"=[" and not (w == "-" and words[n + 1:] and (_a_names(words[n + 1]) or track and n == first)):
                 break
             n += 1
         cand = " ".join(words[:n]).rstrip(" ")

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 
 import pytest
@@ -344,7 +345,74 @@ def test_a_quote_that_opens_right_after_a_mark(h, top, before, after):
 def test_a_quote_that_closes_after_a_b_opens_none(h):
     at = f"/timeshift/localhost{h.home}/Documents"
     for q in "\"'":
-        assert told(h, f"{q}{at}/Trip b{q} and {at}/Letters/Jones.pdf is there")[0].endswith(f"[redacted]{q} and /timeshift/localhost{str(h.home).replace('alice', '[redacted]')}/[redacted] is there")
+        out = told(h, f"{q}{at}/Trip b{q} and {at}/Letters/Jones.pdf is there")[0]
+        assert re.search(rf"\[redacted\]{q} and /timeshift/localhost/\S+/\[redacted\]/\[redacted\] is there\Z", out), out
+
+
+def after_home(h, out):
+    """Without the tests' own folder, whose random name can have anything in it."""
+    return out.replace(str(h.home.parent), "")
+
+
+FRACTIONS = ["Jones, CD 1/02 Smith.mp3", "The Joneses, Season 1/01 - Smith.mkv", "Rome, 5/12/Jones.jpg", "Smith (Live) 1/02 Jones.mp3", "Tax, part 1/2 Jones.pdf", "Jones, CD 1/02 the last song.mp3",
+             "Jones, CD 2/11 Smith", "Jones; 3/4 Smith/x.pdf", "Jones, 24/12.pdf", "Jones, Disc 1/02-Smith.mp3", "Jones, vol 3/10 élodie", "Jones CD 1/02 Smith.mp3", "Jones CD 1/02 the last song.mp3", "Jones CD 1/the last song"]
+
+
+@pytest.mark.parametrize("name", FRACTIONS)
+@pytest.mark.parametrize("top", ["~/Music", "/mnt/usb/Music", "/timeshift/localhost{home}/Music"])
+@pytest.mark.parametrize("known", ["nothing", "its first word", "the drive", "its first word is there"])
+def test_a_folder_whose_name_ends_in_a_number(h, top, name, known):
+    """An album's disc, a season, a day: "1/02" was taken for "3/4 of it", and the name was cut at its comma or bracket."""
+    top = top.format(home=h.home)
+    first = re.match(r"\w+", name).group(0)
+    paths = {"its first word": [f"{top}/{first}"], "the drive": ["/mnt/usb/x"]}.get(known, [])
+    if known == "its first word is there":
+        (h.home / "Music" / first).mkdir(parents=True)
+    if known == "nothing" and "," not in name and ";" not in name and "(" not in name or first not in ("Jones", "The", "Smith") and "word" in known:
+        return
+    for out in told(h, f"Couldn't read {top}/{name}: Permission denied", paths):
+        assert out.endswith("[redacted]: Permission denied") and not re.search(r"Jones|Smith|song|Live|Rome|CD|Season|\d/\d", after_home(h, out)), out
+
+
+@pytest.mark.parametrize("name", ["02. Smith.mp3", "02 - the last song.mp3", "11. the last song.mp3", "11 - the last song.mp3", "02. Smith", "02 - Smith", "07. Jones, Smith/x.mp3", "101. Song for Jones (Live).mp3"])
+@pytest.mark.parametrize("top", ["~/Music/Work", "/mnt/usb/Music/Work", "/timeshift/localhost{home}/Music/Work"])
+@pytest.mark.parametrize("known", [False, True])
+def test_a_track_of_a_disc(h, top, name, known):
+    """"~/[redacted]. Smith.mp3": the full stop after a track's number isn't a sentence's, nor the dash."""
+    top = top.format(home=h.home)
+    for out in told(h, f"Couldn't read {top}/{name}: Permission denied", [top] if known else []):
+        assert out.endswith("[redacted]: Permission denied") and not re.search(r"Jones|Smith|song|Song|Live|Music", after_home(h, out)), out
+    for out in told(h, f"Couldn't read {top}/{name}.", [top] if known else []):
+        assert out.endswith("[redacted].") and not re.search(r"Jones|Smith|song|Song|Live|Music", after_home(h, out)), out
+
+
+@pytest.mark.parametrize("rest", [". Nothing else is.", " - not encrypted", ". Then open it", " - as it says", "."])
+def test_and_a_number_that_a_sentence_ends_with(h, rest):
+    for top in ("~/Pictures", "/timeshift/localhost" + str(h.home)):
+        for out in told(h, f"What is in {top}/2023/12{rest}"):
+            assert out.endswith("[redacted]" + rest), out
+
+
+@pytest.mark.parametrize("rest", [", 3/4 done", ", 24/7", " 3/4 done", ", 3/4 of it.", " (3/4 of it)", ", 12/13 done, and more", " was copied 3/4 of the way", "; 1/2 is left"])
+def test_and_a_fraction_that_is_the_sentences(h, rest):
+    for known in ([], [f"{h.home}/Documents/Work"]):
+        for out in told(h, f"Read ~/Documents/Work{rest}", known):
+            assert out == f"Read ~/[redacted]{rest}", out
+
+
+@pytest.mark.parametrize("mark", [":Z", ",nofail", ";ls", "–see", ".defaults", "’x", ":Z and more"])
+def test_a_name_that_is_there_with_a_separator_in_it_and_a_mark_after_it(h, mark):
+    """"~/[redacted], Jones:Z": a ":" with a letter after it doesn't end a name, so the one that is there wasn't found, and its own comma ended it."""
+    (h.home / "Documents/Letters, Jones").mkdir()
+    for known in ([], [f"{h.home}/Documents/Letters"]):
+        for out in told(h, f"Mounted ~/Documents/Letters, Jones{mark}", known):
+            assert out.startswith("Mounted ~/[redacted]") and "Jones" not in out and "Letters" not in out, out
+
+
+def test_a_line_of_words_with_slashes_takes_little_time(h):
+    at = time.process_time()
+    told(h, "In ~/x" + " A/b" * 4000)
+    assert time.process_time() - at < 8
 
 
 def test_a_line_of_dashes_takes_no_time(h):

@@ -105,7 +105,8 @@ carried out.
    words start with a capital letter; not past the quote or the "NAME=" that the next path has before it, and past a name that has an extension only up to another one). A path that the report names goes at least as far as
    it names it, whatever comes right after it ("/will.pdf", "-old", "»"), at home, on a drive and in a copy (`_named_to`), and so where another one that is known begins it ("Letters" and
    "Letters to Jones": `_known_to`). A dash, an apostrophe or a separator ends a name only where no letter or digit comes right after it ("2023–2024 Jones", "O’Brien",
-   "Smith,Jones.pdf": `_ENDS`, `_SEPARATES`). The marks put for what is taken out ("[redacted]", "[drive]", "[profile]") are told from the same words in what the Redactor is given
+   "Smith,Jones.pdf": `_ENDS`, `_SEPARATES`). "3/4 of it" is the sentence's, and "Jones, CD 1/02 Smith.mp3" a path (`_A_FRACTION`); the
+   number of a disc's track ("02. Smith.mp3") ends no sentence (`_TRACK`). The marks put for what is taken out ("[redacted]", "[drive]", "[profile]") are told from the same words in what the Redactor is given
    (`_marks_apart`), for a folder can be called that.
    Not where the system mounts its own (`_SYSTEM_MOUNT`), and a folder like `/srv/data` that nothing says is a drive stays readable. A vault opened in a program's folder under
    the home (Cryptomator's) loses the name it was given alone, another drive's whose name begins the same (`Backup 2024 Jones`, where `Backup` is known) goes to its end, and what
