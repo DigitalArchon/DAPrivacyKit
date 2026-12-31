@@ -204,7 +204,7 @@ class ObservedTraffic(OnlineCheck):
                 if c["process"]:
                     h["processes"].add(c["process"])
             else:
-                other.setdefault(c["process"] or "other users' programs", set()).add(c["peer"])
+                other.setdefault(c["process"] or "programs that couldn't be identified", set()).add(c["peer"])
         suspicious = sorted(n for n in asked if not phone_home(n) and TELEMETRY_LIKE.search(n))
 
         ev = [Evidence.val("Watched for", f"{seconds} seconds" + ("" if not partial else ", your own programs only"))]
@@ -224,7 +224,8 @@ class ObservedTraffic(OnlineCheck):
                           "Something that reports once a day, or only at start-up, won't show. Run it again after "
                           "starting the browser, or for longer (online.json, observe_seconds)."))
         if partial:
-            notes.append(Note("limitation", "Without administrator access, only your own programs are seen",
+            notes.append(Note("limitation", "Without administrator access, some connections are seen without the "
+                                            "program or account behind them",
                               "Connections are matched to known phone-home hosts by address, which misses hosts that "
                               "share addresses (CDNs). Run the online tests with administrator access to see the "
                               "names every program looks up."))

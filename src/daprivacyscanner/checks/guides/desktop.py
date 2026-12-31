@@ -70,8 +70,8 @@ def thumbnails(check, scan, outcome):
                    f"Add the systemd mount unit {tm.unit_file}, keeping {shown} in memory (tmpfs, "
                    f"{THUMBNAILS_IN_MEMORY_MB} MB, noexec,nosuid,nodev), and mount it now", phase=3)]
     steps.append(Step("Keep the thumbnail cache in memory",
-                      "Mounted as tmpfs, the cache lives in RAM: it is empty again at every boot, and nothing about "
-                      "what you looked at is written to disk." + (" It is set up that way now." if tm.in_memory else cant),
+                      "Mounted as tmpfs, the cache lives in RAM: it is empty again at every boot. Swap or hibernation "
+                      "can still write it to the disk." + (" It is set up that way now." if tm.in_memory else cant),
                       options=[] if tm.in_memory or cant else [option(
                           check, f"Mount {shown} in memory (needs administrator access)", actions, key="in_memory",
                                       detail="Deletes the thumbnails cached now first: a mount over the folder would hide "
@@ -336,8 +336,8 @@ def gvfs_metadata(check, scan, outcome):
                        f"Add the systemd mount unit {mm.unit_file}, keeping {host.display(d)} in memory (tmpfs, "
                        f"{METADATA_IN_MEMORY_MB} MB, noexec,nosuid,nodev), and mount it now", phase=3)])
     steps.append(Step("Keep it in memory",
-                      "Mounted as tmpfs, the metadata works as usual during a session and is forgotten at every boot: "
-                      "nothing about the files you opened is written to disk." + (" It is set up that way now." if mm.in_memory else ""),
+                      "Mounted as tmpfs, the metadata works as usual during a session and is forgotten at every boot. "
+                      "Swap or hibernation can still write it to the disk." + (" It is set up that way now." if mm.in_memory else ""),
                       options=[option(check, f"Mount {host.display(d)} in memory (needs administrator access)", acts,
                                       blockers=blockers, recommended=True,
                                       detail="Deletes the metadata kept now first: a mount over the folder would hide "
@@ -697,8 +697,9 @@ def ephemeral(check, scan, outcome):
                        "out, so the folder is only emptied at reboot.")
     if not noexec:
         effects.append("Programs can run from it: anything you download there can be started directly.")
-    steps.append(Step("Set up ~/Ephemeral", "A folder in your home that is kept in memory: what you put in it is "
-                      "never written to the disk.", inputs=inputs if not mm.in_memory else [],
+    steps.append(Step("Set up ~/Ephemeral", "A folder in your home that is kept in memory: it empties at every "
+                      "restart, and when your last session ends too if you choose that. Swap and hibernation can leave "
+                      "copies of what is in it on the disk.", inputs=inputs if not mm.in_memory else [],
                       options=[option(check, "Set it up (needs administrator access)", acts, blockers=blockers,
                                       recommended=True, side_effects=effects)],
                       done=mm.in_memory))

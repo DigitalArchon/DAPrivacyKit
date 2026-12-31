@@ -344,7 +344,8 @@ def tmp_on_disk(check, scan, outcome):
     else:
         step = Step("Mount /tmp in memory", "Add this line to /etc/fstab:",
                     commands=[fstab_line], side_effects=effects)
-    return Guide(check.id, "Keep /tmp in memory", "Temporary files then never reach the disk.", [step])
+    return Guide(check.id, "Keep /tmp in memory", "Temporary files are then kept in memory and cleared at restart. "
+                 "Swap or hibernation can still write them to the disk.", [step])
 
 
 # ------------------------------------------------------------------ LUKS key derivation

@@ -3118,8 +3118,8 @@ checks:
     tier: feature
     why: >
       Not a fault: an optional tool. Downloads, scans and working copies that shouldn't outlive the
-      task can go in ~/Ephemeral, a folder kept in memory: nothing in it is written to the disk, and it
-      is empty again after a reboot (or a logout, if chosen).
+      task can go in ~/Ephemeral, a folder kept in memory: it is empty again after a reboot (or a logout, if
+      chosen). Swap and hibernation can still write what is in it to the disk.
     detect:
       - '/proc/mounts: whether ~/Ephemeral is a tmpfs mount now, and its size and options'
       - 'The app''s mount unit for it in /etc/systemd/system: present, and wanted at boot (local-fs.target) or at
@@ -3137,8 +3137,9 @@ checks:
       hibernation undo much of the benefit, and names what else records the files (thumbnails, recent files,
       indexers, backups).
     remedy: >
-      Set up… creates ~/Ephemeral, a folder kept in memory: what you put in it is gone at logout or
-      restart. For files that should last, but open only with a password of their own (in a cloud-synced
+      Set up… creates ~/Ephemeral, a folder kept in memory that empties at restart. You can also have it empty when
+      your last session ends. Swap and hibernation can leave copies of what was in it on the disk.
+      For files that should last, but open only with a password of their own (in a cloud-synced
       folder too, out of the sync company's reach), the guide suggests an encrypted vault made with Cryptomator.
     related: [enc.swap_unencrypted, enc.swap_persistent, desk.thumbnails, desk.recent_files, desk.indexers]
     verify: >
@@ -4102,8 +4103,9 @@ checks:
     scope: online
     tier: advice
     why: >
-      Settings say what should happen; watching the traffic shows what does. Confirms that telemetry,
-      crash reporting and connectivity checks you turned off really stopped.
+      Settings say what should happen; watching the traffic shows what does. Looks for known reporting traffic while
+      the test runs: telemetry, crash reporting and connectivity checks. A quiet test can't confirm that they have
+      stopped: something that reports once a day, or only at start-up, may not show.
     detect:
       - 'With root: resolvectl monitor --json=short (DNS names asked) and ss -tunp samples (which program) for N seconds'
       - 'Without root: ss -tunp samples of your own programs, matched against addresses of known phone-home hosts'
@@ -4111,7 +4113,8 @@ checks:
       - 'Other names are only counted per program, never listed: they would be your browsing'
     fix: Point to the check that turns off what was seen (browser telemetry, crash reporters, connectivity check...).
     remedy: >
-      Each connection seen names the check that turns it off; open that check to stop it.
+      Some of the connections seen can be matched to a related check: open it to see what it turns off. A quiet test
+      can't confirm that reporting has stopped.
     contacts:
       - 'With administrator access, nobody: it only watches. Without it, or where you decline it, your DNS resolver: one lookup of each of the phone-home hosts it knows, which the app names.'
     related: [tel.browser_telemetry, tel.crash_reporters, net.connectivity_check, tel.devtools, tel.location]
