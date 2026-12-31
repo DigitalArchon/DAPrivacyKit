@@ -323,6 +323,23 @@ def test_firefox_prefs_set_while_closed_and_reverted_alone(cat, tmp_path):
     assert "contentblocking" not in text and "browser.zoom" in text and "browser.startup.page" in text
 
 
+def test_webrtc_is_kept_to_the_proxy_where_one_is_set(cat, tmp_path):
+    """The option set default_address_only alone: with a proxy set by hand the check asks for proxy_only_if_behind_proxy
+    too, and still failed after it. Without a proxy that one isn't touched."""
+    proxy = pref("network.proxy.type", 1) + pref("network.proxy.socks", "10.64.0.1")
+    route, keeps = "media.peerconnection.ice.default_address_only", "media.peerconnection.ice.proxy_only_if_behind_proxy"
+    for name, prefs, keys in (("proxy", proxy, [route, keeps]), ("route set already", proxy + pref(route, True), [keeps]),
+                              ("no proxy", pref("media.peerconnection.ice.obfuscate_host_addresses", False), [route])):
+        host = make_host(tmp_path / name)
+        prof = firefox(host.home, prefs)
+        [plan] = options(build(cat, host, "br.webrtc")).values()
+        assert [a.key for a in plan.actions] == keys, name
+        log, res = apply(host, plan)
+        assert build_status(cat, host, "br.webrtc") is Status.PASS, name
+        revert(host, log, res)
+        assert (prof / "prefs.js").read_text() == prefs and build_status(cat, host, "br.webrtc") is Status.FAIL, name
+
+
 def test_firefox_options_blocked_while_it_runs(cat, tmp_path):
     host = make_host(tmp_path)
     firefox(host.home)

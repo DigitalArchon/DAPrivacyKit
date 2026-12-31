@@ -1152,6 +1152,14 @@ WEBRTC_WORDS = {"default": "local addresses hidden from websites (the default)",
                 SHOWS_LOCAL: "shows websites this computer's local address"}
 
 
+WEBRTC_KEEPS_TO_PROXY = "media.peerconnection.ice.proxy_only_if_behind_proxy"
+
+
+def proxy_by_hand(prefs: dict) -> bool:
+    """Whether a proxy is set by hand in a Firefox-family profile."""
+    return prefs.get("network.proxy.type") == 1 and any(prefs.get(f"network.proxy.{k}") for k in ("socks", "http"))
+
+
 def firefox_webrtc(p: MozProfile, prefs: dict) -> tuple[bool | None, str]:
     """(whether WebRTC keeps local addresses and the proxy's way in a Firefox-family profile, in words); None when a
     default it rests on isn't known. Firefox shows a website mDNS names instead of local addresses
@@ -1162,9 +1170,8 @@ def firefox_webrtc(p: MozProfile, prefs: dict) -> tuple[bool | None, str]:
     get = lambda k: ff_value(p, prefs, k)  # noqa: E731
     if get("media.peerconnection.enabled") is False:
         return True, "WebRTC off"
-    proxy = prefs.get("network.proxy.type") == 1 and any(prefs.get(f"network.proxy.{k}") for k in ("socks", "http"))
-    behind = get("media.peerconnection.ice.proxy_only_if_behind_proxy")
-    if proxy and behind is not True:
+    behind = get(WEBRTC_KEEPS_TO_PROXY)
+    if proxy_by_hand(prefs) and behind is not True:
         return (None, "a proxy is set, and whether WebRTC keeps to it couldn't be told") if behind is UNKNOWN else \
             (False, "goes around the proxy you set: websites can see your own address")
     if get("media.peerconnection.ice.default_address_only") is True:

@@ -236,13 +236,21 @@ def ad_features(check, scan, outcome):
     return Guide(check.id, "Turn off features that report what you browse", "", steps)
 
 
+def _ff_webrtc(p, current: dict) -> dict:
+    """The prefs that limit WebRTC in a Firefox-family profile, for ff_prefs: where a proxy is set by hand, the one that
+    keeps WebRTC to it too. The check asks for that one there, and still failed after the option without it."""
+    from ..browser import WEBRTC_KEEPS_TO_PROXY, ff_value, proxy_by_hand
+    around = proxy_by_hand(current) and ff_value(p, current, WEBRTC_KEEPS_TO_PROXY) is not True
+    return {"media.peerconnection.ice.default_address_only": True, **({WEBRTC_KEEPS_TO_PROXY: True} if around else {})}
+
+
 @guide("br.webrtc")
 def webrtc(check, scan, outcome):
     from ..browser import SAFE_WEBRTC
-    opts = ff_prefs(check, scan, "Limit WebRTC to the default route",
-                    {"media.peerconnection.ice.default_address_only": True},
+    opts = ff_prefs(check, scan, "Limit WebRTC to the default route", _ff_webrtc,
                     side_effects=["Video calls still work; peer-to-peer connections may go through a relay more "
-                                  "often."], recommended=True)
+                                  "often. Where a proxy is set in Firefox, calls keep to it too: one that can't go "
+                                  "through it won't connect."], recommended=True)
     flagged = _chromium_flagged(scan, outcome, lambda v: v not in SAFE_WEBRTC)
     chromium = chromium_policy_options(check, scan, {"WebRtcIPHandling": "default_public_interface_only"},
                                        "Limit WebRTC to the default route", skip=lambda d: d.label not in flagged)
