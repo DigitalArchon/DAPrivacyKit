@@ -176,6 +176,25 @@ def test_cleaned_goes_once_the_original_is_put_away(box, goes):  # noqa: F811
     assert names(box.at / M.ORIGINALS) == ["0.jpg"] and names(box.at / M.NOT_CLEANED) == [f"{i}.jpg" for i in range(1, 8)]
 
 
+def test_a_clean_copy_whose_name_comes_too_late_isnt_left_there(box, monkeypatch):  # noqa: F811
+    """The share answers again: it was said that there is no clean copy, and one stayed under its hidden name."""
+    put_in(box.at, pic_jpg="one")
+    release, real = threading.Event(), M._free_name
+
+    def free(folder, name):
+        if folder.name == M.CLEANED:
+            release.wait(30)
+        return real(folder, name)
+    monkeypatch.setattr(M, "_free_name", free)
+    monkeypatch.setattr(M, "STEP_WAIT", .3)
+    assert M.run_outbox(box.h).put_away == ["pic.jpg"] and len(names(box.at / M.CLEANED)) == 1
+    release.set()
+    end = time.monotonic() + 5
+    while names(box.at / M.CLEANED) and time.monotonic() < end:
+        time.sleep(.01)
+    assert not names(box.at / M.CLEANED) and names(box.at / M.ORIGINALS) == ["pic.jpg"]
+
+
 def test_the_folder_for_what_cant_be_cleaned_goes(box, goes):  # noqa: F811
     box.put(M.NOT_CLEANED, "mount")
     put_in(box.at, **{f"{i}_xyz": str(i) for i in range(8)})

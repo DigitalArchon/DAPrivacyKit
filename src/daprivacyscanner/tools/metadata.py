@@ -1922,6 +1922,9 @@ def _shown(copy: Path, output: Path, name: str, pace: _Pace) -> None:
         if _is_there(copy):                             # (else it was done, and the answer lost)
             _drop(copy)
             raise
+    except HostStopped:                                 # (let go of meanwhile: it was said that there is none)
+        _drop(copy)
+        raise
     pace.step()
     with contextlib.suppress(OSError):
         _written_out(copy.parent)
