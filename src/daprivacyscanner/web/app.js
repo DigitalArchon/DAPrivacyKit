@@ -1685,9 +1685,9 @@ async function openEasy() {
           + "from History; what was deleted can't be brought back.") : null,
         ok.filter(x => x.left?.length).map(x => h("p", {}, notAllDeleted(x.title))),
         h("ul", {}, bad.map(x => h("li", {}, h("b", {}, x.title), ": ", x.error))),
-        h("p", { class: "small muted" }, "When a fix fails, the settings it had changed are put back, but anything it had "
-          + "already deleted stays deleted. One that had changed something first is in History, with what was put back "
-          + "and what couldn't be.")],
+        h("p", { class: "small muted" }, "When a fix fails, the app tries to put back the settings it had changed; anything "
+          + "it had already deleted stays deleted. One that had changed something first is in History, with what was put "
+          + "back, and what couldn't be, which you can try to revert again there.")],
         buttons: [{ label: "What was done", onclick: (close) => { close(); doneDialog(r.results.map(x => x.entry)); } },
                   { label: "Close", kind: "primary" }] });
     } else {

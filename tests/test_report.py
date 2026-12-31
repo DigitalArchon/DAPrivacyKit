@@ -200,7 +200,7 @@ def test_the_wifi_checks_name_networks_only_where_the_saved_report_leaves_them_o
 
 def test_export_everything_carries_what_history_shows(tmp_path):
     """The text export says of every change what it ran, wrote and made, how it goes back by hand, what putting
-    it back ran, and where the change came from; a failed attempt says what failed and that it was put back."""
+    it back ran, and where the change came from; a failed attempt says what failed, and what was put back."""
     from daprivacyscanner import catalogue
     from daprivacyscanner.fix import FixPlan, GSettingsSet, WriteFile, apply_plan, revert_entry
     from daprivacyscanner.report import export_all
@@ -229,7 +229,7 @@ def test_export_everything_carries_what_history_shows(tmp_path):
     assert "        putting it back ran: gsettings set org.gnome.system.location enabled true" in text
     assert "        putting it back ran: cp " in text and "[reverted]  (reverted " in text
     assert "    FAILED: gsettings get org.gnome.system.location enabled failed: no dconf (at: gsettings set " in text
-    assert "    The steps that had run were put back, as listed under each." in text
+    assert "    What could be put back was, as listed under each step." in text
     data = json.loads(export_all(None, cat, log.entries(), {}, "json", host))
     assert data["changes"][0]["steps"][1]["lines"] == ["+ B=2"] and data["changes"][1]["state"] == "failed"
     assert data["changes"][1]["steps"][0]["reverted"] and data["changes"][1]["steps"][0]["revert_ran"][0].startswith("cp ")

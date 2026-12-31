@@ -2477,7 +2477,15 @@ keepsJob = null;
   apply.click(); await tick(); await tick();
   check(m.isConnected && apply.textContent === "Apply 2 fixes" && !apply.disabled,
         "Easy fixes refused while a scan or fix runs are offered again: " + apply.textContent);
-  m.querySelectorAll(".buttons button")[1].click(); await tick();          // Cancel
+  // one that fails part-way: what it had changed isn't promised to be back as it was (a step can fail to go back)
+  routes["POST /api/easy/apply"] = () => ({ ok: false, admin_active: true, undone: [], rechecked: {},
+    results: [{ check_id: "enc.tmp_on_disk", title: "Enable tmp.mount", ok: false, error: "systemctl failed", entry_id: "u3", entry: null }] });
+  apply.click(); await tick(); await tick();
+  const failed = $$(".modal").at(-1);
+  check(failed?.querySelector("h2")?.textContent === "Some Easy fixes weren't applied" && failed.textContent.includes("systemctl failed")
+        && failed.textContent.includes("the app tries to put back") && failed.textContent.includes("what couldn't be")
+        && !failed.textContent.includes("are put back"), "a failed Easy fix says what History shows: " + failed?.textContent);
+  [...failed.querySelectorAll(".buttons button")].at(-1).click(); await tick();
   routes["POST /api/easy/apply"] = apply0; }
 
 // a check whose Easy fix is the same change as another's (the server keeps one plan, saying which covers the other):

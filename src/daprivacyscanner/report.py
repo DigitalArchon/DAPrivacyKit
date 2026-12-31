@@ -1480,7 +1480,7 @@ def export_all(report: dict | None, catalogue: Catalogue, entries: list[dict], a
             lines.append(f"    {c['via']}")
         if c["state"] == "failed":
             lines.append(f"    FAILED: {c['error']}" + (f" (at: {c['failed_step']})" if c["failed_step"] else ""))
-            lines.append("    The steps that had run were put back, as listed under each.")
+            lines.append("    What could be put back was, as listed under each step.")
         for st in c["steps"]:
             tag = "reverted" if st["reverted"] else "can be undone" if st["reversible"] else "permanent"
             root = ", as root" if st["as_root"] else ""
