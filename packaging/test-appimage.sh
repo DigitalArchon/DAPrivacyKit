@@ -51,8 +51,9 @@ if [ "$how" = mounted ]; then
     PODMAN_OPTS=(--device /dev/fuse --cap-add SYS_ADMIN)
     # the smoke user mounts it (its runtime, --appimage-mount) for the Python that runs smoke.py, which itself runs
     # the AppImage file each time, mounted again by its runtime
+    # (the file the stage before left is removed first: seen before the shell had emptied it, it ended the wait at once)
     # shellcheck disable=SC2016
-    PREPARE='/app/DAPrivacyKit.AppImage --appimage-mount > /tmp/mount.txt 2>&1 & MOUNTER=$!
+    PREPARE='rm -f /tmp/mount.txt; /app/DAPrivacyKit.AppImage --appimage-mount > /tmp/mount.txt 2>&1 & MOUNTER=$!
 for _ in $(seq 50); do [ -s /tmp/mount.txt ] && break; sleep 0.2; done
 A=$(head -1 /tmp/mount.txt); [ -d "$A" ] || { echo "FAIL the AppImage did not mount: $(cat /tmp/mount.txt)"; exit 1; }
 echo "PASS mounted by its runtime at $A (mounter $MOUNTER)"
