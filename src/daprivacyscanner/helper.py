@@ -6929,7 +6929,7 @@ def _delete_command(directory: str, pattern: re.Pattern, folders: re.Pattern | N
     Made from the patterns themselves, which are written as find reads them too (it matches the whole path). It was an
     `rm` with globs, which took in more (syslog.1.keep, links), and a remark beside it that copying it didn't heed."""
     def ere(p: re.Pattern) -> str:
-        text = p.pattern
+        text: str = p.pattern
         return (text[1:] if text.startswith("^") else "[^/]*" + text).removesuffix(r"\Z") + \
             ("" if text.endswith(r"\Z") else "[^/]*")
     depth = "-maxdepth 1" if folders is None else "-mindepth 2 -maxdepth 2"
