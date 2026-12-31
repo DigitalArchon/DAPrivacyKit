@@ -92,7 +92,7 @@ def test_the_share_isnt_believed_about_what_it_said_before(box, other_disk, unli
     assert told(box.at)[M.ORIGINALS] == {"pic.jpg": "one"}
 
 
-@pytest.mark.parametrize("e", [errno.EACCES, errno.EPERM, errno.EROFS])
+@pytest.mark.parametrize("e", [errno.EACCES, errno.EPERM, errno.EROFS, errno.ETXTBSY])
 def test_an_original_that_cant_be_deleted(box, other_disk, unlink, e):  # noqa: F811
     """It is there alone again: else it would be cleaned once more each time."""
     other_disk(box.at / M.ORIGINALS)
@@ -186,6 +186,80 @@ def test_a_name_taken_since_it_was_looked_for(box, monkeypatch, can_say):  # noq
         monkeypatch.setattr(rebuild, "_renameat2", lambda *a: False)
     assert M.run_outbox(box.h).cleaned == ["pic.jpg"]
     assert told(box.at)[M.ORIGINALS] == ({"pic.jpg": "another program's", "pic (2).jpg": "one"} if can_say else {"pic.jpg": "one"})
+
+
+# ------------------------------------------------------------------ a rename that was done, and answered with an error
+
+@pytest.fixture
+def renamed(monkeypatch):
+    """renamed(folder, errno, done): putting a file there gives that error, whether it was done or not."""
+    real, which = M._rename, {}
+
+    def rename(a, b):
+        if (how := which.get(b.parent.name)) is None or a.name.startswith(".daprivacyscanner"):
+            return real(a, b)
+        if not os.path.lexists(a):
+            raise FileNotFoundError(errno.ENOENT, "No such file or directory")
+        if how[1]:
+            real(a, b)
+        raise OSError(how[0], os.strerror(how[0]))
+    monkeypatch.setattr(M, "_rename", rename)
+    return lambda folder, e, done: which.update({folder: (e, done)})
+
+
+@pytest.mark.parametrize("remembered", [False, True])
+@pytest.mark.parametrize("e", [errno.EIO, errno.ETIMEDOUT, errno.ESTALE, errno.EHOSTDOWN, errno.ENOENT])
+def test_an_original_that_was_put_away_though_its_share_said_otherwise(box, renamed, monkeypatch, e, remembered):  # noqa: F811
+    """The whole Outbox on one share: its clean copy was taken out for the error, the original was in Originals as if it had been cleaned, and nothing was said. (`remembered`: the
+    kernel goes on saying that it is where it was, until something is done with it.)"""
+    put_in(box.at, pic_jpg="one")
+    renamed(M.ORIGINALS, e, True)
+    if remembered:
+        pic, real, asked = box.at / "pic.jpg", os.lstat, M._rename
+        was = [real(pic)]
+
+        def rename(a, b):
+            try:
+                asked(a, b)
+            except FileNotFoundError:
+                was.clear()
+                raise
+        monkeypatch.setattr(M, "_rename", rename)
+        monkeypatch.setattr(os, "lstat", lambda p, **k: was[0] if was and str(p) == str(pic) else real(p, **k))
+    run = settled(box)
+    assert told(box.at) == {M.CLEANED: {"pic.jpg": "clean:one"}, M.ORIGINALS: {"pic.jpg": "one"}} and run.cleaned == ["pic.jpg"] and not run.not_cleaned
+
+
+@pytest.mark.parametrize("e", [errno.EIO, errno.ENOSPC, errno.EACCES])
+@pytest.mark.parametrize("stays", [False, True])
+def test_an_original_that_couldnt_be_put_away(box, renamed, e, stays):  # noqa: F811
+    """One place for it, and no clean copy that nothing says is there; but where the original can't be moved anywhere, and the error doesn't say that it wasn't done, the clean copy stays."""
+    put_in(box.at, pic_jpg="one")
+    renamed(M.ORIGINALS, e, False)
+    if stays:
+        (box.at / M.NOT_CLEANED).mkdir(0o500)
+    run = settled(box)
+    left = {M.CLEANED: {"pic.jpg": "clean:one"}} if stays and e == errno.EIO else {}
+    assert told(box.at) == {("." if stays else M.NOT_CLEANED): {"pic.jpg": "one"}, **left}
+    assert not run.cleaned and run.stayed == (["pic.jpg"] if stays else []) and "couldn't be put in Originals (" in run.not_cleaned[0][1] and "too long" not in run.not_cleaned[0][1]
+
+
+def test_two_errors_dont_end_it(box, renamed):  # noqa: F811
+    """Each came at once: the others are tried still."""
+    put_in(box.at, **{f"{i}_jpg": str(i) for i in range(4)})
+    renamed(M.ORIGINALS, errno.EIO, False)
+    run = settled(box)
+    assert len(told(box.at)[M.NOT_CLEANED]) == 4 and all("Originals (Input/output error)" in why for _, why in run.not_cleaned)
+
+
+@pytest.mark.parametrize("name", ["pic.jpg", "note.xyz"])
+def test_one_that_was_moved_to_not_cleaned_isnt_said_to_be_in_the_outbox(box, renamed, name):  # noqa: F811
+    put_in(box.at, **{name.replace(".", "_"): "one"})
+    renamed(M.NOT_CLEANED, errno.EIO, True)
+    renamed(M.ORIGINALS, errno.EIO, False)
+    run = settled(box)
+    assert told(box.at)[M.NOT_CLEANED] == {name: "one"} and "." not in told(box.at)
+    assert [n for n, _ in run.not_cleaned] == [name] and not run.stayed and "still in the Outbox" not in run.not_cleaned[0][1]
 
 
 # ------------------------------------------------------------------ what comes back late
@@ -428,6 +502,51 @@ def test_what_is_wrong_with_not_cleaned_is_said_where_the_notification_says(cat,
     dead(d, None)
     if how in ("shut", "theirs"):
         os.chmod(d, 0o700)
+
+
+def test_what_cant_be_cleaned_never_goes_to_cleaned_that_was_made_since(box):  # noqa: F811
+    """"Not cleaned" leads to Cleaned, which the first file of the first run made: the second went there as it was."""
+    (box.at / M.NOT_CLEANED).symlink_to(M.CLEANED)
+    put_in(box.at, a_jpg="one", note_xyz="two")
+    run = M.run_outbox(box.h)
+    assert run.cleaned == ["a.jpg"] and run.stayed == ["note.xyz"] and told(box.at)["."] == {"note.xyz": "two"} and names(box.at / M.CLEANED) == ["a.jpg"]
+
+
+@pytest.mark.parametrize("how, command", [("link", "unlink ~/Outbox/Cleaned"), ("mount", "sudo umount ~/Outbox/Cleaned")])
+def test_clean_copies_never_go_to_not_cleaned(cat, box, monkeypatch, how, command):  # noqa: F811
+    """The other way round: they were put beside what couldn't be cleaned."""
+    c, n = box.at / M.CLEANED, box.at / M.NOT_CLEANED
+    n.mkdir()
+    (n / "old.xyz").write_text("old")
+    if how == "link":
+        c.symlink_to(M.NOT_CLEANED)
+    else:
+        c.mkdir()
+        box.table.append((os.path.realpath(c), "ext4"))
+        real = os.stat
+        monkeypatch.setattr(os, "stat", lambda p, **k: real(n if str(p) == str(c) else p, **k))
+    put_in(box.at, pic_jpg="one")
+    run = M.run_outbox(box.h)
+    assert not run.cleaned and "same folder" in run.not_cleaned[0][1] and names(n) == ["old.xyz"] and told(box.at)["."] == {"pic.jpg": "one"}
+    outcome = check(cat).detect(make_scan(box.h))
+    assert outcome.status is Status.WARN and "nothing is cleaned" in outcome.summary and commands(cat, box.h) == [command]
+    assert "what isn't clean would be among the clean copies" in plan_of(cat, box.h).blockers[0]
+
+
+@pytest.mark.parametrize("state", ["shut", "gone"])
+def test_cleaned_elsewhere_and_not_cleaned_that_cant_be_used(box, tmp_path, dead, state):  # noqa: F811
+    """It is asked whether Cleaned leads there, and what else is wrong with it stops nothing."""
+    (tmp_path / "nas").mkdir()
+    (box.at / M.CLEANED).symlink_to(tmp_path / "nas")
+    d = box.at / M.NOT_CLEANED
+    if state == "gone":
+        dead(box.put(M.NOT_CLEANED, "mount"), "silent")
+    else:
+        d.mkdir(0o500)
+    put_in(box.at, pic_jpg="one")
+    assert M.outbox_folder_in_the_way(box.at) is None and M.run_outbox(box.h).cleaned == ["pic.jpg"]
+    dead(d, None)
+    os.chmod(d, 0o700)
 
 
 def test_it_can_be_set_up_without_not_cleaned(cat, box):  # noqa: F811

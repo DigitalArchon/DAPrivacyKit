@@ -411,7 +411,7 @@ def metadata_outbox(check, scan, outcome):
         makes, again = "the Outbox makes the folder by itself.", "what is put there would be cleaned again and again."
         read = f"{at} can only be read, whatever its permissions say (the drive that it is on is mounted read-only, say).", "Make it one that can be written to, then try this again.", ""
         same = (f"{at} is the same folder as ~/Outbox/{CLEANED}: " if name != CLEANED else f"{at} is the same folder as another of the Outbox's: ") + (
-            "what couldn't be cleaned" if name == NOT_CLEANED else "the originals, with all their details,") + " would be among the clean copies."
+            {NOT_CLEANED: "what couldn't be cleaned", CLEANED: "what isn't clean"}.get(name, "the originals, with all their details,")) + " would be among the clean copies."
         if state in ("gone", "theirs", "none", "readonly", "loop", "same") and kind != "link" and mount_point(outbox / name):         # (nor can what something is mounted on be renamed)
             return ({"gone": f"{at} is on a drive or network share that doesn't answer.", "loop": f"~/Outbox itself is mounted on {at}: {again}", "same": same,
                      "readonly": f"Another filesystem is mounted on {at}, and it can only be read."}.get(state, f"Another filesystem is mounted on {at}, and nothing can be put in it."),

@@ -470,7 +470,7 @@ def said(h) -> list[tuple[str, ...]]:
 
 @pytest.mark.parametrize("cleaned, moved, stayed, words", [
     (2, 1, 0, ("Outbox: 2 cleaned, in ~/Outbox/Cleaned; 1 couldn't be cleaned (moved to ~/Outbox/Not cleaned)", "The originals are in ~/Outbox/Originals.")),
-    (0, 0, 3, ("Outbox: 3 couldn't be cleaned (still in ~/Outbox)", "Set up… for the Outbox, in the app, says what is in the way, if it still is.")),
+    (0, 0, 3, ("Outbox: 3 couldn't be cleaned (still in ~/Outbox)", "Set up… for the Outbox, in the app, may say what is in the way.")),
     (0, 1, 0, ("Outbox: 1 couldn't be cleaned (moved to ~/Outbox/Not cleaned)",)),
     (0, 0, 0, None)])
 def test_it_says_where_they_are(tmp_path, cleaned, moved, stayed, words):

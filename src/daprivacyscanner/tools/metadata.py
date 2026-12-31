@@ -1608,11 +1608,16 @@ def outbox_folder_in_the_way(folder: Path, names: tuple[str, ...] = (CLEANED, OR
     if (kinds := _outboxes_own_in_time(folder)) is None:
         return InTheWay(folder, "gone", "")
     ids = {} if ids is None else ids
-    for name in names:
+
+    def leads(name: str) -> bool:
+        return kinds.get(name) == "link" or name in kinds and mount_point(folder / name)
+    # (one that isn't asked for, where Cleaned may lead to it: what can't be cleaned is there)
+    for name in (*names, *(n for n in OWN_FOLDERS if n not in names and n in kinds and leads(CLEANED))):
         if why := _in_the_way(folder / name, kinds.get(name), ids):
-            if why == "same" and kinds[name] != "link" and not mount_point(folder / name) and (kinds.get(CLEANED) == "link" or mount_point(folder / CLEANED)):
+            if why == "same" and not leads(name) and leads(CLEANED):
                 name = CLEANED                          # (the link, or what is mounted, is what to take away)
-            return InTheWay(folder / name, why, kinds[name])
+            if name in names:
+                return InTheWay(folder / name, why, kinds[name])
     return None
 
 
@@ -1765,8 +1770,9 @@ def _named(src: Path, folder: Path, name: str, was: os.stat_result | None, pace:
     raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST))
 
 
-# what the system says of a file that it refuses to delete. Any other error can come of a share that did it, and whose answer was lost
-_REFUSED = (errno.EPERM, errno.EACCES, errno.EROFS, errno.EBUSY)
+# what the system says of a file that it refuses to delete, and to rename or to copy. Any other error can come of a share that did it, and whose answer was lost
+_REFUSED = (errno.EPERM, errno.EACCES, errno.EROFS, errno.EBUSY, errno.ETXTBSY)
+_NOT_DONE = (*_REFUSED, errno.ENOSPC, errno.EDQUOT, errno.EFBIG, errno.ENOTDIR, errno.EEXIST, errno.ENAMETOOLONG, errno.EINVAL, errno.ELOOP, errno.EMLINK)
 
 
 def _taken_away(src: Path, was: os.stat_result, copy: Path, pace: _Pace) -> None:
@@ -1844,12 +1850,12 @@ def _there(p: Path, pace: _Pace) -> bool:
     return _is_there(p)
 
 
-class _Unsure(NoAnswer):
-    """The original took too long to put in Originals, which can still happen: its clean copy is in Cleaned (`at`)."""
+class _Unsure(Exception):
+    """The original took too long to put in Originals, which can still happen, or an error came back that doesn't say whether it is there (`why`): its clean copy is in Cleaned (`at`)."""
 
-    def __init__(self, at: Path):
-        super().__init__("a step took too long")
-        self.at = at
+    def __init__(self, at: Path, why: Exception):
+        super().__init__("it isn't known where the original is")
+        self.at, self.why = at, why
 
 
 @dataclass
@@ -1973,8 +1979,8 @@ def _outbox_one(host: Host, folder: Path, entry: Path, st: os.stat_result) -> tu
     """One file of the Outbox: ("cleaned", ""), ("not_cleaned", why), ("settling", "") when it changed while it was
     copied or cleaned (looked at again later), or ("gone", "") when it was moved away or replaced meanwhile. It is
     cleaned once both are where they belong: a clean copy whose original can't be put away is taken out again, for the
-    file would be cleaned once more each time, and its copies pile up. Not where the original took too long (_Unsure): it
-    can be on its way still, and would be in Originals as if it had been cleaned."""
+    file would be cleaned once more each time, and its copies pile up. Not where the original took too long, or an error
+    doesn't say that it wasn't done (_Unsure): it can be in Originals, or on its way there, as if it had been cleaned."""
     held = _Held()
     try:
         outcome, why, output, first = _paced(_outbox_clean, host, folder, entry, st, held)
@@ -1990,9 +1996,11 @@ def _outbox_one(host: Host, folder: Path, entry: Path, st: os.stat_result) -> tu
                 return "cleaned", ""
             out = True
             return "settling", ""                       # (replaced, or changed, meanwhile: what is there now is cleaned next)
-        except NoAnswer:
-            raise _Unsure(at) from None
+        except NoAnswer as e:
+            raise _Unsure(at, e) from None
         except OSError as e:
+            if e.errno not in _NOT_DONE:
+                raise _Unsure(at, e) from None
             out = True
             return "not_cleaned", f"It couldn't be put in {ORIGINALS} ({_problem(e)}), so its clean copy wasn't left in {CLEANED}."
         finally:
@@ -2036,7 +2044,7 @@ def _nothing_cleaned(folder: Path, state: str, ids: dict[str, tuple[int, int]]) 
     if inside.why == "gone":
         return "A folder of the Outbox is on a drive or network share that doesn't answer."
     if inside.why == "same":
-        return f"{CLEANED} and {ORIGINALS} are the same folder, and its original would be among the clean copies."
+        return f"{CLEANED} is the same folder as another of the Outbox's, and what isn't clean would be among the clean copies."
     return f"It would have to go in {inside.at.name}, and " + ("that leads back into the Outbox." if inside.why == "loop" else "nothing can be put there.")
 
 
@@ -2113,10 +2121,12 @@ def run_outbox(host: Host, folder: Path | None = None, settle: float = 2.0,
         try:
             outcome, why = ("not_cleaned", in_the_way) if in_the_way else _outbox_one(host, folder, entry, st)
         except Exception as e:  # noqa: BLE001 - one file's trouble (a full disk, a file moved away) never stops the rest
+            cause: Exception = e
             outcome, why = "not_cleaned", f"It couldn't be cleaned ({_problem(e)})."
             if isinstance(e, _Unsure):
-                unsure, why = e.at, f"It couldn't be put in {ORIGINALS} ({_problem(e)})."
-            if isinstance(e, NoAnswer):                 # something has gone since: each of the others would take as long
+                unsure, cause = e.at, e.why
+                why = f"It couldn't be put in {ORIGINALS} ({_problem(cause)})."
+            if isinstance(cause, NoAnswer):             # something has gone since: each of the others would take as long
                 late += 1
                 no_place, in_the_way = None, _nothing_cleaned(folder, outbox_itself(folder), ids) or ("The Outbox took too long." if late > 1 else "")
         if outcome == "settling" or outcome == "gone" and still(entry):
@@ -2135,6 +2145,8 @@ def run_outbox(host: Host, folder: Path | None = None, settle: float = 2.0,
                 if kinds is not None and kinds.get(NOT_CLEANED) == "file":      # one that waits, by the folder's name
                     aside = _paced(_aside, folder)
                     entry, kinds = aside if name == NOT_CLEANED else entry, {}
+                if kinds and CLEANED not in ids:        # (made since: "Not cleaned" can lead to it)
+                    _in_the_way(folder / CLEANED, kinds.get(CLEANED), ids)
                 no_place = ("it doesn't answer" if kinds is None or (at := _in_the_way(folder / NOT_CLEANED, kinds.get(NOT_CLEANED), ids)) == "gone" else
                             "nothing can be put there" if at else "")
             if no_place:
@@ -2149,6 +2161,12 @@ def run_outbox(host: Host, folder: Path | None = None, settle: float = 2.0,
                 with contextlib.suppress(OSError, NoAnswer):
                     _paced(_take_out, unsure)
         except (OSError, NoAnswer) as e:
+            if isinstance(e, OSError) and not no_place and not still(entry):        # it isn't in the Outbox any more, whatever the answer was
+                if unsure and isinstance(e, FileNotFoundError):     # (nor was it then: it is in Originals)
+                    run.cleaned.append(name)
+                else:
+                    run.not_cleaned.append((name, why))
+                continue
             why += (f" It couldn't be moved to {NOT_CLEANED} either ({_problem(e)}), so it is" if not state else " It is") + " still in the Outbox."
             run.stayed.append(name)
             if isinstance(e, NoAnswer):
@@ -2199,7 +2217,7 @@ def notify_outbox(host: Host, run: OutboxRun) -> None:
         parts.append(f"{len(run.stayed)} couldn't be cleaned (still in ~/Outbox)")
     more = [f"The originals are in ~/Outbox/{ORIGINALS}."] if run.cleaned else []
     if run.stayed:
-        more.append("Set up… for the Outbox, in the app, says what is in the way, if it still is.")
+        more.append("Set up… for the Outbox, in the app, may say what is in the way.")
     host.run("notify-send", "--app-name=DA Privacy Kit", "--icon=document-send",
              "Outbox: " + "; ".join(parts), *([" ".join(more)] if more else []))
 

@@ -3069,7 +3069,7 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
   disk the original is on, never `/tmp`. A run that stops anyway says so in a notification. Nothing is deleted.
   `~/Outbox` has to be a folder of its own: the worker reads and moves nothing through a link, so where it is a link, a file, another account's, shut or gone, or nothing can be put in the folders in it that the worker needs, the check doesn't pass, the browser tool doesn't point to it, and the guide says what
   to do (`metadata.outbox_not_ready`, which all three go by). So it is where one of them can only be read (`readonly`: by the filesystem, or against what its permissions say, where
-  `chmod` changes nothing), leads back into the Outbox (`loop`: what was put there was cleaned again at every pass), is the same folder as `Cleaned` (`same`: the originals would be
+  `chmod` changes nothing), leads back into the Outbox (`loop`: what was put there was cleaned again at every pass), is the same folder as `Cleaned` (`same`: the originals, or what couldn't be cleaned, would be
   among the clean copies), or is a mount that has nothing there any more, though the
   list has it (`gone`). The worker does without `Not cleaned` (what can't be cleaned stays in the Outbox then, and is said to), so what is wrong with that one stops nothing: the
   check doesn't pass and the guide says what to do, without holding the set-up up. What a link leads to isn't changed. What each thing in it is (a link, a folder, a file that waits to be cleaned) is
@@ -3085,7 +3085,8 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
   Nothing is ever deleted or replaced on the strength of an error, for a share can do what it was asked and lose the answer. A name is free only where the system says that nothing has it
   (`_is_there`; `lexists` is False for every error), and a rename never replaces (`_rename`: `RENAME_NOREPLACE`, where the filesystem has that). Where the original can't be deleted once it
   is copied, its copy in `Originals` goes only if the system refused, and the original could be opened once more (`_taken_away`); else both stay. Where putting the original away took too
-  long, its clean copy stays until it is known where the original is (`_Unsure`): a rename that is under way in the kernel can't be called back, and may go through minutes later.
+  long, or gave an error that doesn't say that it wasn't done (any but `_NOT_DONE`), its clean copy stays until it is known where the original is (`_Unsure`): a rename that is under way in the
+  kernel can't be called back, and may go through minutes later. An original that isn't in the Outbox any more is never said to be there still.
   The worker runs in a process of its own, which the unit's leaves behind should it be unable to end (`app.apart`; the scheduled scan too): a thread that waits in the kernel for a FUSE share
   outlives even SIGKILL, and systemd starts the unit again only once the one before is through. It waits for what is left in the unit four times `TimeoutStopSec`, so the unit has 2 s
   (`integration.STOPS_SOON`; six minutes with systemd's own 90 s, and a file put in the Outbox meanwhile is noticed only with the next one). A unit written before 0.1.0b15 has none, and is
