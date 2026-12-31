@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import ipaddress
 import os
 import re
@@ -23,7 +24,7 @@ from ..network import carrying_vpn_links, vpn_links
 from ..nm import NmSaved, nm_connections, nm_saved
 from ..privileged import HelperError
 from . import Check, Scan, register
-from ._util import (absent, children, cups_not_asked, failed, installed, isdir, mentions_name, passed,
+from ._util import (absent, children, cups_not_asked, failed, files_under, installed, isdir, mentions_name, passed,
                     proc_hides_others, processes, read_text, removed_while_running, sys_children, system_program,
                     systemctl_state, unknown, user_names, warned)
 
@@ -2783,6 +2784,44 @@ def local_roots(scan: Scan) -> list[str]:
                     "x-distrusted: true" not in (read_text(host, f) or ""):
                 out.append(f"{d}/{p.name}")
     return sorted(out)
+
+
+# where the distributions keep the roots they ship: Debian's, Arch's (trust-source), Fedora's and openSUSE's
+SHIPPED_ROOTS = ("/usr/share/ca-certificates", "/usr/share/pki/ca-trust-source", "/usr/share/pki/trust")
+_PEM = re.compile(rb"-----BEGIN (?:TRUSTED )?CERTIFICATE-----(.*?)-----END (?:TRUSTED )?CERTIFICATE-----", re.S)
+
+
+def certificates(p: Path) -> list[bytes]:
+    """The certificates in a trust-store file, as DER (an OpenSSL TRUSTED CERTIFICATE's trust settings follow its own);
+    b"" for one that can't be decoded, [] for a file that can't be read."""
+    try:
+        data = Host.read_head(p, 1 << 23) or b""
+    except (Unreadable, OSError):
+        return []
+    if data[:1] == b"\x30":
+        return [data]
+    out = []
+    for m in _PEM.finditer(data):
+        try:
+            out.append(base64.b64decode(m.group(1)))
+        except ValueError:
+            out.append(b"")
+    return out
+
+
+def roots_holding(scan: Scan, root: bytes) -> list[str]:
+    """The files of local_roots that hold this certificate (DER) and no other: the ones to remove for this computer to
+    stop trusting it. None when the distribution ships it too: it would be trusted all the same. A certificate is told
+    by what it is, never by its names, which anybody can give to another."""
+    if not root:
+        return []
+    host = scan.host
+    added = [f for f in local_roots(scan) if (p := _added_file(host, host.sys_path(f))) is not None
+             and len(held := certificates(p)) == 1 and held[0].startswith(root)]
+    if added and any(c.startswith(root) for d in SHIPPED_ROOTS for p in files_under(host.sys_path(d))[0]
+                     for c in certificates(p)):
+        return []
+    return added
 
 
 def root_names(scan: Scan, path: str) -> tuple[str, str]:

@@ -18,12 +18,12 @@ from typing import TYPE_CHECKING, cast
 from .. import network as net
 from .. import vpn
 from ..model import Evidence, Note, Outcome, Status
-from ..online import host_of, is_lan
+from ..online import DEFAULTS, host_of, is_lan
 from ..host import CANT_RUN, TIMED_OUT, NoAnswer
 from ..untrusted import loads
 from ..privileged import HelperError
 from . import Check, Scan, register
-from .network import local_roots  # noqa: F401 (the guide imports it from here too)
+from .network import local_roots, roots_holding  # noqa: F401 (the guide imports local_roots from here too)
 from .kernel import (DNF5_NO_RUNTIME, dnf5_away_from_home, dnf_security, is_dnf5, kernel_restart,
                      no_pass_when_unsupported, package_names, updates_outcome)
 from ._util import absent, failed, installed, passed, unknown, warned
@@ -1134,6 +1134,10 @@ INTERCEPTOR = re.compile(r"Kaspersky|Avast|AVG|ESET|Bitdefender|Norton|Symantec 
                          r"Fiddler|Do_Not_Trust|PortSwigger|Burp|Untangle|SonicWall|WatchGuard|Barracuda|Forcepoint|"
                          r"Websense|Check ?Point|McAfee Web|Smoothwall|Lightspeed|Securly|GoGuardian|iboss|"
                          r"Menlo|Cato Networks|Proxyman|Surfshark|NordVPN Threat", re.I)
+# the evidence that names a certificate added to this computer that a site's own was verified by: its file
+ADDED_ROOT = "Verified by a certificate added here"
+
+
 @register
 class TlsInterception(OnlineCheck):
     id = "net.tls_interception"
@@ -1142,7 +1146,7 @@ class TlsInterception(OnlineCheck):
         return list(settings["tls_sites"])
 
     def detect_online(self, scan: OnlineScan) -> Outcome:
-        ev, intercepted, untrusted, unknown_issuer, reached = [], [], [], [], 0
+        ev, intercepted, untrusted, unknown_issuer, added, reached = [], [], [], [], [], 0
         for site in scan.online["tls_sites"]:
             if scan.stopped():
                 return unknown("Stopped.")
@@ -1155,12 +1159,17 @@ class TlsInterception(OnlineCheck):
                     intercepted.append(issuer)
                 elif not PUBLIC_CA.search(issuer):
                     unknown_issuer.append(f"{site}: {issuer or 'no issuer name'}")
+                # what makes it trusted here, by the certificate itself. A site the user added to the list may be their
+                # organisation's own, and so may the certificate: only for the public ones, or a known interceptor
+                if INTERCEPTOR.search(issuer) or site in DEFAULTS["tls_sites"] and not PUBLIC_CA.search(issuer):
+                    added += roots_holding(scan, peer.root)
             elif peer.error.startswith("no connection"):
                 ev.append(Evidence.val(site, "couldn't connect"))
             else:
                 reached += 1
                 untrusted.append(site)
                 ev.append(Evidence.val(site, f"certificate not trusted: {peer.error[:100]}"))
+        ev += [Evidence.path(ADDED_ROOT, f) for f in dict.fromkeys(added)]
         notes = []
         roots = local_roots(scan)
         if roots:

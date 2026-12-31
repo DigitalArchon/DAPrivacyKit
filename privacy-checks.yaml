@@ -4313,7 +4313,7 @@ checks:
     related: [net.exposed_services, net.firewall_off]
 
   - id: net.tls_interception
-    title: Encrypted connections are intercepted
+    title: Encrypted connections may be intercepted
     category: network
     severity: 7
     warn_lower: 3
@@ -4326,12 +4326,17 @@ checks:
       - 'TLS connections to a few well-known sites; who issued their certificates'
       - 'An issuer known for interception (antivirus, corporate proxies, debugging proxies) fails; an unknown issuer or an untrusted certificate warns'
       - 'Also note root certificates added locally (/usr/local/share/ca-certificates, /etc/pki/ca-trust/source/anchors, ...)'
-    fix: Find the product doing it (the issuer names it) and turn off its HTTPS scanning, or remove its root certificate.
+      - 'Which of those a public site''s certificate was verified by, where its issuer is known for interception or unknown: the last
+        certificate of the verified chain (get_verified_chain), compared whole with the files'' own, never by name; not one the
+        distribution ships too, nor for a site the user added (it may be their organisation''s)'
+    fix: >
+      Find the product doing it (the issuer names it) and turn off its HTTPS scanning, or remove its root certificate: a command
+      for that only for one the sites' own certificates were verified by; otherwise how to find it (openssl s_client with each alone).
     remedy: >
       Some websites' certificates weren't the ones expected. Something may be decrypting your HTTPS
       connections, or a Wi-Fi sign-in page may be in the way. If the issuer names a product (often antivirus or
-      a workplace proxy), turn off its HTTPS scanning. How to… names the issuer seen and lists the root
-      certificates added to this computer: check which one belongs to the product before you remove it.
+      a workplace proxy), turn off its HTTPS scanning. How to… says what was seen and how to find out what does it. It
+      gives the command that removes a root certificate only where the test could tell which one is used.
     contacts:
       - 'www.wikipedia.org, www.mozilla.org, letsencrypt.org, www.debian.org: a TLS connection to each (they see your IP address).'
     verify: The lists of public and intercepting issuers.

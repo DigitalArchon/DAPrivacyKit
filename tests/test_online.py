@@ -1,7 +1,13 @@
 """Online tests, against canned network answers (FakeNet): the test suite never touches the
 network. Also: a normal scan never uses the network at all."""
 
+import base64
 import json
+import shutil
+import socket
+import ssl
+import subprocess
+import threading
 import time
 
 import pytest
@@ -10,7 +16,7 @@ from fastapi.testclient import TestClient
 from daprivacyscanner import helper, network, online, probe
 from daprivacyscanner.catalogue import CatalogueError, parse
 from daprivacyscanner.checks import load_all
-from daprivacyscanner.checks.online import online_checks, phone_home, ss_connections, upnp_controls
+from daprivacyscanner.checks.online import ADDED_ROOT, online_checks, phone_home, ss_connections, upnp_controls
 from daprivacyscanner.context import ContextValue
 from daprivacyscanner.host import CommandResult
 from daprivacyscanner.model import Status
@@ -424,6 +430,66 @@ def test_tls_interception(cat, tmp_path):
                                                                           "certificate")).status is Status.WARN
     assert run(cat, "net.tls_interception", make_host(tmp_path), tls_net("Acme Corp Proxy CA")).status is Status.WARN
     assert run(cat, "net.tls_interception", make_host(tmp_path), FakeNet()).summary.startswith("None of the test sites")
+
+
+def pem(der: bytes, kind="CERTIFICATE") -> str:
+    return f"-----BEGIN {kind}-----\n{base64.encodebytes(der).decode()}-----END {kind}-----\n"
+
+
+def test_the_certificate_that_vouches_is_told_by_itself_never_by_its_names(cat, tmp_path):
+    """The guide took every certificate added here with the issuer's names for the interceptor's. The test now says which
+    one a site's own was verified by, and only where that is a sign of interception."""
+    proxy, twin, d = b"0\x82proxy" * 20, b"0\x82twin" * 20, "/usr/local/share/ca-certificates"
+    files = {f"{d}/proxy.crt": pem(proxy), f"{d}/twin.crt": pem(twin), f"{d}/both.crt": pem(twin) + pem(proxy),
+             f"{d}/trusted.crt": pem(proxy + b"0\x0ctrust settings", "TRUSTED CERTIFICATE")}
+
+    def seen(where, issuer, root=proxy, site="www.wikipedia.org", more=()):
+        peer = TlsPeer(site, True, {"organizationName": issuer}, root=root)
+        o = run(cat, "net.tls_interception", make_host(tmp_path / where, files={**files, **dict(more)}), FakeNet(tls={site: peer}),
+                {**SETTINGS, "tls_sites": [site]})
+        return [(e.kind, e.value) for e in o.evidence if e.label == ADDED_ROOT]
+    # both files with only that certificate; one that holds another too would take that with it
+    assert seen("a", "Acme, Inc") == [("path", f"{d}/proxy.crt"), ("path", f"{d}/trusted.crt")]
+    assert seen("b", "Kaspersky Lab", site="intranet.example.org") == seen("c", "Kaspersky Lab")
+    # not known (an older Python), a root that isn't one of these, a public issuer, a site of the user's own list
+    assert not seen("d", "Acme, Inc", root=b"") and not seen("e", "Acme, Inc", root=b"0\x82other" * 20)
+    assert not seen("f", "Let's Encrypt") and not seen("g", "Acme, Inc", site="intranet.example.org")
+    # the distribution ships it too: it is trusted without these files
+    shipped = {"/usr/share/pki/ca-trust-source/ca-bundle.trust.p11-kit": "[p11-kit-object-v1]\n" + pem(twin) + "\n" + pem(proxy)}
+    assert not seen("h", "Acme, Inc", more=shipped.items())
+
+
+@pytest.mark.skipif(not shutil.which("openssl"), reason="openssl isn't installed")
+def test_a_connection_says_which_root_verified_it(tmp_path, monkeypatch):
+    """A real connection, on loopback: two roots with the same names are trusted, and one of them signed."""
+    def openssl(*args):
+        subprocess.run(["openssl", *args], check=True, capture_output=True, cwd=tmp_path, timeout=30)
+    key = ("-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes")
+    for ca in ("signs", "twin"):
+        openssl("req", "-x509", *key, "-days", "2", "-subj", "/O=Acme, Inc/CN=Acme Web Proxy", "-keyout", f"{ca}.key", "-out",
+                f"{ca}.crt", "-addext", "keyUsage=critical,keyCertSign,cRLSign")
+    openssl("req", *key, "-subj", "/CN=localhost", "-keyout", "site.key", "-out", "site.csr")
+    (tmp_path / "ext").write_text("subjectAltName=DNS:localhost\nauthorityKeyIdentifier=keyid\nbasicConstraints=critical,CA:FALSE\n")
+    openssl("x509", "-req", "-in", "site.csr", "-CA", "signs.crt", "-CAkey", "signs.key", "-CAcreateserial", "-days", "1",
+            "-extfile", "ext", "-out", "site.crt")
+    (tmp_path / "trusted.pem").write_text((tmp_path / "twin.crt").read_text() + (tmp_path / "signs.crt").read_text())
+    monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "trusted.pem"))
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(tmp_path / "site.crt", tmp_path / "site.key")
+
+    def answer(server):
+        conn, _ = server.accept()
+        with ctx.wrap_socket(conn, server_side=True) as tls:
+            tls.recv(1)
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        server.settimeout(20)
+        t = threading.Thread(target=answer, args=(server,), daemon=True)
+        t.start()
+        peer = online.RealNet().tls_peer("localhost", server.getsockname()[1])
+        t.join(20)
+    assert peer.verified, peer.error
+    assert peer.issuer["commonName"] == "Acme Web Proxy"
+    assert peer.root == ssl.PEM_cert_to_DER_cert((tmp_path / "signs.crt").read_text())
 
 
 def test_locally_added_roots_are_noted(cat, tmp_path):

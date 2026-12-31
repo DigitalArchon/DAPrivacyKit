@@ -430,15 +430,18 @@ def unmounted_unencrypted(check, scan, outcome):
                  "else: another operating system, an earlier installation, or a disk that isn't in use.", steps)
 
 
+# what removes a certificate that was added to the system's store, by family of distribution ({f}: its file, quoted)
+REMOVE_ROOT = {"debian": "sudo rm {f} && sudo update-ca-certificates --fresh",
+               "fedora": "sudo rm {f} && sudo update-ca-trust", "arch": "sudo trust anchor --remove {f}",
+               "suse": "sudo rm {f} && sudo update-ca-certificates"}
+
+
 @guide("net.local_root_certs")
 def local_root_certs(check, scan, outcome):
     """What each added root certificate is, and the commands that remove one and rebuild the store."""
     from ..network import local_roots
     roots = local_roots(scan)
-    fam = family(scan)
-    remove = {"debian": "sudo rm {f} && sudo update-ca-certificates --fresh",
-              "fedora": "sudo rm {f} && sudo update-ca-trust", "arch": "sudo trust anchor --remove {f}",
-              "suse": "sudo rm {f} && sudo update-ca-certificates"}.get(fam or "")
+    remove = REMOVE_ROOT.get(family(scan) or "")
     steps = [
         Step("See what each one is",
              "The subject and issuer name who made it, the dates say for how long it counts. Ones you may know: a "
@@ -1510,60 +1513,94 @@ def nxdomain_rewrite(check, scan, outcome):
 
 @guide("net.tls_interception")
 def tls_interception(check, scan, outcome):
-    from ..network import root_names
-    from ..online import INTERCEPTOR, PUBLIC_CA, local_roots
-    issuers = []
-    for e in outcome.evidence:
-        m = re.search(r"issued by (.+)$", str(e.value or ""))
-        # a public one isn't what intercepts: the first site's was named as it where only some sites are intercepted
-        if m and m.group(1) not in issuers and (INTERCEPTOR.search(m.group(1))
-                                                or not issuers and not PUBLIC_CA.search(m.group(1))):
-            issuers.append(m.group(1))
-    m = re.search(r"issued by (.+?)\.?$", outcome.summary or "")
-    if m and m.group(1) not in issuers:
-        issuers.insert(0, m.group(1))
-    issuer = next((i for i in issuers if INTERCEPTOR.search(i)), issuers[0] if issuers else "")
-    word = re.split(r"[\s/,]+", issuer)[0] if issuer else ""
+    """What the test saw, how sure that is, and how to find what does it. A certificate gets a command that removes it only
+    where the sites' own were verified by it (online.ADDED_ROOT, told by the certificate itself): names tell nothing (two
+    can have the same, and one site's issuer says nothing of another's), and a command with a name to fill in is one that
+    can be run as it is. With none, the guide shows how to find out which it is."""
+    from ..online import ADDED_ROOT, INTERCEPTOR, PUBLIC_CA, local_roots
+    seen = [(e.label, m.group(1)) for e in outcome.evidence if (m := re.match(r"issued by (.+)$", str(e.value or "")))]
+    known = [(site, who) for site, who in seen if INTERCEPTOR.search(who)]
+    strange = [(site, who) for site, who in seen if not INTERCEPTOR.search(who) and not PUBLIC_CA.search(who)]
+    untrusted = [e.label for e in outcome.evidence if str(e.value or "").startswith("certificate not trusted")]
+    site, issuer = (known or strange or [("", "")])[0]
+    issuer = "" if issuer == "unknown" else issuer
     roots = local_roots(scan)
-    # the interceptor's own: those with the issuer's names, written as the check writes them. The others are somebody
-    # else's (a workplace's VPN, mkcert): the first three added here were given commands, whoever they belonged to
-    own = [f for f in roots[:20] if issuer and " / ".join(n for n in root_names(scan, f) if n) == issuer]
-    unsure = bool(roots) and not own
-    fam = family(scan)
-    remove = {"debian": ("sudo rm {f} && sudo update-ca-certificates --fresh", "/usr/local/share/ca-certificates/NAME.crt"),
-              "fedora": ("sudo rm {f} && sudo update-ca-trust", "/etc/pki/ca-trust/source/anchors/NAME.crt"),
-              "arch": ("sudo trust anchor --remove {f}", "/etc/ca-certificates/trust-source/anchors/NAME.crt"),
-              "suse": ("sudo rm {f} && sudo update-ca-certificates", "/etc/pki/trust/anchors/NAME.crt")}.get(fam or "")
-    intro = ("Certificates of the sites tested are issued by " + (issuer or "something other than their real "
-             "issuers") + ": something between this computer and the internet decrypts your HTTPS traffic, reads it "
-             "and re-encrypts it with a certificate of its own, which this computer has been told to trust.")
-    find = Step("Find what intercepts", "The issuer names the product. Antivirus suites (Kaspersky, ESET, "
-                "Bitdefender, Avast…) do it with their \"HTTPS scanning\" or \"web protection\"; workplace and school "
-                "networks with a proxy (Zscaler, Fortinet, Netskope…); a developer's own tool (mitmproxy, Charles) "
-                "left on. The command lists the root certificate on this computer that makes it trusted"
-                + (f"; the ones added locally here: {', '.join(roots[:6])}"
-                   + (f" and {len(roots) - 6} more" if len(roots) > 6 else "") + "." if roots else ".")
-                + (" The openssl commands say who each of those was issued to." if unsure else ""),
-                commands=[f"trust list | grep -i -B2 -A8 {shlex.quote(word)}" if word else "trust list"]
-                + ([f"openssl x509 -noout -subject -in {shlex.quote(f)}" for f in roots[:20]] if unsure else []))
-    cmds, which = [], ""
-    if remove:
-        # quoted: "Zscaler Root CA.crt" was three files as root
-        cmds = [remove[0].format(f=shlex.quote(f)) for f in own or [remove[1]]]
-        which = (f" (the app can't tell which of those added here it is: find the one issued to the product, and put its "
-                 f"file in the command instead of {remove[1]})") if unsure else \
-            "" if own else " (replace NAME with the file the command above shows)"
+    added = [f for f in evidence(outcome, ADDED_ROOT) if f in roots]
+    # what was seen, and no more than that: only an issuer known for it shows that something intercepts
+    intro = []
+    if known:
+        intro.append(f"Certificates of the sites tested are issued by {issuer}: something between this computer and the "
+                     "internet decrypts your HTTPS traffic, reads it and re-encrypts it with a certificate of its own, "
+                     "which this computer has been told to trust.")
+    if untrusted:
+        intro.append(f"This computer doesn't trust the certificate it was shown for {', '.join(untrusted)}. Something on "
+                     "the way may be intercepting, or a Wi-Fi sign-in page may be in the way: the test can't tell which. "
+                     "A browser stops at such a certificate with a warning: don't go past it.")
+    if strange and not known:
+        many, names = len(strange) > 1, list(dict.fromkeys(who for _, who in strange))
+        intro.append(f"The certificate{'s' if many else ''} of {', '.join(s for s, _ in strange)} {'are' if many else 'is'} "
+                     f"issued by {' and '.join('an issuer with no name' if n == 'unknown' else n for n in names)}, which "
+                     f"the app doesn't know as {'public certificate authorities' if len(names) > 1 else 'a public certificate authority'}. "
+                     "That may be something that intercepts, or a public one missing from the app's list: "
+                     + (f"what makes {'one of them' if many else 'it'} trusted here was added to this computer, which points "
+                        "to the first." if added else "the test can't tell which."))
+    text, commands = "", []
+    if not seen and not untrusted:
+        text = "Run the online test again to see which certificates this computer is shown."
+    if known or strange:
+        text = ("The issuer's name may be a product's. Antivirus suites (Kaspersky, ESET, Bitdefender, Avast…) intercept "
+                "with their \"HTTPS scanning\" or \"web protection\"; workplace and school networks with a proxy (Zscaler, "
+                "Fortinet, Netskope…); a developer's own tool (mitmproxy, Charles) left on. ")
+    if untrusted:
+        text += "On a Wi-Fi network with a sign-in page, sign in first, then run the test again. "
+    if issuer:
+        text += "The first command lists the certificates this computer trusts with that name. "
+        word = re.split(r"[\s/,]+", issuer)[0]
+        commands.append(f"trust list | grep -i -B2 -A8 {shlex.quote(word)}")
+    if added:
+        text += (f"What makes the certificates seen trusted here was added to this computer: {', '.join(added)}. The "
+                 "openssl command shows who it was issued to.")
+        commands += [f"openssl x509 -noout -subject -issuer -dates -in {shlex.quote(f)}" for f in added]
+    elif site and roots:
+        listed_here = roots[:20]
+        text += (f"{len(roots)} certificate{'s were' if len(roots) > 1 else ' was'} added to this computer, and the app "
+                 "couldn't tell that one of them makes the certificates seen trusted. The openssl commands say who "
+                 + ("each" if len(roots) <= 20 else "each of the first 20") + f" was issued to; the last one connects to "
+                 f"{site} once for each, with that one alone trusted: \"0 (ok)\" marks one that vouches for the certificate "
+                 "it shows. If none is marked, it is none of these.")
+        commands += [f"openssl x509 -noout -subject -in {shlex.quote(f)}" for f in listed_here]
+        commands.append(f"for f in {' '.join(shlex.quote(f) for f in listed_here)}; do printf '%s: ' \"$f\"; openssl "
+                        f"s_client -connect {shlex.quote(site + ':443')} -servername {shlex.quote(site)} -CAfile \"$f\" "
+                        "-partial_chain -no-CApath -no-CAstore </dev/null 2>/dev/null | grep -m1 'Verify return code' || "
+                        "echo; done")
+    find = Step("Find what intercepts" if known else "Find out whether something intercepts", text.strip(), commands=commands)
+    remove = REMOVE_ROOT.get(family(scan) or "")
+    if added:
+        which = ("; then, if the command above shows it is that program's, remove the certificate it added to this computer"
+                 + (" with the command below" if remove else " (how to depends on the distribution)"))
+    elif site and roots:
+        which = ("; then remove the certificate it added to this computer. The app doesn't know which that is, so it gives "
+                 "no command for it here: once the steps above have shown it, the guide of net.local_root_certs has the "
+                 "commands")
+    elif site:
+        which = "; no certificate was found where this computer keeps those added to it, so there is none to remove there"
+    else:
+        which = ""
     program = Step("If it is a program on this computer",
-                   "Turn off its HTTPS (SSL, TLS) scanning in its settings, or uninstall it; then remove its root "
-                   f"certificate from the system's store{which}"
-                   ". Firefox keeps a store of its own: Settings → Privacy & Security → Certificates → View "
-                   "Certificates → Authorities, delete the product's entry (with its scanning off first, or it adds it "
-                   "back).", commands=cmds)
+                   f"Turn off its HTTPS (SSL, TLS) scanning in its settings, or uninstall it{which}. Firefox keeps a store "
+                   "of its own: Settings → Privacy & Security → Certificates → View Certificates → Authorities, delete the "
+                   "product's entry (with its scanning off first, or it adds it back).",
+                   # quoted: "Zscaler Root CA.crt" was three files as root
+                   commands=[remove.format(f=shlex.quote(f)) for f in added] if remove else [])
     network = Step("If it is the network's", "A proxy on a workplace, school or hotel network reads your HTTPS "
-                   "traffic by design, and the certificate was installed by whoever manages this computer. Nothing on "
+                   "traffic by design" + (", and the certificate was installed by whoever manages this computer" if site
+                                          else "") + ". Nothing on "
                    "this computer undoes that: use another network for anything private, and treat what you do on "
                    "this one as read by its owner. Tor Browser (Tools…) tunnels past a proxy that lets it through.")
-    return Guide(check.id, "Stop HTTPS interception", intro, [find, program, network, _check_again(check.id)])
+    return Guide(check.id, "Stop HTTPS interception" if known else "Find out whether HTTPS is intercepted",
+                 " ".join(intro) or "Some websites' certificates weren't the ones expected. Something may be decrypting your "
+                 "HTTPS connections, or a Wi-Fi sign-in page may be in the way.",
+                 [find, program, network, _check_again(check.id)])
 
 
 @guide("net.upnp_forwards")

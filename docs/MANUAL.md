@@ -382,7 +382,8 @@ this computer's own address rather than the proxy's.
 
 What a test finds has a **Guide…** or **How to…** like any other problem, written for this computer from
 the test's own result: the VPN connection to change, by name; the connection IPv6 leaks through; the
-issuer that intercepts HTTPS and the command that removes its certificate; the program behind each port
+issuer of a certificate that isn't a site's usual one, and the command that removes a certificate added to this
+computer where the test saw that one used (otherwise how to find which it is); the program behind each port
 the router forwards; your router's page. Opening a guide never runs the test again. After applying a
 Guide… step (switching to a DNS provider that supports DNS over TLS, closing a service the internet
 reaches over IPv6), the row shows **couldn't be checked** until you run the test again, which the guide's

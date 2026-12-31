@@ -206,6 +206,19 @@ class TlsPeer:
     verified: bool
     issuer: dict = field(default_factory=dict)      # organizationName, commonName of the leaf's issuer
     error: str = ""
+    root: bytes = b""               # the certificate of this computer's store it was verified by (DER), when known
+
+
+def _verified_by(tls: ssl.SSLSocket) -> bytes:
+    """The certificate of this computer's store that a verified connection's chain ends at, as DER; b"" when Python
+    doesn't say. The socket gives the chain from Python 3.13, the object under it from 3.10 (3.12.3 tried, with two roots
+    of the same names: only the one that had signed was given)."""
+    try:
+        chain = (getattr(tls, "get_verified_chain", None) or tls._sslobj.get_verified_chain)()      # type: ignore[attr-defined]
+        last = chain[-1]
+        return last if isinstance(last, bytes) else ssl.PEM_cert_to_DER_cert(last.public_bytes())
+    except (AttributeError, IndexError, TypeError, ValueError, ssl.SSLError):
+        return b""
 
 
 # ------------------------------------------------------------------ the network
@@ -620,7 +633,7 @@ class RealNet(Net):
         def peer() -> TlsPeer:
             with socket.create_connection((host, port), timeout=timeout) as sock:
                 with ctx.wrap_socket(sock, server_hostname=host) as tls:
-                    return TlsPeer(host, True, _name(tls.getpeercert().get("issuer")))
+                    return TlsPeer(host, True, _name(tls.getpeercert().get("issuer")), root=_verified_by(tls))
         try:            # the name's lookup and each of its addresses, in `timeout` in all (as _open)
             return in_time(peer, timeout=OPEN_SLACK + timeout, stop=self.stop, name="tls")
         except NoAnswer:
