@@ -185,7 +185,10 @@ def test_log_emptied_and_rotated_copies_deleted(tmp_path, system, monkeypatch):
     log = host.root / "var/log"
     assert r["emptied"] == 1 and r["deleted"] == 2 and (log / "opensnitchd.log").read_text() == ""
     assert sorted(p.name for p in log.iterdir()) == ["opensnitchd.log", "opensnitchd.log.3", "syslog"]
-    assert r["ran"] == [helper._opensnitch_log_command()]
+    empty, delete = helper._opensnitch_log_commands()
+    assert r["ran"] == [empty, delete]
+    (log / "opensnitchd.log").write_text("x")
+    assert call("clear_opensnitch_log")["ran"] == [empty], "no copies were there: none is said to have been deleted"
 
 
 # ------------------------------------------------------------------ the window's settings, one key at a time

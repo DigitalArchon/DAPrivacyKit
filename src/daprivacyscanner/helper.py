@@ -2967,7 +2967,7 @@ OPENSNITCH_CONNECTIVITY = (
 )
 _OS_NAME = re.compile(r"^\.?[a-z0-9-]+(\.[a-z0-9-]+)+$")
 OPENSNITCH_LOG = "/var/log/opensnitchd.log"
-OPENSNITCH_LOGS = re.compile(r"^opensnitchd\.log(\.[0-9]+(\.(gz|xz|zst|bz2))?|-[0-9]{8}(\.(gz|xz|zst|bz2))?|\.old)$")
+OPENSNITCH_LOGS = re.compile(r"^opensnitchd\.log(\.[0-9]+(\.(gz|xz|zst|bz2))?|-[0-9]{8}(\.(gz|xz|zst|bz2))?|\.old)\Z")
 
 
 def _os_real_program(path: str, root: str) -> str | None:
@@ -3082,12 +3082,9 @@ EDITS["opensnitch"] = ({OPENSNITCH_CONFIG: _opensnitch_config}, _keys(LogLevel="
                        ["opensnitch"])
 
 
-# after a command that says in globs what the helper does itself, by stricter patterns (_delete_files)
-ROUGHLY = "     # roughly: only files it recognises as these logs are deleted, never links"
-
-
-def _opensnitch_log_command() -> str:
-    return f"truncate -s 0 {OPENSNITCH_LOG}; rm -f /var/log/opensnitchd.log{{.[0-9]*,-[0-9]*,.old}}" + ROUGHLY
+def _opensnitch_log_commands() -> tuple[str, str]:
+    """Emptying the log, and deleting its rotated copies."""
+    return f"truncate -c -s 0 {OPENSNITCH_LOG}", _delete_command("/var/log", OPENSNITCH_LOGS)
 
 
 def clear_opensnitch_log(args: dict) -> dict:
@@ -3110,8 +3107,7 @@ def clear_opensnitch_log(args: dict) -> dict:
         finally:
             os.close(fd)
     deleted = _delete_files("/var/log", OPENSNITCH_LOGS)
-    if emptied or deleted:
-        DID.append(_opensnitch_log_command())
+    DID.extend(c for c, done in zip(_opensnitch_log_commands(), (emptied, deleted)) if done)
     return {"emptied": emptied, "deleted": deleted}
 
 
@@ -6927,20 +6923,34 @@ def _delete_files(directory: str, pattern: re.Pattern) -> int:
     return n
 
 
-CRASH_DUMPS = (("/var/lib/systemd/coredump", re.compile(r"^core\."), "core.*"),
-               ("/var/crash", re.compile(r"\.(crash|upload|uploaded)$"), "*.crash *.upload *.uploaded"))
+def _delete_command(directory: str, pattern: re.Pattern, folders: re.Pattern | None = None) -> str:
+    """What _delete_files does, as a command that deletes the same files and no other (a test runs both): the regular
+    files right in `directory`, or in the folders of it `folders` matches, whose names `pattern` matches; never a link.
+    Made from the patterns themselves, which are written as find reads them too (it matches the whole path). It was an
+    `rm` with globs, which took in more (syslog.1.keep, links), and a remark beside it that copying it didn't heed."""
+    def ere(p: re.Pattern) -> str:
+        text = p.pattern
+        return (text[1:] if text.startswith("^") else "[^/]*" + text).removesuffix(r"\Z") + \
+            ("" if text.endswith(r"\Z") else "[^/]*")
+    depth = "-maxdepth 1" if folders is None else "-mindepth 2 -maxdepth 2"
+    path = "/".join([directory.replace(".", r"\."), *([ere(folders)] if folders is not None else []), ere(pattern)])
+    return f"find {directory} {depth} -type f -regextype posix-extended -regex {shlex.quote(path)} -delete"
+
+
+CRASH_DUMPS = (("/var/lib/systemd/coredump", re.compile(r"^core\.")),
+               ("/var/crash", re.compile(r"\.(crash|upload|uploaded)\Z")))
 
 
 def _crash_dump_commands() -> list[str]:
     """The deletions as commands, by pattern: the files' names are never listed (they name the programs
     that crashed)."""
-    return [f"rm -f {' '.join(f'{d}/{g}' for g in globs.split())}" for d, _, globs in CRASH_DUMPS]
+    return [_delete_command(d, pattern) for d, pattern in CRASH_DUMPS]
 
 
 def clear_crash_dumps(args: dict) -> dict:
     _must_be_root()
     n = 0
-    for (directory, pattern, _), command in zip(CRASH_DUMPS, _crash_dump_commands()):
+    for (directory, pattern), command in zip(CRASH_DUMPS, _crash_dump_commands()):
         deleted = _delete_files(directory, pattern)
         if deleted:
             DID.append(command)
@@ -6955,13 +6965,14 @@ SYSLOG_NAMES = ("syslog", "messages", "auth.log", "kern.log", "user.log", "daemo
                 "spooler", "mail.log", "mail.err", "mail.warn", "mail.info", "cron", "cron.log",
                 "syslog.log", "messages.log", "messages-kv.log", "everything.log", "kernel.log", "crond.log", "debug.log",
                 "errors.log", "acpid.log", "iptables.log", "lpr.log", "news.log", "ppp.log", "uucp.log")
-SYSLOG_FILES = re.compile(r"^(" + "|".join(re.escape(n) for n in SYSLOG_NAMES) + r")"
-                          r"(\.[0-9]+(\.(gz|xz|zst|bz2))?|-[0-9]{8}(\.(gz|xz|zst|bz2))?|\.old)?$")
+# (re.escape would write "\-", which find's regular expressions don't define: _delete_command)
+SYSLOG_FILES = re.compile(r"^(" + "|".join(n.replace(".", r"\.") for n in SYSLOG_NAMES) + r")"
+                          r"(\.[0-9]+(\.(gz|xz|zst|bz2))?|-[0-9]{8}(\.(gz|xz|zst|bz2))?|\.old)?\Z")
 SYSLOG_DAEMONS = ("rsyslog.service", "syslog-ng.service", "syslog-ng@default.service")
 
 
 def _syslog_command() -> str:
-    return "rm -f /var/log/{" + ",".join(SYSLOG_NAMES) + "}{,.[0-9]*,-[0-9]*,.old}" + ROUGHLY
+    return _delete_command("/var/log", SYSLOG_FILES)
 
 
 def clear_syslog(args: dict) -> dict:
@@ -7000,8 +7011,8 @@ def snapper_cleanup(args: dict) -> dict:
 
 
 JOURNAL_DIR = "/var/log/journal"
-_JOURNAL_FILE = re.compile(r"\.journal~?$")
-_JOURNAL_FOLDER = re.compile(r"^[0-9a-f]{32}(\.[A-Za-z0-9_.-]+)?$")     # the machine id, a namespace after a dot
+_JOURNAL_FILE = re.compile(r"\.journal~?\Z")
+_JOURNAL_FOLDER = re.compile(r"^[0-9a-f]{32}(\.[A-Za-z0-9_.-]+)?\Z")    # the machine id, a namespace after a dot
 
 
 def _journald_writes_to(prefix: str) -> bool:
@@ -7026,7 +7037,7 @@ def _journald_writes_to(prefix: str) -> bool:
 
 
 def _journal_files_command() -> str:
-    return f"rm -f {JOURNAL_DIR}/*/*.journal {JOURNAL_DIR}/*/*.journal~" + ROUGHLY
+    return _delete_command(JOURNAL_DIR, _JOURNAL_FILE, _JOURNAL_FOLDER)
 
 
 def clear_journal_files(args: dict) -> dict:
@@ -7265,7 +7276,7 @@ def planned(request: str, args: dict, home: str | None = None) -> list[str]:
         elif request == "clear_syslog":
             out.append(_syslog_command())
         elif request == "clear_opensnitch_log":
-            out.append(_opensnitch_log_command())
+            out += _opensnitch_log_commands()
         elif request == "opensnitch_rules":
             out += [q(argv) for argv in HOOKS["opensnitch"]["run"]]
         elif request == "snapper_cleanup":

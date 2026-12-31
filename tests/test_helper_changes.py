@@ -294,10 +294,62 @@ def test_clear_crash_dumps_deletes_only_dumps(root, tmp_path):
     os.symlink(secret, root / "var/crash/link.crash")
     # what it ran, by pattern (the files' names say which programs crashed, and aren't listed), as the dry run showed
     assert call("clear_crash_dumps") == {"deleted": 2, "ran": helper.planned("clear_crash_dumps", {})}
-    assert helper.planned("clear_crash_dumps", {}) == ["rm -f /var/lib/systemd/coredump/core.*",
-                                                        "rm -f /var/crash/*.crash /var/crash/*.upload /var/crash/*.uploaded"]
+    find = "find {} -maxdepth 1 -type f -regextype posix-extended -regex '{}' -delete"
+    assert helper.planned("clear_crash_dumps", {}) == [
+        find.format("/var/lib/systemd/coredump", r"/var/lib/systemd/coredump/core\.[^/]*"),
+        find.format("/var/crash", r"/var/crash/[^/]*\.(crash|upload|uploaded)")]
     assert keep.exists() and secret.exists()
     assert call("clear_crash_dumps") == {"deleted": 0}                            # nothing deleted: nothing ran
+
+
+MACHINE = "0123456789abcdef0123456789abcdef"
+DELETED_AND_KEPT = {
+    "clear_crash_dumps": (["/var/lib/systemd/coredump/core.x.1000.zst", "/var/crash/_usr_bin_x.1000.crash", "/var/crash/a b.uploaded"],
+                          ["/var/lib/systemd/coredump/score.x", "/var/lib/systemd/coredump/coreX", "/var/crash/x.crash.keep",
+                           "/var/crash/README", "/var/crash/old/x.crash", "/var/crash/x.crash\n"]),
+    "clear_syslog": (["/var/log/syslog", "/var/log/syslog.1", "/var/log/syslog.2.gz", "/var/log/messages-20261001.xz",
+                      "/var/log/messages-kv.log", "/var/log/mail.err.old", "/var/log/auth.log"],
+                     ["/var/log/syslog.1.keep", "/var/log/syslog.", "/var/log/syslog-1", "/var/log/syslog.1\n", "/var/log/authXlog",
+                      "/var/log/messages-2026100", "/var/log/Xorg.0.log", "/var/log/mysyslog", "/var/log/apt/syslog", "/var/log/debugger"]),
+    "clear_opensnitch_log": (["/var/log/opensnitchd.log.1", "/var/log/opensnitchd.log.2.gz", "/var/log/opensnitchd.log-20261001",
+                              "/var/log/opensnitchd.log.old"],
+                             ["/var/log/opensnitchd.log", "/var/log/opensnitchd.log.1.keep", "/var/log/opensnitchd.log-x", "/var/log/syslog"]),
+    "clear_journal_files": ([f"/var/log/journal/{MACHINE}/system.journal", f"/var/log/journal/{MACHINE}/system@1-2.journal~",
+                             f"/var/log/journal/{MACHINE}.name-space/user-1000.journal"],
+                            [f"/var/log/journal/{MACHINE}/notes.txt", f"/var/log/journal/{MACHINE}/x.journal.keep",
+                             "/var/log/journal/backup/system.journal", f"/var/log/journal/{MACHINE}/old/system.journal",
+                             "/var/log/journal/x.journal", f"/var/log/journal/{MACHINE.upper()}/system.journal"])}
+LINKS = {"clear_crash_dumps": "/var/crash/link.crash", "clear_syslog": "/var/log/syslog.9", "clear_opensnitch_log": "/var/log/opensnitchd.log.9",
+         "clear_journal_files": f"/var/log/journal/{MACHINE}/link.journal"}
+
+
+@pytest.mark.parametrize("action", DELETED_AND_KEPT)
+def test_the_command_shown_deletes_what_the_helper_deleted(root, tmp_path, action):
+    """History shows each deletion as a command to copy. Its globs took in more than the helper deletes (syslog.1.keep, a
+    link, any folder of the journal's), with a remark beside them that nothing heeds. Both are run here, on two copies."""
+    gone, kept = DELETED_AND_KEPT[action]
+    other = tmp_path / "copy"
+    for tree in (root, other):
+        for path in (*gone, *kept):
+            write(tree, path, "x")
+        (tree / LINKS[action].lstrip("/")).symlink_to(tmp_path / "outside")         # by its name it would go: it is kept
+        (tree / "proc").mkdir()                                                     # (journald isn't running)
+        if action == "clear_journal_files":                                         # nor is a folder that is a link gone into
+            write(tree, "/elsewhere/system.journal", "x")
+            (tree / "var/log/journal" / MACHINE[::-1]).symlink_to(tree / "elsewhere")
+    (tmp_path / "outside").write_text("kept")
+
+    def left(tree):
+        return sorted((str(p.relative_to(tree)), p.stat().st_size) for p in tree.rglob("*") if p.is_file() and "var/lib/dapr" not in str(p))
+    before = left(root)
+    ran = call(action)["ran"]
+    assert ran == helper.planned(action, {}) and {f"/{p}" for p, _ in before} - {f"/{p}" for p, _ in left(root)} == set(gone)
+    for command in ran:
+        there = command.replace("/var/", f"{other}/var/")
+        assert "/var/" not in there.replace(f"{other}/var/", ""), "nothing outside the copy"
+        assert "#" not in command
+        subprocess.run(["sh", "-c", there], check=True, timeout=20)
+    assert left(other) == left(root)
 
 
 def test_clear_syslog_only_its_files_and_never_while_it_runs(root, tmp_path):

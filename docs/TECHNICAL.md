@@ -1065,8 +1065,9 @@ keeps, gives the commands for all of them, and refuses an option that would leav
   traffic watch's lookups go into a memory file (memfd), never /tmp.
 - **What it did.** Every change answers with `ran`: each command it ran, in order, quoted for a shell (a
   setting written straight to its file, a sysctl or a tmpfs mount, as the command that does the same;
-  crash dumps deleted as `rm -f` by pattern, never by name; a file a revert restores from the journal as a
-  `#` line, since no command does the same), and `files`, the paths it wrote. Reads aren't listed. History
+  files deleted by their names' pattern (crash dumps, logs, journals), never listed, as the `find … -delete` that
+  deletes the same ones and no other, made from the pattern itself: `_delete_command`; a file a revert restores from
+  the journal as a `#` line, since no command does the same), and `files`, the paths it wrote. Reads aren't listed. History
   shows them.
 - **Lifetime.** One authorisation covers a scan and the fixes after it. Access ends when the user drops
   it, after 5 idle minutes (`server.ADMIN_IDLE`, looked at every few seconds by a timer of the session's own, not
