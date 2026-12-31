@@ -28,8 +28,8 @@ work fully offline.
   passed over. Caches and histories every computer has are listed apart and cleaned, not counted.
 - **Fixes what it safely can.** A fix shows its dry run first: every setting, file and command. Settings
   changes, including the ones made as administrator, are recorded and can be reverted from History; deleting
-  caches and histories can't be undone, so each is confirmed on its own. *Easy fixes…* gathers the ones that
-  cost you nothing, or next to nothing.
+  caches and histories can't be undone, so what will be deleted is listed and you confirm it first. *Easy
+  fixes…* gathers the ones that cost you nothing, or next to nothing.
 - **Guides you through the rest.** What needs your decisions, a passphrase or a restart is a step-by-step
   guide for this machine, each change shown and confirmed on its own; what the app shouldn't do for you is
   explained, with the commands.

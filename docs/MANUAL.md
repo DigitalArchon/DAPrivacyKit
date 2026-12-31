@@ -274,10 +274,10 @@ Each problem's details offer one of these buttons:
 
 | Button | What happens |
 |---|---|
-| **Fix…** | An automatic fix. You see exactly what it will change (the dry run), then confirm once. It can be reverted from History. |
+| **Fix…** | An automatic fix. You see exactly what it will change (the dry run), then confirm once. The settings it changes can be reverted from History; anything it deletes can't, so the dry run marks that, and you tick that you understand it. |
 | **Guide…** | A step-by-step guide. Each step explains itself and its side effects. Steps the app can do have their own options, each shown and confirmed on its own. Steps that need you (a passphrase, a disk setting) give you the exact commands to run. |
 | **How to…** | Instructions for this computer that you carry out yourself. The app doesn't make these changes (for example, encrypting a disk). |
-| **Clean…** | Deletes caches or history. You see each place first, and confirm separately, because deleting can't be undone. |
+| **Clean…** | Deletes caches or history. You see each place first, and one tick confirms the whole list, because deleting can't be undone. |
 | **Set up…** | Sets up an optional feature (section 10). |
 
 Some rows say **no fix here** and explain why, and what you can do instead. Every problem the scan or
@@ -293,17 +293,19 @@ stops it, with nothing changed, and Apply works once you have closed it.
 so and changes nothing: open the fix again to see what it would do now.
 
 **After a fix is applied**, a dialog shows exactly what it did: each step, the commands it ran, the lines
-it wrote, and the command that undoes it by hand. The same is kept in History (section 6). A fix that
-fails part-way is rolled back; if it had already changed something, the dialog shows what was put back,
-and the attempt stays in History, marked failed.
+it wrote, and the command that undoes it by hand. The same is kept in History (section 6). When a fix
+fails part-way, the app tries to put back what it had already changed. The dialog then shows what was put
+back and what couldn't be, and the attempt stays in History, marked failed, where you can try again to
+revert the rest. Anything it had already deleted stays deleted.
 
 ### Easy fixes…
 
 After a scan, **Easy fixes…** in the summary gathers the fixes that cost you nothing or next to nothing:
-no questions, nothing you would notice day to day, and all revertible. Each one says what it does and
-what it costs. Untick any you don't want, look over the dry run, and apply. Anything that deletes files
-is confirmed on its own, by name. Each fix is applied separately and appears separately in History, and
-when they are done, a dialog lists every one with what it did.
+no questions, and nothing you would notice day to day. Each one says what it does and what it costs. The
+settings they change can be reverted from History; what some of them delete can't be brought back. Untick
+any you don't want, look over the dry run, and apply. If any of those you keep deletes files, the dialog
+lists everything that will be deleted, and one tick confirms it all. Each fix is applied separately and
+appears separately in History, and when they are done, a dialog lists every one with what it did.
 
 If your disk isn't encrypted, the Easy fixes dialog starts with what to do meanwhile: ways to keep the
 most sensitive things off the unencrypted disk until you can encrypt it.
