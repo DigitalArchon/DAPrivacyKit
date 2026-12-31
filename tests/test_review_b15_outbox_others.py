@@ -8,7 +8,9 @@ import threading
 from pathlib import Path
 
 import pytest
+from daprivacyscanner import report
 from daprivacyscanner.tools import metadata as M
+from daprivacyscanner.tools import transfer
 from test_review_b15_outbox_gone import box  # noqa: F401
 from test_review_b15_outbox_moves import OLD, names, put_in
 from test_review_b15_outbox_originals import told
@@ -243,7 +245,9 @@ DISKS = """
 import json, os, subprocess, sys, threading, time
 from pathlib import Path
 from daprivacyscanner.host import Host, SystemRunner
+from daprivacyscanner import report
 from daprivacyscanner.tools import metadata as M
+from daprivacyscanner.tools import transfer
 
 top, how = Path(sys.argv[1]), sys.argv[2]
 home = top / "home"; box = home / "Outbox"; cleaned, originals = box / "Cleaned", box / "Originals"
@@ -304,3 +308,29 @@ def test_the_worker_isnt_ended_by_one_that_opens_the_file(tmp_path):
         stop.set()
         t.join()
     assert not M._being_written(f)
+
+
+# ------------------------------------------------------------------ the other places that take back what they couldn't write to its end
+
+@pytest.mark.parametrize("what", ["a download", "a report"])
+@pytest.mark.parametrize("saved", [False, True])
+def test_a_copy_that_isnt_finished_takes_its_own_away(tmp_path, monkeypatch, what, saved):
+    """Into a folder of the user's, by a name that others can see: a file that was saved over it meanwhile was deleted when the disk was full."""
+    (tmp_path / "from").write_text("a download")
+    d, at = tmp_path / "to", tmp_path / "to" / "a.txt"
+    d.mkdir()
+
+    def full(fd):
+        if saved:
+            (tmp_path / "new").write_text(OTHERS)
+            os.replace(tmp_path / "new", at)
+        raise OSError(errno.ENOSPC, "No space left on device")
+    monkeypatch.setattr(os, "fsync", full)
+    src, folder = os.open(tmp_path / "from", os.O_RDONLY), os.open(d, os.O_RDONLY)
+    try:
+        with pytest.raises(OSError, match="No space"):
+            transfer._copy(src, folder, "a.txt", 0o600) if what == "a download" else report.save(d, "a.txt", "a report")
+    finally:
+        os.close(src)
+        os.close(folder)
+    assert names(d) == (["a.txt"] if saved else []) and (not saved or at.read_text() == OTHERS)

@@ -3,7 +3,7 @@
 A program on trial, a browser or a Box can make a folder inside a folder thousands of times over. os.fwalk and
 shutil.rmtree keep a descriptor open for every level they are in, so at about a thousand (a process's usual limit) both
 gave up part of the way: ~/TempBrowser stayed open with its files as they were, and a discarded trial stayed (the review
-of 0.1.0b14). `descend` keeps KEPT descriptors at most: deeper than that it comes back up through "..", and only when
+of 2026-12-28). `descend` keeps KEPT descriptors at most: deeper than that it comes back up through "..", and only when
 that is the folder it went down from.
 
 Never through a link, and never into anything mounted inside: another filesystem (a vault, a share, a drive), or a
@@ -374,6 +374,15 @@ def changed(st: os.stat_result) -> tuple[int, int]:
     """What tells whether something was saved in a file since: when it was last written to, and its size. Of a folder, nothing: it
     changes as what is in it goes. (Not when its entry last changed: that is so when another name of it goes.)"""
     return (0, 0) if stat.S_ISDIR(st.st_mode) else (st.st_mtime_ns, st.st_size)
+
+
+def drop_own(fd: int, name: str, dir_fd: int) -> None:
+    """A file that couldn't be written to its end gone again, `fd` being open on it: not what another program has put there by its name since."""
+    try:
+        if os.path.samestat(os.fstat(fd), os.stat(name, dir_fd=dir_fd, follow_symlinks=False)):
+            os.unlink(name, dir_fd=dir_fd)
+    except OSError:
+        pass
 
 
 def empty(folder: int, dev: int | None = None, only: dict[int, tuple[int, int]] | None = None) -> None:

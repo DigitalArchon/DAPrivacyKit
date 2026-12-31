@@ -37,7 +37,7 @@ def outbox_units(config_home: Path, command: list[str]) -> dict[Path, str]:
 
 
 def outbox_unit_is(there: str | None, text: str) -> bool:
-    """Whether a unit that is there is `text`'s, or as versions before 0.1.0b15 wrote that: it works, and nobody has to set the Outbox up again for STOPS_SOON."""
+    """Whether a unit that is there is `text`'s, or as versions before 0.1.0b14 wrote that: it works, and nobody has to set the Outbox up again for STOPS_SOON."""
     return there in (text, text.replace(STOPS_SOON, ""))
 
 

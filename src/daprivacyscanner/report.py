@@ -5,7 +5,6 @@ what it was before and how to undo it by hand), for the user to keep as a backup
 
 from __future__ import annotations
 
-import contextlib
 import errno
 import ipaddress
 import json
@@ -20,6 +19,7 @@ from itertools import islice
 from pathlib import Path
 from typing import Any, Callable, Iterable, TypeVar, cast
 
+from . import trees
 from .catalogue import Catalogue, default_path
 from .history import NOT_KEPT_LABELS, NOT_KEPT_VALUE, undone_kept
 from .host import Host, Unreadable, unescape_mount
@@ -1526,16 +1526,15 @@ def save(folder: Path, name: str, text: str) -> tuple[str, int]:
                              dir_fd=dfd)
             except FileExistsError:
                 continue
-            try:
-                with os.fdopen(fd, "wb") as f:
+            with os.fdopen(fd, "wb") as f:
+                try:
                     f.write(data)
                     f.flush()
                     os.fsync(f.fileno())
                     mode = stat.S_IMODE(os.fstat(f.fileno()).st_mode)
-            except BaseException:
-                with contextlib.suppress(OSError):
-                    os.unlink(target, dir_fd=dfd)
-                raise
+                except BaseException:
+                    trees.drop_own(f.fileno(), target, dfd)
+                    raise
             return target, mode
     finally:
         os.close(dfd)

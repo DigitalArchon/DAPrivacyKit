@@ -51,7 +51,7 @@ B13_ENTRY = {"id": "e1", "check_id": "net.hidden_ssid", "title": B13_TITLE, "app
 B13_REPORT = {"started": 3, "context": {"values": {}, "desktop": {"label": "GNOME"}}, "results": {}, "modifiers": {}, "undone": [{
     "entry_id": "e1", "check_id": "net.hidden_ssid", "title": B13_TITLE, "applied": 1, "undone_since": 3, "severity": 3,
     "changed_back": ["Orchid Partners: 802-11-wireless.hidden is yes again (the fix set no)"]}]}
-# and what 0.1.0b14 made of the report: it cleaned one of the two places
+# and what 0.1.0b14, as it was first built, made of the report: it cleaned one of the two places
 B14_REPORT = {**B13_REPORT, "undone": [{**B13_REPORT["undone"][0], "changed_back": [
     "Saved connection: 802-11-wireless.hidden is yes again (the fix set no)"]}]}
 

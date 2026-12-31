@@ -728,7 +728,7 @@ def test_a_folder_by_two_paths_is_one_to_the_rule(tmp_path, cat, saves, stopped)
 
 @pytest.mark.skipif(not shutil.which("systemd-tmpfiles"), reason="needs systemd-tmpfiles")
 def test_a_rule_that_has_two_paths_for_one_is_said_as_it_works_and_put_right(tmp_path, cat):
-    """As 0.1.0b14 and before wrote it."""
+    """As 0.1.0b13 and before wrote it."""
     h = linked(tmp_path, REC, rule=f"e ~/{REC} - - - cmM:90d\n{OUTER_30}\n")
     o, opts = looked(cat, h)
     assert o.status is Status.PASS and o.summary.startswith("2 screenshots") and "at most 30 days" in o.summary            # (both go after 30)
