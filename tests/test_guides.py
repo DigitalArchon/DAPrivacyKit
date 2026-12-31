@@ -1623,10 +1623,49 @@ def test_nxdomain_guide_points_at_the_router_when_it_answers(cat, tmp_path):
     assert g.steps[1].title == "Or turn it off at the provider" and not g.steps[1].commands
 
 
+def _with_roots(where, subjects, os_release="ID=ubuntu\nID_LIKE=debian\n"):
+    """A machine with root certificates added: path -> its subject as openssl prints it (None: it can't read the file)."""
+    asked = {("openssl", "x509", "-noout", "-subject", "-nameopt", "RFC2253", "-in", str(where / "root" / p.lstrip("/"))):
+             CommandResult((), 0, f"subject={s}\n") if s else CommandResult((), 1, "", "Could not read certificate")
+             for p, s in subjects.items()}
+    pem = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+    return make_host(where, files={"/etc/os-release": os_release, **{p: pem for p in subjects}}, commands=asked)
+
+
+def test_tls_interception_guide_removes_only_the_interceptors_root(cat, tmp_path):
+    """The commands were built from the first three certificates added here, whoever they belonged to: run as shown, they
+    removed a workplace's or mkcert's. Only one with the issuer's own names gets a command."""
+    d = "/usr/local/share/ca-certificates"
+    others = {f"{d}/a-mkcert.crt": "CN=mkcert alice@box,O=mkcert development CA", f"{d}/b-corp.crt": "CN=Acme VPN CA,O=Acme\\, Inc",
+              f"{d}/c-unreadable.crt": None}
+    seen = "Acme, Inc / Acme Web Proxy"
+    out = Outcome(Status.WARN, "Some certificates come from issuers the app doesn't recognise as public; check they aren't "
+                  "an interception product.", [Evidence.val("www.wikipedia.org", f"issued by {seen}")])
+    g = _advice(cat, _with_roots(tmp_path / "a", {**others, f"{d}/z-proxy.crt": "CN=Acme Web Proxy,O=Acme\\, Inc"}),
+                "net.tls_interception", out)
+    assert g.steps[1].commands == [f"sudo rm {d}/z-proxy.crt && sudo update-ca-certificates --fresh"]
+    assert g.steps[0].commands == ["trust list | grep -i -B2 -A8 Acme"] and "NAME" not in g.steps[1].text
+    # none has them (the same organisation's other certificate isn't it), or no issuer was seen: how to tell, and a
+    # command that names none of them
+    untrusted = Outcome(Status.WARN, "Certificates of www.wikipedia.org aren't trusted: something in between may be "
+                        "intercepting (or a Wi-Fi sign-in page is in the way).",
+                        [Evidence.val("www.wikipedia.org", "certificate not trusted: self-signed certificate")])
+    for name, o in (("b", out), ("c", untrusted)):
+        g = _advice(cat, _with_roots(tmp_path / name, others), "net.tls_interception", o)
+        assert g.steps[1].commands == [f"sudo rm {d}/NAME.crt && sudo update-ca-certificates --fresh"], name
+        assert "can't tell which" in g.steps[1].text and f"{d}/NAME.crt" in g.steps[1].text
+        assert g.steps[0].commands[1:] == [f"openssl x509 -noout -subject -in {f}" for f in others]
+        assert "who each of those was issued to" in g.steps[0].text
+    # one site is intercepted and the first isn't: its issuer is a public one, whose certificate, added here, stays
+    mixed = Outcome(Status.WARN, out.summary, [Evidence.val("www.mozilla.org", "issued by DigiCert Inc / DigiCert TLS CA1"), *out.evidence])
+    g = _advice(cat, _with_roots(tmp_path / "d", {f"{d}/digicert.crt": "CN=DigiCert TLS CA1,O=DigiCert Inc",
+                                                  f"{d}/z-proxy.crt": "CN=Acme Web Proxy,O=Acme\\, Inc"}), "net.tls_interception", mixed)
+    assert g.steps[1].commands == [f"sudo rm {d}/z-proxy.crt && sudo update-ca-certificates --fresh"] and seen in g.intro
+
+
 def test_tls_interception_guide_names_the_issuer_and_the_root_to_remove(cat, tmp_path):
-    host = make_host(tmp_path, files={"/etc/os-release": "ID=ubuntu\nID_LIKE=debian\n",
-                                      "/usr/local/share/ca-certificates/kaspersky.crt":
-                                          "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"})
+    kaspersky = "CN=Kaspersky Anti-Virus Personal Root"
+    host = _with_roots(tmp_path, {"/usr/local/share/ca-certificates/kaspersky.crt": kaspersky})
     out = Outcome(Status.FAIL, "HTTPS is decrypted on the way: certificates are issued by Kaspersky Anti-Virus Personal Root.",
                   [Evidence.val("www.wikipedia.org", "issued by Kaspersky Anti-Virus Personal Root")])
     g = _advice(cat, host, "net.tls_interception", out)
@@ -1638,11 +1677,9 @@ def test_tls_interception_guide_names_the_issuer_and_the_root_to_remove(cat, tmp
     assert g.steps[1].commands == ["sudo rm /etc/pki/ca-trust/source/anchors/NAME.crt && sudo update-ca-trust"]
     assert "replace NAME" in g.steps[1].text
     # a file name with spaces is one argument: unquoted, root removed ./Root and ./CA.crt as well
-    host = make_host(tmp_path / "c", files={"/etc/os-release": "ID=ubuntu\nID_LIKE=debian\n",
-                                            "/usr/local/share/ca-certificates/Zscaler Root CA.crt":
-                                                "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"})
+    host = _with_roots(tmp_path / "c", {"/usr/local/share/ca-certificates/Kaspersky Root CA.crt": kaspersky})
     g = _advice(cat, host, "net.tls_interception", out)
-    assert g.steps[1].commands == ["sudo rm '/usr/local/share/ca-certificates/Zscaler Root CA.crt' && "
+    assert g.steps[1].commands == ["sudo rm '/usr/local/share/ca-certificates/Kaspersky Root CA.crt' && "
                                    "sudo update-ca-certificates --fresh"]
 
 

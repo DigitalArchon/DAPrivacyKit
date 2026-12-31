@@ -1510,11 +1510,14 @@ def nxdomain_rewrite(check, scan, outcome):
 
 @guide("net.tls_interception")
 def tls_interception(check, scan, outcome):
-    from ..online import INTERCEPTOR, local_roots
+    from ..network import root_names
+    from ..online import INTERCEPTOR, PUBLIC_CA, local_roots
     issuers = []
     for e in outcome.evidence:
         m = re.search(r"issued by (.+)$", str(e.value or ""))
-        if m and m.group(1) not in issuers and (INTERCEPTOR.search(m.group(1)) or not issuers):
+        # a public one isn't what intercepts: the first site's was named as it where only some sites are intercepted
+        if m and m.group(1) not in issuers and (INTERCEPTOR.search(m.group(1))
+                                                or not issuers and not PUBLIC_CA.search(m.group(1))):
             issuers.append(m.group(1))
     m = re.search(r"issued by (.+?)\.?$", outcome.summary or "")
     if m and m.group(1) not in issuers:
@@ -1522,6 +1525,10 @@ def tls_interception(check, scan, outcome):
     issuer = next((i for i in issuers if INTERCEPTOR.search(i)), issuers[0] if issuers else "")
     word = re.split(r"[\s/,]+", issuer)[0] if issuer else ""
     roots = local_roots(scan)
+    # the interceptor's own: those with the issuer's names, written as the check writes them. The others are somebody
+    # else's (a workplace's VPN, mkcert): the first three added here were given commands, whoever they belonged to
+    own = [f for f in roots[:20] if issuer and " / ".join(n for n in root_names(scan, f) if n) == issuer]
+    unsure = bool(roots) and not own
     fam = family(scan)
     remove = {"debian": ("sudo rm {f} && sudo update-ca-certificates --fresh", "/usr/local/share/ca-certificates/NAME.crt"),
               "fedora": ("sudo rm {f} && sudo update-ca-trust", "/etc/pki/ca-trust/source/anchors/NAME.crt"),
@@ -1534,17 +1541,22 @@ def tls_interception(check, scan, outcome):
                 "Bitdefender, Avast…) do it with their \"HTTPS scanning\" or \"web protection\"; workplace and school "
                 "networks with a proxy (Zscaler, Fortinet, Netskope…); a developer's own tool (mitmproxy, Charles) "
                 "left on. The command lists the root certificate on this computer that makes it trusted"
-                + (f"; the ones added locally here: {', '.join(roots[:6])}." if roots else "."),
-                commands=[f"trust list | grep -i -B2 -A8 {shlex.quote(word)}"] if word else ["trust list"])
-    cmds = []
+                + (f"; the ones added locally here: {', '.join(roots[:6])}"
+                   + (f" and {len(roots) - 6} more" if len(roots) > 6 else "") + "." if roots else ".")
+                + (" The openssl commands say who each of those was issued to." if unsure else ""),
+                commands=[f"trust list | grep -i -B2 -A8 {shlex.quote(word)}" if word else "trust list"]
+                + ([f"openssl x509 -noout -subject -in {shlex.quote(f)}" for f in roots[:20]] if unsure else []))
+    cmds, which = [], ""
     if remove:
-        targets = roots[:3] or [remove[1]]
-        cmds = [remove[0].format(f=shlex.quote(f)) for f in targets]       # "Zscaler Root CA.crt": three files as root
+        # quoted: "Zscaler Root CA.crt" was three files as root
+        cmds = [remove[0].format(f=shlex.quote(f)) for f in own or [remove[1]]]
+        which = (f" (the app can't tell which of those added here it is: find the one issued to the product, and put its "
+                 f"file in the command instead of {remove[1]})") if unsure else \
+            "" if own else " (replace NAME with the file the command above shows)"
     program = Step("If it is a program on this computer",
                    "Turn off its HTTPS (SSL, TLS) scanning in its settings, or uninstall it; then remove its root "
-                   "certificate from the system's store" + (" (replace NAME with the file the command above shows)"
-                                                           if remove and not roots else "")
-                   + ". Firefox keeps a store of its own: Settings → Privacy & Security → Certificates → View "
+                   f"certificate from the system's store{which}"
+                   ". Firefox keeps a store of its own: Settings → Privacy & Security → Certificates → View "
                    "Certificates → Authorities, delete the product's entry (with its scanning off first, or it adds it "
                    "back).", commands=cmds)
     network = Step("If it is the network's", "A proxy on a workplace, school or hotel network reads your HTTPS "

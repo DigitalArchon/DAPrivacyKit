@@ -2785,15 +2785,24 @@ def local_roots(scan: Scan) -> list[str]:
     return sorted(out)
 
 
-def root_subject(scan: Scan, path: str) -> str:
-    """Who a certificate says it is (its common name, else its organisation), when openssl is there to read it."""
+def root_names(scan: Scan, path: str) -> tuple[str, str]:
+    """A certificate's organisation and common name ("" for one it doesn't give), when openssl is there to read it."""
     if not installed(scan.host, "openssl"):
-        return ""
+        return "", ""
     r = scan.host.run("openssl", "x509", "-noout", "-subject", "-nameopt", "RFC2253", "-in", str(scan.host.sys_path(path)))
     if not r.ok:
-        return ""
-    m = re.search(r"(?:^|[=,])CN=((?:\\.|[^,])+)", r.stdout) or re.search(r"(?:^|[=,])O=((?:\\.|[^,])+)", r.stdout)
-    return m.group(1).replace("\\", "").strip()[:80] if m else ""
+        return "", ""
+
+    def name(key: str) -> str:
+        m = re.search(rf"(?:^|[=,]){key}=((?:\\.|[^,])+)", r.stdout)
+        return m.group(1).replace("\\", "").strip() if m else ""
+    return name("O"), name("CN")
+
+
+def root_subject(scan: Scan, path: str) -> str:
+    """Who a certificate says it is (its common name, else its organisation), when openssl is there to read it."""
+    organisation, common = root_names(scan, path)
+    return (common or organisation)[:80]
 
 
 @register
