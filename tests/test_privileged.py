@@ -202,6 +202,7 @@ SURFACES = {4: "afe8f5a5be1c5b48", 5: "87c08bf809a1a000", 6: "f74cc3bd8d4bdd5f",
             33: "69c71130e06756e4",                                  # 33: the same actions; no command waited for without a limit after its kill, a request's "until" (nothing begun, no change's command started, once the app has stopped waiting), fstrim and the password prompt ended at the app's cancel, cancels looked for between a failing drive's pieces and in the folder walk, a watch's end within a minute: so an installed 32, which could wedge for good, is replaced; the quit's own prompt (an action of its own, --closing-ram-disk, a helper that only closes ~/TempBrowser)
             34: "c9e544ab3ebbac5c",                                  # 34: key_places, and the disk ramdisk_close is for; the other actions' answers corrected: SSH turned off where sshd.service is its second name (it was recorded as failed), the user's own ufw rules kept, sshd asked without its /run/sshd, a large file's change listed and put back, Firefox's policies begun from its distribution's, ACLs kept, what journalctl freed
             35: "c9e544ab3ebbac5c"}                                  # 35: ramdisk_close asks for all three of disk, left and shut: two 34s, on the way to a release, had them by other names, and each left the other's out
+SURFACES[36] = SURFACES[35]      # 36: the same actions; a shorter time limit for the system journal, set or put back, asks for the password again
 
 
 def test_changing_what_the_helper_does_bumps_its_protocol():
@@ -213,7 +214,7 @@ def test_changing_what_the_helper_does_bumps_its_protocol():
 
 # the polkit actions each protocol version installs (install_self writes POLICY): changed, the protocol is bumped, or an
 # installed helper of the same protocol keeps the old actions (33: the quit's own prompt, each action's argument)
-POLICIES = {33: "b293e6b5cbe49a1c", 34: "b293e6b5cbe49a1c", 35: "b293e6b5cbe49a1c"}
+POLICIES = {33: "b293e6b5cbe49a1c", 34: "b293e6b5cbe49a1c", 35: "b293e6b5cbe49a1c", 36: "b293e6b5cbe49a1c"}
 
 
 def test_changing_the_polkit_actions_bumps_the_protocol():

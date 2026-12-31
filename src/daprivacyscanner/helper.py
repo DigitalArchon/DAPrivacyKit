@@ -21,7 +21,8 @@ and after HELPER_LIFETIME however it is used. {"action": "cancel", "args": {"id"
 n while it runs (it answers "Stopped."); it is never answered itself.
 
 Consent: one polkit prompt (pkexec's) starts the helper for a session of reads and reversible, journalled
-changes. What can't be undone, what returns other accounts' data, installing or removing the helper, and a
+changes. What can't be undone, what returns other accounts' data, installing or removing the helper, a shorter time
+limit for the system journal, set or put back (journald deletes what is older as it restarts: _journal_consent), and a
 revert that turns remote access back on (CONSENT, revert) ask polkit again, each time, for SENSITIVE_ACTION
 (auth_admin, never kept), with pkcheck on the app's own process; declined, nothing is done. Started with
 --install-only (privileged.install_helper: a copy that isn't installed yet), it does nothing but install or
@@ -161,7 +162,7 @@ if TYPE_CHECKING:                   # annotations only: nothing more is imported
 # Bumped whenever the actions or their arguments change: an installed (root-owned) copy from an
 # older version is then refused with a clear message instead of failing on an unknown action. Also
 # bumped when an action's answer is corrected, so an installed copy is named out of date and replaced.
-PROTOCOL = 35
+PROTOCOL = 36
 # Prefix for every path the helper writes or journals. Empty in use; tests point it at a fixture
 # tree (and replace RUN), so nothing in the test suite touches the real system.
 ROOT = ""
@@ -1059,6 +1060,8 @@ def _apply_files(files: Mapping[str, bytes | None], hooks: list[str], extra: dic
     changed = {p: new for p, new in files.items() if befores[p] != new}
     if not changed:
         return {"changed": False}
+    if "journald" in hooks:
+        _journal_consent(changed)
     large = [p for p, new in changed.items() if new is not None and len(new) > MAX_FILE]
     if large:
         raise Refused(f"{', '.join(large)} would be larger than the {MAX_FILE // 1024} KB the app reads and puts back, so "
@@ -3135,6 +3138,64 @@ def _revert_consent(services: list[dict], now: dict) -> None:
                  "others reach this computer")
 
 
+# where systemd reads journald.conf and journald.conf.d/*.conf: a file here hides one of the same name further on
+JOURNALD_DIRS = ("/etc/systemd", "/run/systemd", "/usr/local/lib/systemd", "/usr/lib/systemd")
+_SPAN = re.compile(r"([0-9]{1,6}) ?(h|hour|d|day|w|week|month|y|year)s?")
+_SPAN_DAYS = {"h": 1 / 24, "d": 1.0, "w": 7.0, "m": 30.44, "y": 365.25}        # by the unit's first letter
+FOR_EVER = float("inf")
+VACUUM_COVERS = 60.0                           # seconds a vacuum's consent stands for the limit written after it
+# what the last vacuum_journal deleted: the records older than this many days, and when (time.monotonic)
+VACUUMED: tuple[float, float] | None = None
+
+
+def _journal_days(new: Mapping[str, bytes | None]) -> float | None:
+    """For how many days journald keeps the journal on the disk, by its files, with `new` (path -> content, None: gone)
+    in place of what those hold now: FOR_EVER without a time limit, or with the journal in memory only. None when it
+    can't be told: a file that can't be read, or a time written in a way this doesn't know."""
+    def text(path: str) -> bytes | None:
+        return new[path] if path in new else _read(path)
+    dropins: dict[str, str] = {}
+    for d in reversed(JOURNALD_DIRS):                       # /etc's last: they hide the others'
+        try:
+            names = os.listdir(_p(f"{d}/journald.conf.d"))
+        except OSError:
+            names = []
+        names += [os.path.basename(p) for p in new if os.path.dirname(p) == f"{d}/journald.conf.d"]
+        dropins.update({n: f"{d}/journald.conf.d/{n}" for n in names if n.endswith(".conf")})
+    said = {"Storage": "", "MaxRetentionSec": ""}
+    try:
+        main = next((p for d in JOURNALD_DIRS if text(p := f"{d}/journald.conf") is not None), None)
+        for path in [*([main] if main else []), *(dropins[n] for n in sorted(dropins))]:
+            section = ""
+            for line in _lines(text(path) or b""):
+                key, eq, value = line.strip().partition("=")
+                if key.startswith("["):
+                    section = key
+                elif eq and section == "[Journal]" and key.strip() in said:
+                    said[key.strip()] = value.strip()
+    except (Refused, OSError):
+        return None
+    limit = said["MaxRetentionSec"]
+    if said["Storage"].lower() in ("volatile", "none") or limit in ("", "0", "infinity"):
+        return FOR_EVER
+    m = _SPAN.fullmatch(limit)
+    return int(m[1]) * _SPAN_DAYS[m[2][0]] if m else None
+
+
+def _journal_consent(new: Mapping[str, bytes | None]) -> None:
+    """journald applies its time limit as it restarts, deleting the older files at once. So a change of its files, made
+    or put back, that leaves the journal a shorter limit than it has now is asked for as that deletion is (CONSENT,
+    vacuum_journal), before anything is written, whatever the app's plan found: that goes by the files' dates, and can
+    be a quarter of an hour old. Not a second time right after vacuum_journal, which asked for the same records."""
+    global VACUUMED
+    done, VACUUMED = VACUUMED, None
+    now, then = _journal_days({}), _journal_days(new)
+    if then is not None and (then == FOR_EVER or now is not None and now <= then
+                             or done is not None and done[0] <= then and time.monotonic() - done[1] < VACUUM_COVERS):
+        return
+    _consent(CONSENT["vacuum_journal"])
+
+
 def _on_the_way(now: tuple[str, str], svc: dict) -> bool:
     """Whether a unit is as a revert that ended half-way leaves one: unmasked, and not enabled or started yet, or it didn't start."""
     return now[0] in (svc["before"][0], svc["after"][0], "disabled") and now[1] in (svc["before"][1], svc["after"][1], "inactive", "failed")
@@ -3200,6 +3261,9 @@ def revert(args: dict) -> dict:
         except Refused as e:
             return _nothing_put_back(f"{e}, and putting the change back could then leave the firewall off")
     _revert_consent(services, units_now)
+    if "journald" in change.get("hooks", []):
+        _journal_consent({f["path"]: None if f["before"] is None else base64.b64decode(f["before"])
+                          for f in change.get("files", [])})
     said: list[str] = []                # what was put back, by kind of change: the revert's message
     problems: list[str] = [f"{u} isn't installed any more, so it was left as it is" for u in gone]
     unfinished: list[str] = []          # what couldn't be put back, and can be tried again: the entry stays
@@ -6992,6 +7056,7 @@ _VACUUM = re.compile(r"^[1-9][0-9]{0,2}(weeks|days)$")
 
 
 def vacuum_journal(args: dict) -> dict:
+    global VACUUMED
     _must_be_root()
     t = args.get("time")
     if not isinstance(t, str) or not _VACUUM.match(t):
@@ -6999,6 +7064,8 @@ def vacuum_journal(args: dict) -> dict:
     argv = ["journalctl", f"--vacuum-time={t}"]
     code, out, err = _do_code(argv)
     _answer(argv, code, out, err)
+    m = _SPAN.fullmatch(t)
+    VACUUMED = (int(m[1]) * _SPAN_DAYS[m[2][0]], time.monotonic()) if m else None       # (_journal_consent)
     # a line for each folder of journals (this machine's, a runtime one), on stderr
     freed = sum(float(n) * 1024 ** _UNITS.index(u) for n, u in _FREED.findall(out + err))
     return {"freed": _size(freed)}
@@ -8144,7 +8211,15 @@ CONSENT = {
     "install_self": "install its administrator helper (/usr/libexec/daprivacyscanner) and its polkit actions",
     "uninstall_self": "remove its administrator helper and its polkit actions",
 }
-CONSENT_ACTIONS = frozenset(CONSENT) | {"revert"}      # the requests that may ask (revert: for remote access)
+# the requests that may ask (revert: for remote access and the journal's time limit; write_dropin: for the latter)
+CONSENT_ACTIONS = frozenset(CONSENT) | {"revert", "write_dropin"}
+
+
+def may_ask(action: str, args: dict) -> bool:
+    """Whether this request may ask for the password again: the app then waits that much longer for its answer."""
+    return action in CONSENT_ACTIONS and (action != "write_dropin" or args.get("name") == "journald")
+
+
 SUBJECT: tuple[int, int, int] | None = None            # (pid, start time, uid) of the app that started the helper
 ASK: Callable[[str], bool] | None = None                # tests replace it: (what) -> bool
 

@@ -889,7 +889,10 @@ listening have changed also when the list of them has, though some still listen.
   root (`clear_crash_dumps`, `vacuum_journal`, `clear_journal_files`, `clear_syslog`, `clear_opensnitch_log`,
   `snapper_cleanup`), what returns other accounts' data (`observe_traffic`: every account's lookups and
   connections; `names_orphans`), installing or removing the helper in a session (`install_self`,
-  `uninstall_self`; the install-only copy's own start asked for exactly that), and a revert that turns a
+  `uninstall_self`; the install-only copy's own start asked for exactly that), a shorter time limit for the system
+  journal, set or put back by a revert (journald deletes the older files as it restarts: `_journal_consent` compares
+  what its files say before and after, and asks when it can't tell; not a second time right after `vacuum_journal`),
+  and a revert that turns a
   remote-access service back on (`REMOTE_ACCESS`: ssh, xrdp, TeamViewer, AnyDesk, RustDesk, Cockpit, Samba) ask
   polkit again, each time (`helper.CONSENT`), for `au.com.digitalarchon.daprivacyscanner.sensitive` (auth_admin,
   never kept): the helper runs `pkcheck --action-id … --process <app pid>,<start time>,<uid>

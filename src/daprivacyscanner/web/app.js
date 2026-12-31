@@ -1408,9 +1408,11 @@ function doneDialog(entries, failed = null) {
 }
 
 const ROOT_NOTE = "Asks for administrator access (your password) when applied, unless it is already granted.";
-// History's Revert: the helper asks again for a remote-access service that was on (helper._revert_consent)
+// History's Revert: the helper asks again for a remote-access service that was on (helper._revert_consent), and for a
+// shorter time limit of the system log's, which deletes what is older at once (helper._journal_consent)
 const REVERT_NOTE = "Asks for administrator access (your password) when reverted, unless it is already granted. Turning "
-  + "remote access back on asks for your password again, even with administrator access.";
+  + "remote access back on asks for your password again, even with administrator access, and so does putting back a "
+  + "shorter time limit for the system log, which deletes the older entries.";
 
 function planBody(plan, confirm) {
   const irreversible = plan.steps.some(st => st.irreversible);

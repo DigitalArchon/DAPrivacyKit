@@ -743,20 +743,25 @@ def test_journal_retention_and_vacuum(cat, tmp_path, system, monkeypatch):
     assert build_status(cat, host, "enc.journal_persistent") is Status.PASS
     revert(host, log, res)
     assert build_status(cat, host, "enc.journal_persistent") is Status.FAIL
-    old.unlink()                                                    # nothing that old: nothing deleted, none offered
+    old.unlink()                                                    # nothing that old now: some may be when it is applied
     g = build(cat, host, "enc.journal_persistent")
-    assert [a.kind for a in options(g)["Keep two weeks"].actions] == ["root"]
+    plan = options(g)["Keep two weeks"]
+    assert [a.kind for a in plan.actions] == ["root-clear", "root"] and plan.irreversible
+    assert "none, by the dates they have now" in plan.actions[0].describe()
     assert not any(k.startswith("Delete journal files older") for k in options(g))
 
 
+@pytest.mark.parametrize("found", [True, False])
 @pytest.mark.parametrize("label", ["Keep two weeks", "Keep one week"])
-def test_a_journal_limit_isnt_set_when_its_deletion_is_declined(cat, tmp_path, system, monkeypatch, label):
+def test_a_journal_limit_isnt_set_when_its_deletion_is_declined(cat, tmp_path, system, monkeypatch, label, found):
     """The limit was written first, and journald, restarted for it, had deleted the old files by the time the password
-    was asked for to delete them: declining came too late. Declined, nothing is changed and journald isn't restarted."""
+    was asked for to delete them: declining came too late. Declined, nothing is changed and journald isn't restarted.
+    The same where no file looks old: one that passed the limit while the dialog was open went without being asked for."""
     host = rooted(make_host(tmp_path, files={"/var/log/journal/x/system.journal": "j",
                                              "/var/log/journal/x/system@0001-0002.journal": "old"}), system, monkeypatch)
     old = host.root / "var/log/journal/x/system@0001-0002.journal"
-    os.utime(old, (old.stat().st_atime, old.stat().st_mtime - 40 * 86400))
+    if found:
+        os.utime(old, (old.stat().st_atime, old.stat().st_mtime - 40 * 86400))
     plan = options(build(cat, host, "enc.journal_persistent"))[label]
     host.privileged.consent = False
     system.calls.clear()
@@ -766,6 +771,30 @@ def test_a_journal_limit_isnt_set_when_its_deletion_is_declined(cat, tmp_path, s
     assert host.privileged.asked == [helper.CONSENT["vacuum_journal"]]
     assert not (host.root / "etc/systemd/journald.conf.d/60-daprivacyscanner.conf").exists() and not system.calls
     assert res.entry_id is None and not log.entries()                       # nothing was changed: no History entry
+
+
+def test_a_journal_limit_is_asked_for_once_and_so_is_putting_a_shorter_one_back(cat, tmp_path, system, monkeypatch):
+    """Applied, the limit's deletion is asked for once. Reverting "in memory only" puts the two weeks back, and journald
+    deletes what has aged past them as it restarts: asked for too, and declined, the journal stays in memory."""
+    host = rooted(make_host(tmp_path, files={"/var/log/journal/x/system.journal": "j"}), system, monkeypatch)
+    monkeypatch.setattr(helper, "VACUUMED", None)
+    conf = host.root / "etc/systemd/journald.conf.d/60-daprivacyscanner.conf"
+    apply(host, options(build(cat, host, "enc.journal_persistent"))["Keep two weeks"])
+    assert host.privileged.asked == [helper.CONSENT["vacuum_journal"]]
+    host.privileged.asked.clear()
+    check = load_all()["enc.journal_persistent"](cat["enc.journal_persistent"])
+    scan = make_scan(host)
+    memory = next(p for k, p in options(check.plan_guide(scan, check.detect(scan))).items() if k.startswith("Keep it in memory"))
+    log, res = apply(host, memory)
+    assert host.privileged.asked == [] and "Storage=volatile" in conf.read_text()        # that deletes nothing
+    host.privileged.consent = False
+    system.calls.clear()
+    [r] = revert_entry(log.get(res.entry_id), host, log)
+    assert not r.ok and "your password wasn't given" in r.message and host.privileged.asked == [helper.CONSENT["vacuum_journal"]]
+    assert "Storage=volatile" in conf.read_text() and not system.calls and not log.get(res.entry_id)["records"][0].get("reverted")
+    host.privileged.consent = True
+    revert(host, log, res)
+    assert "MaxRetentionSec=2week" in conf.read_text()
 
 
 def test_journal_guide_turns_rsyslog_off_and_deletes_its_logs(cat, tmp_path, system, monkeypatch):

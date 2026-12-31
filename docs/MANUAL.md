@@ -132,11 +132,11 @@ Privacy Kit. Quitting with `~/TempBrowser` open asks for the password once more,
 open then: its prompt says DA Privacy Kit is closing and needs it to unmount `~/TempBrowser` (the files in it are
 overwritten and deleted whether you give it or not). `--uninstall-helper` removes it.
 
-A few things ask for your password again, every time, because they can't be undone or reach beyond your own
-account: deleting system logs, crash dumps or snapshots, watching every account's network traffic in the online
-tests, showing names of deleted files that may be other accounts', removing the helper, and putting back a remote
-access service (such as SSH) when you revert the fix that turned it off. The prompt says which. If you don't give
-it, nothing is done.
+A few things ask for your password again, every time, because of what they delete, show or let in: deleting system
+logs, crash dumps or snapshots, a shorter time limit for the system log (set, or put back from History: the older
+entries are deleted at once), watching every account's network traffic in the online tests, showing names of deleted
+files that may be other accounts', installing or removing the helper, and putting back a remote access service (such
+as SSH) when you revert the fix that turned it off. The prompt says which. If you don't give it, that isn't done.
 
 **The first time it starts,** a short notice explains what the app is and isn't. Tick *Don't show this
 again* to hide it. Click the app's name at the top left to read it again.

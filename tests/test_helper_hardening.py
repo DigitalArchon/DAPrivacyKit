@@ -255,7 +255,8 @@ def test_asking_again_gets_the_prompts_time_on_top():
     assert privileged.call_timeout("clear_syslog", {}, None) == privileged.CHANGE_TIMEOUT + privileged.AUTH_TIMEOUT
     assert privileged.call_timeout("observe_traffic", {"seconds": 60}, None) == 120 + privileged.AUTH_TIMEOUT
     assert privileged.call_timeout("revert", {}, None) == privileged.CHANGE_TIMEOUT + privileged.AUTH_TIMEOUT
-    assert privileged.call_timeout("write_dropin", {}, None) == privileged.CHANGE_TIMEOUT
+    assert privileged.call_timeout("write_dropin", {"name": "sleep"}, None) == privileged.CHANGE_TIMEOUT
+    assert privileged.call_timeout("write_dropin", {"name": "journald"}, None) == privileged.CHANGE_TIMEOUT + privileged.AUTH_TIMEOUT
 
 
 def test_a_helper_that_wont_end_isnt_killed_with_an_error(monkeypatch):
@@ -388,6 +389,51 @@ def test_turning_remote_access_back_on_in_a_revert_asks_again(root, monkeypatch)
     assert helper.RUN.units["ssh.service"] == ["disabled", "inactive"]              # left off
     monkeypatch.setattr(helper, "ASK", lambda what: True)
     assert call("revert", change_id=r["change_id"])["ok"] and helper.RUN.units["ssh.service"] == ["enabled", "active"]
+
+
+JOURNALD_CONF = "etc/systemd/journald.conf.d/60-daprivacyscanner.conf"
+
+
+@pytest.mark.parametrize("others, settings, asks", [
+    ({}, {"MaxRetentionSec": "2week"}, True),
+    ({}, {"Storage": "volatile"}, False),                                       # deletes nothing on the disk
+    ({"etc/systemd/journald.conf": "[Journal]\nMaxRetentionSec=1week\n"}, {"MaxRetentionSec": "2week"}, False),   # longer
+    ({"etc/systemd/journald.conf": "[Journal]\n#MaxRetentionSec=1week\n"}, {"MaxRetentionSec": "2week"}, True),
+    ({"usr/lib/systemd/journald.conf.d/90-vendor.conf": "[Journal]\nMaxRetentionSec=1month\n"},                # it wins
+     {"MaxRetentionSec": "1week"}, False),
+    ({"etc/systemd/journald.conf": "[Journal]\nMaxRetentionSec=90min\n"}, {"MaxRetentionSec": "2week"}, True),   # not understood
+])
+def test_a_shorter_journal_limit_asks_whoever_sends_it(root, monkeypatch, others, settings, asks):
+    """The drop-in alone, without the deletion before it: journald deletes the older files as it restarts all the same."""
+    for path, text in others.items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(text)
+    asked = []
+    monkeypatch.setattr(helper, "VACUUMED", None)
+    monkeypatch.setattr(helper, "ASK", lambda what: asked.append(what) or False)
+    reply = helper.handle(json.dumps({"id": 1, "action": "write_dropin", "args": {"name": "journald", "settings": settings}}))
+    assert asked == ([helper.CONSENT["vacuum_journal"]] if asks else [])
+    assert reply["ok"] is not asks and (root / JOURNALD_CONF).exists() is not asks
+
+
+def test_a_vacuums_consent_covers_the_limit_written_after_it_once(root, monkeypatch):
+    asked = []
+    monkeypatch.setattr(helper, "VACUUMED", None)
+    monkeypatch.setattr(helper, "ASK", lambda what: asked.append(what) or True)
+
+    def ask(action, **args):
+        asked.clear()
+        assert helper.handle(json.dumps({"id": 1, "action": action, "args": args}))["ok"]
+        return len(asked)
+    assert ask("vacuum_journal", time="2weeks") == 1
+    assert ask("write_dropin", name="journald", settings={"MaxRetentionSec": "2week"}) == 0       # just asked for
+    assert ask("write_dropin", name="journald", settings={"MaxRetentionSec": "1week"}) == 1       # that was for the other
+    assert ask("write_dropin", name="journald", settings={"MaxRetentionSec": "2week"}) == 0       # longer: nothing more goes
+    assert ask("vacuum_journal", time="1weeks") == 1
+    monkeypatch.setattr(helper, "VACUUMED", (7.0, helper.VACUUMED[1] - 2 * helper.VACUUM_COVERS))
+    assert ask("write_dropin", name="journald", settings={"MaxRetentionSec": "1week"}) == 1       # long ago
+    assert ask("vacuum_journal", time="2weeks") == 1
+    assert ask("write_dropin", name="journald", settings={"MaxRetentionSec": "3day"}) == 1        # it asked for less
 
 
 def test_pkcheck_asks_about_the_apps_own_process(monkeypatch):

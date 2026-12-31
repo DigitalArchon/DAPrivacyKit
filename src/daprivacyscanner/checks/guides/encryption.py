@@ -235,18 +235,21 @@ def journal(check, scan, outcome):
             # (live on Mint: 42 files, 218 MB, went to 19, 116 MB). Said, and deleted as a step of its own, which
             # can't be undone and is confirmed apart, never as a side effect of a setting that looks reversible. That
             # step goes first (phase 3 is after the deletions): it asks for the password again, and with the limit
-            # written before it, the files were gone by then, whatever the answer
+            # written before it, the files were gone by then, whatever the answer. It is there when no file looks that
+            # old, too: this goes by the files' dates, some of which may not be readable, and one can pass the limit
+            # while the dialog is open (the helper asks before a shorter limit in any case: _journal_consent)
             old, size = journal_usage(host.sys_path("/var/log/journal"), older_than=days * 86400)
-            acts: list[Action] = [dropin("journald", {"MaxRetentionSec": value}, path, phase=3)]
-            if old:
-                acts.append(RootClear("vacuum_journal", {"time": f"{days // 7}weeks"},
-                                      f"Delete the journal files older than {plain_span(days * 86400)} now "
-                                      f"({old} file{'s' if old != 1 else ''}, {human_size(size)}): journald would at "
-                                      f"once as it restarts (journalctl --vacuum-time={days // 7}weeks)"))
+            limit = plain_span(days * 86400)
+            found = f"{old} file{'s' if old != 1 else ''}, {human_size(size)}" if old else "none, by the dates they have now"
+            acts: list[Action] = [
+                RootClear("vacuum_journal", {"time": f"{days // 7}weeks"},
+                          f"Delete the journal files older than {limit} now ({found}): journald would at once as it "
+                          f"restarts (journalctl --vacuum-time={days // 7}weeks)"),
+                dropin("journald", {"MaxRetentionSec": value}, path, phase=3)]
             return option(check, label, acts, detail=(
-                "journald deletes a whole file at a time, once its newest entry is older than the limit: "
-                + (f"{old} file{'s' if old != 1 else ''} ({human_size(size)}) at once, the rest as they age. "
-                   if old else "nothing is that old now; files go as they age. ")
+                "journald deletes a whole file at a time, as it restarts and then as they age: "
+                + (f"{old} file{'s' if old != 1 else ''} ({human_size(size)}) now. " if old else
+                   f"none was last written longer ago than {limit}, but any that is by the time this is applied goes too. ")
                 + "journald starts a new file when one fills up, or after a month at the latest, so some entries "
                   "stay a while past the limit."), **kw)
         opts = ([] if weaker(14 * 86400) else [keep("Keep two weeks", "2week", 14, recommended=True,

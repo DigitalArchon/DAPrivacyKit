@@ -303,7 +303,7 @@ def call_timeout(action: str, args: dict, timeout: float | None) -> float:
     base = timeout or CHANGE_TIMEOUT
     if action == "observe_traffic" and timeout is None:
         base = (args.get("seconds") or 0) + 60
-    return base + (AUTH_TIMEOUT if action in helper.CONSENT_ACTIONS else 0)
+    return base + (AUTH_TIMEOUT if helper.may_ask(action, args) else 0)
 
 
 class PkexecHelper(Privileged):
