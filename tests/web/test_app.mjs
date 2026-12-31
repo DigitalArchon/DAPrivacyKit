@@ -2481,6 +2481,103 @@ keepsJob = null;
   S.open.delete("tel.location");
   S.report.results["tel.location"] = JSON.parse(saved); window.renderChecks(); }
 
+// what a card says of its fix comes from the catalogue's flags: what it deletes, for how long it can be undone, what
+// needs administrator access, what is left to the user. A check with none has the sentences of its tier and scope
+{ const S = window.eval("S"), cat = fixture.state.catalogue, base = results["tel.location"];
+  const esc = (id) => `#c-${id.replace(".", "\\.")}`;
+  // the row and its details of one check, found and (unless said otherwise) fixable here
+  const card = async (id, over = {}) => {
+    const had = S.report.results[id];
+    S.report.results[id] = { ...base, id, status: "fail", effective_severity: 5, uncertain_on: [], needs_admin: false, fixable: true, ...over };
+    window.setShow("all"); S.open.clear(); S.open.add(id); window.renderChecks(); await tick();
+    const badges = $$(`${esc(id)} .badges .badge`).map(b => ({ word: b.textContent, title: b.title, cls: b.className }));
+    const out = { words: badges.map(b => b.word), tier: badges.at(-1)?.title, admin: badges.find(b => b.word === "needs admin"),
+                  about: text(`${esc(id)} .about-check`), badges, button: $(`${esc(id)} .badges button.primary`)?.title || "" };
+    S.open.delete(id);
+    if (had) S.report.results[id] = had; else delete S.report.results[id];
+    return out; };
+  const flagged = (f) => cat.filter(f).map(sp => sp.id);
+  const wrong = async (ids, ok, over) => { const bad = [];
+    for (const id of ids) { const c = await card(id, over); if (!ok(c)) bad.push(`${id}: ${c.words.join("|")} / ${c.about}`); }
+    return bad; };
+  const asYou = "Checked as you; the fix needs administrator access";
+  const TIER = window.eval("TIER_TITLE"), SCOPE = window.eval("SCOPE_TITLE");         // for a check with no flag
+
+  // deletions: never "can be undone" without saying what can't
+  const only = flagged(sp => sp.deletes === "only"), also = flagged(sp => sp.deletes === "also");
+  check(only.length && also.length, `the catalogue says what deletes: ${only.length} only, ${also.length} also`);
+  let bad = await wrong(only, c => c.tier === "Can be cleaned after one confirmation; what it deletes can't be brought back"
+    && c.about.includes(c.tier) && !c.about.includes("undone"));
+  check(!bad.length, "a fix that only deletes doesn't say it can be undone: " + bad.join("; "));
+  bad = await wrong(also, c => c.tier === "Can be fixed after one confirmation. What it changes can be undone; what it deletes can't"
+    && c.about.includes(c.tier));
+  check(!bad.length, "one that also deletes says which half can be undone: " + bad.join("; "));
+  const hosts = await card("auth.ssh_known_hosts_plain");
+  check(hosts.tier === "Can be fixed after one confirmation, and undone for 7 days" && hosts.about.includes(hosts.tier),
+        "a fix whose backup is kept for a while says for how long: " + hosts.about);
+
+  // administrator access: the scope says how the check runs, not what its fix needs
+  const guides = flagged(sp => sp.scope === "user" && sp.tier === "guided" && sp.root_fixes === "all");
+  bad = await wrong(guides, c => c.admin?.title === asYou && c.admin.cls.includes("scope-system") && c.about.includes(asYou));
+  check(guides.length && !bad.length, "a guide that only changes things as root is marked needs admin: " + bad.join("; "));
+  const some = flagged(sp => sp.scope === "user" && sp.tier === "guided" && sp.root_fixes === "some");
+  bad = await wrong(some, c => !c.admin && c.about.includes("Runs as you; some of its fixes need administrator access"));
+  check(some.length && !bad.length, "one with steps of both kinds says so, without the badge: " + bad.join("; "));
+  const oneStep = flagged(sp => sp.scope === "user" && sp.tier === "auto" && sp.root_fixes);
+  bad = await wrong(oneStep, c => c.admin?.title === asYou && c.about.includes(asYou), { fix_root: true });
+  check(oneStep.length && !bad.length, "a one-step fix planned as root on this machine is marked: " + bad.join("; "));
+  bad = await wrong(oneStep, c => !c.admin && c.about.includes(SCOPE.user) && !c.about.includes("administrator access"));
+  check(!bad.length, "and one that needs none here isn't: " + bad.join("; "));
+  bad = await wrong(flagged(sp => sp.scope === "user" && sp.tier === "auto" && sp.root_fixes === "some"),
+    c => !c.admin && c.about.includes("Checked as you; the fix may need administrator access"), { status: "pass", fixable: false });
+  check(!bad.length, "with no plan to go by, it says the fix may need it: " + bad.join("; "));
+  const none = await card("tel.location", { fixable: false, no_fix: "GeoClue's settings file isn't there to change." });
+  check(!none.admin && !none.about.includes("the fix"), "nor is one with no fix here: " + none.words.join("|"));
+  const dmesg = await card("kern.dmesg_restrict", { fix_root: true });
+  check(dmesg.tier === "Can be fixed after one confirmation, with administrator access, and undone from History"
+        && dmesg.words.filter(w => w === "needs admin").length === 1, "a check that runs as root has the one badge: " + dmesg.words.join("|"));
+
+  // guides that only explain
+  const byHand = flagged(sp => sp.by_hand);
+  bad = await wrong(byHand, c => c.words.at(-1) === "instructions" && c.tier === "Step-by-step instructions. You make these changes yourself"
+    && c.about.includes(c.tier) && c.button.includes("you make the changes yourself") && !c.about.includes("applied one at a time"));
+  check(byHand.length && !bad.length, "a guide that changes nothing itself reads as instructions: " + bad.join("; "));
+
+  // no flags: the sentences of its tier and scope, and no badge for a fix that needs nothing
+  const plain = (sp) => !sp.deletes && !sp.undo_days && !sp.root_fixes && !sp.by_hand && sp.scope === "user";
+  const autos = flagged(sp => plain(sp) && sp.tier === "auto"), stepwise = flagged(sp => plain(sp) && sp.tier === "guided");
+  bad = [...await wrong(autos.slice(0, 5), c => c.tier === TIER.auto && c.about.includes(SCOPE.user) && !c.admin),
+         ...await wrong(stepwise.slice(0, 5), c => c.tier === TIER.guided && c.words.at(-1) === "step by step" && !c.admin)];
+  check(autos.length && stepwise.length && !bad.length, "a check with no flag keeps its tier's sentence: " + bad.join("; "));
+
+  S.state.dev = true;
+  const dev = await card(guides[0]);
+  check(dev.words.includes("user") && dev.words.includes("root fix") && dev.words.at(-1) === "guided",
+        "developer mode shows the scope and the fix's side by side: " + dev.words.join("|"));
+  S.state.dev = false; window.renderChecks(); await tick(); }
+
+// the message after a fix never offers to revert what it deleted
+{ const step = (o) => ({ kind: "kconfig", text: "x", reversible: true, irreversible: false, needs_root: false, ...o });
+  const gone = step({ kind: "delete", reversible: false, irreversible: true });
+  const hint = (...steps) => window.eval("revertHint")({ steps });
+  check(hint(step()) === " Revert it from History if you need to.", "a change that can be reverted says so");
+  check(hint(step(), gone) === " What it changed can be reverted from History; what it deleted can't.", "beside a deletion, it says which half");
+  check(hint(gone) === "" && hint(step({ kind: "command" })) === "", "and only a deletion, or only a command, offers nothing");
+  const had = routes["POST /api/fix/apply"], plan0 = routes["POST /api/fix/desk.zeitgeist/plan"];
+  routes["POST /api/fix/desk.zeitgeist/plan"] = () => ({ plan: { id: "pz", check_id: "desk.zeitgeist", title: "Stop the activity log and delete it",
+    blockers: [], side_effects: [], needs_root: false, steps: [step({ text: "Stop it" }), { ...gone, text: "Delete it" }] }, dry_run: "", result: null });
+  routes["POST /api/fix/apply"] = () => ({ ok: true, entry_id: "uz", entry: null, applied: [] });
+  await window.openFix({ id: "desk.zeitgeist" }); await tick();
+  const m = $$(".modal").at(-1);
+  m.querySelector("label.confirm input").click(); await tick();
+  [...m.querySelectorAll(".buttons button")].at(-1).click(); await tick(); await tick();
+  check($$("#toasts .toast").at(-1)?.textContent
+        === "Done: Stop the activity log and delete it. What it changed can be reverted from History; what it deleted can't.",
+        "a fix applied that also deleted: " + $$("#toasts .toast").at(-1)?.textContent);
+  while ($$(".modal").length) { $$(".modal .buttons button").at(-1).click(); await tick(); }
+  if (plan0) routes["POST /api/fix/desk.zeitgeist/plan"] = plan0; else delete routes["POST /api/fix/desk.zeitgeist/plan"];
+  if (had) routes["POST /api/fix/apply"] = had; else delete routes["POST /api/fix/apply"]; }
+
 // a related chip that names a set-up opens the Tools panel
 window.reveal("desk.file_manager_actions"); await tick(); await tick();
 check($$(".modal .toolcard").length === TOOL_COUNT, "revealing a set-up opens the Tools panel");

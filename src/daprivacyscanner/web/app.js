@@ -403,6 +403,36 @@ const SCOPE_TITLE = {
 // as most do, has no scope badge
 const TIER_WORD = { auto: "one-step fix", guided: "step by step", advice: "instructions", feature: "set-up" };
 const SCOPE_WORD = { system: "needs admin", online: "online" };
+
+// What a card says of its fix, from the catalogue's flags for it (deletes, undo_days, root_fixes, by_hand), which a test
+// holds to what the fixes do. The titles above are for a check with none.
+// What needs administrator access to change: "all" of it, "some" of it (of a guide's options, or on some computers), or "".
+// A one-step fix was planned with the scan, so what it needs on this machine is known.
+function rootFixes(spec, v) {
+  if (v.result?.no_fix) return "";                       // nothing is changed here at all
+  if (spec.tier === "auto" && v.fixable) return v.result.fix_root ? "all" : "";
+  return spec.root_fixes || "";
+}
+// the scope is how the check runs: the fix of one that runs as you may need more
+const fixNeedsAdmin = (spec, v) => spec.scope === "user" && rootFixes(spec, v) === "all";
+
+function tierTitle(spec) {
+  if (spec.by_hand) return "Step-by-step instructions. You make these changes yourself";
+  if (spec.deletes === "only") return "Can be cleaned after one confirmation; what it deletes can't be brought back";
+  if (spec.deletes === "also") return "Can be fixed after one confirmation. What it changes can be undone; what it deletes can't";
+  if (spec.undo_days) return `Can be fixed after one confirmation, and undone for ${plural(spec.undo_days, "day")}`;
+  if (spec.tier === "auto" && spec.root_fixes === "all") {
+    return "Can be fixed after one confirmation, with administrator access, and undone from History";
+  }
+  return TIER_TITLE[spec.tier];
+}
+
+function scopeTitle(spec, v) {
+  if (spec.scope !== "user" || !rootFixes(spec, v)) return SCOPE_TITLE[spec.scope];
+  if (fixNeedsAdmin(spec, v)) return "Checked as you; the fix needs administrator access";
+  return spec.tier === "auto" ? "Checked as you; the fix may need administrator access"
+    : "Runs as you; some of its fixes need administrator access";
+}
 const KIND_TITLE = {
   hygiene: "Hygiene: residue of normal use (caches, histories). Listed and cleaned, not counted as a finding",
   info: "Information: an inventory worth knowing about, neither a pass nor a fail",
@@ -941,7 +971,8 @@ function checkRow(spec, v) {
       lastChecked(spec.id) ? h("div", { class: "sum was-problem" }, lastCheckedText(lastChecked(spec.id))) : null,
       unc ? h("div", { class: "uncertain" }, unc) : null),
     h("div", { class: "badges" },
-      v.fixable ? h("button", { class: "small primary", title: hasGuide(spec) ? "Step by step, each change confirmed separately" : "Shows exactly what changes first",
+      v.fixable ? h("button", { class: "small primary", title: spec.by_hand ? "What to do, step by step: you make the changes yourself"
+          : hasGuide(spec) ? "Step by step, each change confirmed separately" : "Shows exactly what changes first",
         onclick: (e) => { e.stopPropagation(); hasGuide(spec) ? openGuide(spec) : openFix(spec); } },
         spec.tier === "feature" ? "Set up…" : spec.tier === "guided" ? "Guide…" : (spec.kind === "hygiene" ? "Clean…" : "Fix…")) : null,
       v.result?.how_to ? h("button", { class: "small", title: "What to do, step by step, for this machine: the app doesn't make this change itself",
@@ -963,10 +994,13 @@ function checkRow(spec, v) {
       spec.kind !== "finding" ? h("span", { class: `badge kind-${spec.kind}`, title: KIND_TITLE[spec.kind] }, spec.kind) : null,
       // in words a user knows; the developer's terms (user, root, auto, guided…) in developer mode. What each means, in
       // full, is in the row's details (How it is dealt with): a tooltip alone reached neither keyboard nor screen reader
-      isDev() || SCOPE_WORD[spec.scope] ? h("span", { class: `badge scope-${spec.scope}`, title: SCOPE_TITLE[spec.scope] },
+      isDev() || SCOPE_WORD[spec.scope] ? h("span", { class: `badge scope-${spec.scope}`, title: scopeTitle(spec, v) },
         isDev() ? (spec.scope === "system" ? "root" : spec.scope) : SCOPE_WORD[spec.scope]) : null,
+      fixNeedsAdmin(spec, v) ? h("span", { class: "badge scope-system", title: scopeTitle(spec, v) },
+        isDev() ? "root fix" : "needs admin") : null,
       v.result?.no_fix ? h("span", { class: "badge tier-none", title: `Not on this machine: ${v.result.no_fix}` }, "no fix here")
-        : h("span", { class: `badge tier-${spec.tier}`, title: TIER_TITLE[spec.tier] }, isDev() ? spec.tier : TIER_WORD[spec.tier])),
+        : h("span", { class: `badge tier-${spec.tier}`, title: tierTitle(spec) },
+          isDev() ? spec.tier : TIER_WORD[spec.by_hand ? "advice" : spec.tier])),
   ));
   if (open) el.append(details(spec, v));
   return el;
@@ -1083,7 +1117,7 @@ function details(spec, v) {
   }
   // what the row's badges mean, in full (they were only tooltips)
   d.append(h("div", { class: "small muted about-check" }, h("h4", {}, "How it is dealt with"),
-    h("p", {}, [v.result?.no_fix ? null : TIER_TITLE[spec.tier], SCOPE_TITLE[spec.scope],
+    h("p", {}, [v.result?.no_fix ? null : tierTitle(spec), scopeTitle(spec, v),
       v.partial && v.status !== "unknown" ? "This scan's detection was incomplete (partial)" : null,
       KIND_TITLE[spec.kind]].filter(Boolean).join(". ") + ".")));
   if (v.found && spec.kind === "finding") d.append(acceptRow(spec, v));
@@ -1404,6 +1438,10 @@ function applyFailed(e) {
 const notAllDeleted = (title) => `${title}: not everything could be deleted. What is left is said in what it did.`;
 // A fix whose every step was already so makes no History entry (no entry_id): there is nothing there to revert.
 const nothingNeeded = (title) => `${title}: nothing needed changing, it was already so. Nothing was added to History.`;
+// What of an applied plan History can put back: after deletions, never said of the whole of it.
+const revertHint = (plan) => !plan.steps.some(st => st.reversible && st.kind !== "command") ? ""
+  : plan.steps.some(st => st.irreversible) ? " What it changed can be reverted from History; what it deleted can't."
+  : " Revert it from History if you need to.";
 
 // One option of a check's guide (by its key), confirmed with its dry run and applied like any fix (History reverts it):
 // for a panel that offers the one change it needs, such as the browser's keeping file search out of ~/TempBrowser.
@@ -1424,7 +1462,7 @@ async function openGuideOption(id, key, after) {
         try {
           const r = await applyPlan(plan, false);
           close();
-          toast(r.entry_id ? `Done: ${opt.label}. Revert it from History if you need to.` : nothingNeeded(opt.label), "ok");
+          toast(r.entry_id ? `Done: ${opt.label}.${revertHint(plan)}` : nothingNeeded(opt.label), "ok");
           doneDialog([r.entry]);
           await after?.();
         } catch (e) {
@@ -1492,8 +1530,7 @@ async function applyFix(plan, confirmed, close, btn) {
     const r = await applyPlan(plan, confirmed);
     close();
     if (r.left?.length) toast(notAllDeleted(plan.title), "error", 10000);
-    else toast(!r.entry_id ? nothingNeeded(plan.title) : `Done: ${plan.title}.`
-      + (plan.steps.some(s => s.reversible && s.kind !== "command") ? " Revert it from History if you need to." : ""), "ok");
+    else toast(r.entry_id ? `Done: ${plan.title}.${revertHint(plan)}` : nothingNeeded(plan.title), "ok");
     renderChecks();
     doneDialog([r.entry]);
   } catch (e) {
@@ -1834,7 +1871,7 @@ async function openGuide(spec, after = null) {
     patch(body,
       passing ? h("div", { class: "notebox info", key: "passing" }, "This check passes now.") : null,
       g.intro ? h("p", { key: "intro" }, g.intro) : null,
-      h("p", { class: "muted small", key: "how" }, g.advice
+      h("p", { class: "muted small", key: "how" }, g.advice || spec.by_hand
         ? "The app doesn't make this change itself: each step says what to do, for this machine."
         : "Nothing changes until you apply a step. Each one shows exactly what it does; "
           + "settings changes can be reverted from History."),

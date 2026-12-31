@@ -230,9 +230,9 @@ The second set of buttons chooses the source: **Scan**, **Online** (the online t
   It is ranked, counted and notified about at the highest it could be, and the row says what would settle it.
 - On the right, its button (**Fix…**, **Guide…**, **How to…**) and what can be done: **one-step fix** (applied after
   one look at what it changes), **step by step** (a guide, each step confirmed), **instructions** (the app explains,
-  you make the change), **no fix here** (and why, in its details); **needs admin** when it needs administrator
-  access. The summary above the list counts findings by how serious they are (a coloured square and a number: a
-  count, not a severity).
+  you make the change), **no fix here** (and why, in its details); **needs admin** when the check, or its fix, needs
+  administrator access. The row's details say what can be undone, and what a fix deletes for good. The summary above
+  the list counts findings by how serious they are (a coloured square and a number: a count, not a severity).
 
 Click a row for its details:
 
