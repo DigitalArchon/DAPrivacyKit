@@ -734,11 +734,15 @@ else each kernel added in turn. USBGuard's policy is made with `-P`, so a keyboa
 isn't bound to its port, with `systemd.mask=usbguard.service` from the boot menu as the way back. A home
 folder given a btrfs subvolume of its own gets it at the filesystem's top level (`@home`, mounted from
 fstab, SELinux labels restored where enforcing): one made in place is nested in the system's subvolume and
-left behind by a rollback. tel.countme is a guide: on DNF5 one override file of the app's own
-(/etc/dnf/repos.override.d, `[*] countme=0`, an Easy fix); on DNF4 the repository files are edited, which
-makes rpm keep their packages' new versions as `.rpmnew`, so that option has no Easy key. Turning automatic
-login off is blocked while an account it logs in has a locked or empty password (`passwd -S` for one's own,
-the helper's /etc/shadow reading for another's).
+left behind by a rollback. DNF's settings are read in one place (checks/_dnf.py) as DNF puts them together,
+for tel.countme, tel.http_repos and kern.package_signatures: `[main]` and its drop-ins, the repository files
+of /etc/yum.repos.d, /etc/distro.repos.d and /usr/share/dnf5/repos.d (where Fedora 45 keeps its own; a
+repository defined in more than one is the first one's alone), then DNF5's overrides. A file in /usr is its
+package's, so the How to… gives `dnf config-manager setopt` there, never an edit. tel.countme is a guide: on
+DNF5 one override file of the app's own (/etc/dnf/repos.override.d, `[*] countme=0`, an Easy fix); on DNF4
+the repository files are edited, which makes rpm keep their packages' new versions as `.rpmnew`, so that
+option has no Easy key. Turning automatic login off is blocked while an account it logs in has a locked or
+empty password (`passwd -S` for one's own, the helper's /etc/shadow reading for another's).
 
 An option that would cut the connection the machine is used through from another one is refused or keeps it
 open (`guides.remote_access`, `remote_session`): this session's SSH (SSH_CONNECTION, its server port; whose address counts only while the kernel lists that connection, `peer.connected`: a desktop or tmux started over SSH keeps the one of that day, whose port counts beside SSH's others while one that may be SSH's still listens there, and is known only where no other socket may be SSH's too. Tailscale's own SSH server, at port 22 of its network, isn't in that list: its counts while `tailscaled` is among the programs that started the app, `_started_by`, and, from a tmux, where no other server of SSH's runs) and xrdp

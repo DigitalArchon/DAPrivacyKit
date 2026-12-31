@@ -874,11 +874,17 @@ def _protection_step(p, title: str, leaking: bool = False) -> Step:
 MINT_OFFICIAL = "/etc/apt/sources.list.d/official-package-repositories.list"
 
 
+def _over_https(address: str, hosts: list[str]) -> str:
+    for h in hosts:
+        address = re.sub(rf"http://{re.escape(h)}(?=/|\s|$)", f"https://{h}", address)
+    return address
+
+
 @guide("tel.http_repos")
 def http_repos(check, scan, outcome):
-    from ..telemetry import NO_HTTPS, _repo_files, http_hosts
+    from ..telemetry import NO_HTTPS, _mirror_list_http, _repo_files, dnf_addresses, http_hosts, mirror_lists_unsure
     # the files read again here: the evidence is shortened for the page, and a path cut there broke the command
-    files = [(path, sorted(set(http_hosts(text)))) for path, text in _repo_files(scan)]
+    files = [(path, sorted({*http_hosts(text), *_mirror_list_http(text)})) for path, text in _repo_files(scan)]
     files = [(path, hosts) for path, hosts in files if hosts]
     # Linux Mint's own sources are written by Software Sources (mintsources), which writes them again whenever a
     # setting changes there, and its default, packages.linuxmint.com, has no HTTPS: a sed there broke apt (live)
@@ -898,6 +904,17 @@ def http_repos(check, scan, outcome):
                           "packages.linuxmint.com, has no HTTPS. Open Software Sources (Menu → Administration → Software "
                           "Sources) → Mirrors, and for both Main and Base choose a mirror whose address starts with "
                           "https://; it refreshes the package lists itself."))
+    # a file in /usr is its package's, and an update puts it back: there DNF5 is given the new address as an override
+    _, addresses = dnf_addresses(scan, [])
+    in_usr = {path: [(f"{repo}.{key}", value) for p, repo, key, value in addresses if p == path]
+              for path in {a[0] for a in addresses} if path.startswith("/usr/")}
+    override = (" This file belongs to a package, whose updates replace it, so the new address goes into DNF's own file for "
+                "such changes, /etc/dnf/repos.override.d/99-config_manager.repo, and stays as set there even if the package "
+                "changes its own. To go back: the same command with unsetopt and only the name before the =.")
+
+    def setopt(option: str, value: str) -> str:
+        return f"sudo dnf config-manager setopt {shlex.quote(f'{option}={value}')}"
+
     for path, hosts in by_hand:
         good, none = [h for h in hosts if h not in NO_HTTPS], [h for h in hosts if h in NO_HTTPS]
         if any(h in lists_of_mirrors for h in hosts):
@@ -909,18 +926,26 @@ def http_repos(check, scan, outcome):
             if not good and not none:
                 continue
         steps.append(Step(f"Use HTTPS in {path}",
-                          (f"Switch {', '.join(good)} to HTTPS in this file." if good else "")
-                          + (f" {', '.join(none)} has no HTTPS: choose another mirror for it." if none else ""),
-                          commands=[f"sudo sed -i 's|http://{h}|https://{h}|g' {shlex.quote(path)}" for h in good]))
-    from ..telemetry import mirror_lists_unsure
+                          (f"Switch {', '.join(good)} to HTTPS{'' if path in in_usr else ' in this file'}." if good else "")
+                          + (f" {', '.join(none)} has no HTTPS: choose another mirror for it." if none else "")
+                          + (override if path in in_usr and good else ""),
+                          commands=[f"sudo sed -i 's|http://{h}|https://{h}|g' {shlex.quote(path)}" for h in good]
+                          if path not in in_usr else
+                          [setopt(option, new) for option, value in in_usr[path] if (new := _over_https(value, good)) != value]))
     lists = [path for path, text in _repo_files(scan) if mirror_lists_unsure(text)]
     if lists:
+        asks = re.compile(r"^https:[^ ]*\?(?!.*protocol=https)")          # as the sed's: has parameters, doesn't ask yet
         steps.append(Step("Ask the mirror lists for HTTPS mirrors only",
                           "These files take their mirrors from a list (metalink= or mirrorlist=) that hands out "
                           "plain-HTTP mirrors too. Adding &protocol=https to each such line, where its address has "
-                          "parameters already (a ?), makes Fedora's and RPM Fusion's lists hand out HTTPS mirrors only.",
+                          "parameters already (a ?), makes Fedora's and RPM Fusion's lists hand out HTTPS mirrors only."
+                          + (override.replace("This file belongs to a package, whose updates replace it",
+                                              "A file in /usr belongs to a package, whose updates replace it")
+                             if any(p in in_usr for p in lists) else ""),
                           commands=[r"sudo sed -i -E '/^(metalink|mirrorlist)=https:[^ ]*\?/{/protocol=https/!s/$/\&"
-                                    rf"protocol=https/}}' {shlex.quote(p)}" for p in lists]))
+                                    rf"protocol=https/}}' {shlex.quote(p)}" for p in lists if p not in in_usr]
+                          + [setopt(option, f"{value}&protocol=https") for p in lists for option, value in in_usr.get(p, [])
+                             if not option.endswith(".baseurl") and asks.match(value)]))
     steps.append(Step("Refresh the package lists", commands=["sudo apt update" if family(scan) == "debian" else
                                                              "sudo dnf makecache" if family(scan) == "fedora" else
                                                              "sudo zypper refresh" if family(scan) == "suse" else
@@ -1122,6 +1147,12 @@ def package_signatures(check, scan, outcome):
             cmds = [f"sudoedit {q}     # gpgcheck=1"]
             if u.manager == "zypper" and repos:
                 cmds = [f"sudo zypper modifyrepo --gpgcheck {shlex.quote(r)}" for r in repos] + ["sudo zypper refresh"]
+            elif u.manager == "dnf" and path.startswith("/usr/"):
+                text = (f"{path} turns the check off for {', '.join(repos)}. It belongs to a package, whose updates replace "
+                        "it, so DNF's own file for such changes gets gpgcheck=1. If the repository then fails, import its "
+                        "key as its own instructions say; if it isn't signed at all, stop using it.")
+                cmds = [f"sudo dnf config-manager setopt {shlex.quote(f'{r}.gpgcheck=1')}" for r in repos] \
+                    + ["sudo dnf makecache"]
             elif u.manager == "dnf":
                 cmds.append("sudo dnf makecache")
         elif u.manager == "pacman":
@@ -1160,8 +1191,8 @@ def package_signatures(check, scan, outcome):
     steps.append(Step("Check by hand", "Lists every line in the package managers' settings that turns signature "
                       "checks off or weakens them; nothing printed means none is left.",
                       commands=["grep -rnE 'trusted=yes|Trusted: *yes|allow-insecure|Allow-Insecure|AllowUnauthenticated"
-                                "|AllowInsecureRepositories|gpgcheck *= *(0|false|no|off)|SigLevel.*(Never|Optional)"
-                                "|gpg-verify=false' /etc/apt /etc/yum.repos.d /etc/dnf /etc/zypp /etc/pacman.conf "
+                                "|AllowInsecureRepositories|(^|[^_]|pkg_)gpgcheck *= *(0|false|no|off)|SigLevel.*(Never|"
+                                "Optional)|gpg-verify=false' /etc/apt /etc/yum.repos.d /etc/dnf /usr/share/dnf5 /etc/zypp /etc/pacman.conf "
                                 "/var/lib/flatpak/repo/config ~/.local/share/flatpak/repo/config 2>/dev/null"]))
     return Guide(check.id, "Make the package manager check signatures again",
                  "The app doesn't change these files itself: a mistake in them stops updates. Each step names the file "

@@ -14,6 +14,7 @@ from .. import ini
 from ..host import FormatChanged, NoAnswer, Unreadable
 from ..model import Evidence, Note, Outcome
 from . import Check, Scan, register
+from ._dnf import ADDRESSES, dnf_settings
 from ._util import (absent, children, chromium_dirs, chromium_profiles, failed, firefox_prefs,
                     format_changed_note, installed, mozilla_profiles, passed, read_settings, read_text, sqlite_count, systemctl_state,
                     unknown, warned)
@@ -526,27 +527,48 @@ class Devtools(Check):
 
 # ------------------------------------------------------------------ package repositories
 
-def _repo_files(scan: Scan) -> list[tuple[str, str]]:
-    """(path, text) of package repository definitions."""
-    host, out = scan.host, []
-    for d, suffixes in (("/etc/apt/sources.list.d", (".list", ".sources")), ("/etc/yum.repos.d", (".repo",)),
-                        ("/etc/zypp/repos.d", (".repo",))):
+def dnf_addresses(scan: Scan, unread: list[str]) -> tuple[list[str], list[tuple[str, str, str, str]]]:
+    """DNF's repository files, and where its enabled repositories are fetched from: (the file that sets it, the
+    repository's id, baseurl | mirrorlist | metalink, the address or addresses), overrides applied."""
+    conf = dnf_settings(scan)
+    unread += conf.unread
+    return conf.files, [(s.path, repo.id, key, s.value) for repo in conf.repositories.values() if repo.enabled
+                        for key in ADDRESSES if (s := repo.settings.get(key)) is not None and s.value]
+
+
+def _repo_files(scan: Scan, unread: list[str] | None = None) -> list[tuple[str, str]]:
+    """(path, text) of package repository definitions: DNF's hold only the addresses in use, each in the file that sets
+    it. `unread` is given those that couldn't be read."""
+    host = scan.host
+    out: list[tuple[str, str]] = []
+    unread = [] if unread is None else unread
+
+    def read(path: str) -> str | None:
+        try:
+            return host.read_sys(path)
+        except Unreadable:
+            unread.append(path)
+            return None
+
+    files, addresses = dnf_addresses(scan, unread)
+    texts = dict.fromkeys(files, "")
+    for path, repo, key, value in addresses:
+        texts[path] = texts.get(path, "") + f"[{repo}]\n{key}={value}\n"
+    out += texts.items()
+    for d, suffixes in (("/etc/apt/sources.list.d", (".list", ".sources")), ("/etc/zypp/repos.d", (".repo",))):
         for f in children(host.sys_path(d)):
             if f.suffix in suffixes:
-                out.append((f"{d}/{f.name}", read_text(host, f) or ""))
+                out.append((f"{d}/{f.name}", read(f"{d}/{f.name}") or ""))
     # pacman.conf too: a repository can name its Server = there, without a mirrorlist
     for name in ("/etc/apt/sources.list", "/etc/pacman.d/mirrorlist", "/etc/pacman.conf"):
-        try:
-            text = host.read_sys(name)
-        except Unreadable:
-            text = None
+        text = read(name)
         if text is not None:
             out.append((name, text))
     # and the other mirror lists its sections include: CachyOS's cachyos-*-mirrorlist, chaotic-mirrorlist,
     # EndeavourOS's endeavouros-mirrorlist (a commented-out section's Include is commented out with it)
     pacman = next((text for name, text in out if name == "/etc/pacman.conf"), "")
     for name in _pacman_includes(host, pacman):
-        text = read_text(host, host.sys_path(name)) if all(name != p for p, _ in out) else None
+        text = read(name) if all(name != p for p, _ in out) else None
         if text is not None:
             out.append((name, text))
     return out
@@ -635,8 +657,9 @@ class HttpRepos(Check):
     id = "tel.http_repos"
 
     def detect(self, scan: Scan) -> Outcome:
-        files = _repo_files(scan)
-        if not files:
+        unread: list[str] = []
+        files = _repo_files(scan, unread)
+        if not files and not unread:
             return absent("No apt, dnf, zypper or pacman repositories were found.")
         hosts: dict[str, list[str]] = {}
         lists: dict[str, list[str]] = {}
@@ -650,15 +673,18 @@ class HttpRepos(Check):
                for h, p in sorted(lists.items())]
         if hosts:
             return failed(f"{len(hosts)} package mirror{'s are' if len(hosts) > 1 else ' is'} used over plain HTTP, so "
-                          "the network can see which packages you install.", *ev)
+                          "the network can see which packages you install.", *ev, partial=bool(unread))
         if lists:
             n = sum(len(set(p)) for p in lists.values())
             return warned(f"Packages may come over plain HTTP: {n} repository file{'s' if n > 1 else ''} take mirrors "
                           "from a list that doesn't ask for HTTPS ones only, and such lists hand out plain-HTTP mirrors "
-                          "too.", *ev, notes=[Note("info", "Asking for HTTPS mirrors only",
+                          "too.", *ev, partial=bool(unread), notes=[Note("info", "Asking for HTTPS mirrors only",
                                                    "Fedora's and RPM Fusion's mirror lists hand out HTTPS mirrors only "
                                                    "when asked: &protocol=https at the end of the metalink= line. How "
                                                    "to… gives the command for each file.")])
+        if unread:
+            return unknown("Some package repository files couldn't be read, so whether all of them use HTTPS couldn't be "
+                           "told.", *(Evidence.path("Couldn't be read", p) for p in unread[:5]))
         return passed("Package repositories, and the mirror lists they take mirrors from, are used over HTTPS.",
                       Evidence.count("Repository files", len(files)))
 
@@ -669,47 +695,26 @@ def _mirror_list_http(text: str) -> list[str]:
             if m.group(2).lower().startswith("http://") for h in _HTTP_HOST.findall(m.group(2))]
 
 
-DNF5_OVERRIDE_DIRS = ("/usr/share/dnf5/repos.override.d", "/etc/dnf/repos.override.d")
-
-
-def dnf5_repo_overrides(host) -> list[tuple[str, dict[str, str]]]:
-    """DNF5's repository overrides, in the order it applies them after the repository files (dnf5-config-manager(8)): the
-    .repo files of both folders sorted by name, one in /etc masking the distribution's of the same name; each section a
-    glob of repository ids, with the settings it gives them."""
-    files = {}
-    for d in DNF5_OVERRIDE_DIRS:
-        files.update({f.name: f for f in children(host.sys_path(d)) if f.suffix == ".repo"})
-    return [(group[0], dict(keys)) for name in sorted(files)
-            for group, keys in ini.parse(read_text(host, files[name]) or "").items() if group]
-
-
 @register
 class Countme(Check):
     id = "tel.countme"
 
     def detect(self, scan: Scan) -> Outcome:
-        host = scan.host
-        repos = [f for f in children(host.sys_path("/etc/yum.repos.d")) if f.suffix == ".repo"]
-        if not repos:
+        conf = dnf_settings(scan)
+        if not conf.files and not conf.unread:
             return absent("DNF isn't used on this system.")
-        from .kernel import is_dnf5
-        overrides = dnf5_repo_overrides(host) if is_dnf5(host) else []
         counting = []
-        for f in repos:
-            for name, keys in ini.parse(read_text(host, f) or "").items():
-                if not name:
-                    continue
-                keys = dict(keys)
-                for pattern, changed in overrides:                  # applied in order: the last one wins
-                    if fnmatch.fnmatchcase(name[0], pattern):
-                        keys.update(changed)
-                if ini.truthy(keys.get("enabled", "1")) and ini.truthy(keys.get("countme")):
-                    counting.append(name[0])
-        # [main] countme in dnf.conf is only the default for repositories that don't set it (dnf5.conf(5), "Options for
-        # both [main] and repo"), and Fedora's repository files set countme=1 themselves
+        for repo in conf.repositories.values():
+            countme = conf.effective(repo, "countme")
+            if repo.enabled and countme is not None and ini.truthy(countme.value):
+                counting.append(repo.id)
         if counting:
             return failed(f"DNF's weekly anonymous counter is on for {len(counting)} repositor"
-                          f"{'ies' if len(counting) > 1 else 'y'}.", *(Evidence.val("countme=1", r) for r in counting[:10]))
+                          f"{'ies' if len(counting) > 1 else 'y'}.", *(Evidence.val("countme=1", r) for r in counting[:10]),
+                          partial=bool(conf.unread))
+        if conf.unread:
+            return unknown("Some of DNF's settings couldn't be read, so whether its weekly counter is on couldn't be told.",
+                           *(Evidence.path("Couldn't be read", p) for p in conf.unread[:5]))
         return passed("DNF's countme is off.")
 
 

@@ -17,6 +17,7 @@ from .. import ini
 from ..host import Unreadable
 from ..model import Evidence, Note, Outcome, Status
 from . import Check, Scan, register
+from ._dnf import ADDRESSES, dnf_settings
 from ._util import (PROC_HIDDEN, absent, failed, installed, isfile, passed, proc_hidepid, read_text, sys_children, unknown,
                     warned)
 
@@ -1289,73 +1290,21 @@ def _rpm_repos(scan: Scan, folder: str, main_files: tuple[str, ...], manager: st
     return out, unreadable
 
 
-# DNF5 (dnf5.conf(5)): [main] from the drop-ins of both folders (one in /etc hides the same name in /usr/share), in
-# name order, then /etc/dnf/dnf.conf last; repositories from these folders; then repos.override.d of both folders the
-# same way, whose sections are repository ids or globs of them (`dnf config-manager setopt repo.gpgcheck=0` writes
-# /etc/dnf/repos.override.d/99-config_manager.repo), the last value winning
-DNF5_MAIN_DROPINS = ("/usr/share/dnf5/libdnf.conf.d", "/etc/dnf/libdnf5.conf.d")
-DNF5_REPOS_DIRS = ("/etc/yum.repos.d", "/etc/distro.repos.d", "/usr/share/dnf5/repos.d")
-DNF5_OVERRIDES = ("/usr/share/dnf5/repos.override.d", "/etc/dnf/repos.override.d")
-_CHECK_KEYS = ("gpgcheck", "pkg_gpgcheck")
-
-
-def _masked(scan: Scan, folders: tuple[str, ...], suffix: str) -> list[str]:
-    """The files of these folders in name order, one of a name in a later folder hiding the earlier's."""
-    by_name: dict[str, str] = {}
-    for folder in folders:
-        for path in _sys_files(scan, folder, (suffix,)):
-            by_name[path.rsplit("/", 1)[1]] = path
-    return [by_name[n] for n in sorted(by_name)]
-
-
 def dnf5_unsigned(scan: Scan) -> tuple[list[Unsigned], bool]:
-    """DNF5's effective gpgcheck (pkg_gpgcheck, its new name) for every enabled repository: [main] as its drop-ins and
-    dnf.conf leave it, then the repository's own file, then every override that matches its id. Fedora 41 and later:
-    `dnf config-manager setopt fedora.gpgcheck=0` changed nothing DNF4's files show."""
-    import fnmatch
-    unreadable = False
-    main_val, main_at = None, ""
-    for path in _masked(scan, DNF5_MAIN_DROPINS, ".conf") + ["/etc/dnf/dnf.conf"]:
-        text, bad = _sys_text(scan, path)
-        unreadable |= bad
-        keys = ini.parse(text or "").get(("main",), {})
-        for k in _CHECK_KEYS:
-            if k in keys:
-                main_val, main_at = (f"{k} = {keys[k].strip()}", path)
-    repos: dict[str, dict] = {}                      # id -> {"keys": {...}, "check": (what, path), ...}
-    for folder in DNF5_REPOS_DIRS:
-        for path in _sys_files(scan, folder, (".repo",)):
-            text, bad = _sys_text(scan, path)
-            unreadable |= bad
-            for group, keys in ini.parse(text or "").items():
-                if not group:
-                    continue
-                r = repos.setdefault(group[0], {"enabled": "1", "check": None, "url": ""})
-                r["enabled"] = keys.get("enabled", r["enabled"])
-                r["url"] = keys.get("baseurl", "") or keys.get("mirrorlist", "") or keys.get("metalink", "") or r["url"]
-                for k in _CHECK_KEYS:
-                    if k in keys:
-                        r["check"] = (f"{k}={keys[k].strip()}", path)
-    for path in _masked(scan, DNF5_OVERRIDES, ".repo"):
-        text, bad = _sys_text(scan, path)
-        unreadable |= bad
-        for group, keys in ini.parse(text or "").items():
-            for repo_id, r in repos.items():
-                if not group or not fnmatch.fnmatchcase(repo_id, group[0]):
-                    continue
-                r["enabled"] = keys.get("enabled", r["enabled"])
-                for k in _CHECK_KEYS:
-                    if k in keys:
-                        r["check"] = (f"{k}={keys[k].strip()}", path)
+    """DNF5's effective gpgcheck (pkg_gpgcheck, its new name) for every enabled repository (_dnf.py): its own, an
+    override's, or [main]'s. Fedora 41 and later: `dnf config-manager setopt fedora.gpgcheck=0` changed nothing DNF4's
+    files show."""
+    conf = dnf_settings(scan)
     out = []
-    for repo_id, r in repos.items():
-        if ini.truthy(r["enabled"]) is False:
+    for repo in conf.repositories.values():
+        check = conf.effective(repo, "pkg_gpgcheck")
+        if not repo.enabled or check is None or check.value.lower() not in _FALSE:
             continue
-        what, path = r["check"] or (main_val, main_at)
-        if what and what.replace(" ", "").split("=", 1)[1].lower() in _FALSE:
-            out.append(Unsigned(path, what + ("" if r["check"] else " (for every repository that doesn't set it)"),
-                                repo_id, r["url"].strip().startswith("http://"), "dnf"))
-    return out, unreadable
+        from_main = "pkg_gpgcheck" not in repo.settings
+        url = next((s.value for key in ADDRESSES if (s := repo.settings.get(key)) is not None and s.value), "")
+        out.append(Unsigned(check.path, f"{check.name} = {check.value} (for every repository that doesn't set it)"
+                            if from_main else f"{check.name}={check.value}", repo.id, url.startswith("http://"), "dnf"))
+    return out, bool(conf.unread)
 
 
 def pacman_sections(scan: Scan, path: str = "/etc/pacman.conf") -> tuple[list[tuple[str, str, str, str]], bool]:
@@ -1437,7 +1386,7 @@ def unsigned_repositories(scan: Scan) -> tuple[list[Unsigned], bool, bool, bool]
         dnf, bad2 = _rpm_repos(scan, "/etc/yum.repos.d", ("/etc/dnf/dnf.conf", "/etc/yum.conf"), "dnf")
     zyp, bad3 = _rpm_repos(scan, "/etc/zypp/repos.d", ("/etc/zypp/zypp.conf",), "zypper")
     pac, bad4 = pacman_unsigned(scan)
-    found = any(scan.host.sys_path(p).exists() for p in ("/etc/apt", "/etc/yum.repos.d", "/etc/zypp", "/etc/pacman.conf",
+    found = any(scan.host.sys_path(p).exists() for p in ("/etc/apt", "/etc/yum.repos.d", "/etc/dnf", "/etc/zypp", "/etc/pacman.conf",
                                                          "/var/lib/flatpak/repo"))
     return apt + dnf + zyp + pac + flatpak_unsigned(scan), legacy, bad1 or bad2 or bad3 or bad4, found
 
