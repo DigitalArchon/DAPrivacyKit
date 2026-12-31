@@ -2720,10 +2720,12 @@ holds.
   - *Fast commits* (the `fast_commit` feature, off by default) keep names in records of their own at the
     journal's end, which the list doesn't read; the result says so.
 - **Clearing the journal** (`names_journal_clear`): `EXT4_IOC_CHECKPOINT` with its zero-out flag (Linux
-  5.14) on the listed filesystem's mount point. The kernel writes everything in the journal to its place,
-  then zeroes the journal, the fast-commit area too. Whether the kernel can is asked beforehand with the
-  call's dry-run flag. Nothing is journalled by the helper and nothing can be undone: there is nothing to
-  undo. The page shows the same call as a line of Python, since no program on the system makes it.
+  5.14) on the listed filesystem's mount point. The kernel writes everything in the journal to its
+  place, then zeroes the journal, the fast-commit area too. Whether the kernel can is asked beforehand
+  with the call's dry-run flag. Nothing is journalled by the helper and nothing can be undone: there is
+  nothing to undo, since every file stays as it is and only old copies of names go. So it is no deletion
+  that asks polkit again (`helper.CONSENT`): the page asks, and the session's prompt covers it. The page
+  shows the same call as a line of Python, since no program on the system makes it.
 - **btrfs.** The whole device is read for those subvolumes' tree blocks (fsid, owner, checksum), their
   directory items and stale item headers. As long as one TRIM-test pass. An entry older than the folder it would be
   tied to (its transaction against the folder's generation, `FS_IOC_GETVERSION`) was a previous holder's of that
