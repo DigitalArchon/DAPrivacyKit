@@ -450,6 +450,7 @@ SNAPSHOT_HOOKS = (   # what makes a snapshot at every package change: (file it i
     ("/usr/lib/zypp/plugins/commit/snapper.py", "snapper-zypp-plugin", "suse"),
     ("/etc/apt/apt.conf.d/80snapper", None, "debian"),
 )
+TIMESHIFT_DELETE = "Timeshift: delete the snapshots it has already taken"
 
 
 @guide("enc.snapshots_retain_deleted")
@@ -508,9 +509,10 @@ def snapshots(check, scan, outcome):
                                           [RootChange("edit_config", {"target": "snapper", "values": off},
                                                       "Turn the timeline off and keep no snapshots in /etc/snapper/configs/*"),
                                            cleanup],
-                                          side_effects=["Not recommended. " + lose, "Every existing snapshot is deleted "
-                                                        "now (those under an hour old at the next clean-up); they can't "
-                                                        "be brought back."])],
+                                          side_effects=["Not recommended. " + lose, "Snapper's automatic snapshots are "
+                                                        "deleted now (those under an hour old at the next clean-up); they "
+                                                        "can't be brought back. Those with no clean-up rule stay, usually "
+                                                        "the ones made by hand."])],
                           commands=cmds))
     ts = timeshift_settings(scan)
     if ts is not None and str(ts.get("btrfs_mode")).lower() == "true" and ts.get("backup_device_uuid"):
@@ -526,12 +528,16 @@ def snapshots(check, scan, outcome):
                                    "Lower Timeshift's schedule and counts in /etc/timeshift/timeshift.json")],
                        recommended=True)] if lower else [], done=not lower))
         steps.append(Step("Timeshift: or turn it off", "Stops scheduled snapshots. Existing ones stay until you delete "
-                          "them; the command deletes every Timeshift snapshot.", options=[option(
+                          "them (the next step).", options=[option(
                               check, "Stop Timeshift's scheduled snapshots",
                               [RootChange("edit_config", {"target": "timeshift", "values": {
                                   f"schedule_{k}": "false" for k in ("hourly", "daily", "weekly", "monthly", "boot")}},
                                   "Turn off every schedule in /etc/timeshift/timeshift.json")],
-                              side_effects=["Not recommended. " + lose])],
+                              side_effects=["Not recommended. " + lose])]))
+        # a step of its own: under an option it read as the same change done by hand, and it deletes every snapshot
+        steps.append(Step(TIMESHIFT_DELETE, "None of the changes above needs this. To delete every existing Timeshift "
+                          "snapshot as well, the system's included, run this separately. It can't be undone, and until "
+                          "Timeshift takes a new one there is no snapshot to go back to after a bad update.",
                           commands=["sudo timeshift --delete-all"]))
     from ..encryption import btrbk_retention
     bt = btrbk_retention(scan.host)
@@ -644,7 +650,7 @@ def _home_out_steps(check, scan, configs) -> list[Step]:
         steps.append(Step("Timeshift: leave your home folder out", "Timeshift takes snapshots of @home too (\"Include "
                           "@home\" in its settings). It is meant for undoing a bad update, which never needs your files. "
                           "Its snapshots already taken keep their copy of @home until Timeshift deletes them on its "
-                          "schedule; the command deletes every Timeshift snapshot now, system ones included.",
+                          f"schedule, or you do (“{TIMESHIFT_DELETE}”, below).",
                           options=[option(check, "Leave @home out of Timeshift's snapshots",
                                            [RootChange("edit_config", {"target": "timeshift",
                                                                        "values": {"include_btrfs_home_for_backup": "false"}},
@@ -652,8 +658,7 @@ def _home_out_steps(check, scan, configs) -> list[Step]:
                                            recommended=True,
                                            side_effects=["Timeshift can no longer restore your home folder: back it up "
                                                          "with a backup program that encrypts (Pika Backup, Vorta, Déjà "
-                                                         "Dup)."])],
-                          commands=["sudo timeshift --delete-all"]))
+                                                         "Dup)."])]))
     if in_system:
         steps.append(_own_subvolume_step(scan, ms, sv))
     own = [n[len("Snapper ("):-1] for n in hits if n.startswith("Snapper (")]

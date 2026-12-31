@@ -1221,6 +1221,17 @@ def test_timeshift_leaves_the_home_folder_out(cat, tmp_path, system, monkeypatch
     assert json.loads((host.root / "etc/timeshift/timeshift.json").read_text())["include_btrfs_home_for_backup"] == "true"
 
 
+def test_timeshift_deleting_every_snapshot_is_a_step_of_its_own(cat, tmp_path):
+    """Under an option the command was labelled "Or yourself, in a terminal", as if it made the same, revertible change."""
+    ts = {"btrfs_mode": "true", "backup_device_uuid": "abc", "include_btrfs_home_for_backup": "true"}
+    host = make_host(tmp_path, files={"/etc/timeshift/timeshift.json": json.dumps(ts, indent=2) + "\n"})
+    steps = build(cat, host, "enc.snapshots_retain_deleted").steps
+    [i] = [n for n, s in enumerate(steps) if any("--delete-all" in c for c in s.commands)]
+    assert not steps[i].options and "can't be undone" in steps[i].text and "system's included" in steps[i].text
+    assert steps[i - 1].title == "Timeshift: or turn it off" and "(the next step)" in steps[i - 1].text
+    assert steps[i].title in steps[0].text                       # where leaving the home folder out points to it
+
+
 def test_home_out_of_snapper(cat, tmp_path):
     from test_checks_encryption import SHORT_SNAPPER, _snapshot_host
     # a config of its own for the home folder's subvolume: delete that config, never the system's

@@ -370,7 +370,7 @@ def test_journal_files_left_on_disk_are_deleted_by_the_helper(cat, tmp_path, mon
     step = next(s for s in g.steps if s.title == "Delete the journal files left on the disk")
     plan = step.options[0].plan
     assert plan.irreversible and plan.to_dict()["steps"][0]["commands"] == [
-        "rm -f /var/log/journal/*/*.journal /var/log/journal/*/*.journal~"]
+        "rm -f /var/log/journal/*/*.journal /var/log/journal/*/*.journal~" + helper.ROUGHLY]     # not exactly its globs
     # journald writing there: refused
     host.sys_path("/proc/77/fd").mkdir(parents=True)
     host.sys_path("/proc/77/comm").write_text("systemd-journal\n")

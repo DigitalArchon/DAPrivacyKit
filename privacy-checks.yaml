@@ -486,9 +486,10 @@ checks:
       include_btrfs_home_for_backup through the helper; snapper, btrbk and ZFS as commands), and shorter retention.
     remedy: >
       Snapshots keep every file you delete until the snapshot itself goes. If your home folder is in them, every
-      personal file you delete stays too: Guide… takes it out of them. Guide… also keeps fewer snapshots and deletes
-      the extra ones, or turns snapshots off (and explains what you lose). Where your home folder isn't in them,
-      keep it that way: it is where most of your personal data is.
+      personal file you delete stays too: Guide… helps take it out of future ones, while those already taken keep
+      their copy until they are deleted. Guide… also keeps fewer snapshots and deletes the extra ones, or turns
+      snapshots off (and explains what you lose). Where your home folder isn't in them, keep it that way: it is where
+      most of your personal data is.
 
   - id: enc.journal_persistent
     title: System journal kept indefinitely
@@ -523,7 +524,7 @@ checks:
       left on the disk, and turns off the second copy.
     easy:
       option: two_weeks
-      cost: "System log entries older than two weeks are deleted as they age."
+      cost: "System log files older than two weeks are deleted now, for good, and later ones as they age."
 
   - id: enc.trash
     title: Trash not emptied (including on removable drives)
@@ -548,8 +549,8 @@ checks:
       trash. Cinnamon's schema has the same keys as GNOME's, but nothing in Cinnamon 6.6 reads them (grep on Mint 22.3):
       not set there.
     remedy: >
-      Clean… empties the trash and, on GNOME and KDE Plasma, has items older than 30 days removed automatically from
-      now on.
+      Clean… empties the trash and, on GNOME and KDE Plasma, has old items removed automatically from now on (after
+      30 days, unless GNOME is set to another age or Plasma has a limit already).
     verify: ktrashrc's group and key names (UseTimeLimit, Days) and that Plasma applies the limit by itself.
 
   - id: enc.boot_no_secureboot

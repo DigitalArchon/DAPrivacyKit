@@ -3079,8 +3079,12 @@ EDITS["opensnitch"] = ({OPENSNITCH_CONFIG: _opensnitch_config}, _keys(LogLevel="
                        ["opensnitch"])
 
 
+# after a command that says in globs what the helper does itself, by stricter patterns (_delete_files)
+ROUGHLY = "     # roughly: only files it recognises as these logs are deleted, never links"
+
+
 def _opensnitch_log_command() -> str:
-    return f"truncate -s 0 {OPENSNITCH_LOG}; rm -f /var/log/opensnitchd.log{{.[0-9]*,-[0-9]*,.old}}"
+    return f"truncate -s 0 {OPENSNITCH_LOG}; rm -f /var/log/opensnitchd.log{{.[0-9]*,-[0-9]*,.old}}" + ROUGHLY
 
 
 def clear_opensnitch_log(args: dict) -> dict:
@@ -6893,7 +6897,7 @@ SYSLOG_DAEMONS = ("rsyslog.service", "syslog-ng.service", "syslog-ng@default.ser
 
 
 def _syslog_command() -> str:
-    return "rm -f /var/log/{" + ",".join(SYSLOG_NAMES) + "}{,.[0-9]*,-[0-9]*,.old}"
+    return "rm -f /var/log/{" + ",".join(SYSLOG_NAMES) + "}{,.[0-9]*,-[0-9]*,.old}" + ROUGHLY
 
 
 def clear_syslog(args: dict) -> dict:
@@ -6958,7 +6962,7 @@ def _journald_writes_to(prefix: str) -> bool:
 
 
 def _journal_files_command() -> str:
-    return f"rm -f {JOURNAL_DIR}/*/*.journal {JOURNAL_DIR}/*/*.journal~"
+    return f"rm -f {JOURNAL_DIR}/*/*.journal {JOURNAL_DIR}/*/*.journal~" + ROUGHLY
 
 
 def clear_journal_files(args: dict) -> dict:
@@ -8132,7 +8136,7 @@ CONSENT = {
     "clear_crash_dumps": "delete the crash dumps and crash reports the system keeps (this can't be undone)",
     "vacuum_journal": "delete the system journal's older records (this can't be undone)",
     "clear_journal_files": "delete the system journal's files on the disk (this can't be undone)",
-    "clear_syslog": "delete the text logs in /var/log (this can't be undone)",
+    "clear_syslog": "delete the text logs the syslog service wrote in /var/log (this can't be undone)",
     "clear_opensnitch_log": "empty OpenSnitch's log and delete its older copies (this can't be undone)",
     "snapper_cleanup": "delete the snapshots beyond snapper's limits (this can't be undone)",
     "observe_traffic": "watch, for a short while, which sites every account on this computer looks up and connects to",
