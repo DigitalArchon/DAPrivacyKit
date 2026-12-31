@@ -1141,8 +1141,10 @@ def test_umask_in_login_files(cat, tmp_path):
     assert [a.path.name for a in plan.actions] == [".profile", ".bash_profile", ".zprofile"]
     log, res = apply(host, plan)
     assert (host.home / ".bash_profile").read_text().startswith("[[ -f ~/.bashrc ]]")
-    assert (host.home / ".zprofile").read_text().endswith("umask 027\n")
-    g = build(cat, host, "auth.umask")                       # still failing: the session's is 0002 until next login
+    # the line above it says who can read: it was "by you only" for 027 too, which lets the group read
+    assert (host.home / ".zprofile").read_text() == ("# DA Privacy Kit: new files readable by you and your group only "
+                                                      "(revert the fix in the app to remove)\numask 027\n")
+    g = build(cat, host, "auth.umask")                      # still failing: the session's is 0002 until next login
     assert g.steps[0].done and not g.steps[0].options
     revert(host, log, res)
     assert not (host.home / ".profile").exists() and "umask" not in (host.home / ".bash_profile").read_text()
@@ -1169,11 +1171,18 @@ def test_umask_guide_never_offers_to_loosen_what_it_set(cat, tmp_path, system, m
     assert check.detect(make_scan(host)).status is Status.FAIL
     assert g.steps[0].inputs[0].value == "077" and all(s.done and not s.options for s in g.steps)
     assert all(s.done and not s.options for s in guide(umask="027").steps)      # 077 keeps out all 027 does
-    # 027 set, 077 asked for: stricter, so still offered
-    (host.home / ".profile").write_text((host.home / ".profile").read_text().replace("umask 077", "umask 027"))
-    g = guide()
-    assert g.steps[0].inputs[0].value == "077" and not g.steps[0].done and g.steps[1].done
-    assert [o.label for o in g.steps[0].options] == ["Set umask 077 in your login files"]
+    # 027 set, 077 asked for: stricter, so still offered (027 under 077's line, as earlier versions wrote it)
+    profile = host.home / ".profile"
+    only_you = profile.read_text()
+    assert "readable by you only" in only_you
+    for now in (only_you.replace("umask 077", "umask 027"),
+                only_you.replace("umask 077", "umask 027").replace("by you only", "by you and your group only")):
+        profile.write_text(now)
+        g = guide()
+        assert g.steps[0].inputs[0].value == "077" and not g.steps[0].done and g.steps[1].done
+        assert [o.label for o in g.steps[0].options] == ["Set umask 077 in your login files"]
+        apply(host, g.steps[0].options[0].plan)
+        assert profile.read_text() == only_you, "one block, whichever line the last one had"
 
 
 # ------------------------------------------------------------------ LUKS key derivation

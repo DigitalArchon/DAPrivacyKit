@@ -612,11 +612,14 @@ def login_history(check, scan, outcome):
 
 # ------------------------------------------------------------------ umask
 
-UMASK_MARK = "# DA Privacy Kit: new files readable by you only (revert the fix in the app to remove)"
+# the line above the umask in a login file, by whom that umask lets read (earlier versions wrote 077's for both)
+UMASK_MARK = "# DA Privacy Kit: new files readable by {} (revert the fix in the app to remove)"
+UMASK_READERS = {"027": "you and your group only", "077": "you only"}
+_ANY_MARK = "(?:" + "|".join(re.escape(UMASK_MARK.format(who)) for who in UMASK_READERS.values()) + ")"
 UMASK_CHOICES = (("027", "027: you can read and write; your own group can read"),
                  ("077", "077: you only"))
 # the umask the app's block in a login file sets, and the one in its drop-in for the user manager
-_UMASK_BLOCK = re.compile(re.escape(UMASK_MARK) + r"\numask 0?([0-7]{3})\n")
+_UMASK_BLOCK = re.compile(_ANY_MARK + r"\numask 0?([0-7]{3})\n")
 _UMASK_UNIT = re.compile(r"^\s*UMask\s*=\s*0?([0-7]{3})\s*$", re.M)
 
 
@@ -625,11 +628,11 @@ def _as_strict(have: str | None, want: str) -> bool:
     return have is not None and int(have, 8) & int(want, 8) == int(want, 8)
 
 
-def _with_umask(line: str):
+def _with_umask(value: str):
     """The file with the app's umask block at its end (replacing an earlier one of its own)."""
     def content(old: str | None) -> str:
-        kept = re.sub(rf"\n*{re.escape(UMASK_MARK)}\n[^\n]*\n?", "\n", old or "").rstrip("\n")
-        return (kept + "\n\n" if kept else "") + f"{UMASK_MARK}\n{line}\n"
+        kept = re.sub(rf"\n*{_ANY_MARK}\n[^\n]*\n?", "\n", old or "").rstrip("\n")
+        return (kept + "\n\n" if kept else "") + f"{UMASK_MARK.format(UMASK_READERS[value])}\numask {value}\n"
     return content
 
 
@@ -672,8 +675,7 @@ def umask(check, scan, outcome):
                  help="027 lets your group read new files: on most systems only you are in it, but a shared group can "
                       "hold other accounts. 077 keeps them private to you, and can trouble programs that share files "
                       "through a group.")
-    line = f"umask {value}"
-    shells = [WriteFile(f, _with_umask(line), f"Set {line} at login", host.display(f)) for f in files
+    shells = [WriteFile(f, _with_umask(value), f"Set umask {value} at login", host.display(f)) for f in files
               if not _as_strict(have[f], value)]
     manager_done = _as_strict(in_unit, value)
     caveat = ("Commands you run with sudo get this umask too: a file you create with sudo (say, a config file copied "
