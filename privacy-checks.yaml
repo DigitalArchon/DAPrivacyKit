@@ -4109,7 +4109,8 @@ checks:
       stopped: something that reports once a day, or only at start-up, may not show.
     detect:
       - 'With root: resolvectl monitor --json=short (DNS names asked) and ss -tunp samples (which program) for N seconds'
-      - 'Without root: ss -tunp samples of your own programs, matched against addresses of known phone-home hosts'
+      - 'Without root: ss -tunp samples (every account''s connections, the program named only for the user''s own), matched against
+        addresses of known phone-home hosts'
       - 'Match names against a list of known telemetry, crash-report, connectivity-check and location hosts'
       - 'Other names are only counted per program, never listed: they would be your browsing'
     fix: Point to the check that turns off what was seen (browser telemetry, crash reporters, connectivity check...).

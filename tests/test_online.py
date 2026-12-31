@@ -559,6 +559,8 @@ def test_observed_traffic_without_root(cat, tmp_path):
     fake = FakeNet(dns={"dc.services.visualstudio.com": ["52.1.2.3"]})
     o = run(cat, "tel.observed_traffic", host, fake, {**SETTINGS, "observe_seconds": 5})
     assert o.status is Status.WARN and o.partial and "by code" in val(o, "Microsoft / VS Code telemetry")
+    # ss lists every account's connections: "your own programs only" was said of them
+    assert val(o, "Watched for") == "5 seconds, without administrator access"
     assert o.summary.startswith("Possibly")                            # an address match is only a lead
 
 

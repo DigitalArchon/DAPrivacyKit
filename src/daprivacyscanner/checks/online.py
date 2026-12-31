@@ -207,7 +207,8 @@ class ObservedTraffic(OnlineCheck):
                 other.setdefault(c["process"] or "programs that couldn't be identified", set()).add(c["peer"])
         suspicious = sorted(n for n in asked if not phone_home(n) and TELEMETRY_LIKE.search(n))
 
-        ev = [Evidence.val("Watched for", f"{seconds} seconds" + ("" if not partial else ", your own programs only"))]
+        # (ss lists every account's connections without root too, only not whose the others are: said below)
+        ev = [Evidence.val("Watched for", f"{seconds} seconds" + ("" if not partial else ", without administrator access"))]
         notes, related = [], set()
         for label, h in sorted(hits.items()):
             who = f"by {', '.join(sorted(h['processes']))}" if h["processes"] else "looked up"
