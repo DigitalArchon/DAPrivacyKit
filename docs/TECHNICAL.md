@@ -3086,8 +3086,10 @@ drive they came from (its model, serial, size and WWN, `retire.identity`): anoth
   (`_is_there`; `lexists` is False for every error), and a rename never replaces (`_rename`: `RENAME_NOREPLACE`, where the filesystem has that). Where the original can't be deleted once it
   is copied, its copy in `Originals` goes only if the system refused, and the original could be opened once more (`_taken_away`); else both stay. Where putting the original away took too
   long, its clean copy stays until it is known where the original is (`_Unsure`): a rename that is under way in the kernel can't be called back, and may go through minutes later.
-  The worker runs in a process of its own, which the unit's leaves behind should it be unable to end (`app.apart`): a thread that waits in the kernel for a FUSE share outlives even SIGKILL,
-  and systemd starts the unit again only once the one before is through. What couldn't be moved even to `Not cleaned` is in `OutboxRun.stayed`, and said to be in `~/Outbox` still; what the passes
+  The worker runs in a process of its own, which the unit's leaves behind should it be unable to end (`app.apart`; the scheduled scan too): a thread that waits in the kernel for a FUSE share
+  outlives even SIGKILL, and systemd starts the unit again only once the one before is through. It waits for what is left in the unit four times `TimeoutStopSec`, so the unit has 2 s
+  (`integration.STOPS_SOON`; six minutes with systemd's own 90 s, and a file put in the Outbox meanwhile is noticed only with the next one). A unit written before 0.1.0b15 has none, and is
+  left as it is (`outbox_unit_is`), until the Outbox is set up again for another reason. What couldn't be moved even to `Not cleaned` is in `OutboxRun.stayed`, and said to be in `~/Outbox` still; what the passes
   before did is said where a later one can't go on (`OutboxFailed`). Who has a file open for writing is read from `/proc/PID/fdinfo` and the mount tables: a file on a network share
   isn't looked at itself, unless the Outbox is on that share; any program's log on one that was gone had the worker, and the TempOutbox, wait for good.
 - **File chooser** (`tools/pick.py`): pywebview's dialog in the window, zenity or kdialog in a browser, else a

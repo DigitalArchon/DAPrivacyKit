@@ -14,6 +14,8 @@ from ..launch import desktop_exec, scan_command, shell_words, systemd_exec, unsa
 
 MARK = "Written by DA Privacy Kit. Revert it in the app's History to remove it."
 OUTBOX_UNIT = "daprivacyscanner-outbox"
+# systemd waits this long, four times, for what a worker that can't end has left in the unit (app.apart), and starts the unit again only then: six minutes, with its own 90 s
+STOPS_SOON = "TimeoutStopSec=2\n"
 
 
 def program(environ) -> list[str]:
@@ -27,11 +29,16 @@ def outbox_units(config_home: Path, command: list[str]) -> dict[Path, str]:
     """The path unit (watching ~/Outbox) and the service it starts, by their paths."""
     d = Path(config_home) / "systemd" / "user"
     service = (f"# {MARK}\n[Unit]\nDescription=Clean metadata from files put in ~/Outbox (DA Privacy Kit)\n\n"
-               f"[Service]\nType=oneshot\nExecStart={systemd_exec(command + ['--outbox'])}\nNice=10\n")
+               f"[Service]\nType=oneshot\nExecStart={systemd_exec(command + ['--outbox'])}\nNice=10\n{STOPS_SOON}")
     path = (f"# {MARK}\n[Unit]\nDescription=Watch ~/Outbox for files to clean of metadata (DA Privacy Kit)\n\n"
             "[Path]\n# files written into ~/Outbox start the service, which cleans them into ~/Outbox/Cleaned\n"
             "PathChanged=%h/Outbox\nUnit=" + OUTBOX_UNIT + ".service\n\n[Install]\nWantedBy=default.target\n")
     return {d / f"{OUTBOX_UNIT}.service": service, d / f"{OUTBOX_UNIT}.path": path}
+
+
+def outbox_unit_is(there: str | None, text: str) -> bool:
+    """Whether a unit that is there is `text`'s, or as versions before 0.1.0b15 wrote that: it works, and nobody has to set the Outbox up again for STOPS_SOON."""
+    return there in (text, text.replace(STOPS_SOON, ""))
 
 
 # ------------------------------------------------------------------ right-click entries

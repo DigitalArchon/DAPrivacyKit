@@ -508,6 +508,16 @@ def test_the_unit_starts_it_so(tmp_path):
     assert (r.returncode, r.stdout, r.stderr) == (0, "1 outbox_cli\n", "")
 
 
+@pytest.mark.parametrize("args, own", [("--notify --quiet --scheduled", True), ("--notify --quiet", True), ("--notify", False), ("--quiet", False), ("", False)])
+def test_a_scheduled_scan_is_started_so(tmp_path, args, own):
+    """What a scan let go of on a share that has gone kept its process there: no scan was made any more. (The units of the first versions have no --scheduled.) Not one from a
+    terminal, where who started it ends it."""
+    r = python("import os, sys, threading\nfrom daprivacyscanner import app\nme = os.getpid()\n"
+               "app.scan_cli = lambda cat, *a: print(os.getpid() != me, threading.active_count(), *a) or 3\n"
+               f"app.main(['--scan', *{args.split()!r}])", tmp_path)
+    assert (r.returncode, r.stderr) == (3, "") and r.stdout == f"{own} 1 False {'--notify' in args} False {'--quiet' in args} False {'--scheduled' in args}\n"
+
+
 # ------------------------------------------------------------------ the folder that a fix made
 
 @pytest.mark.parametrize("e", [errno.ENOTCONN, errno.EIO, errno.EHOSTDOWN, errno.ESTALE])

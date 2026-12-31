@@ -975,7 +975,7 @@ class MetadataOutbox(Check):
         runs = not off or user_unit_runs(scan.host, f"{I.OUTBOX_UNIT}.path")
         ev += [Evidence.path("Units", scan.host.display(next(iter(units)).parent)),
                Evidence.val("Watching ~/Outbox", "yes" if not off else "only until you log out" if runs else f"no: {off}")]
-        if any(present[p] != text for p, text in units.items()):
+        if not all(I.outbox_unit_is(present[p], text) for p, text in units.items()):
             return warned("The Outbox was set up by another copy or version of the app: Set up… writes it again for "
                           "this one.", *ev)
         if why := {"missing": "~/Outbox isn't there", "file": "~/Outbox is a file, not a folder", "shut": "~/Outbox can't be opened, or nothing can be put in it",

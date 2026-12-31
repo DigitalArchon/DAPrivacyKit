@@ -502,6 +502,8 @@ def test_outbox_units(tmp_path):
     service, path = units.values()
     assert 'ExecStart="/opt/DA Privacy Kit.AppImage" --outbox' in service and "Type=oneshot" in service
     assert "PathChanged=%h/Outbox" in path and "WantedBy=default.target" in path
+    # what a worker that can't end leaves in the unit is waited for four times this long: six minutes, with systemd's own 90 s
+    assert service.endswith("\nTimeoutStopSec=2\n") and "Timeout" not in path
 
 
 @pytest.fixture
@@ -554,6 +556,25 @@ def test_outbox_written_by_another_copy_is_noticed(cat, tmp_path, program):
         p.write_text(text)
     o = detect(cat, "app.metadata_outbox", make_scan(host))
     assert o.status is Status.WARN and "another copy" in o.summary
+
+
+def test_an_outbox_that_an_earlier_version_set_up_needs_no_setting_up_again(cat, tmp_path, program):
+    """(Its unit has no TimeoutStopSec.) Where it is set up again for another reason, that is written."""
+    host = make_host(tmp_path, installed=("mat2",))
+    host.runner.handlers["systemctl"] = FakeUserSystemctl({"daprivacyscanner-outbox.path": "enabled"}, {"daprivacyscanner-outbox.path": "active"})
+    (host.home / "Outbox").mkdir(mode=0o700)
+    units = I.outbox_units(host.home / ".config", I.program(host.environ))
+    for p, text in units.items():
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text.replace("TimeoutStopSec=2\n", ""))
+    o = detect(cat, "app.metadata_outbox", make_scan(host))
+    assert o.status is Status.PASS, o.summary
+    service = next(iter(units))
+    service.write_text(service.read_text().replace("Nice=10", "Nice=11"))
+    o = detect(cat, "app.metadata_outbox", make_scan(host))
+    assert o.status is Status.WARN and "another copy or version" in o.summary
+    apply(host, options(build(cat, host, "app.metadata_outbox"))["Set it up"])
+    assert all(p.read_text() == text for p, text in units.items())
 
 
 def test_right_click_entries_for_installed_file_managers(cat, tmp_path, program):

@@ -618,7 +618,8 @@ def outbox_cli() -> int:
 
 def apart(work: Callable[[], int]) -> int:
     """`work()` in a process of its own, and what it returns (or 1). Nothing ends a thread that waits in the kernel for a share that has gone, SIGKILL included, nor the process
-    it is in, however little that has left to do: it is left behind, and this one ends. systemd starts the Outbox's unit again only once the one before is through."""
+    it is in, however little that has left to do: it is left behind, and this one ends. systemd starts a unit (the Outbox's, the scheduled scan's) again only once the one before is through, and waits for what is left in it no
+    longer than its TimeoutStopSec, a few times over (integration.STOPS_SOON)."""
     sys.stdout.flush()
     sys.stderr.flush()
     hears, says = os.pipe()
@@ -956,7 +957,9 @@ def main(argv: list[str] | None = None) -> None:
     if args.export:
         raise SystemExit(export_cli(cat, args.export, args.redact))
     if args.scan:
-        raise SystemExit(scan_cli(cat, args.json, args.notify, args.admin, args.quiet, args.redact, args.scheduled))
+        def scan() -> int:
+            return scan_cli(cat, args.json, args.notify, args.admin, args.quiet, args.redact, args.scheduled)
+        raise SystemExit(apart(scan) if args.notify and args.quiet else scan())     # (the timer's, by the units of earlier versions too)
     if args.online:
         raise SystemExit(online_cli(cat, args.online, args.yes))
     if args.verify:
