@@ -51,6 +51,10 @@ daprivacyscanner = ["web/*.html", "web/*.js", "web/*.css", "web/*.svg", "web/*.j
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+# a test that hangs ends its run, with every thread's place printed, instead of holding it up for ever (the slowest, the
+# front end's, takes under two minutes on a loaded machine)
+faulthandler_timeout = 600
+faulthandler_exit_on_timeout = true
 
 # ------------------------------------------------------------------ the local CI (packaging/check.sh, make check)
 
