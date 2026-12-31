@@ -95,10 +95,10 @@ def test_the_copy_is_whole_before_the_original_goes(box, other_disk, monkeypatch
     at, said = other_disk(box.at / M.ORIGINALS), []
     real_sync, real_unlink = os.fsync, os.unlink
     monkeypatch.setattr(os, "fsync", lambda fd: said.append("synced") or real_sync(fd))
-    monkeypatch.setattr(os, "unlink", lambda p, **k: (said.append(f"gone, with {names(at)}") if str(p) == str(box.at / "pic.jpg") else None) or real_unlink(p, **k))
+    monkeypatch.setattr(os, "unlink", lambda p, **k: (said.append(f"gone, with {names(at)}") if Path(p).parent == box.at else None) or real_unlink(p, **k))
     put_in(box.at, pic_jpg="one")
     assert M.run_outbox(box.h).cleaned == ["pic.jpg"]
-    assert said[:2] == ["synced", "synced"] and said[-1] == "gone, with ['pic.jpg']"
+    assert said[:4] == ["synced", "synced", "synced", "gone, with ['pic.jpg']"]     # (what is cleaned; the copy; its name)
 
 
 @pytest.mark.parametrize("disk", ["the same", "another"])
@@ -108,17 +108,17 @@ def test_what_takes_its_place_meanwhile_is_cleaned_next(box, other_disk, monkeyp
     if disk == "another":
         other_disk(box.at / M.ORIGINALS)
     put_in(box.at, pic_jpg="one")
-    real = M._put
+    real = M._ready
 
-    def put(src, folder, *a):
-        if folder.name == M.CLEANED and (box.at / "pic.jpg").read_text() == "one":
+    def ready(src, folder, *a):
+        if (box.at / "pic.jpg").read_text() == "one":
             if how == "replaced":
                 (box.at / "new").write_text("two")
                 os.replace(box.at / "new", box.at / "pic.jpg")
             else:
                 (box.at / "pic.jpg").write_text("two")
         return real(src, folder, *a)
-    monkeypatch.setattr(M, "_put", put)
+    monkeypatch.setattr(M, "_ready", ready)
     run = M.run_outbox(box.h, settle=0)
     assert run.skipped == ["pic.jpg"] and not run.cleaned and not names(box.at / M.CLEANED) and not names(box.at / M.ORIGINALS)
     assert M.run_outbox(box.h, settle=0).cleaned == ["pic.jpg"]
@@ -153,7 +153,7 @@ def test_a_share_that_goes_after_the_first_file(box, goes, name):  # noqa: F811
     """The worker had looked at it when it began, and then waited for good, and nothing was said."""
     box.put(name, "mount")
     put_in(box.at, **{f"{i}_jpg": str(i) for i in range(8)})
-    goes(box.at / name, 1)
+    goes(box.at / name, 2 if name == M.CLEANED else 1)  # (a clean copy is brought there, and then gets its name)
     at = time.monotonic()
     run = M.run_outbox(box.h)
     assert time.monotonic() - at < 5
@@ -162,6 +162,18 @@ def test_a_share_that_goes_after_the_first_file(box, goes, name):  # noqa: F811
     assert names(box.at / M.NOT_CLEANED) == [f"{i}.jpg" for i in range(1, 8)]
     if name == M.ORIGINALS:
         assert names(box.at / M.CLEANED) == ["0.jpg"]
+
+
+def test_cleaned_goes_once_the_original_is_put_away(box, goes):  # noqa: F811
+    """It is said where the original is, and that there is no clean copy of it."""
+    box.put(M.CLEANED, "mount")
+    put_in(box.at, **{f"{i}_jpg": str(i) for i in range(8)})
+    goes(box.at / M.CLEANED, 1)
+    at = time.monotonic()
+    run = M.run_outbox(box.h)
+    assert time.monotonic() - at < 5 and not run.cleaned and len(run.not_cleaned) == 8 and run.put_away == ["0.jpg"] and not run.stayed
+    assert run.not_cleaned[0][1] == "Its clean copy couldn't be put in Cleaned (it took too long). The original is in Originals."
+    assert names(box.at / M.ORIGINALS) == ["0.jpg"] and names(box.at / M.NOT_CLEANED) == [f"{i}.jpg" for i in range(1, 8)]
 
 
 def test_the_folder_for_what_cant_be_cleaned_goes(box, goes):  # noqa: F811
@@ -479,6 +491,19 @@ def test_it_says_where_they_are(tmp_path, cleaned, moved, stayed, words):
     rest = [(f"n{i}", "why") for i in range(moved + stayed)]
     M.notify_outbox(h, M.OutboxRun(cleaned=[str(i) for i in range(cleaned)], not_cleaned=rest, stayed=[n for n, _ in rest[moved:]]))
     assert said(h) == ([words] if words else [])
+
+
+@pytest.mark.parametrize("run, words", [
+    (M.OutboxRun(["a"], [("b", "why"), ("c", "why")], put_away=["b"]), (
+        "Outbox: 1 cleaned, in ~/Outbox/Cleaned; 1 couldn't be cleaned (moved to ~/Outbox/Not cleaned); 1 couldn't be cleaned (in ~/Outbox/Originals)",
+        "The originals are in ~/Outbox/Originals.")),
+    (M.OutboxRun(["a"], both=["a"]), ("Outbox: 1 cleaned, in ~/Outbox/Cleaned", "The originals are in ~/Outbox/Originals. 1 couldn't be taken out of ~/Outbox, and is still there too.")),
+    (M.OutboxRun([], [("a", "why"), ("b", "why")], both=["a", "b"]), (
+        "Outbox: 2 couldn't be cleaned (moved to ~/Outbox/Not cleaned)", "2 couldn't be taken out of ~/Outbox, and are still there too."))])
+def test_it_says_where_else_they_are(tmp_path, run, words):
+    h = make_host(tmp_path, installed=("notify-send",))
+    M.notify_outbox(h, run)
+    assert said(h) == [words]
 
 
 def test_what_was_done_is_said_when_the_next_look_fails(box, monkeypatch, capsys):  # noqa: F811

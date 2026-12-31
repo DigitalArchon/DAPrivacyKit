@@ -46,17 +46,33 @@ def saved_again(at: Path, text: str = "two") -> None:
 
 @pytest.fixture
 def unlink(monkeypatch):
-    """unlink(path, errno, done): deleting it gives that error, whether it was done or not."""
+    """unlink(folder, errno, done): deleting something directly in it gives that error, whether it was done or not."""
     real, which = os.unlink, {}
 
     def ask(p, *a, **k):
-        if (how := which.get(str(p))) is None:
+        if (how := which.get(str(Path(p).parent))) is None or k:
             return real(p, *a, **k)
         if how[1] and os.path.lexists(p):
             real(p)
         raise OSError(how[0], os.strerror(how[0]))
     monkeypatch.setattr(os, "unlink", ask)
-    return lambda p, e, done: which.update({str(p): (e, done)})
+    return lambda d, e, done: which.update({str(d): (e, done)})
+
+
+@pytest.fixture
+def renamed_away(monkeypatch):
+    """renamed_away(errno, done): giving an original its hidden name gives that error, whether it was done or not."""
+    def go(e, done):
+        real = M._rename
+
+        def rename(a, b):
+            if not (b.name.startswith(M.HIDDEN) and a.name == "pic.jpg"):
+                return real(a, b)
+            if done:
+                real(a, b)
+            raise OSError(e, os.strerror(e))
+        monkeypatch.setattr(M, "_rename", rename)
+    return go
 
 
 # ------------------------------------------------------------------ taking the original away, once it is copied to another disk
@@ -66,57 +82,43 @@ def test_an_original_that_went_though_its_share_said_otherwise(box, other_disk, 
     """Its copy in Originals was deleted for the error, and it was the only one: nothing was left, and nothing said."""
     other_disk(box.at / M.ORIGINALS)
     put_in(box.at, pic_jpg="one")
-    unlink(box.at / "pic.jpg", e, done=True)
+    unlink(box.at, e, done=True)
     run = settled(box)
+    assert not run.both
     assert told(box.at) == {M.CLEANED: {"pic.jpg": "clean:one"}, M.ORIGINALS: {"pic.jpg": "one"}} and run.cleaned == ["pic.jpg"] and not run.not_cleaned
 
 
-@pytest.mark.parametrize("e", [errno.EIO, errno.EHOSTDOWN])
-def test_an_original_that_may_be_there_still(box, other_disk, unlink, e):  # noqa: F811
-    """Both copies stay, and it is cleaned once, not at every look."""
+@pytest.mark.parametrize("e", [errno.EIO, errno.ETIMEDOUT, errno.ENOENT, errno.EACCES])
+def test_an_original_that_got_its_hidden_name_though_its_share_said_otherwise(box, other_disk, renamed_away, e):  # noqa: F811
     other_disk(box.at / M.ORIGINALS)
     put_in(box.at, pic_jpg="one")
-    unlink(box.at / "pic.jpg", e, done=False)
+    renamed_away(e, True)
     run = settled(box)
-    assert told(box.at) == {".": {"pic.jpg": "one"}, M.CLEANED: {"pic.jpg": "clean:one"}, M.ORIGINALS: {"pic.jpg": "one"}} and run.cleaned == ["pic.jpg"]
+    assert told(box.at) == {M.CLEANED: {"pic.jpg": "clean:one"}, M.ORIGINALS: {"pic.jpg": "one"}} and run.cleaned == ["pic.jpg"] and not run.both
 
 
-def test_the_share_isnt_believed_about_what_it_said_before(box, other_disk, unlink, monkeypatch):  # noqa: F811
-    """A look can be answered from what the kernel remembers: the file is opened."""
+@pytest.mark.parametrize("how", ["deleted", "renamed"])
+@pytest.mark.parametrize("e", [errno.EIO, errno.EHOSTDOWN, errno.EACCES, errno.EPERM, errno.EROFS, errno.ETXTBSY])
+def test_an_original_that_cant_be_taken_out(box, other_disk, unlink, renamed_away, how, e):  # noqa: F811
+    """Its copy in Originals was taken back, by its name: whatever had that by then was deleted (the review of 7da1677). Both stay, it is said, and it is cleaned once, not at every
+    look."""
     other_disk(box.at / M.ORIGINALS)
     put_in(box.at, pic_jpg="one")
-    was, real = os.lstat(box.at / "pic.jpg"), os.lstat
-    unlink(box.at / "pic.jpg", errno.EACCES, done=True)
-    monkeypatch.setattr(os, "lstat", lambda p, **k: was if str(p) == str(box.at / "pic.jpg") else real(p, **k))
-    M.run_outbox(box.h)
-    assert told(box.at)[M.ORIGINALS] == {"pic.jpg": "one"}
+    if how == "deleted":
+        unlink(box.at, e, done=False)
+    else:
+        renamed_away(e, False)
+    run = settled(box)
+    assert told(box.at) == {".": {"pic.jpg": "one"}, M.CLEANED: {"pic.jpg": "clean:one"}, M.ORIGINALS: {"pic.jpg": "one"}}
+    assert run.cleaned == run.both == ["pic.jpg"] and not run.not_cleaned
 
 
-@pytest.mark.parametrize("e", [errno.EACCES, errno.EPERM, errno.EROFS, errno.ETXTBSY])
-def test_an_original_that_cant_be_deleted(box, other_disk, unlink, e):  # noqa: F811
-    """It is there alone again: else it would be cleaned once more each time."""
-    other_disk(box.at / M.ORIGINALS)
-    put_in(box.at, pic_jpg="one")
-    unlink(box.at / "pic.jpg", e, done=False)
-    run = M.run_outbox(box.h)
-    assert not run.cleaned and "Originals" in run.not_cleaned[0][1] and M.CLEANED not in told(box.at) and M.ORIGINALS not in told(box.at)
-    assert told(box.at) == ({".": {"pic.jpg": "one"}} if run.stayed else {M.NOT_CLEANED: {"pic.jpg": "one"}})
-
-
-def test_one_that_cant_be_deleted_and_isnt_it_any_more(box, other_disk, monkeypatch):  # noqa: F811
-    """What was in Originals was the only one then."""
-    other_disk(box.at / M.ORIGINALS)
-    put_in(box.at, pic_jpg="one")
-    real = os.unlink
-
-    def unlink(p, *a, **k):
-        if str(p) == str(box.at / "pic.jpg"):
-            saved_again(box.at / "pic.jpg")
-            raise PermissionError(errno.EACCES, "Permission denied")
-        return real(p, *a, **k)
-    monkeypatch.setattr(os, "unlink", unlink)
-    M.run_outbox(box.h)
-    assert told(box.at) == {".": {"pic.jpg": "two"}, M.CLEANED: {"pic.jpg": "clean:one"}, M.ORIGINALS: {"pic.jpg": "one"}}
+def test_one_that_cant_be_cleaned_nor_taken_out(box, other_disk, unlink):  # noqa: F811
+    other_disk(box.at / M.NOT_CLEANED)
+    put_in(box.at, note_xyz="two")
+    unlink(box.at, errno.EACCES, done=False)
+    run = settled(box)
+    assert told(box.at) == {".": {"note.xyz": "two"}, M.NOT_CLEANED: {"note.xyz": "two"}} and [n for n, _ in run.not_cleaned] == run.both == ["note.xyz"] and not run.stayed
 
 
 @pytest.mark.parametrize("when", ["while it is copied", "once it is copied"])
@@ -314,7 +316,7 @@ def test_a_rename_that_took_too_long_and_went_through(box, monkeypatch):  # noqa
     assert told(box.at) == {M.CLEANED: {"pic.jpg": "clean:one"}, M.ORIGINALS: {"pic.jpg": "one"}} and run.cleaned == ["pic.jpg"] and not run.not_cleaned
 
 
-@pytest.mark.parametrize("where", ["the name", "the original", "the original, once it is copied"])
+@pytest.mark.parametrize("where", ["the name", "the original", "the original, once it is copied", "the original, as it goes"])
 @pytest.mark.parametrize("stays", [False, True])
 def test_a_look_that_comes_back_late_changes_nothing(box, other_disk, monkeypatch, where, stays):  # noqa: F811
     """The look and the change were one step: "still in the Outbox", it was told, and then went to Originals. (`stays`: nothing can be put in "Not cleaned".)"""
@@ -323,11 +325,11 @@ def test_a_look_that_comes_back_late_changes_nothing(box, other_disk, monkeypatc
     if stays:
         (box.at / M.NOT_CLEANED).symlink_to(".")
     release, back, looks = threading.Event(), threading.Event(), []
-    if where == "the original, once it is copied":
+    nth = {"the name": 1, "the original": 1, "the original, once it is copied": 2, "the original, as it goes": 3}[where]
+    if nth > 1:
         other_disk(box.at / M.ORIGINALS)
     name = "_free_name" if where == "the name" else "_still"
     real = getattr(M, name)
-    nth = {"the name": 1, "the original": 1, "the original, once it is copied": 3}[where]
 
     def look(a, b):
         if where != "the name" or a.name == M.ORIGINALS:
@@ -344,6 +346,8 @@ def test_a_look_that_comes_back_late_changes_nothing(box, other_disk, monkeypatc
     then = told(box.at)
     assert not run.cleaned and [n for n, _ in run.not_cleaned] == ["pic.jpg"] and "Originals (it took too long)" in run.not_cleaned[0][1]
     assert then["." if stays else M.NOT_CLEANED] == {"pic.jpg": "one"} and (M.CLEANED in then) == stays
+    if where == "the original, once it is copied":      # (its copy hasn't got its name yet, and doesn't get it)
+        assert all(n.startswith(M.HIDDEN) for n in then.pop(M.ORIGINALS))
     release.set()
     assert back.wait(5)
     for _ in range(20):                                 # (the thread ends at its next step)
@@ -464,14 +468,12 @@ def test_a_file_saved_again_is_cleaned_in_the_next_pass(box, dead, monkeypatch, 
 def test_a_file_that_was_moved_away_is_let_go(box, monkeypatch):  # noqa: F811
     """(The user's to move: its clean copy is there, and no pass waits for it.)"""
     put_in(box.at, pic_jpg="one")
-    real = M._put
+    real = M._ready
 
-    def put(src, folder, *a):
-        at = real(src, folder, *a)
-        if folder.name == M.CLEANED:
-            os.rename(box.at / "pic.jpg", box.h.home / "pic.jpg")
-        return at
-    monkeypatch.setattr(M, "_put", put)
+    def ready(*a):
+        os.rename(box.at / "pic.jpg", box.h.home / "pic.jpg")
+        return real(*a)
+    monkeypatch.setattr(M, "_ready", ready)
     run = settled(box)
     assert run.cleaned == ["pic.jpg"] and not run.skipped and told(box.at) == {M.CLEANED: {"pic.jpg": "clean:one"}}
 
