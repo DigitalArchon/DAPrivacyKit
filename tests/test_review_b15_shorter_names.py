@@ -267,3 +267,87 @@ def test_what_is_in_a_folder_that_the_report_names(h, top, name, more):
 def test_a_name_that_only_begins_as_one_that_the_report_names(h):
     for out in told(h, "In /mnt/usb/Workshop of Jones is all, and /mnt/usb/Work.", ["/mnt/usb/Work"]):
         assert out == "In /mnt/[drive]/[redacted] is all, and /mnt/[drive]/[redacted].", out
+
+
+# ------------------------------------------------------------------ the look at 4e4ad04
+
+TWO = [("Letters", "Letters to Jones"), ("Bob", "Bob's letters"), ("Work", "Work with Jones"), ("Photos", "Photos in Rome, Jones"), ("Trip", "Trip, Jones"), ("Taxes", "Taxes (Jones)"),
+       ("2023", "2023–2024 Jones"), ("Smith", "Smith - Jones"), ("Downloads", "Downloads from Jones")]
+
+
+@pytest.mark.parametrize("ending", ["", "/will.pdf", ".pdf", "/Smith, Zed/will.pdf"])
+@pytest.mark.parametrize("short, long", TWO)
+@pytest.mark.parametrize("top", ["{home}/Documents", "~", "/mnt/usb", "sftp://nas{home}", "/timeshift/localhost{home}/Documents"])
+def test_two_that_the_report_names_and_one_begins_as_the_other(h, top, short, long, ending):
+    """The shorter one was taken out, and the rest of the longer one stayed: that "Letters" was known made it worse than if neither was."""
+    top = top.format(home=h.home)
+    for out in told(h, f"Couldn't read {top}/{long}{ending}, so it was left.", [f"{top}/{short}", f"{top}/{long}"]):
+        assert out.endswith("[redacted], so it was left.") and not any(w in out for w in (short, "Jones", "letters", "will", "Zed")), out
+
+
+@pytest.mark.parametrize("ending", ["", "/will.pdf"])
+@pytest.mark.parametrize("short, long", TWO)
+def test_one_that_the_report_names_and_a_longer_one_that_is_there(h, short, long, ending):
+    """(`runner._passed_over`: "Nothing in it was looked at: ~/Downloads from Jones.")"""
+    (h.home / "Documents" / long).mkdir()
+    for out in told(h, f"Nothing in it was looked at: ~/Documents/{long}{ending}.", [f"{h.home}/Documents/{short}"]):
+        assert out == "Nothing in it was looked at: ~/[redacted].", out
+
+
+@pytest.mark.parametrize("rest", ["–2024 Jones.pdf", "—Jones", "•Jones", "…Jones", "!Jones", "?Jones", "、田中.pdf", "：田中", ",Jones.pdf", ";Jones", ":Jones", "’Jones", "'Jones", "'s letters.pdf", "’s Jones", " - Jones.pdf",
+                                  " – Jones", " (Jones).pdf", " (Jones).tar.gz", " 田中", " Élodie", " élodie.pdf", " 'Jones'.pdf"])
+@pytest.mark.parametrize("known", [False, True])
+@pytest.mark.parametrize("top", ["{home}/Documents", "/mnt/usb", "/timeshift/localhost{home}/Documents"])
+def test_a_mark_in_the_middle_of_a_name(h, top, known, rest):
+    """"~/[redacted]–2024 Jones.pdf": a dash ends a name in a sentence, and doesn't where a letter or a digit comes right after it."""
+    top = top.format(home=h.home)
+    if not known:
+        if top != f"{h.home}/Documents":
+            return                                      # (nothing says where it would end)
+        (h.home / "Documents/2023").mkdir()
+    for out in told(h, f"Couldn't read {top}/2023{rest}. Try again", [f"{top}/2023"] if known else []):
+        assert "2023" not in out and out.endswith("[redacted]. Try again") if rest != " 'Jones'.pdf" else "2023" not in out, out
+
+
+@pytest.mark.parametrize("rest", ["'s permissions have changed", ": Input/output error", ": I/O error", ":12: not a setting", ", 3/4 of it", " – not read", " — it is gone", " - as Jones said", "… and 3 more", "! Nothing is left", " (Jones). Try again",
+                                  ":ro", ", and more", "; nothing else"])
+@pytest.mark.parametrize("known", [False, True])
+def test_and_one_that_the_sentence_goes_on_after(h, known, rest):
+    (h.home / "Documents/2023").mkdir()
+    for out in told(h, f"Couldn't read ~/Documents/2023{rest}", [f"{h.home}/Documents/2023"] if known else []):
+        assert out == f"Couldn't read ~/[redacted]{rest}", out
+
+
+@pytest.mark.parametrize("said, want", [
+    ("cp /mnt/usb/Smith,Jones.pdf /mnt/usb/b", "cp /mnt/[drive]/[redacted] /mnt/[drive]/[redacted]"),
+    ("mv ~/Documents/Smith:Jones ~/Documents/Smith;", "mv ~/[redacted] ~/[redacted];"),
+    ("See file://{home}/Documents/Letters,%20Jones.pdf, or ask", "See file://~/[redacted], or ask"),
+    ("lowerdir=~/a,upperdir=~/Jones,workdir=/x", "lowerdir=~/[redacted],upperdir=~/[redacted],workdir=/x"),
+    ("--filesystem=~/Boxes/Jones:ro --own-name=x", "--filesystem=~/[redacted]:ro --own-name=x"),
+    ("~/Notes/a.txt:12: no such thing", "~/[redacted]:12: no such thing"),
+    ("~/Jones,~/Smith;~/x:~/y", "~/[redacted],~/[redacted];~/[redacted]:~/[redacted]"),
+    ("Couldn't read /mnt/usb, Jones/will.pdf", "Couldn't read /mnt/[drive]/[redacted]"),
+    ("On /mnt/usb, not in the safe; /mnt/usb, Encrypted", "On /mnt/[drive], not in the safe; /mnt/[drive], Encrypted")])
+def test_a_separator_with_no_space_after_it(h, said, want):
+    """A shell needs no quotes for "Smith,Jones.pdf", so that is how a command has it."""
+    assert told(h, said.replace("{home}", str(h.home)))[0] == want
+
+
+@pytest.mark.parametrize("before, after", [("b'", "'"), (">'", "'"), ("—“", "”"), ("-'", "'"), (";'", "'")])
+@pytest.mark.parametrize("top", ["/timeshift/localhost{home}", "sftp://nas{home}"])
+def test_a_quote_that_opens_right_after_a_mark(h, top, before, after):
+    """(As Python shows a name in bytes, b'…'.)"""
+    [out, _] = told(h, f"Error: {before}{top.format(home=h.home)}/Letters, Jones{after} not found")
+    assert "Letters" not in out and "Jones" not in out and out.endswith(f"[redacted]{after} not found"), out
+
+
+def test_a_quote_that_closes_after_a_b_opens_none(h):
+    at = f"/timeshift/localhost{h.home}/Documents"
+    for q in "\"'":
+        assert told(h, f"{q}{at}/Trip b{q} and {at}/Letters/Jones.pdf is there")[0].endswith(f"[redacted]{q} and /timeshift/localhost{str(h.home).replace('alice', '[redacted]')}/[redacted] is there")
+
+
+def test_a_line_of_dashes_takes_no_time(h):
+    at = time.process_time()
+    told(h, "In ~/Documents/Gone " + "-" * 100_000)
+    assert time.process_time() - at < 2

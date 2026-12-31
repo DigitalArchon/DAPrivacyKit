@@ -251,8 +251,10 @@ def _names_network(e: dict) -> bool:
 #   ~/.var/app/org.example.Notes/data/Client Jones/notes.txt -> ~/.var/app/org.example.Notes/data/[redacted].
 PLAIN_PART = re.compile(r"^\.?[A-Za-z0-9][A-Za-z0-9._+@-]*$")
 USER_CONTENT = re.compile(r"(?:^|/)(?:Trash|\.Trash-\d+|\.Trash/\d+)/(?:files|info|expunged)$")      # (a drive's own has the account's number)
-# where a path in a sentence ends: a line's end, a bracket or a quote, a separator (":" ",", ";"), or the next path
-_PATH_END = re.compile(r"[\n()\[\]{}\"`<>|:,;]| (?=~/|/)")
+# where a path in a sentence ends: a line's end, a bracket or a quote, a separator (":" ",", ";"), or the next path. A separator with a letter or a digit right after it is the
+# name's ("Smith,Jones.pdf", which a shell needs no quotes for), but for a line's number, a mount's options and what a sandbox may do with it ("x:12", "a,upperdir=/b", "x:ro")
+_SEPARATES = r"(?:[,;](?![\w%])|,(?=[\w.-]+=)|:(?![^\W\d]|%)|:(?=(?:ro|rw|create)(?!\w)))"
+_PATH_END = re.compile(rf"[\n()\[\]{{}}\"`<>|]|{_SEPARATES}| (?=~/|/)")
 # words a sentence goes on with after a path ("~/x.kdbx is readable by every account"), as written: lower-case, so a
 # name in title case ("What Is Left") isn't cut at one. Only these: a word missing here leaves more of the sentence
 # redacted, one too many leaves the rest of a name readable ("Holiday in Crete"). A word starting with "-" is a
@@ -272,6 +274,13 @@ _SHORTENED = re.compile(r"""(?:\A|[^\w])(?:St|Mt|Ft|Dr|Mr|Mrs|Ms|Mme|Prof|Rev|Ho
     Rd|Blvd|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec|[^\W\d_a-z])\.\Z""", re.X)
 # a small word in the middle of one: "Smith and Jones", "Photos of the House"
 _IN_NAMES = _LINKING | {"a", "an", "the", "for", "by", "of", "&"}
+
+
+def _a_names(word: str) -> bool:
+    """Whether a word begins as a name does, and no word of a sentence of the app's, which are English: with a capital, or a letter that English has none of ("田中", "ʻŌlelo")."""
+    return word[:1].isupper() or word[:1] > "\x7f" and word[:1].isalpha()
+
+
 # those that are a sentence's as often, after a path ("~/x in Firefox", "~/x to Trash"), and a name's where a file's ending comes too ("Work in Paris.pdf", "Letters to Jones.pdf")
 _PLACES = _LINKING - {"and"}
 
@@ -307,10 +316,10 @@ def _label_end(s: str, i: int, known: bool = False) -> int:
         w = words[n]
         if not known and w in _IN_NAMES:
             on = next((k for k in range(n, len(words)) if words[k] not in _IN_NAMES), 0)
-            if on and words[on][:1].isupper():
+            if on and _a_names(words[on]):
                 n = on + 1
                 continue
-        if not w or sentences(w) or w[0] in "-=" and len(w) > 1 or known and (w[0].islower() or w[0] == "(" or not letters(w)):
+        if not w or sentences(w) or w[0] in "-=" and len(w) > 1 or known and (w[0].islower() and not _a_names(w) or w[0] == "(" or not letters(w)):
             break
         n += 1
     while n > 1 and not letters(words[n - 1]):              # "/mnt/usb - not encrypted"
@@ -354,7 +363,7 @@ def _quote_around(s: str, i: int, j: int, end: int) -> str:
     opened = []
     for quote, closes in _QUOTES.items():
         at = s.rfind(quote, i, j)
-        if at < 0 or at > 0 and not (s[at - 1].isspace() or s[at - 1] in "=:([{," or s[at - 1] in _QUOTES) or quote != closes and any(not s[k + 1:k + 2].isalnum() for c in closes for k in _all(s, c, at, j)):
+        if at < 0 or at > 0 and not (s[at - 1].isspace() or s[at - 1] in "=:([{,;>|–—-" or s[at - 1] in _QUOTES or s[at - 1] == "b" and at > i and not s[at - 2:at - 1].isalnum()) or quote != closes and any(not s[k + 1:k + 2].isalnum() for c in closes for k in _all(s, c, at, j)):
             continue
         opened.append((_closing(s, end, quote) >= 0, at, quote))
     opened = [o for o in opened if o[0] or o[2] in "'\""]
@@ -373,28 +382,33 @@ _SHELL_WORD = re.compile(r"""~/'[^'\n]*'(?:"'"'[^'\n]*')*|'[^'\n]*'(?:"'"'[^'\n]
 # what an argument can have before its path: --file=~/x, file:///mnt/x, +e /x
 _BEFORE_A_PATH = re.compile(r"(?:--?[\w.-]+=|[\w-]+://)?(?=~?/)")
 # a path goes on after what looks like its end ("/mnt/Backup/Jones, Zed/Shots once ..."): what comes next is a name with a "/" after it, and no other path's start
-_GOES_ON = re.compile(r" ?[()\[\]{}<>`|,;:][^/\n\"]{0,80}?(?<![\s~:='‘“„‚«‹(\[{<`])/(?=[^/\s])")
-# the same after what is there on the disk, or named: more words, up to a "/" (a name that begins as another one's does, and is gone). Not the next path's, nor "read/write", or "3/4"
-_MORE_WORDS = re.compile(r" [^/\n\"]{0,80}?(?<![\s~:='‘“„‚«‹(\[{<`])(?!(?<=\bread)/write\b|(?<=\band)/or\b|(?<=\b\d)/\d\d?\b|(?<=\b\d\d)/\d\d?\b)/(?=[^/\s])")
-# where a name can end that a text gives: "notes" isn't what "notes.txt" names
-_MARKS_AFTER = "'\"“”„‘’‚«»‹›()\\[\\]{}<>|`,;:!?…–—•→。、，；：！？）」』】》"
-_NAME_ENDS = re.compile(rf"(?=/|[\s{_MARKS_AFTER}]|\.(?:\W|\Z)|\Z)")
+# Not the next path's, nor "read/write", "Input/output error", or "3/4"
+_TO_A_SLASH = (r"[^/\n\"]{0,80}?(?<![\s~:='‘“„‚«‹(\[{<`])(?!(?<=\bread)/write\b|(?<=\band)/or\b|(?<=\b[Ii]nput)/output\b|(?<=\bI)/O\b|(?<=\b\d)/\d\d?\b|(?<=\b\d\d)/\d\d?\b)"
+               r"/(?=[^/\s])")
+_GOES_ON = re.compile(r" ?[()\[\]{}<>`|,;:]" + _TO_A_SLASH)
+# the same after what is there on the disk, or named: more words, up to a "/" (a name that begins as another one's does, and is gone)
+_MORE_WORDS = re.compile(" " + _TO_A_SLASH)
+# where a name can end that a text gives: "notes" isn't what "notes.txt" names. At some marks whatever comes next, at others where no letter or digit does: "2023–2024 Jones",
+# "O’Brien", "日記、田中" ("Bob's" is the sentence's as often: _longer_to)
+_WHOSE = r"['’]s(?!\w)"
+_ENDS = rf"(?:[\s\"“”„‘‚«»‹›()\[\]{{}}<>|`」』】》）]|['’!?…–—•→。、，；：！？](?!\w)|{_WHOSE}|{_SEPARATES})"
+_NAME_ENDS = re.compile(rf"(?=/|{_ENDS}|\.(?:\W|\Z)|\Z)")
 # the rest of a path that has been through path() before: nothing comes after its "[redacted]"
 _DONE = re.compile(r"(?:/[^\s/\[\]]+)*/\[redacted\]")
 _IN_WORDS = re.compile(r"[^\W_]+(?:'[a-z]+)?")
 # one more word, with no mark in it that ends a path (_PATH_END)
 _A_WORD = re.compile(r"[ \u00a0]{1,3}([^\s/()\[\]{}\"`<>|:,;]+)")
 # where the next path starts, or the next command, in what could be a name's words: " 'sftp://nas/x", " DEST='~/x", " && cp"
-_ANOTHERS_START = re.compile(r""" (?:&&|\|\|)(?= )| (?:-*[\w.-]+=)?(?:['"‘“„«‹](?:[\w-]+://|~?/)|[\w-]+://|(?<==)~?/)""")
+_ANOTHERS_START = re.compile(r""" (?:&&|\|\|)(?= )| (?:[\w.-]+=)?(?:['"‘“„«‹](?:[\w-]+://|~?/)|[\w-]+://|(?<==)~?/)""")
 # what isn't a name's but the start of what comes next: "DEST='~/x", "'My copy: ..."
 _NO_NAMES = re.compile(r"[=~‘“„«‹]|(?<!\w)'")
 # a bracket in a file's name, and not one that the sentence puts after it: "Letters (Jones).pdf"
-_IN_BRACKETS = re.compile(r"(?:[ \u00a0]?\([^()/\n]{1,80}\)){1,3}\.[A-Za-z0-9]{1,10}(?![\w.])")
+_IN_BRACKETS = re.compile(r"(?:[ \u00a0]?\([^()/\n]{1,80}\)){1,3}(?:\.[A-Za-z0-9]{1,10}){1,3}(?!\w|\.\w)")
 # the paths in a record of History's: a string that is one, what is in quotes, and what stands between spaces
 _NAMED_PATHS = re.compile(r"""(?:"(~?/(?:[^"\\\n]|\\.)*)"|'(~?/(?:[^'\\\n]|\\.)*)')(?![^\W_])|(?<![\w"'/~.-])(~?/[^\s"']+)(?=\s|\Z)""")
 # what can come after a path that a text names exactly; anything else is more of a longer name
-_GOES_INTO = re.compile(rf"[^\s.{_MARKS_AFTER}]|\.\w")
-_AFTER = rf"(?=[\s{_MARKS_AFTER}]|\.(?!\w)|\Z)"
+_AFTER = rf"(?={_ENDS}|\.(?!\w)|\Z)"
+_GOES_INTO = re.compile(rf"(?!{_AFTER}).")
 
 
 # where a path can start: not in the middle of another ("/usr/share/data", "backup~/x"), and after the "-" that systemd's settings have before one ("=-/home/jo/x")
@@ -431,16 +445,16 @@ def _longer(s: str, i: int) -> int:
         whole = m.group(1)
         word = whole.rstrip(".!?…'’”")
         at = m.end()
-        if not word or word[0] in "-=" or _NO_NAMES.search(whole) or word.lower() in ("e.g", "i.e"):
+        if not word or word[0] in "-=" and word != "-" or _NO_NAMES.search(whole) or word.lower() in ("e.g", "i.e"):
             break
         if _EXTENSION.search(word):
             return m.start(1) + len(word)
-        if (word in _IN_NAMES or _SHORTENED.search(whole)) and (nxt := _A_WORD.match(s, at)) and (nxt.group(1) in _IN_NAMES or nxt.group(1)[0].isupper()):
+        if (word in _IN_NAMES or _SHORTENED.search(whole)) and (nxt := _A_WORD.match(s, at)) and (nxt.group(1) in _IN_NAMES or _a_names(nxt.group(1))):
             place = place or word in _PLACES
             continue                                    # ("J. Jones", "St. Mary's")
         if word in _SHELLS or word.lower() in _SENTENCES:
             break
-        if word[0].isupper():
+        if _a_names(word):
             end = end if place or ended else m.start(1) + len(word)
         elif ended:
             break
@@ -770,9 +784,16 @@ class Redactor:
     def _known_to(self, m: re.Match) -> int:
         """Where a path that a text has ends, of which `m` is known, and hidden whatever comes next: there, at the quote that closes it, or where a longer name does that begins
         the same (it goes on past a separator, or with more words, to a "/"; or _longer)."""
-        s, end = m.string, m.end()
-        if m.start() and (closed := _closing(s, end, s[m.start() - 1])) >= 0:
+        s, i, end = m.string, m.start(), m.end()
+        if i and (closed := _closing(s, end, s[i - 1])) >= 0:
             return closed
+        # another one that the report names, or that is there, can go on from this one's name: "Letters" and "Letters to Jones"
+        home = s.startswith("~/", i)
+        named = self._named_to(s, i + 1 if home else i + (len(self._drive_of(m.group(0))) or self._in_a_copy(m.group(0))))
+        if named > end:
+            end = self._stretch(s, named - 1, False) if _GOES_INTO.match(s, named) else named
+        if home and (there := self._on_disk(s, i)) > end:
+            end = self._stretch(s, there - 2, False) if s[there - 1] == "/" else there
         return self._on_to(s, end)
 
     def _on_to(self, s: str, end: int) -> int:
@@ -784,7 +805,10 @@ class Redactor:
 
     def _longer_to(self, s: str, end: int) -> int:
         """_longer, and on through what is below it, where it is a folder; `end` where nothing goes on."""
-        if (on := _longer(s, end)) < 0:
+        on = _longer(s, end)
+        if on < 0 and (whose := re.compile(_WHOSE).match(s, end)):     # ("Bob's letters.pdf", where "Bob" is known)
+            on = _longer(s, whose.end())
+        if on < 0:
             return end
         end = on if s[on:on + 1] != "/" else self._stretch(s, on - 1, False)
         while (on := _goes_on(s, end)) > 0:
@@ -799,7 +823,8 @@ class Redactor:
             out += [s[i:m.start()], self._hidden_drive(m.group(1)) if known else m.group(1) + "[drive]"]
             if end < 0 or "\n" in s[m.end():end]:
                 i = _label_end(s, m.end(), known)
-                i = max(i, _goes_on(s, i)) if not known else i
+                if not known or s[i:i + 1] in (",", ";") and _a_names(s[i + 1:i + 3].lstrip()):         # ("/mnt/usb, Jones/will.pdf")
+                    i = max(i, _goes_on(s, i))
             else:
                 below = s.find("/", m.end(), end)
                 i = below if below >= 0 else end
@@ -931,7 +956,7 @@ class Redactor:
         n = max((k for k, w in enumerate(words) if "/" in w), default=0) + 1
         while n < len(words) and (not words[n - 1].endswith(".") or _SHORTENED.search(words[n - 1])) and not _EXTENSION.search(words[n - 1]):
             w = words[n]
-            if not w or w.strip(".!?") in _STOP_WORDS or w == "&&" or w[0] in "-'\"=[" and not (w == "-" and words[n + 1:] and words[n + 1][:1].isupper()):
+            if not w or w.strip(".!?") in _STOP_WORDS or w == "&&" or w[0] in "-'\"=[" and not (w == "-" and words[n + 1:] and _a_names(words[n + 1])):
                 break
             n += 1
         cand = " ".join(words[:n]).rstrip(" ")
