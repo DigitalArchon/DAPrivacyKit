@@ -314,13 +314,14 @@ def ssh_known_hosts(check, scan, outcome):
     if ssh_client_option(host, "HashKnownHosts")[0] != "yes":          # not already on, here or system-wide
         a.append(WriteFile(cfg, lambda old: "# DA Privacy Kit: store new servers hashed\nHashKnownHosts yes\n\n" + (old or ""),
                            "Add HashKnownHosts yes", host.display(cfg), mode=0o600))
-    return FixPlan(check.id, "Hash the server names in known_hosts", a, side_effects=[
+    return FixPlan(check.id, "Hash the server names in known_hosts" if plain else "Store new servers hashed in known_hosts", a,
+                   side_effects=[
         "ssh still recognises every server; you just can't read their names from the file any more (ssh-keygen -F "
         "host tells you whether one is known).", "It hides the list from a casual read, not every entry: someone "
         "can still test a guessed name or IP address against it.", "Tab completion of server names after ssh, "
-        "which reads this file, stops offering them.", f"A plain copy of the file is kept in History's backups for "
+        "which reads this file, stops offering them."] + ([f"A plain copy of the file is kept in History's backups for "
         f"{HashKnownHosts.BACKUP_DAYS} days, so you can revert this, then deleted (History can delete it sooner): kept "
-        "longer, it would be the very list this hides. After that the names can't be put back."] + ([
+        "longer, it would be the very list this hides. After that the names can't be put back."] if plain else []) + ([
             f"{markers} line{'s' if markers > 1 else ''} stay{'' if markers > 1 else 's'} readable: ssh-keygen "
             "doesn't hash certificate-authority and revoked-key lines (@cert-authority, @revoked) or wildcard "
             "patterns. They name a domain or a pattern rather than a server you visited."] if markers else []))

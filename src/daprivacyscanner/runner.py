@@ -538,12 +538,12 @@ class Runner:
         offered = (status in (Status.FAIL, Status.WARN) and spec.tier in (Tier.AUTO, Tier.GUIDED, Tier.FEATURE)
                    and check.supports_fix)
         can = _safe_can_fix(check, scan, outcome) if offered else False
-        fixable, no_fix, fix_root = bool(can), "", False
+        fixable, no_fix, fix_root, undo_days = bool(can), "", False, 0
         if offered and not can:
             no_fix = name_checks(can if isinstance(can, No) else "", self._title) or f"{'Fix…' if spec.tier is Tier.AUTO else 'The guide'} doesn't cover this machine."
         elif fixable and spec.tier is Tier.AUTO:
             # the dry run, now: a fix with nothing to change here isn't offered (its notes say why)
-            fixable, no_fix, fix_root = _auto_plan(check, scan, outcome, self._title)
+            fixable, no_fix, fix_root, undo_days = _auto_plan(check, scan, outcome, self._title)
         how_to = (status in (Status.FAIL, Status.WARN) and spec.tier is Tier.ADVICE and check.supports_fix
                   and bool(_safe_can_fix(check, scan, outcome)))
         # an Easy fix only while it has something left to apply: the page counts these, and plan_easy lists them
@@ -560,7 +560,7 @@ class Runner:
             findings=dict(outcome.findings), notes=notes, error=error, duration_ms=ms, kind=spec.kind,
             severity_reason=_severity_reason(spec, sev), needs_admin=outcome.needs_admin and status is Status.UNKNOWN,
             how_to=how_to, items=list(outcome.items), easy=easy, as_warning=sev.as_warning,
-            no_fix=no_fix, fix_root=fix_root, severity_low=sev.low if sev.uncertain else None,
+            no_fix=no_fix, fix_root=fix_root, fix_undo_days=undo_days, severity_low=sev.low if sev.uncertain else None,
         )
 
     def _unreadable(self, spec: CheckSpec, scan: Scan, e: Unreadable) -> Outcome:
@@ -732,17 +732,17 @@ def _safe_can_fix(check: Check, scan: Scan, outcome: Outcome) -> "bool | No":
         return No("")
 
 
-def _auto_plan(check: Check, scan: Scan, outcome: Outcome, title: Callable[[str], str | None]) -> tuple[bool, str, bool]:
-    """(fixable, why not, needs root) from an auto fix's plan on this machine now. A plan that
-    can't be built is still offered: opening it shows the error."""
+def _auto_plan(check: Check, scan: Scan, outcome: Outcome, title: Callable[[str], str | None]) -> tuple[bool, str, bool, int]:
+    """(fixable, why not, needs root, the days it can be undone for: 0, no limit) from an auto fix's plan on this machine
+    now. A plan that can't be built is still offered: opening it shows the error."""
     try:
         plan = check.plan_fix(scan, outcome)
     except Exception:  # noqa: BLE001
-        return True, "", check.fix_needs_root
+        return True, "", check.fix_needs_root, check.spec.undo_days
     if plan.empty and not plan.blockers:
         why = " ".join(name_checks(x, title) for x in plan.side_effects)
-        return False, why or "There is nothing here that Fix… can change.", False
-    return True, "", plan.needs_root
+        return False, why or "There is nothing here that Fix… can change.", False, 0
+    return True, "", plan.needs_root, plan.undo_days
 
 
 def _easy_left(check: Check, scan: Scan, outcome: Outcome) -> bool:

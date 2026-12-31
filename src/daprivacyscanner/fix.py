@@ -243,6 +243,7 @@ class Action:
     reversible: ClassVar[bool] = True
     destructive: ClassVar[bool] = False         # deletes data: confirmed separately, can't be undone
     needs_root: ClassVar[bool] = False          # goes through the privileged helper
+    BACKUP_DAYS: ClassVar[int] = 0              # what it keeps to be undone by is deleted after this many days; 0: it isn't
     # order in a plan: 0 settings, 1 commands before deleting (stop a daemon), 2 deletions,
     # 3 commands after (start it again)
     phase: int = 0
@@ -2581,6 +2582,11 @@ class FixPlan:
     @property
     def needs_root(self) -> bool:
         return any(a.needs_root for a in self.actions)
+
+    @property
+    def undo_days(self) -> int:
+        """For how many days what this plan does can be undone, where a step's backup goes after that; 0: no such limit."""
+        return min((a.BACKUP_DAYS for a in self.actions if a.BACKUP_DAYS), default=0)
 
     @property
     def empty(self) -> bool:

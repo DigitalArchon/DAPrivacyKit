@@ -145,6 +145,7 @@ class CheckResult:
     # of the Fix… button; empty otherwise
     no_fix: str = ""
     fix_root: bool = False         # its auto fix, as planned at the scan, goes through the helper
+    fix_undo_days: int = 0         # that plan can be undone for this many days only (FixPlan.undo_days); 0: no such limit
     as_warning: bool = False       # a warning: rated below what the check failing would be (catalogue.as_warning)
     # the lowest the severity could be, where it depends on what couldn't be told (uncertain_on): effective_severity
     # is then the highest, what it is ranked and counted by; None when it is certain
@@ -186,6 +187,7 @@ class CheckResult:
             **({"items": list(self.items)} if self.items else {}),
             **({"no_fix": self.no_fix} if self.no_fix else {}),
             **({"fix_root": True} if self.fix_root else {}),
+            **({"fix_undo_days": self.fix_undo_days} if self.fix_undo_days else {}),
             **({"as_warning": True} if self.as_warning else {}),
             **({"severity_low": self.severity_low} if self.severity_low is not None else {}),
         }

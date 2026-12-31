@@ -333,7 +333,8 @@ how the check runs) and `by_hand` (a guide that only gives instructions). `tests
 and guide does in the source, so one that comes to delete, or to go through the helper, can't be left without its flag.
 The page (`tierTitle`, `scopeTitle`, `rootFixes`) words them, with the tier's and the scope's own sentence where there is
 none. "Needs admin" is on the row where every change needs it: `some` is only said in the details, but a one-step fix is
-planned with the scan, so its result's `fix_root` says which it is on this machine.
+planned with the scan, so its result's `fix_root` says which it is on this machine, and its `fix_undo_days` whether this
+plan has the step whose backup goes after `undo_days` (known_hosts hashed; not only `HashKnownHosts` set).
 
 ### Context first
 

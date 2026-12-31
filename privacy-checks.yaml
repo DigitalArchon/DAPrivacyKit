@@ -29,7 +29,8 @@
 #   deletes     auto checks: the fix deletes something, which can't be undone.
 #                 only = it does nothing else; also = it changes settings or files too, which can be undone.
 #               Omitted = it deletes nothing.
-#   undo_days   auto checks that delete nothing: what the fix does can be undone for this many days only.
+#   undo_days   auto checks that delete nothing: what the fix does can be undone for this many days only (some of it:
+#               the scan says for its own plan whether it has that part, fix_undo_days in the result).
 #   root_fixes  auto and guided checks: what needs administrator access to change, where scope says only how the check
 #               runs. all = every change; some = some of a guide's do, or a fix does on some computers.
 #               Required on a `scope: user` check with such a change; omitted there = none does.

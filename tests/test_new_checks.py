@@ -94,6 +94,21 @@ def test_known_hosts_fix_hashes_and_reverts(cat, tmp_path):
     assert kh.read_text() == KH and not (host.home / ".ssh/config").exists()
 
 
+def test_known_hosts_is_undone_for_a_week_only_where_a_plain_copy_is_kept(cat, tmp_path):
+    """With every name hashed already, only HashKnownHosts is set, which can always be undone: a week was said of it too."""
+    from test_runner import laptop_host, run
+    known_hosts = load_all()["auth.ssh_known_hosts_plain"]
+    for i, (known, days) in enumerate(((KH, 7), (HASHED, 0))):
+        host = laptop_host(tmp_path / str(i), home_files={".ssh/known_hosts": known})
+        host.runner.handlers["ssh-keygen"] = fake_ssh_keygen
+        r = run(cat, host, known_hosts).results[known_hosts.id]
+        assert r.fixable and r.fix_undo_days == days and r.to_dict().get("fix_undo_days", 0) == days
+        scan = make_scan(host)
+        check = known_hosts(cat[known_hosts.id])
+        plan = check.plan_fix(scan, check.detect(scan))
+        assert plan.undo_days == days and ("for 7 days" in " ".join(plan.side_effects)) is bool(days)
+
+
 def test_known_hosts_plain_copy_is_kept_for_a_week_only(cat, tmp_path):
     """The backup that lets the fix be reverted is the very list it hides: deleted after 7 days (or sooner, from
     History); the step then says it can't be put back, and reverting the entry puts back the rest."""

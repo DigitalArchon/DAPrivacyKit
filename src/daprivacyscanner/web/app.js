@@ -416,11 +416,15 @@ function rootFixes(spec, v) {
 // the scope is how the check runs: the fix of one that runs as you may need more
 const fixNeedsAdmin = (spec, v) => spec.scope === "user" && rootFixes(spec, v) === "all";
 
-function tierTitle(spec) {
+// `undo_days` is of a step that not every such fix has (hashing known_hosts, where its names are hashed already): the
+// plan made with the scan says whether this one does
+function tierTitle(spec, v) {
   if (spec.by_hand) return "Step-by-step instructions. You make these changes yourself";
   if (spec.deletes === "only") return "Can be cleaned after one confirmation; what it deletes can't be brought back";
   if (spec.deletes === "also") return "Can be fixed after one confirmation. What it changes can be undone; what it deletes can't";
-  if (spec.undo_days) return `Can be fixed after one confirmation, and undone for ${plural(spec.undo_days, "day")}`;
+  const days = v.fixable ? v.result.fix_undo_days : 0;
+  if (days) return `Can be fixed after one confirmation, and undone for ${plural(days, "day")}`;
+  if (spec.undo_days && !v.fixable) return `Can be fixed after one confirmation. Some of it can be undone for ${plural(spec.undo_days, "day")} only`;
   if (spec.tier === "auto" && spec.root_fixes === "all") {
     return "Can be fixed after one confirmation, with administrator access, and undone from History";
   }
@@ -999,7 +1003,7 @@ function checkRow(spec, v) {
       fixNeedsAdmin(spec, v) ? h("span", { class: "badge scope-system", title: scopeTitle(spec, v) },
         isDev() ? "root fix" : "needs admin") : null,
       v.result?.no_fix ? h("span", { class: "badge tier-none", title: `Not on this machine: ${v.result.no_fix}` }, "no fix here")
-        : h("span", { class: `badge tier-${spec.tier}`, title: tierTitle(spec) },
+        : h("span", { class: `badge tier-${spec.tier}`, title: tierTitle(spec, v) },
           isDev() ? spec.tier : TIER_WORD[spec.by_hand ? "advice" : spec.tier])),
   ));
   if (open) el.append(details(spec, v));
@@ -1117,7 +1121,7 @@ function details(spec, v) {
   }
   // what the row's badges mean, in full (they were only tooltips)
   d.append(h("div", { class: "small muted about-check" }, h("h4", {}, "How it is dealt with"),
-    h("p", {}, [v.result?.no_fix ? null : tierTitle(spec), scopeTitle(spec, v),
+    h("p", {}, [v.result?.no_fix ? null : tierTitle(spec, v), scopeTitle(spec, v),
       v.partial && v.status !== "unknown" ? "This scan's detection was incomplete (partial)" : null,
       KIND_TITLE[spec.kind]].filter(Boolean).join(". ") + ".")));
   if (v.found && spec.kind === "finding") d.append(acceptRow(spec, v));

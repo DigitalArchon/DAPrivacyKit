@@ -2557,9 +2557,14 @@ keepsJob = null;
   bad = await wrong(also, c => c.tier === "Can be fixed after one confirmation. What it changes can be undone; what it deletes can't"
     && c.about.includes(c.tier));
   check(!bad.length, "one that also deletes says which half can be undone: " + bad.join("; "));
-  const hosts = await card("auth.ssh_known_hosts_plain");
+  const hosts = await card("auth.ssh_known_hosts_plain", { fix_undo_days: 7 });
   check(hosts.tier === "Can be fixed after one confirmation, and undone for 7 days" && hosts.about.includes(hosts.tier),
         "a fix whose backup is kept for a while says for how long: " + hosts.about);
+  const setting = await card("auth.ssh_known_hosts_plain");
+  check(setting.tier === TIER.auto && !setting.about.includes("7 days"),
+        "the same check's fix where it only changes a setting has no such limit: " + setting.about);
+  const fine = await card("auth.ssh_known_hosts_plain", { status: "pass", fixable: false });
+  check(fine.tier === "Can be fixed after one confirmation. Some of it can be undone for 7 days only", "and with no plan to go by, it says some of it: " + fine.tier);
 
   // administrator access: the scope says how the check runs, not what its fix needs
   const guides = flagged(sp => sp.scope === "user" && sp.tier === "guided" && sp.root_fixes === "all");
