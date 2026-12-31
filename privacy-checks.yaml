@@ -18,7 +18,8 @@
 #                 never in a normal scan)
 #   contacts    Online checks only, required: who the check contacts and what each learns
 #               (the defaults; endpoints can be changed in $XDG_CONFIG_HOME/daprivacyscanner/online.json).
-#   tier        auto     = safe, reversible, can be applied after one confirmation
+#   tier        auto     = safe, can be applied after one confirmation; settings changes can be
+#                          undone, deletions can't
 #               guided   = needs user decisions, root, or has side effects; walk the user through it
 #               advice   = explain only; the app must not attempt the change
 #               feature  = not a pass/fail check; an optional tool the app offers

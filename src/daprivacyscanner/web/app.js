@@ -389,7 +389,7 @@ const STATUS_SHORT = { pass: "Pass", fail: "Problem", warn: "Risk", unknown: "Un
                        error: "Error", pending: "Pending", unscanned: "Not run", online_pending: "Not run" };
 const BAND_LABEL = { critical: "critical", high: "high", medium: "medium", low: "low" };
 const TIER_TITLE = {
-  auto: "Can be fixed after one confirmation, and undone",
+  auto: "Can be fixed after one confirmation. Settings changes can be undone, deletions can't",
   guided: "Fixed step by step, with each side effect explained",
   advice: "Explained only; the app never makes this change",
   feature: "An optional tool, not a pass/fail check",

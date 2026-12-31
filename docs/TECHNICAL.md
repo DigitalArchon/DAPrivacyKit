@@ -62,7 +62,8 @@ carried out.
    data, installing or removing the helper and turning remote access back on ask for the password again, each
    time. Every change is journalled before it is made.
 4. **Read-only by default.** A scan changes nothing, the user's home folder included: programs that write as they read (dnf5 copying the system's metadata, flatpak making an installation) get folders of their own in the runtime folder, removed at once, and nothing a scan runs starts a socket-activated service.
-5. **Fix tiers.** `auto`: applied after one confirmation, and reversible. `guided`: step by step, each step
+5. **Fix tiers.** `auto`: applied after one confirmation; settings changes can be undone, deletions can't.
+   `guided`: step by step, each step
    explained with its side effects and confirmed on its own. `advice`: explained, with the commands for this
    machine where that helps; the app never makes the change. `feature`: an optional set-up, not a finding
    ([section 4](#4-fixes-guides-and-the-undo-log)).
