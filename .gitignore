@@ -8,6 +8,8 @@ tests/web/node_modules/
 tests/web/fixture-state.json
 src/daprivacyscanner/_built.py
 CLAUDE.md
+# git worktrees kept in the folder itself
+.worktrees/
 # packaging/check.sh: the venvs per Python version, the tools' caches and the coverage data
 .ci/
 .ruff_cache/

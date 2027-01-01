@@ -178,7 +178,7 @@ def _check(*args) -> subprocess.CompletedProcess:
 
 
 def _locks() -> list[Path]:
-    skip = {".ci", ".venv", "node_modules", "dist", ".git"}
+    skip = {".ci", ".venv", "node_modules", "dist", ".git", ".worktrees"}           # (.worktrees: other checkouts of it)
     return sorted(p for pattern in ("*.lock", "package-lock.json") for p in ROOT.rglob(pattern)
                   if not skip & set(p.relative_to(ROOT).parts))
 
