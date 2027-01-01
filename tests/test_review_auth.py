@@ -1,6 +1,9 @@
 """Authentication checks and fixes corrected after the review of 2026-10-17."""
 
+import re
+
 from daprivacyscanner.checks import load_all
+from daprivacyscanner.checks.auth import _min
 from daprivacyscanner.fix import KConfigSet
 from daprivacyscanner.host import CommandResult
 from daprivacyscanner.model import Status
@@ -113,16 +116,21 @@ def test_a_lock_delay_the_screen_lock_fix_leaves_is_said(cat, tmp_path):
         check, _, plan = _plan(cat, host, "auth.screen_lock", desktop=desktop)
         assert plan.side_effects[-1].startswith(kept), desktop
         # and in its name, which the message after it and History show alone
-        assert plan.title == "Lock the screen after at most 5 minutes idle, plus the lock delay it has now (60 seconds), and on suspend"
+        assert plan.title == "Lock the screen after at most 5 minutes idle, plus a lock delay of 60 seconds, and on suspend"
         apply(host, plan)
         assert gs.values[(saver, "lock-delay")] == "uint32 60"
         assert check.detect(make_scan(host, desktop=desktop)).status is Status.PASS
-    for grace, said in (("60", True), ("5", False), ("300", False)):               # 5 s: the default; 300: the fix sets 5
-        host, _ = _kde_host(tmp_path / f"k{grace}", home_files={".config/kscreenlockerrc":
-                                                               f"[Daemon]\nAutolock=false\nLockGrace={grace}\n"})
-        _, _, plan = _plan(cat, host, "auth.screen_lock", **KDE)
+    # KDE's own 5 seconds (also what the fix sets for 300) came on top of "at most 5 minutes" too, and nothing said so
+    for grace, said, delay in (("LockGrace=60\n", True, ", plus a lock delay of 60 seconds,"), ("LockGrace=5\n", False, ", plus a lock delay of 5 seconds,"),
+                               ("", False, ", plus a lock delay of 5 seconds,"), ("LockGrace=300\n", False, ", plus a lock delay of 5 seconds,"),
+                               ("LockGrace=1\n", False, ", plus a lock delay of 1 second,"), ("LockGrace=0\n", False, "")):
+        host, _ = _kde_host(tmp_path / f"k{grace.strip()}", home_files={".config/kscreenlockerrc": f"[Daemon]\nAutolock=false\n{grace}"})
+        check, _, plan = _plan(cat, host, "auth.screen_lock", **KDE)
         assert any(x.startswith(kept) for x in plan.side_effects) is said, grace
-        assert (plan.title != "Lock the screen after at most 5 minutes idle and on suspend") is said, grace
+        assert plan.title == f"Lock the screen after at most 5 minutes idle{delay} and on suspend", grace
+        apply(host, plan)                                       # and that is what the check adds up
+        seconds = int(re.search(r"(\d+) second", delay)[1]) if delay else 0
+        assert check.detect(make_scan(host, **KDE)).summary == f"The screen locks after {_min(300 + seconds)} idle.", grace
 
 
 def test_an_empty_screen_lock_plan_names_the_settings_page(cat, tmp_path):

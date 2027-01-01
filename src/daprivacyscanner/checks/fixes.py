@@ -204,16 +204,17 @@ def _screen_lock_page(scan: Scan, family: str | None) -> str:
 
 def _delay_kept(seconds: int) -> list[str]:
     """Said of a lock delay (KDE's grace period) the fix leaves, up to a minute (auth.ScreenLock passes that): the screen
-    locks, or asks for the password, that much later than the time the fix names. Not of the few seconds that are the default."""
+    locks, or asks for the password, that much later than the time the fix names. Not of the few seconds that are the default:
+    the fix's name has those."""
     return [f"The lock delay your desktop has now ({seconds} seconds) stays: until it is over, the screen opens again without "
             "your password."] if seconds > 5 else []
 
 
 def _screen_lock_title(kept: int, suspend: bool = True) -> str:
-    """What the fix does, as the message after it and History name it: a shorter time set is kept, a lock delay it leaves
-    comes on top (_delay_kept), and MATE has no setting for suspend."""
+    """What the fix does, as the message after it and History name it: a shorter time set is kept, any lock delay there is
+    after it comes on top, KDE's few seconds too, and MATE has no setting for suspend."""
     return ("Lock the screen after at most 5 minutes idle"
-            + (f", plus the lock delay it has now ({kept} seconds)" + (", and" if suspend else "") if kept > 5 else " and" if suspend else "")
+            + (f", plus a lock delay of {kept} second{'s' if kept != 1 else ''}" + (", and" if suspend else "") if kept else " and" if suspend else "")
             + (" on suspend" if suspend else ""))
 
 
@@ -249,10 +250,9 @@ def screen_lock(check, scan, outcome):
         a += kset(scan, "kscreenlockerrc", "Daemon", "LockOnResume", "true", default="true", then=reload)
         if timeout == 0 or timeout > 5:
             a += kset(scan, "kscreenlockerrc", "Daemon", "Timeout", "5", then=reload)
+        kept = grace if grace <= 60 else 5
         if grace > 60:
             a += kset(scan, "kscreenlockerrc", "Daemon", "LockGrace", "5", then=reload)
-        else:
-            kept = grace
         if a:
             effects.append("The screen locker uses the new settings at once, and the old ones again at once if the fix "
                            "is reverted." if reload else
