@@ -515,6 +515,31 @@ def test_a_revert_to_a_longer_limit_doesnt_ask(root, ask):
     assert ask("revert", change_id=r["change_id"])[0] == 1
 
 
+def test_a_journald_that_didnt_restart_isnt_taken_to_have_the_new_limit(root, ask, monkeypatch):
+    """The limit was recorded before the restart, and a restart that fails only warns: the revert then went by two weeks
+    where journald still kept more, and the limit it put back deleted what was older unasked."""
+    def kept(change):
+        return json.loads((root / helper.CHANGES_DIR.lstrip("/") / f"{change['change_id']}.json").read_text())
+    (root / "etc/systemd").mkdir(parents=True)
+    (root / "etc/systemd/journald.conf").write_text("[Journal]\nMaxRetentionSec=2month\n")
+    works, before = helper.RUN, []
+
+    def failing(argv):
+        if argv == ["systemctl", "restart", "systemd-journald.service"]:        # what is recorded with the restart still to come
+            before.extend(json.loads(f.read_text()) for f in (root / helper.CHANGES_DIR.lstrip("/")).iterdir())
+            return 1, "", "Job for systemd-journald.service failed."
+        return works(argv)
+    monkeypatch.setattr(helper, "RUN", failing)
+    _, r = ask("write_dropin", **limit("2week"))
+    assert r["warnings"] and before[0]["state"] == kept(r)["state"] == "applied"
+    assert "journal_days" not in before[0] and "journal_days" not in kept(r)
+    monkeypatch.setattr(helper, "RUN", works)
+    assert ask("revert", change_id=r["change_id"])[0] == 1
+    _, r = ask("write_dropin", **limit("2week"))                    # restarted for it: nothing more goes as it is put back
+    assert not r["warnings"] and kept(r)["journal_days"] == 14 and kept(r)["state"] == "applied"
+    assert ask("revert", change_id=r["change_id"])[0] == 0
+
+
 def test_pkcheck_asks_about_the_apps_own_process(monkeypatch):
     seen = []
 

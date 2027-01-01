@@ -1097,11 +1097,16 @@ def _apply_files(files: Mapping[str, bytes | None], hooks: list[str], extra: dic
                           "so it can be put back)", {"change_id": change_id}) from None
         _journal_close(change, "failed", failed=_why(e))
         raise
-    if "journald" in hooks:
-        change["journal_days"] = _journal_days({})      # the limit journald reads as it restarts now: for the revert
     if not more:
         _journal_save(change, state="applied")
+    days = _journal_days({}) if "journald" in hooks else None           # the limit journald reads as it restarts now
     problems = _hooks(hooks)
+    if "journald" in hooks and not problems:
+        # kept for the revert once it has restarted: one that didn't still goes by the limit it had. Not kept, the revert asks
+        try:
+            _journal_save(change, journal_days=days)
+        except (OSError, Refused):
+            pass
     return {"changed": True, "change_id": change_id, "warnings": problems, "files": sorted(changed), "dirs": dirs}
 
 
@@ -3089,10 +3094,12 @@ EDITS["opensnitch"] = ({OPENSNITCH_CONFIG: _opensnitch_config}, _keys(LogLevel="
 
 def _opensnitch_log_commands() -> tuple[str, str]:
     """Emptying the log, and deleting its rotated copies. Emptied through find, as the helper does it: a regular file only,
-    never what a link there leads to (a plain `truncate` follows it)."""
+    never what a link there leads to (a plain `truncate` follows it). Where the log is a link or no regular file the
+    helper refuses before anything is deleted, so the copies' command asks that first too."""
     folder, name = os.path.split(OPENSNITCH_LOG)
     return (f"find {folder} -maxdepth 1 -type f -name {name} -exec truncate -s 0 {{}} +",
-            _delete_command("/var/log", OPENSNITCH_LOGS))
+            f"[ -L {OPENSNITCH_LOG} ] || {{ [ -e {OPENSNITCH_LOG} ] && [ ! -f {OPENSNITCH_LOG} ]; }} || "
+            + _delete_command("/var/log", OPENSNITCH_LOGS))
 
 
 def clear_opensnitch_log(args: dict) -> dict:
@@ -7035,7 +7042,8 @@ _JOURNAL_FOLDER = re.compile(r"^[0-9a-f]{32}(\.[A-Za-z0-9_.-]+)?\Z")    # the ma
 
 
 def _journald_writes_to(prefix: str) -> bool:
-    """Whether systemd-journald (its comm is "systemd-journal") has a file under `prefix` open."""
+    """Whether systemd-journald (its comm is "systemd-journal") has a file under `prefix` open. An OSError where its open
+    files, or the processes, can't be listed: what couldn't be looked at isn't "no"."""
     for pid in os.listdir(_p("/proc")):
         if not pid.isdigit():
             continue
@@ -7043,8 +7051,11 @@ def _journald_writes_to(prefix: str) -> bool:
             with open(_p(f"/proc/{pid}/comm"), encoding="utf-8", errors="replace") as f:     # any account can name its process anything
                 if f.read().strip() != "systemd-journal":
                     continue
-            fds = os.listdir(_p(f"/proc/{pid}/fd"))
         except OSError:
+            continue
+        try:
+            fds = os.listdir(_p(f"/proc/{pid}/fd"))
+        except (FileNotFoundError, ProcessLookupError):         # it has ended meanwhile
             continue
         for fd in fds:
             try:
@@ -7057,9 +7068,11 @@ def _journald_writes_to(prefix: str) -> bool:
 
 def _journal_files_command() -> str:
     """With clear_journal_files's own check in front (_journald_writes_to): nothing is deleted while journald has a file
-    there open."""
-    return ("for c in $(grep -lxs systemd-journal /proc/[0-9]*/comm); do ls -l \"${c%comm}fd\"; done "
-            f"| grep -q -e '-> {JOURNAL_DIR}/' || {_delete_command(JOURNAL_DIR, _JOURNAL_FILE, _JOURNAL_FOLDER)}")
+    there open, nor where that can't be told (/proc can't be read, which its first process shows, or journald's open
+    files can't be listed)."""
+    return ("open=$(grep -q . /proc/1/comm && for c in $(grep -lxs systemd-journal /proc/[0-9]*/comm); do "
+            f"ls -l \"${{c%comm}}fd\" || exit 1; done) && case $open in *'-> {JOURNAL_DIR}/'*) ;; *) "
+            f"{_delete_command(JOURNAL_DIR, _JOURNAL_FILE, _JOURNAL_FOLDER)} ;; esac")
 
 
 def clear_journal_files(args: dict) -> dict:

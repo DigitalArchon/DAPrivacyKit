@@ -370,10 +370,11 @@ def test_journal_files_left_on_disk_are_deleted_by_the_helper(cat, tmp_path, mon
     step = next(s for s in g.steps if s.title == "Delete the journal files left on the disk")
     plan = step.options[0].plan
     assert plan.irreversible and plan.to_dict()["steps"][0]["commands"] == [
-        # nothing while journald has a file there open, as the helper refuses below
-        "for c in $(grep -lxs systemd-journal /proc/[0-9]*/comm); do ls -l \"${c%comm}fd\"; done | grep -q -e '-> /var/log/journal/' || "
+        # nothing while journald has a file there open, as the helper refuses below, nor where that can't be told
+        "open=$(grep -q . /proc/1/comm && for c in $(grep -lxs systemd-journal /proc/[0-9]*/comm); do ls -l \"${c%comm}fd\" || exit 1; "
+        "done) && case $open in *'-> /var/log/journal/'*) ;; *) "
         "find /var/log/journal -mindepth 2 -maxdepth 2 -type f -regextype posix-extended -regex "
-        r"'/var/log/journal/[0-9a-f]{32}(\.[A-Za-z0-9_.-]+)?/[^/]*\.journal~?' -delete"]
+        r"'/var/log/journal/[0-9a-f]{32}(\.[A-Za-z0-9_.-]+)?/[^/]*\.journal~?' -delete ;; esac"]
     # journald writing there: refused
     host.sys_path("/proc/77/fd").mkdir(parents=True)
     host.sys_path("/proc/77/comm").write_text("systemd-journal\n")
