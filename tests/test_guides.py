@@ -18,6 +18,7 @@ import pytest
 from daprivacyscanner import helper, network
 from daprivacyscanner.catalogue import load as load_catalogue
 from daprivacyscanner.checks import load_all
+from daprivacyscanner.checks._util import human_size
 from daprivacyscanner.checks.guides import GUIDES
 from daprivacyscanner.checks.network import CERTIFICATES_READ, certificates, fingerprint
 from daprivacyscanner.checks.online import ADDED_ROOT, ADDED_ROOT_PRINT
@@ -367,7 +368,13 @@ def test_history_retention_two_choices(cat, tmp_path):
     labels = list(options(g))
     assert len(labels) == 2 and labels[0].startswith("Clear history, and the other data ticked")
     # "history only" was said of the other one, which turns the clearing of cookies off and leaves the cache's as it is
-    assert labels[1].startswith("Clear history but not cookies") and "the cache goes too" in options(g)[labels[1]].side_effects[0]
+    assert labels[1].startswith("Clear history, with cookies and site data unticked") and "the cache goes too" in options(g)[labels[1]].side_effects[0]
+    # it promised to keep the user logged in, which a user.js that sets one of them again undoes as Firefox starts
+    (prof / "user.js").write_text('user_pref("privacy.clearOnShutdown_v2.cookiesAndStorage", true);\n')
+    again = options(build(cat, host, "br.history_retention"))
+    assert list(again) == labels and not any("logged in" in label for label in labels)
+    assert any("user.js in this profile also sets privacy.clearOnShutdown_v2.cookiesAndStorage" in x for x in again[labels[1]].side_effects)
+    (prof / "user.js").unlink()
     apply(host, options(g)[labels[1]])
     assert "privacy.clearOnShutdown_v2.cache" not in (prof / "prefs.js").read_text()
     assert '"privacy.clearOnShutdown_v2.cookiesAndStorage", false' in (prof / "prefs.js").read_text()
@@ -799,7 +806,8 @@ def test_the_journal_guide_says_what_it_couldnt_look_at(cat, tmp_path, system, m
     os.utime(host.root / "var/log/journal/x/system.journal", (0, 0))                # with some found too
     step = build(cat, host, "enc.journal_persistent").steps[0]
     [two_weeks] = [o for o in step.options if o.label == "Keep two weeks"]
-    assert f"(1 file, 4.0 KB; {said})" in two_weeks.plan.actions[0].describe() and said in two_weeks.detail
+    takes = human_size((host.root / "var/log/journal/x/system.journal").stat().st_blocks * 512)        # by the filesystem: none at all on some
+    assert f"(1 file, {takes}; {said})" in two_weeks.plan.actions[0].describe() and said in two_weeks.detail
 
 
 @pytest.mark.parametrize("found", [True, False])
