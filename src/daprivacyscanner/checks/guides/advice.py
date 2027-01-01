@@ -430,9 +430,11 @@ def unmounted_unencrypted(check, scan, outcome):
                  "else: another operating system, an earlier installation, or a disk that isn't in use.", steps)
 
 
-# what removes a certificate that was added to the system's store, by family of distribution ({f}: its file, quoted)
+# what removes a certificate that was added to the system's store, by family of distribution ({f}: its file, quoted).
+# Not `trust anchor --remove` on Arch: it takes only what `trust anchor` wrote itself, and says "couldn't remove read-only
+# certificate" of a file put in the anchors folder, which stays trusted (p11-kit on CachyOS, 2027-01-01)
 REMOVE_ROOT = {"debian": "sudo rm {f} && sudo update-ca-certificates --fresh",
-               "fedora": "sudo rm {f} && sudo update-ca-trust", "arch": "sudo trust anchor --remove {f}",
+               "fedora": "sudo rm {f} && sudo update-ca-trust", "arch": "sudo rm {f} && sudo update-ca-trust",
                "suse": "sudo rm {f} && sudo update-ca-certificates"}
 
 

@@ -629,7 +629,8 @@ def test_local_root_certs_added_with_the_trust_tool(cat, tmp_path):
     assert o.status is Status.WARN and ev(o)["Added root certificates"] == 2
     assert {"/etc/ca-certificates/trust-source/DAP_Test_Root.p11-kit", "/etc/pki/ca-trust/source/corp.p11-kit"} < set(ev(o))
     g = build(cat, host, "net.local_root_certs")
-    assert g.steps[1].commands[0] == "sudo trust anchor --remove /etc/ca-certificates/trust-source/DAP_Test_Root.p11-kit"
+    # not `trust anchor --remove`: it refuses what was put in the anchors folder by hand (CachyOS: "read-only certificate")
+    assert g.steps[1].commands[0] == "sudo rm /etc/ca-certificates/trust-source/DAP_Test_Root.p11-kit && sudo update-ca-trust"
 
 
 def test_local_root_certs_is_a_risk_below_the_problem(cat, tmp_path):
