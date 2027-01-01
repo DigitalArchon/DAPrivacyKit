@@ -3,6 +3,7 @@ fake systemctl, ufw and journalctl (helper.RUN). Nothing here touches the real s
 
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -323,12 +324,34 @@ LINKS = {"clear_crash_dumps": "/var/crash/link.crash", "clear_syslog": "/var/log
          "clear_journal_files": f"/var/log/journal/{MACHINE}/link.journal"}
 
 
+@pytest.fixture
+def run_shown(tmp_path):
+    """Runs a command as it is shown, on a copy of the system's folders instead of this computer's: from inside the copy,
+    its paths made relative, so that the copy's own path, whatever is in it, is never part of the command. `running`:
+    what systemctl, a stand-in, says of the services it is asked about."""
+    def run(command, tree, running=False):
+        there = command.replace("/var/", "var/").replace("/proc/", "proc/")
+        assert not re.search(r"(^|[\s'\"])/", there), f"nothing outside the copy: {there}"
+        bin_ = tmp_path / "bin"
+        bin_.mkdir(exist_ok=True)
+        (bin_ / "systemctl").write_text("#!/bin/sh\n[ \"$1\" = is-active ] && shift || exit 1\n"      # a line for each, in order
+                                        f"for u; do [ $u = rsyslog.service ] && echo {'' if running else 'in'}active || echo inactive; done\n"
+                                        "exit 3\n")
+        (bin_ / "systemctl").chmod(0o755)
+        subprocess.run(["sh", "-c", there], check=True, timeout=20, cwd=tree, env={"PATH": f"{bin_}:/usr/bin:/bin", "LC_ALL": "C"})
+    return run
+
+
+def left(tree):
+    return sorted((str(p.relative_to(tree)), p.stat().st_size) for p in tree.rglob("*") if p.is_file() and "var/lib/dapr" not in str(p))
+
+
 @pytest.mark.parametrize("action", DELETED_AND_KEPT)
-def test_the_command_shown_deletes_what_the_helper_deleted(root, tmp_path, action):
+def test_the_command_shown_deletes_what_the_helper_deleted(root, tmp_path, run_shown, action):
     """History shows each deletion as a command to copy. Its globs took in more than the helper deletes (syslog.1.keep, a
     link, any folder of the journal's), with a remark beside them that nothing heeds. Both are run here, on two copies."""
     gone, kept = DELETED_AND_KEPT[action]
-    other = tmp_path / "copy"
+    other = tmp_path / "a copy (1) $HOME [x]+ 'q'"
     for tree in (root, other):
         for path in (*gone, *kept):
             write(tree, path, "x")
@@ -338,18 +361,59 @@ def test_the_command_shown_deletes_what_the_helper_deleted(root, tmp_path, actio
             write(tree, "/elsewhere/system.journal", "x")
             (tree / "var/log/journal" / MACHINE[::-1]).symlink_to(tree / "elsewhere")
     (tmp_path / "outside").write_text("kept")
-
-    def left(tree):
-        return sorted((str(p.relative_to(tree)), p.stat().st_size) for p in tree.rglob("*") if p.is_file() and "var/lib/dapr" not in str(p))
     before = left(root)
     ran = call(action)["ran"]
     assert ran == helper.planned(action, {}) and {f"/{p}" for p, _ in before} - {f"/{p}" for p, _ in left(root)} == set(gone)
     for command in ran:
-        there = command.replace("/var/", f"{other}/var/")
-        assert "/var/" not in there.replace(f"{other}/var/", ""), "nothing outside the copy"
         assert "#" not in command
-        subprocess.run(["sh", "-c", there], check=True, timeout=20)
+        run_shown(command, other)
     assert left(other) == left(root)
+
+
+def test_the_command_shown_empties_opensnitchs_log_never_through_a_link(root, tmp_path, run_shown):
+    """The helper refuses a link there, and what isn't a file; `truncate` followed the one and failed on the other."""
+    log = write(root, helper.OPENSNITCH_LOG, "asked about example.org")
+    empty = helper.planned("clear_opensnitch_log", {})[0]
+    assert call("clear_opensnitch_log")["ran"] == [empty]
+    log.write_text("asked about example.org")
+    run_shown(empty, root)
+    assert log.exists() and not log.stat().st_size
+    outside = tmp_path / "outside"
+    outside.write_text("kept")
+    log.unlink()
+    log.symlink_to(outside)
+    with pytest.raises(helper.Refused, match="symlink"):
+        call("clear_opensnitch_log")
+    run_shown(empty, root)
+    assert outside.read_text() == "kept"
+    log.unlink()
+    run_shown(empty, root)                                          # none there: nothing to empty, and nothing made
+    assert not log.exists()
+
+
+@pytest.mark.parametrize("action, kept", [("clear_syslog", "/var/log/syslog"),
+                                          ("clear_journal_files", f"/var/log/journal/{MACHINE}/system.journal")])
+def test_the_command_shown_deletes_nothing_where_the_helper_refuses(root, run_shown, action, kept):
+    """What the helper asks first (a syslog daemon runs, journald has a file there open) was left out of the command."""
+    file = write(root, kept, "x")
+    helper.RUN.units["rsyslog.service"] = ["enabled", "active"]
+    for pid, comm in (("12", "systemd-journal"), ("13", "bash")):
+        write(root, f"/proc/{pid}/comm", comm + "\n")
+        (root / f"proc/{pid}/fd").mkdir()
+        (root / f"proc/{pid}/fd/1").symlink_to("/dev/null")
+    fd = root / "proc/12/fd/7"
+    fd.symlink_to("/var/log/journal/x.journal")
+    with pytest.raises(helper.Refused, match="is running|is writing"):
+        call(action)
+    fd.unlink()
+    fd.symlink_to("var/log/journal/x.journal")                      # (as the command reads it here: run_shown)
+    [command] = helper.planned(action, {})
+    run_shown(command, root, running=True)
+    assert file.exists()
+    fd.unlink()                                                     # journald's other files, and another program's
+    (root / "proc/13/fd/7").symlink_to("var/log/journal/x.journal")
+    run_shown(command, root)
+    assert not file.exists()
 
 
 def test_clear_syslog_only_its_files_and_never_while_it_runs(root, tmp_path):

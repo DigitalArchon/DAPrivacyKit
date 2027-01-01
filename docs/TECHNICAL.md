@@ -1069,7 +1069,9 @@ keeps, gives the commands for all of them, and refuses an option that would leav
 - **What it did.** Every change answers with `ran`: each command it ran, in order, quoted for a shell (a
   setting written straight to its file, a sysctl or a tmpfs mount, as the command that does the same;
   files deleted by their names' pattern (crash dumps, logs, journals), never listed, as the `find … -delete` that
-  deletes the same ones and no other, made from the pattern itself: `_delete_command`; a file a revert restores from
+  deletes the same ones and no other, made from the pattern itself: `_delete_command`, with what the action refuses for
+  (a syslog daemon running, journald with a file there open) asked in front of it, and a log emptied through `find
+  -type f`, never through a link; a file a revert restores from
   the journal as a `#` line, since no command does the same), and `files`, the paths it wrote. Reads aren't listed. History
   shows them.
 - **Lifetime.** One authorisation covers a scan and the fixes after it. Access ends when the user drops

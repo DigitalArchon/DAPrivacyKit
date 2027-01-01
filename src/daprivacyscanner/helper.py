@@ -3088,8 +3088,11 @@ EDITS["opensnitch"] = ({OPENSNITCH_CONFIG: _opensnitch_config}, _keys(LogLevel="
 
 
 def _opensnitch_log_commands() -> tuple[str, str]:
-    """Emptying the log, and deleting its rotated copies."""
-    return f"truncate -c -s 0 {OPENSNITCH_LOG}", _delete_command("/var/log", OPENSNITCH_LOGS)
+    """Emptying the log, and deleting its rotated copies. Emptied through find, as the helper does it: a regular file only,
+    never what a link there leads to (a plain `truncate` follows it)."""
+    folder, name = os.path.split(OPENSNITCH_LOG)
+    return (f"find {folder} -maxdepth 1 -type f -name {name} -exec truncate -s 0 {{}} +",
+            _delete_command("/var/log", OPENSNITCH_LOGS))
 
 
 def clear_opensnitch_log(args: dict) -> dict:
@@ -6987,7 +6990,8 @@ SYSLOG_DAEMONS = ("rsyslog.service", "syslog-ng.service", "syslog-ng@default.ser
 
 
 def _syslog_command() -> str:
-    return _delete_command("/var/log", SYSLOG_FILES)
+    """With clear_syslog's own check in front: nothing is deleted while one of them runs."""
+    return f"systemctl is-active {' '.join(SYSLOG_DAEMONS)} | grep -qx active || {_delete_command('/var/log', SYSLOG_FILES)}"
 
 
 def clear_syslog(args: dict) -> dict:
@@ -7052,7 +7056,10 @@ def _journald_writes_to(prefix: str) -> bool:
 
 
 def _journal_files_command() -> str:
-    return _delete_command(JOURNAL_DIR, _JOURNAL_FILE, _JOURNAL_FOLDER)
+    """With clear_journal_files's own check in front (_journald_writes_to): nothing is deleted while journald has a file
+    there open."""
+    return ("for c in $(grep -lxs systemd-journal /proc/[0-9]*/comm); do ls -l \"${c%comm}fd\"; done "
+            f"| grep -q -e '-> {JOURNAL_DIR}/' || {_delete_command(JOURNAL_DIR, _JOURNAL_FILE, _JOURNAL_FOLDER)}")
 
 
 def clear_journal_files(args: dict) -> dict:
