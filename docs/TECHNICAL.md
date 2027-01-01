@@ -240,6 +240,10 @@ another program in between.
   form can't set it, and a cross-site `fetch` that sets it needs a CORS preflight the server never answers.
   Tokens are compared as bytes with `hmac.compare_digest` (`server.same_token`); a header beyond ASCII is simply
   wrong (403), never an error.
+- **An answer cut off on its way** is asked for again: applying or reverting a fix is sent with an id of its own
+  (`X-Once`), and the same request with the same id gets the answer there was, or is still to come (`once` in server.py;
+  the last few are kept, in memory). OpenSnitch 1.7 ends every open connection as its daemon starts, the page's own too,
+  and its fixes restart it: the page said of a fix that had been made that nothing was changed.
 - **DNS rebinding.** Requests whose `Host` header isn't the server's own address are refused.
 - **Request bodies** are read by `untrusted.loads`: JSON nested deeper than 200 levels is refused as unreadable,
   as the parser giving up (`RecursionError`) is, never an error nothing caught.
