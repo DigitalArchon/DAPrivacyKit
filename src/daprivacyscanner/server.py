@@ -42,7 +42,7 @@ from .fix import FixPlan, apply_plan, revert_entry
 from .guide import Guide
 from .history import Accepted, Baseline, LastReport, forget_scans, hidden
 from .history import Busy as HistoryBusy
-from .host import Host, NoAnswer, Stopped
+from .host import Host, NoAnswer, Stopped, Unreadable
 from .jobs import Busy, Job, Jobs, NotStarted, Quitting, in_thread
 from .jobs import view as job_view
 from .no_telemetry import FASTAPI_TELEMETRY_OFF
@@ -1244,6 +1244,9 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         except ValueError as e:
             return JSONResponse({"error": f"The dry run couldn't be shown: {e}", "result": result.to_dict()},
                                 status_code=400)
+        except Unreadable as e:                 # a file that the plan changes, not readable (any more)
+            return JSONResponse({"error": f"The dry run couldn't be shown: {host.display(Path(str(e)))} can't be read. "
+                                          "Nothing was changed.", "result": result.to_dict()}, status_code=400)
         if isinstance(plan, Guide):
             for p in plan.plans:
                 keep(p, host)

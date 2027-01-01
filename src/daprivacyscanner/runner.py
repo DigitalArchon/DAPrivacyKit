@@ -168,14 +168,21 @@ class Runner:
             return result, advice
         # a guide stays open once its check passes: the page reloads it after each step it applies,
         # its later steps (a lasting default, a folder in memory) still apply, and a feature set up
-        # is reviewed through it. Its steps say what is done.
-        guide_open = (result.status is Status.PASS and check.spec.tier in (Tier.GUIDED, Tier.FEATURE)
+        # is reviewed through it. Its steps say what is done. A feature's opens too where how it is set up
+        # couldn't be told (its settings can't be read): it is where that is put right.
+        untold = result.status is Status.UNKNOWN and check.spec.tier is Tier.FEATURE
+        guide_open = ((result.status is Status.PASS and check.spec.tier in (Tier.GUIDED, Tier.FEATURE) or untold)
                       and check.supports_fix and _safe_can_fix(check, scan, outcome))
         if not (result.fixable or guide_open):
             return result, None
         plan: FixPlan | Guide
         if check.spec.tier in (Tier.GUIDED, Tier.FEATURE):
-            plan = check.plan_guide(scan, outcome)
+            try:
+                plan = check.plan_guide(scan, outcome)
+            except (Unreadable, FormatChanged):
+                if not untold:
+                    raise
+                return result, None             # the guide can't do without what the check couldn't read either
             plans = plan.plans
         else:
             plan = check.plan_fix(scan, outcome)

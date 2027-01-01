@@ -29,6 +29,7 @@ RULES = "/etc/opensnitchd/rules"
 LOG = "/var/log/opensnitchd.log"
 PREFIX = "000-daprivacyscanner-"
 SHIPPED = {"000-allow-localhost", "000-allow-localhost6"}               # what upstream's package comes with (1.8.0's .deb)
+WINDOW_UNSET = "nothing is set for its window's default, which the window takes as deny"       # (window_known)
 UNITS = ("opensnitchd.service", "opensnitch.service")      # upstream and Arch; Debian and Ubuntu
 UNIT_DIRS = ("/etc/systemd/system", "/usr/lib/systemd/system", "/lib/systemd/system")
 DAEMONS = ("/usr/bin/opensnitchd", "/usr/sbin/opensnitchd")
@@ -76,9 +77,17 @@ class OpenSnitch:
 
     @property
     def window_action(self) -> str:
-        """What the window does with a question nobody answers: allow only when it says 1 (see the module's notes). Its own
-        default where nothing is set (window_action_set), and where its settings couldn't be read (settings_unreadable)."""
+        """What the window does with a question nobody answers: allow only when it says 1 (see the module's notes). That is
+        read, worked out or not known at all: said only together with window_known."""
         return "allow" if (self.window_action_set or "").strip() == "1" else "deny"
+
+    @property
+    def window_known(self) -> str:
+        """How window_action is known: "set", as it was read; "unset", nothing is, and it is the window's own default;
+        "unreadable", it isn't known, since the window's settings couldn't be read; "missing", there is no window to ask."""
+        if not (self.window or self.window_running):
+            return "missing"
+        return "unreadable" if self.settings_unreadable else "unset" if self.window_action_set is None else "set"
 
     @property
     def window_action_set(self) -> str | None:

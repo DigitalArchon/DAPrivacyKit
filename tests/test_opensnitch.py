@@ -6,6 +6,7 @@ import json
 import os
 
 import pytest
+from fastapi.testclient import TestClient
 
 from daprivacyscanner import helper, ini
 from daprivacyscanner.checks import load_all
@@ -13,6 +14,7 @@ from daprivacyscanner.checks.online import PHONE_HOME
 from daprivacyscanner.fix import apply_plan, revert_entry
 from daprivacyscanner.model import Status
 from daprivacyscanner.privileged import FakePrivileged
+from daprivacyscanner.server import create_app
 from daprivacyscanner.undo import UndoLog
 
 from conftest import detect, ev, make_host, make_scan
@@ -302,19 +304,107 @@ def test_the_windows_default_isnt_said_where_it_couldnt_be_read(cat, tmp_path, s
     assert "can't be told: the window's settings (~/.config/opensnitch/settings.conf) can't be read" in asked and "Here it is" not in asked
     assert "if its window's default is to allow (the window's settings can't be read)" in deny.text and "denied already" not in deny.text
     assert not deny.done and "Deny mode is on" not in deny.text and "in deny mode now" not in g.intro
-    assert ev(o)["A question nobody answers"] == "unknown" and "(deny now)" not in json.dumps([n.to_dict() for n in o.notes])
+    assert ev(o)["A question nobody answers"] == "unknown (the window's settings can't be read)"
+    assert ev(o)["Its list of connections"] == "unknown (the window's settings can't be read)"
+    assert "deny now" not in json.dumps([n.to_dict() for n in o.notes if n.title != "Allow mode"])
+    assert [n.text.count("The window's default (unknown: its settings can't be read)") for n in o.notes if n.title == "Allow mode"] == [1] * (daemon == "allow")
     assert o.status is (Status.UNKNOWN if daemon == "deny" else Status.WARN)
-    assert ("can't be told" in g.intro) is (daemon == "deny") and ("It is in allow mode now" in g.intro) is (daemon == "allow")
+    assert ("can't be told" in g.intro) is (daemon == "deny")
+    assert ("It is in allow mode now: some connections are" in g.intro) is (daemon == "allow")
 
 
-def test_the_windows_default_isnt_said_without_a_window(cat, tmp_path, system):
-    host = installed_host(tmp_path)
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read any file")
+@pytest.mark.parametrize("daemon", ["allow", "deny"])
+def test_the_guide_opens_where_the_windows_settings_cant_be_read(cat, tmp_path, system, monkeypatch, daemon):
+    """Opened from the page, it failed: the starter option's dry run read the file again to show its line, and with a
+    daemon that denies the check's "couldn't be told" left no guide at all. The rules are offered without it."""
+    host = rooted(installed_host(tmp_path, window=WINDOW_172, config=CONFIG_172.replace(
+        '"DefaultAction": "allow"', f'"DefaultAction": "{daemon}"')), system, monkeypatch)
+    settings = host.home / ".config/opensnitch/settings.conf"
+    settings.chmod(0)
+    headers = {"X-Token": "t"}
+    with TestClient(create_app("t", cat, make_host=lambda: host, start_helper=FakePrivileged)) as c:
+        def opened():
+            r = c.post("/api/fix/net.outgoing_firewall/plan", headers=headers)
+            assert r.status_code == 200, r.json()
+            return r.json()["result"]["status"], {s["title"]: s for s in r.json()["guide"]["steps"]}
+        status, steps = opened()
+        assert status == ("unknown" if daemon == "deny" else "warn")
+        starter, deny = steps["Start with rules that keep the computer working"], steps["Deny mode, once you're confident"]
+        [option] = starter["options"]
+        assert option["label"] == "Add the starter rules" and [s["kind"] for s in option["plan"]["steps"]] == ["root"]
+        assert not option["plan"]["blockers"] and any("isn't changed" in x for x in option["plan"]["side_effects"])
+        assert "isn't allowed to read the window's settings, ~/.config/opensnitch/settings.conf" in json.dumps(starter["parts"])
+        assert not starter["done"] and not deny["done"]
+        # deny mode needs both: not offered as done by the daemon's alone
+        assert all(any("can't be read" in b for b in o["plan"]["blockers"]) for o in deny["options"]) and len(deny["options"]) == (daemon == "allow")
+        r = c.post("/api/fix/apply", headers=headers, json={"plan_id": option["plan"]["id"]})
+        assert r.json()["ok"], r.json()
+        starter = opened()[1][starter["title"]]
+        assert not starter["options"] and not starter["done"]
+        # readable again, the rest of it is offered
+        settings.chmod(0o600)
+        status, steps = opened()
+        assert [s["kind"] for s in steps[starter["title"]]["options"][0]["plan"]["steps"]] == ["qsettings"]
+    assert settings.read_text() == WINDOW_172
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read any file")
+def test_a_file_that_cant_be_read_any_more_leaves_the_dry_run_unshown(cat, tmp_path, system, monkeypatch):
+    """Shut between the guide being built and its dry run being shown: an answer that says so, not a failed request."""
+    from daprivacyscanner.runner import Runner
+    host = rooted(installed_host(tmp_path, window=WINDOW_172), system, monkeypatch)
+    plan_fix = Runner.plan_fix
+
+    def shut_after(self, *args, **kwargs):
+        planned = plan_fix(self, *args, **kwargs)
+        (host.home / ".config/opensnitch/settings.conf").chmod(0)
+        return planned
+    monkeypatch.setattr(Runner, "plan_fix", shut_after)
+    with TestClient(create_app("t", cat, make_host=lambda: host)) as c:
+        r = c.post("/api/fix/net.outgoing_firewall/plan", headers={"X-Token": "t"})
+    assert r.status_code == 400 and "~/.config/opensnitch/settings.conf can't be read. Nothing was changed." in r.json()["error"]
+
+
+@pytest.mark.parametrize("daemon", ["allow", "deny"])
+def test_the_windows_default_isnt_said_without_a_window(cat, tmp_path, system, daemon):
+    host = installed_host(tmp_path, config=CONFIG_172.replace('"DefaultAction": "allow"', f'"DefaultAction": "{daemon}"'))
     (host.root / "usr/bin/opensnitch-ui").unlink()
     host.runner.handlers["systemctl"] = system.handler
-    g = guide(cat, host)
+    o, g = detect(cat, "net.outgoing_firewall", make_scan(host)), guide(cat, host)
     asked = dict(step(g, "Open OpenSnitch's window").parts)["While a question is open"]
     assert "The window isn't installed here yet." in asked and "Here it is" not in asked
     assert "denied already" not in step(g, "Deny mode").text
+    # the scan said "deny" and "The window's default (deny now)" of one that isn't there
+    assert ev(o)["A question nobody answers"] == "nobody is asked: the window isn't installed"
+    if daemon == "allow":
+        assert "The window's default (the window isn't installed here) is for" in o.notes[0].text
+    else:
+        assert o.status is Status.PASS and o.summary.endswith("nothing without a rule gets out. Its window isn't installed, so you aren't asked.")
+        assert "deny mode now. Its window isn't installed" in g.intro and "Its window isn't installed" in step(g, "Deny mode").text
+
+
+@pytest.mark.parametrize("daemon", ["allow", "deny"])
+@pytest.mark.parametrize("window", [None, "[statsDialog]\ngeometry=x\n"])
+def test_a_default_that_isnt_set_is_said_to_be_the_windows_own(cat, tmp_path, system, daemon, window):
+    """Nothing set, the evidence, the risk note and "deny mode" all gave the window's own default as if it had been read."""
+    host = installed_host(tmp_path, window=window, config=CONFIG_172.replace('"DefaultAction": "allow"', f'"DefaultAction": "{daemon}"'))
+    host.runner.handlers["systemctl"] = system.handler
+    o, g = detect(cat, "net.outgoing_firewall", make_scan(host)), guide(cat, host)
+    how = "nothing is set for its window's default, which the window takes as deny"
+    assert ev(o)["A question nobody answers"] == "deny (nothing is set: the window's own default)"
+    if daemon == "allow":
+        assert "The window's default (nothing is set, which it takes as deny) is for" in o.notes[0].text
+        assert f"denied already: {how}." in step(g, "Deny mode").text
+    else:
+        assert o.status is Status.PASS and o.summary.endswith(f"unless you allow it ({how}).")
+        assert f"It is in deny mode now. N{how[1:]}." in g.intro and f"N{how[1:]}." in step(g, "Deny mode").text
+    # read, it is said as it is
+    for said, word in (("0", "deny"), ("1", "allow")):
+        host = installed_host(tmp_path / said, window=f"[global]\ndefault_action={said}\n")
+        host.runner.handlers["systemctl"] = system.handler
+        o = detect(cat, "net.outgoing_firewall", make_scan(host))
+        assert ev(o)["A question nobody answers"] == word and f"The window's default ({word} now) is for" in o.notes[0].text
 
 
 def test_guide_on_a_machine_without_opensnitch(cat, tmp_path):

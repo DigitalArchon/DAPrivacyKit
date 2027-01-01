@@ -1840,6 +1840,7 @@ def _os_window_setting(scan, key: str, value: str, label: str, by_hand: str, gro
 def _os_let_through(s) -> str:
     """What allow mode lets through without an answer: by the two defaults that decide it (the window's and the daemon's),
     as they are set here; not installed, as the starter rules leave them. All of it was said whichever was at allow."""
+    from ...opensnitch import WINDOW_UNSET
     question = ("a connection whose question you don't answer, and anything new that connects while a question is open (the "
                 "program it asks about included, trying another address)")
     closed = "any connection while OpenSnitch's window isn't running"
@@ -1847,7 +1848,8 @@ def _os_let_through(s) -> str:
     if s.daemon and s.window_action == "deny" and not unread:
         return (f"Let through without an answer from you: {closed}"
                 + ("" if s.daemon_action else " (unless its settings, which couldn't be read, say otherwise)")
-                + "." + (" A question you don't answer is denied already." if s.window else ""))
+                + "." + {"set": " A question you don't answer is denied already.",
+                         "unset": f" A question you don't answer is denied already: {WINDOW_UNSET}."}.get(s.window_known, ""))
     if s.daemon and s.daemon_action in ("deny", "reject"):
         return (f"Let through without an answer from you: {question}{unread}. While OpenSnitch's window isn't running, connections "
                 "are blocked already.")
@@ -1858,12 +1860,23 @@ def _os_window_default(scan, s) -> str:
     """What the window's default is here: as a fact only where it was read, or where nothing is set and it is the window's own."""
     if not s.daemon:
         return ""
-    if not s.window:
-        return "The window isn't installed here yet. "
-    if s.settings_unreadable:
-        from ...opensnitch import settings_file
-        return f"What it is here can't be told: the window's settings ({_home_display(scan, settings_file(scan.paths))}) can't be read. "
-    return "Nothing is set here, which the window takes as deny. " if s.window_action_set is None else f"Here it is {s.window_action} now. "
+    return {"missing": "The window isn't installed here yet. ", "unset": "Nothing is set here, which the window takes as deny. ",
+            "unreadable": f"What it is here can't be told: the window's settings ({_os_settings(scan)}) can't be read. ",
+            "set": f"Here it is {s.window_action} now. "}[s.window_known]
+
+
+def _os_settings(scan) -> str:
+    """The window's settings file, as it is shown."""
+    from ...opensnitch import settings_file
+    return _home_display(scan, settings_file(scan.paths))
+
+
+def _os_make_readable(scan, s) -> str:
+    """Where the window's settings can't be read, so that the app can't change them either: why not, and what to do."""
+    return "" if not s.settings_unreadable else (
+        f" The app can't set that here: this account isn't allowed to read the window's settings, {_os_settings(scan)}. OpenSnitch's "
+        "window started with sudo, or a copy from a backup, can leave them to another account: ls -l shows whose they are and who may "
+        'read them, and sudo chown "$USER": followed by the file\'s name makes them yours again. Then press Check again.')
 
 
 def _os_close_window(s) -> list[str]:
@@ -1965,7 +1978,8 @@ def outgoing_firewall(check, scan, outcome):
                                "Add the starter rules to /etc/opensnitchd/rules (000-daprivacyscanner-allow-system and "
                                "000-daprivacyscanner-deny-telemetry)" + (", up to date with the programs installed now"
                                                                          if starter == "outdated" else "")))
-    if s.window_action != "allow":
+    sets_window = s.window_action != "allow" and not s.settings_unreadable       # (what can't be read isn't written either)
+    if sets_window:
         acts.append(_os_window_setting(scan, "default_action", "1", "A question you don't answer is allowed",
                                        "In OpenSnitch: Preferences → Pop-ups, its default action back to deny"))
     steps.append(Step(STARTER,
@@ -1983,15 +1997,17 @@ def outgoing_firewall(check, scan, outcome):
                              ("A question you don't answer", "OpenSnitch's window denies it, by its own default, and "
                               "with it whatever connects while a question is open. This step makes it allow them: allow "
                               "mode, so a question you miss changes nothing while you learn. "
-                              f"“{DENY_MODE}” turns that around later."),
+                              f"“{DENY_MODE}” turns that around later." + _os_make_readable(scan, s)),
                              ("Undoing it", "From History: the rule files are removed and the window's setting put back. "
                               "The rules appear in OpenSnitch's Rules tab named 000-daprivacyscanner-…; you can edit them "
                               "there, and History then asks before undoing.")],
-                      options=[option(check, "Add the starter rules, and allow what you don't answer", acts,
-                                      blockers=first + (_os_close_window(s) if any(a.kind == "qsettings" for a in acts) else []),
-                                      side_effects=[restart] if starter != "current" else [], recommended=True)]
+                      options=[option(check, "Add the starter rules" + ("" if s.settings_unreadable else ", and allow what you don't answer"), acts,
+                                      blockers=first + (_os_close_window(s) if sets_window else []),
+                                      side_effects=([restart] if starter != "current" else []) + (
+                                          ["What happens to a question you don't answer isn't changed: the window's settings "
+                                           "can't be read."] if s.settings_unreadable else []), recommended=True)]
                       if acts else [],
-                      done=not acts))
+                      done=not acts and not s.settings_unreadable))
 
     # 4. turn it on
     if s.active and s.enabled:
@@ -2169,6 +2185,9 @@ def outgoing_firewall(check, scan, outcome):
         acts.append(_os_window_setting(scan, "default_action", "0", "A question you don't answer is denied",
                                        "In OpenSnitch: Preferences → Pop-ups, its default action back to allow"))
     blockers = first + unreadable
+    if s.settings_unreadable:
+        blockers.append(f"The window's settings ({_os_settings(scan)}) can't be read, so the app can't tell whether a question you "
+                        f"don't answer is denied, nor set it: “{STARTER}” says how to make them yours again.")
     if s.daemon and starter == "missing":
         blockers.append(f"Add the starter rules first (“{STARTER}”): without them deny mode cuts DNS and the network "
                         "the first time a question about them goes unanswered.")
@@ -2177,10 +2196,14 @@ def outgoing_firewall(check, scan, outcome):
                         "removed since, and one installed since, a VPN's service say, would be cut off in deny mode.")
     if any(a.kind == "qsettings" for a in acts):
         blockers += _os_close_window(s)
+    # (deny mode goes by the window's default too: where that wasn't read, how it is known goes with it)
+    inferred = {"unset": f"{osn.WINDOW_UNSET[0].upper()}{osn.WINDOW_UNSET[1:]}. ",
+                "missing": "Its window isn't installed, so you aren't asked. "}.get(s.window_known, "")
     steps.append(Step(DENY_MODE,
-                      ("Deny mode is on: nothing without a rule gets out unless you allow it. Undo it from History to go "
-                       "back to allow mode." if s.deny_mode else
-                       ("Whether it is on can't be told." if s.deny_mode is None else
+                      ("Deny mode is on: nothing without a rule gets out unless you allow it. " + inferred + "Undo it from "
+                       "History to go back to allow mode." if s.deny_mode else
+                       (f"Whether it is on can't be told (“{STARTER}” says how to make the window's settings readable)."
+                        if s.deny_mode is None else
                         "Now: allow mode." if s.daemon else "The starter rules leave OpenSnitch in allow mode.")
                        + f" {_os_let_through(s)} Deny mode blocks them instead. Turn it on once questions have become rare: "
                        "a week or two of normal use, answering forever for what you use every day."),
@@ -2226,10 +2249,10 @@ def outgoing_firewall(check, scan, outcome):
     ]))
 
     state = ("" if not s.daemon else
-             " It is in deny mode now." if s.deny_mode else
+             f" It is in deny mode now. {inferred}".rstrip() if s.deny_mode else
              " Whether it is in deny mode can't be told: its window's settings can't be read." if s.deny_mode is None else
              " It is in allow mode now: " + ("while its window isn't running, connections" if s.window_action == "deny" and s.daemon_action
-                                             else "some connections")
+                                             and not s.settings_unreadable else "some connections")
              + " are let through without an answer from you, until you turn on deny mode (the step near the end, which says "
              "which).")
     return Guide(check.id, "Set up OpenSnitch, an outgoing firewall",
