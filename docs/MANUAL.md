@@ -302,7 +302,8 @@ revert the rest. Anything it had already deleted stays deleted.
 
 After a scan, **Easy fixes…** in the summary gathers the fixes that cost you nothing or next to nothing:
 no questions, and nothing you would notice day to day. Each one says what it does and what it costs. The
-settings they change can be reverted from History; what some of them delete can't be brought back. Untick
+settings they change can be reverted from History; what some of them delete can't be brought back. Those
+delete only caches, which programs make again, or an old log or history that the fix names. Untick
 any you don't want, look over the dry run, and apply. If any of those you keep deletes files, the dialog
 lists everything that will be deleted, and one tick confirms it all. Each fix is applied separately and
 appears separately in History, and when they are done, a dialog lists every one with what it did.

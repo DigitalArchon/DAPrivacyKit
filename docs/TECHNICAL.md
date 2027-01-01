@@ -68,7 +68,10 @@ carried out.
    machine where that helps; the app never makes the change. `feature`: an optional set-up, not a finding
    ([section 4](#4-fixes-guides-and-the-undo-log)). The tier doesn't say what one fix deletes, nor the scope what it
    needs administrator access for: the catalogue does, check by check, and a card promises no more than that
-   ([section 3](#3-the-scan-engine)).
+   ([section 3](#3-the-scan-engine)). Easy fixes are chosen one by one: no input, nothing noticed day to day, and what
+   they change can be undone. The one permanent thing an Easy fix may do is delete, and only temporary or cache files
+   that are plainly not vital and that programs make again, or files or records of the user's that its cost line and the
+   dry run name and explain before the confirmation ([Easy fixes](#easy-fixes)).
 6. **The value before is kept.** Before a setting or a file is changed, what was there goes into the undo log, so
    every applied fix can be reverted from History. The entry is written, and on the disk, before the first step and
    added to as each step completes, so a fix cut short (a crash, a power cut) is still in History. Reverts go newest
@@ -827,6 +830,12 @@ entry; a failure is rolled back and the rest go on; then one rescan. A result's 
 count and the row's badge go by, is true only while that fix has something left to apply (`_easy_left` for a
 guide's option, the plan itself for an auto fix): a check can go on failing with its Easy fix in place (a
 list that still has entries, a change that waits for a restart), and is then neither counted nor listed.
+
+Four of them delete. Two delete caches, which programs make again: the old graphics cache of Tor Browser or Mullvad
+Browser, and the thumbnails cached so far. Two delete records, which their `cost` names: system log files older than two
+weeks, and the activity log Zeitgeist kept. `tests/test_fix_flags.py` (`EASY_DELETES`) says which kind each is, so a fix
+that comes to delete can't be an Easy one without that being decided, and one that deletes records can't leave it out of
+its `cost`. The dialog lists what every chosen fix deletes, with a tick of its own, before anything is applied.
 
 ### Rescan
 

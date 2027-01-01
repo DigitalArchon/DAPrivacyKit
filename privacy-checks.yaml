@@ -56,15 +56,17 @@
 #               histories) that most machines have, listed and cleaned but not counted as a
 #               finding; info = an inventory worth knowing about, never a pass or a fail.
 #   easy        Optional. The check's fix is an Easy fix: one the user loses nothing (or next to nothing)
-#               by, that needs no input, can be reverted from History, and is offered with the other easy
-#               ones after a scan, applied together after one dry run and one confirmation. Only for
-#               `auto` and `guided` checks, and only while the check fails or warns.
+#               by, that needs no input, and is offered with the other easy ones after a scan, applied
+#               together after one dry run and one confirmation. What it changes can be reverted from
+#               History. What it deletes can't, so it deletes only temporary or cache files that
+#               programs make again, or what its `cost` names (a log, a history). Only for `auto` and
+#               `guided` checks, and only while the check fails or warns.
 #                 true, or a mapping of:
 #                 option  guided checks, required: the key of the guide's options it applies (every
 #                         option with that key in a step not done yet; the guide declares its keys)
 #                 cost    what the user gives up, in plain words, shown beside it ("" = nothing worth
-#                         saying). Deleting regenerable caches, a restart before it takes effect and
-#                         any small risk belong here.
+#                         saying). Any file or record of the user's that is deleted, a cache whose loss
+#                         is noticed, a restart before it takes effect and any small risk belong here.
 #   meanwhile   Optional, on a check the app can't fix (advice): what to do until it is fixed.
 #                 text    why, and what these do and don't do, in plain words
 #                 checks  ids, most worthwhile first; each shown with its state and its own button

@@ -98,6 +98,24 @@ def test_a_guide_that_only_gives_instructions_says_so(cat, reached):
     assert cat["auth.sudo_nopasswd"].by_hand and not cat["enc.swap_unencrypted"].by_hand
 
 
+# What an Easy fix deletes can't be undone, so each that does is decided here, as one of two kinds: "cache", temporary or
+# cache files that are plainly not vital and that programs make again, or "records", files of the user's that its cost names
+EASY_DELETES = {"br.shader_cache": "cache", "desk.thumbnails": "cache",
+                "desk.zeitgeist": "records", "enc.journal_persistent": "records"}
+# whose guide deletes in another option, not in the Easy fix's own
+ELSEWHERE = {"enc.coredumps_retained", "desk.recent_files"}
+
+
+def test_what_an_easy_fix_deletes_is_a_cache_or_named_in_its_cost(cat, reached):
+    easy = {s.id: s for s in cat if s.easy}
+    assert {i for i in easy if reached[i] & GONE} == EASY_DELETES.keys() | ELSEWHERE
+    for cid, kind in EASY_DELETES.items():
+        cost = easy[cid].easy.cost
+        assert kind in ("cache", "records") and (kind == "cache" or " deleted" in cost), cid
+    assert "log files older than two weeks are deleted now, for good" in easy["enc.journal_persistent"].easy.cost
+    assert "activity log so far is deleted" in easy["desk.zeitgeist"].easy.cost
+
+
 def _read_as_root() -> set[str]:
     """The checks whose detection can go through the helper: that ask scan.privileged, or read a file on the helper's list
     (READABLE) with read_sys, themselves, through a function they call, or through a context key they read. Found by name
