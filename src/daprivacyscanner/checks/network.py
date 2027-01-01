@@ -2862,8 +2862,9 @@ def _trust_settings(data: bytes) -> bool:
 
 def _in_certificate(cert: bytes) -> dict[bytes, bytes]:
     """What a p11-kit object can repeat of its certificate, by the name of the line that does, read from the certificate
-    (RFC 5280, 4.1); nothing for a place to fetch it from, which one that is there has no use for. A ValueError where
-    `cert` isn't one."""
+    (RFC 5280, 4.1); nothing for a place to fetch it from, which one that is there has no use for, nor for the hash of its
+    issuer's key. The hash of its own is of all of the key's field, as `trust anchor --store` writes it (Arch and Fedora,
+    2027-01-01: tests/samples). A ValueError where `cert` isn't one."""
     [(_, held, _)] = _der_parts(cert)
     [(_, body, _), _, _] = _der_parts(held)                         # (its signature's kind and the signature follow)
     fields = [f for f in _der_parts(body) if f[0] != 0xa0][:6]      # (the version, which it may leave out)
@@ -2874,7 +2875,8 @@ def _in_certificate(cert: bytes) -> dict[bytes, bytes]:
     start, end = ((((b"19" if text >= b"5" else b"20") if kind == 0x17 else b"") + text)[:8] for kind, text, _ in _der_parts(valid[1]))
     return {b"serial-number": serial[2], b"issuer": issuer[2], b"subject": subject[2], b"public-key-info": key[2],
             b"start-date": start, b"end-date": end, b"check-value": hashlib.sha1(cert, usedforsecurity=False).digest()[:3],
-            b"url": b"", b"hash-of-subject-public-key": b"", b"hash-of-issuer-public-key": b""}
+            b"url": b"", b"hash-of-subject-public-key": hashlib.sha1(key[2], usedforsecurity=False).digest(),
+            b"hash-of-issuer-public-key": b""}
 
 
 def _p11_kit_object(lines: Iterator[bytes], cert: bytes) -> bool:

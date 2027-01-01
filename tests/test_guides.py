@@ -1851,7 +1851,23 @@ def _said_of(cert, subject, start, end, key, serial):
             "modifiable": "true", "certificate-category": "authority", "java-midp-security-domain": "0", "label": '"Acme\'s %22proxy%22"',
             "id": _quoted(b"\x01\xff"), "subject": _quoted(subject), "issuer": _quoted(subject), "serial-number": _quoted(serial),
             "start-date": f'"{start}"', "end-date": f'"{end}"', "check-value": _quoted(hashlib.sha1(cert).digest()[:3]), "url": '""',
-            "hash-of-subject-public-key": '""', "hash-of-issuer-public-key": '""', "public-key-info": _quoted(key)}
+            "hash-of-subject-public-key": _quoted(hashlib.sha1(key).digest()), "hash-of-issuer-public-key": '""', "public-key-info": _quoted(key)}
+
+
+def test_what_trust_anchor_store_writes_is_the_certificate_and_nothing_else(tmp_path):
+    """The usual way to add a root on Arch and Fedora: none of its files got the command that removes it, for the one line
+    (the key's hash) that was taken to be empty always."""
+    for name in ("arch", "fedora-45"):
+        text = sample(f"p11-kit/{name}.p11-kit")
+        file = tmp_path / f"{name}.p11-kit"
+        file.write_text(text)
+        held, more = certificates(file)
+        assert len(held) == 1 and more == "", name
+        # another key's hash isn't this certificate's
+        line = re.search(r'^hash-of-subject-public-key: "(.+)"$', text, re.M)
+        assert line
+        file.write_text(text.replace(line[1], "%00" * 20))
+        assert certificates(file) == (held, STRANGE)
 
 
 def test_a_p11_kit_objects_lines_are_its_certificates_own(tmp_path):
@@ -1869,7 +1885,8 @@ def test_a_p11_kit_objects_lines_are_its_certificates_own(tmp_path):
         return "".join(f"{k}: {v}\n" for k, v in of.items())
     assert more("# Acme's\n\n", head, lines(own), _pem(cert), "\n# the end\n") == more(head, _pem(cert)) == ""
     assert more(head, lines(own).replace(": ", ":  ").replace("\n", " \r\n"), _pem(cert)) == ""
-    empty = {k: '""' for k in ("subject", "issuer", "serial-number", "start-date", "end-date", "check-value", "public-key-info", "label", "id")}
+    empty = {k: '""' for k in ("subject", "issuer", "serial-number", "start-date", "end-date", "check-value", "public-key-info", "label", "id",
+                               "hash-of-subject-public-key")}
     assert more(head, lines({**own, **empty}), _pem(cert)) == ""
     other = {**_said_of(_root("Other"), _der(0x30, _der(0x0c, b"Other")), "20991231", "20511231", _der(0x30), _der(0x02, b"\x01")),
              "trusted": "false", "x-distrusted": "true", "class": "x-certificate-extension", "certificate-type": "x-509-attr-cert",

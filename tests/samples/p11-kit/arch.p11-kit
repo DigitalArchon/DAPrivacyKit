@@ -1,0 +1,47 @@
+# This file has been auto-generated and written by p11-kit. Changes will be
+# unceremoniously overwritten.
+#
+# The format is designed to be somewhat human readable and debuggable, and a
+# bit transparent but it is not encouraged to read/write this format from other
+# applications or tools without first discussing this at the the mailing list:
+#
+#       p11-glue@lists.freedesktop.org
+#
+[p11-kit-object-v1]
+trusted: true
+x-distrusted: false
+private: false
+modifiable: false
+label: "DAPK Lab Root"
+url: ""
+hash-of-issuer-public-key: ""
+hash-of-subject-public-key: "%18o%AA%84%C3%8D%94L%F7%DC3t%103b%92%21%B8w6"
+java-midp-security-domain: 0
+check-value: "3%A8%02"
+start-date: "20270101"
+end-date: "20270131"
+id: "%E1%E2%CC%DE%F6%E9%A72%A8%91%ED%AA%E4%CB%96Ak%11%B06"
+subject: "0%2B1%110%0F%06%03U%04%0A%0C%08DAPK Lab1%160%14%06%03U%04%03%0C%0DDAPK Lab Root"
+issuer: "0%2B1%110%0F%06%03U%04%0A%0C%08DAPK Lab1%160%14%06%03U%04%03%0C%0DDAPK Lab Root"
+serial-number: "%02%14I%FD4v%CE%1D %F3%CD%D9%B269%C1%93%0D%1E%14%EEO"
+certificate-category: authority
+-----BEGIN CERTIFICATE-----
+MIIDFjCCAf6gAwIBAgIUSf00ds4dIPPN2bI2OcGTDR4U7k8wDQYJKoZIhvcNAQEL
+BQAwKzERMA8GA1UECgwIREFQSyBMYWIxFjAUBgNVBAMMDURBUEsgTGFiIFJvb3Qw
+HhcNMjcwMTAxMDI1ODE5WhcNMjcwMTMxMDI1ODE5WjArMREwDwYDVQQKDAhEQVBL
+IExhYjEWMBQGA1UEAwwNREFQSyBMYWIgUm9vdDCCASIwDQYJKoZIhvcNAQEBBQAD
+ggEPADCCAQoCggEBAKxSQvCgcGUvKrCamt98+/DRYmtwFIj+fHtx1FOyOEUFfaPW
+JAO03/UDH++jRkFHNNkgi748OK4pwuNoAeZOVdGHn2FLzLBExLSyM0LHggk1Sb+9
+7jaaUneG5C7ARHtCGH8Jp85r9YkILrWD6xLrvDm0ShC7HLduVPBSyzSQpk2l23ys
+bLtaoDP7AY8vtuafHzt0OJUUsiEk2qwcA0inMQwjkMzZaBD21U8T4UW/VtJ2PRD5
+7Op4HFdeY/SCggyJpbL0on9SnaIPxOeX8dHPqQ2R/nD+emrbTmR10RAfNdMZEeRo
+VOCvHYYuM35AteSasWdO9XPolLot8vZ1X7Js188CAwEAAaMyMDAwHQYDVR0OBBYE
+FOHizN726acyqJHtquTLlkFrEbA2MA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZIhvcN
+AQELBQADggEBACcX2UJNKIy9Xzdi0d4kSC0hIxSJswPeL2DUHmBLR+KdLGGeL475
+yCOwJILKn3cUyDNTkMh2zxjobMugHaW8PgJ/OhbMJJ776I/m0zxonHr+oVwEOauE
+hQzQggD5X6cvsBIrO260gmtuz23CTXUUmSLf3Gff/MJGe4P8xOcNhhVvcxujkIOs
+Cr8Z1OHAkfpUfqYJXwy0S0hjLUtJ1okqojeUg+YubDWwsWdvA14w4cGrsEg+mCv/
+OZ2FLQOKGSdeFaVyn1fnCsqpEJeZcKpqvALu0LH3Ujv8O1yYr7di04HF7hzuTx5k
+1HuE5zOptXjJgR8I4sTkDn2ZVLps3xWuBFA=
+-----END CERTIFICATE-----
+
