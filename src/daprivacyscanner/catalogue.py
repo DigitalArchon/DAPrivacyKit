@@ -158,6 +158,7 @@ class CheckSpec:
     undo_days: int = 0                       # auto: it can be undone for this many days only; 0 = no such limit
     root_fixes: str = ""                     # auto, guided: "all" | "some" of the changes need administrator access
     by_hand: bool = False                    # guided: the guide only gives instructions
+    root_reads: str = ""                     # user: what it reads that may need administrator access; "" = nothing
 
     @property
     def finding_names(self) -> frozenset[str]:
@@ -180,6 +181,7 @@ class CheckSpec:
             "easy": self.easy.to_dict() if self.easy else None,
             "meanwhile": self.meanwhile.to_dict() if self.meanwhile else None,
             "deletes": self.deletes, "undo_days": self.undo_days, "root_fixes": self.root_fixes, "by_hand": self.by_hand,
+            "root_reads": self.root_reads,
         }
 
 
@@ -318,7 +320,7 @@ _ID = re.compile(r"^([a-z]+)\.([a-z0-9_]+)$")
 _REQUIRED = ("id", "title", "category", "severity", "scope", "tier", "detect", "fix", "remedy")
 _FIX_FLAGS = ("deletes", "undo_days", "root_fixes", "by_hand")
 _OPTIONAL = ("modifiers", "applies_to", "why", "related", "verify", "contacts", "kind", "easy", "meanwhile", "warn_lower",
-             *_FIX_FLAGS)
+             "root_reads", *_FIX_FLAGS)
 _KEY = re.compile(r"^[a-z0-9_]+$")
 
 
@@ -431,6 +433,9 @@ def _parse_check(e: Any) -> CheckSpec:
     warn_lower = e.get("warn_lower", 2)
     if not isinstance(warn_lower, int) or isinstance(warn_lower, bool) or not 2 <= warn_lower <= 10:
         raise CatalogueError(f"warn_lower must be a whole number from 2 to 10, not {warn_lower!r}")
+    root_reads = _text(e["root_reads"]) if isinstance(e.get("root_reads"), str) else ""
+    if "root_reads" in e and (not root_reads or scope is not Scope.USER):
+        raise CatalogueError("root_reads says what a `scope: user` check reads that may need administrator access, in words")
     meanwhile = None
     if e.get("meanwhile") is not None:
         mw = e["meanwhile"]
@@ -449,7 +454,7 @@ def _parse_check(e: Any) -> CheckSpec:
         modifiers=tuple(modifiers), applies_to=tuple(_text(a) for a in _list(e.get("applies_to"), "applies_to")),
         why=_text(e.get("why") or ""), related=tuple(_list(e.get("related"), "related")),
         verify=_text(e.get("verify") or ""), contacts=contacts, kind=kind, easy=easy, meanwhile=meanwhile,
-        warn_lower=warn_lower, **_fix_flags(e, tier),
+        warn_lower=warn_lower, root_reads=root_reads, **_fix_flags(e, tier),
     )
 
 

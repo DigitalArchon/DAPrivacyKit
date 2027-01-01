@@ -335,6 +335,9 @@ What the card says of a fix comes from four more fields, where the tier and the 
 that many days only), `root_fixes` (`all` or `some`: what needs administrator access to change, where `scope` says only
 how the check runs) and `by_hand` (a guide that only gives instructions). `tests/test_fix_flags.py` reads what each fix
 and guide does in the source, so one that comes to delete, or to go through the helper, can't be left without its flag.
+`root_reads` says what a `user` check reads that only an administrator may on some computers (the firmware's Secure Boot
+setting, doas's rules): the check runs as you, and through the helper for that alone when administrator access was given.
+The same test finds them, by what each check's detection calls.
 The page (`tierTitle`, `scopeTitle`, `rootFixes`) words them, with the tier's and the scope's own sentence where there is
 none. "Needs admin" is on the row where every change needs it: `some` is only said in the details, but a one-step fix is
 planned with the scan, so its result's `fix_root` says which it is on this machine, and its `fix_undo_days` whether this

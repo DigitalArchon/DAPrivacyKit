@@ -2568,7 +2568,7 @@ keepsJob = null;
 
   // administrator access: the scope says how the check runs, not what its fix needs
   const guides = flagged(sp => sp.scope === "user" && sp.tier === "guided" && sp.root_fixes === "all");
-  bad = await wrong(guides, c => c.admin?.title === asYou && c.admin.cls.includes("scope-system") && c.about.includes(asYou));
+  bad = await wrong(guides, c => c.admin?.title.startsWith(asYou) && c.admin.cls.includes("scope-system") && c.about.includes(asYou));
   check(guides.length && !bad.length, "a guide that only changes things as root is marked needs admin: " + bad.join("; "));
   const some = flagged(sp => sp.scope === "user" && sp.tier === "guided" && sp.root_fixes === "some");
   bad = await wrong(some, c => !c.admin && c.about.includes("Runs as you; some of its fixes need administrator access"));
@@ -2583,6 +2583,18 @@ keepsJob = null;
   check(!bad.length, "with no plan to go by, it says the fix may need it: " + bad.join("; "));
   const none = await card("tel.location", { fixable: false, no_fix: "GeoClue's settings file isn't there to change." });
   check(!none.admin && !none.about.includes("the fix"), "nor is one with no fix here: " + none.words.join("|"));
+  // what a check that runs as you reads, where only an administrator may: said whatever its fix needs
+  const reads = flagged(sp => sp.root_reads), of = (id) => cat.find(sp => sp.id === id).root_reads;
+  bad = await wrong(reads, c => c.about.includes("may need administrator access") && !c.about.includes("Runs as you. Runs"));
+  check(reads.length >= 7 && !bad.length, "a check that may read as an administrator says what: " + bad.join("; "));
+  const boot = await card("enc.boot_no_secureboot"), exposed = await card("net.exposed_services"), login = await card("auth.autologin");
+  check(boot.about.includes(`Runs as you. Reading ${of("enc.boot_no_secureboot")} may need administrator access.`) && !boot.admin,
+        "beside that it runs as you: " + boot.about);
+  check(exposed.about.includes(`Runs as you; some of its fixes need administrator access. Reading ${of("net.exposed_services")} may need administrator access too`)
+        && !exposed.admin, "or that some of its fixes need it: " + exposed.about);
+  check(login.admin?.title === `${asYou}. Reading ${of("auth.autologin")} may need administrator access too` && login.about.includes(login.admin.title),
+        "or that all do: " + login.about);
+  check(!(await card("enc.trash")).about.includes("Reading"), "and one that reads only your files doesn't");
   const dmesg = await card("kern.dmesg_restrict", { fix_root: true });
   check(dmesg.tier === "Can be fixed after one confirmation, with administrator access, and undone from History"
         && dmesg.words.filter(w => w === "needs admin").length === 1, "a check that runs as root has the one badge: " + dmesg.words.join("|"));
@@ -2594,7 +2606,7 @@ keepsJob = null;
   check(byHand.length && !bad.length, "a guide that changes nothing itself reads as instructions: " + bad.join("; "));
 
   // no flags: the sentences of its tier and scope, and no badge for a fix that needs nothing
-  const plain = (sp) => !sp.deletes && !sp.undo_days && !sp.root_fixes && !sp.by_hand && sp.scope === "user";
+  const plain = (sp) => !sp.deletes && !sp.undo_days && !sp.root_fixes && !sp.by_hand && !sp.root_reads && sp.scope === "user";
   const autos = flagged(sp => plain(sp) && sp.tier === "auto"), stepwise = flagged(sp => plain(sp) && sp.tier === "guided");
   bad = [...await wrong(autos.slice(0, 5), c => c.tier === TIER.auto && c.about.includes(SCOPE.user) && !c.admin),
          ...await wrong(stepwise.slice(0, 5), c => c.tier === TIER.guided && c.words.at(-1) === "step by step" && !c.admin)];

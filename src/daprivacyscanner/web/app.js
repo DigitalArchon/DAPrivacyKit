@@ -421,8 +421,8 @@ const SCOPE_TITLE = {
 const TIER_WORD = { auto: "one-step fix", guided: "step by step", advice: "instructions", feature: "set-up" };
 const SCOPE_WORD = { system: "needs admin", online: "online" };
 
-// What a card says of its fix, from the catalogue's flags for it (deletes, undo_days, root_fixes, by_hand), which a test
-// holds to what the fixes do. The titles above are for a check with none.
+// What a card says of its check and fix, from the catalogue's flags (root_reads; deletes, undo_days, root_fixes, by_hand),
+// which a test holds to what they do. The titles above are for a check with none.
 // What needs administrator access to change: "all" of it, "some" of it (of a guide's options, or on some computers), or "".
 // A one-step fix was planned with the scan, so what it needs on this machine is known.
 function rootFixes(spec, v) {
@@ -448,10 +448,13 @@ function tierTitle(spec, v) {
 }
 
 function scopeTitle(spec, v) {
-  if (spec.scope !== "user" || !rootFixes(spec, v)) return SCOPE_TITLE[spec.scope];
-  if (fixNeedsAdmin(spec, v)) return "Checked as you; the fix needs administrator access";
-  return spec.tier === "auto" ? "Checked as you; the fix may need administrator access"
+  const fix = spec.scope === "user" ? rootFixes(spec, v) : "";
+  const title = !fix ? SCOPE_TITLE[spec.scope]
+    : fixNeedsAdmin(spec, v) ? "Checked as you; the fix needs administrator access"
+    : spec.tier === "auto" ? "Checked as you; the fix may need administrator access"
     : "Runs as you; some of its fixes need administrator access";
+  // it runs as you, but not everything it reads can be read so on every computer
+  return spec.root_reads ? `${title}. Reading ${spec.root_reads} may need administrator access${fix ? " too" : ""}` : title;
 }
 const KIND_TITLE = {
   hygiene: "Hygiene: residue of normal use (caches, histories). Listed, not counted as a finding",

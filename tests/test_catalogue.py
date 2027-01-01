@@ -259,6 +259,7 @@ def test_user_facing_text_never_names_a_check_by_id(cat):
     for spec in cat:
         texts = {"title": spec.title, "why": spec.why, "remedy": spec.remedy,
                  "easy.cost": spec.easy.cost if spec.easy else "",
+                 "root_reads": spec.root_reads,
                  "meanwhile.text": spec.meanwhile.text if spec.meanwhile else ""}
         names = {n for n in catalogue.CONTEXT_LABEL if "_" in n} | {n for n in spec.finding_names if "_" in n}
         for field, text in texts.items():

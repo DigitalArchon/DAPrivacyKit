@@ -1,13 +1,13 @@
-"""The catalogue's `deletes`, `undo_days`, `root_fixes` and `by_hand`: what a card says of its fix. The copy said a clean-up
-could be undone, and that a fix which goes through the helper "Runs as you": each flag is held here to what the fixes and
-guides do in the source."""
+"""The catalogue's `deletes`, `undo_days`, `root_fixes` and `by_hand`: what a card says of its fix; and `root_reads`: what it
+says of the check. The copy said a clean-up could be undone, and that a fix, or a check, which goes through the helper
+"Runs as you": each flag is held here to what the fixes, guides and checks do in the source."""
 
 import ast
 from pathlib import Path
 
 import pytest
 
-from daprivacyscanner import catalogue
+from daprivacyscanner import catalogue, helper
 from daprivacyscanner.catalogue import CatalogueError, Scope, Tier
 from daprivacyscanner.fix import Action, HashKnownHosts
 
@@ -98,10 +98,62 @@ def test_a_guide_that_only_gives_instructions_says_so(cat, reached):
     assert cat["auth.sudo_nopasswd"].by_hand and not cat["enc.swap_unencrypted"].by_hand
 
 
+def _read_as_root() -> set[str]:
+    """The checks whose detection can go through the helper: that ask scan.privileged, or read a file on the helper's list
+    (READABLE) with read_sys, themselves, through a function they call, or through a context key they read. Found by name
+    in the source, as _reached."""
+    import importlib
+
+    import daprivacyscanner as pkg
+    from daprivacyscanner.checks import load_all
+    from daprivacyscanner.context import AUTOLOGIN_SOURCES
+    base = Path(pkg.__file__).parent
+    calls, asks = {}, set()
+    for f in [base / "context.py", *sorted((base / "checks").glob("*.py"))]:
+        module = importlib.import_module(".".join(["daprivacyscanner", *f.relative_to(base).with_suffix("").parts]))
+        for node in ast.parse(f.read_text()).body:
+            if not isinstance(node, ast.FunctionDef | ast.ClassDef):
+                continue
+            inside = list(ast.walk(node))
+            called = {n.func.id if isinstance(n.func, ast.Name) else n.func.attr for n in inside
+                      if isinstance(n, ast.Call) and isinstance(n.func, ast.Name | ast.Attribute)}
+            words = [n.value if isinstance(n, ast.Constant) else getattr(module, n.id, None) for n in inside
+                     if isinstance(n, ast.Constant) or isinstance(n, ast.Name) and n.id.isupper()]
+            calls.setdefault(node.name, set()).update(called)
+            if any(isinstance(n, ast.Attribute) and n.attr == "privileged" for n in inside) or (
+                    called & {"read_sys", "text"}                                  # (text: context._Reader's read_sys)
+                    and any(isinstance(w, str) and helper.readable(w) for w in words)):
+                asks.add(node.name)
+    calls["detect_autologin"] |= {fn.__name__ for fn in AUTOLOGIN_SOURCES.values()}            # called from a table
+    out = set()
+    for cid, check in load_all().items():
+        seen, todo = set(), {check.__name__, *(f"detect_{key}" for key in check.reads_context)}
+        while todo:
+            name = todo.pop()
+            seen.add(name)
+            todo |= calls.get(name, set()) - seen
+        if seen & asks:
+            out.add(cid)
+    return out
+
+
+def test_a_check_that_may_read_as_root_says_what(cat):
+    """Secure Boot, passwordless sudo, the keys that can log in as you and four more said "Runs as you" alone, and read
+    files through the administrator helper where only root may."""
+    as_root = _read_as_root()
+    assert {"enc.luks_weak_kdf", "auth.empty_password", "net.firewall_off"} <= as_root                  # the trace works
+    assert {s.id for s in cat if s.root_reads} == {i for i in as_root if cat[i].scope is Scope.USER}
+    assert {"enc.boot_no_secureboot", "auth.sudo_nopasswd", "auth.ssh_authorized_keys"} <= {s.id for s in cat if s.root_reads}
+    for s in cat:
+        # it goes after "Reading", before "may need administrator access"
+        assert not s.root_reads or not s.root_reads.endswith(".") and s.root_reads[0].islower(), s.id
+
+
 def test_the_page_gets_the_flags(cat):
     d = cat["enc.trash"].to_dict()
     assert (d["deletes"], d["undo_days"], d["root_fixes"], d["by_hand"]) == ("also", 0, "", False)
-    assert cat["auth.sudo_nopasswd"].to_dict()["by_hand"] is True
+    d = cat["auth.sudo_nopasswd"].to_dict()
+    assert d["by_hand"] is True and d["root_reads"] == "doas's rules (/etc/doas.conf)"
 
 
 BASE = {"id": "enc.x", "title": "X", "category": "encryption", "severity": 3, "scope": "user", "detect": ["d"],
@@ -121,6 +173,9 @@ BASE = {"id": "enc.x", "title": "X", "category": "encryption", "severity": 3, "s
     ({"tier": "guided", "by_hand": False}, "by_hand is true or left out"),
     ({"tier": "advice", "by_hand": True}, "by_hand is for guided checks only"),
     ({"tier": "guided", "by_hand": True, "root_fixes": "some"}, "it takes no root_fixes"),
+    ({"tier": "guided", "root_reads": True}, "root_reads says what"),
+    ({"tier": "guided", "root_reads": " "}, "root_reads says what"),
+    ({"tier": "guided", "root_reads": "x", "scope": "system"}, "root_reads says what"),
 ])
 def test_flags_that_can_not_hold_are_refused(extra, error):
     with pytest.raises(CatalogueError, match=error):

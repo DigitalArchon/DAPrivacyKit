@@ -36,6 +36,10 @@
 #               Required on a `scope: user` check with such a change; omitted there = none does.
 #   by_hand     true on a guided check whose guide only gives instructions: the user makes every change.
 #
+#   root_reads  Optional, `scope: user` checks: what the check reads that only an administrator may on some computers, in
+#               words that go after "Reading" on the card. Without administrator access the check still runs, with
+#               what it can read. Required on one whose detection can go through the helper (a test reads the source).
+#
 #   applies_to  Optional list of distros / desktops / apps. Omitted = everywhere.
 #   why         What leaks and to whom.
 #   detect      Ordered hints for detection: commands, files, keys. Hints, not final code.
@@ -294,6 +298,7 @@ checks:
     # and the fix costs hibernation: low (the review of 2026-11-12; a finding still, since it keeps the user's data)
     severity: 2
     scope: user
+    root_reads: how encrypted swap gets its key (/etc/crypttab)
     tier: guided
     root_fixes: all
     why: >
@@ -563,6 +568,7 @@ checks:
       - when: "fde == 'none' or fde == 'home'"
         severity: 0
     scope: user
+    root_reads: the firmware's Secure Boot setting
     tier: advice
     why: >
       An attacker with brief physical access can modify the initramfs to capture the disk passphrase. Secure Boot
@@ -757,6 +763,7 @@ checks:
       - when: "tpm_unlock_no_pin"
         severity: 10
     scope: user
+    root_reads: the login screen's settings
     tier: guided
     root_fixes: all
     why: >
@@ -1023,6 +1030,7 @@ checks:
     category: auth
     severity: 6
     scope: user
+    root_reads: doas's rules (/etc/doas.conf)
     tier: guided
     by_hand: true
     why: Lets malware running as the user escalate silently.
@@ -1285,6 +1293,7 @@ checks:
       - when: "weak_authorized_keys and sshd_reachable"
         severity: 7
     scope: user
+    root_reads: which port the SSH server listens on
     tier: guided
     why: >
       Every key in ~/.ssh/authorized_keys lets whoever holds its private half log in as you, without your
@@ -1363,6 +1372,7 @@ checks:
       - when: "firewall_blocks_exposed"
         severity: 4
     scope: user
+    root_reads: the firewall's rules and the SSH server's settings
     tier: guided
     root_fixes: some          # a service or program of the user's own is stopped without it
     detect:
@@ -2723,6 +2733,7 @@ checks:
       - when: "thumbnails_reference_removable_or_container and data_on_encrypted_disk"
         severity: 6
     scope: user
+    root_reads: which encrypted drives open at startup (/etc/crypttab)
     tier: guided
     root_fixes: some
     why: >
