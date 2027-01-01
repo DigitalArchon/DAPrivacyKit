@@ -20,7 +20,7 @@ from .. import network as net
 from ..blockdev import sys_text
 from ..context import systemd_version
 from ..host import CANT_RUN, TIMED_OUT, Host, NoAnswer, Unreadable
-from ..model import MAX_EVIDENCE_TEXT, Evidence, Note, Outcome
+from ..model import Evidence, Note, Outcome, cut_text
 from ..network import carrying_vpn_links, vpn_links
 from ..nm import NmSaved, nm_connections, nm_saved
 from ..privileged import HelperError
@@ -2679,11 +2679,12 @@ class OutgoingFirewall(Check):
                                       "setting for it. The guide explains it, gives the commands to install it and sets "
                                       "up a gentle start.")])
         starter = opensnitch.starter_state(scan.host, s)
+        window = "unknown" if s.settings_unreadable else s.window_action
         ev = [Evidence.val("Version", s.version or "unknown"),
               Evidence.val("Daemon", ("running" if s.active else "not running")
                            + (", starts at boot" if s.enabled else ", doesn't start at boot")),
               Evidence.val("Its window", "running" if s.window_running else "not running"),
-              Evidence.val("A question nobody answers", s.window_action),
+              Evidence.val("A question nobody answers", window),
               Evidence.val("A connection while the window isn't running", s.daemon_action or "unknown"),
               Evidence.val("Log level", s.log_level if s.log_level is not None else "unknown"),
               Evidence.val("Its list of connections", "in a file" if s.database_file else "in memory"),
@@ -2708,13 +2709,16 @@ class OutgoingFirewall(Check):
             return unknown(f"OpenSnitch is installed, but its settings ({opensnitch.CONFIG}) {what}.", *ev, notes=notes)
         if not s.active:
             return warned("OpenSnitch is installed, but its daemon isn't running: nothing is filtered.", *ev, notes=notes)
+        if s.deny_mode is None:
+            return unknown("OpenSnitch is on, but its window's settings can't be read, so whether a question you don't answer "
+                           "is allowed couldn't be told.", *ev, notes=notes)
         if s.deny_mode:
             return passed("OpenSnitch is on, in deny mode: nothing without a rule gets out unless you allow it.",
                           *ev, notes=notes)
         # allow mode is either default not being deny: which connections get through depends on which of the two it is
         notes.insert(0, Note("risk", "Allow mode",
                              "Two settings decide what happens without an answer from you. The window's default "
-                             f"({s.window_action} now) is for a question you don't answer, and for anything new that "
+                             f"({window} now) is for a question you don't answer, and for anything new that "
                              f"connects while a question is open. The daemon's default ({s.daemon_action or 'unknown'} "
                              "now) is for any connection while OpenSnitch's window isn't running. Deny mode needs both "
                              "to deny. Allowing is good while you learn what your programs do; once questions have "
@@ -2909,10 +2913,7 @@ def roots_holding(scan: Scan, prints: Collection[str]) -> tuple[list[str], dict[
 def shown_path(path: str) -> str:
     """A certificate file's path as evidence can hold it: one longer than that allows is cut, and says so. To show,
     never to use as a path."""
-    if len(path) <= MAX_EVIDENCE_TEXT:
-        return path
-    more = f"… (cut: {len(path)} characters)"
-    return path[:MAX_EVIDENCE_TEXT - len(more)] + more
+    return cut_text(path)
 
 
 def root_names(scan: Scan, path: str) -> tuple[str, str]:

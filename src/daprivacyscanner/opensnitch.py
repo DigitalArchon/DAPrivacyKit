@@ -55,6 +55,7 @@ class OpenSnitch:
     config_unreadable: bool = False
     rules: list[str] | None = None          # names of the rule files (.json); None when the folder can't be listed
     settings: str | None = None             # the window's settings file
+    settings_unreadable: bool = False       # it is there and can't be read: what the window does isn't known
     window_running: bool = False
     autostart: bool = False
     log_size: int | None = None             # bytes in /var/log/opensnitchd.log
@@ -75,9 +76,13 @@ class OpenSnitch:
 
     @property
     def window_action(self) -> str:
-        """What the window does with a question nobody answers: allow only when it says 1 (see the module's notes)."""
-        v = ini.qsettings_get(self.settings, "global", "default_action")
-        return "allow" if v is not None and v.strip() == "1" else "deny"
+        """What the window does with a question nobody answers: allow only when it says 1 (see the module's notes). Its own
+        default where nothing is set (window_action_set), and where its settings couldn't be read (settings_unreadable)."""
+        return "allow" if (self.window_action_set or "").strip() == "1" else "deny"
+
+    @property
+    def window_action_set(self) -> str | None:
+        return ini.qsettings_get(self.settings, "global", "default_action")
 
     @property
     def window_timeout(self) -> int | None:
@@ -103,8 +108,11 @@ class OpenSnitch:
         return v if isinstance(v, bool) else None
 
     @property
-    def deny_mode(self) -> bool:
-        return self.daemon_action in ("deny", "reject") and self.window_action == "deny"
+    def deny_mode(self) -> bool | None:
+        """Whether both defaults deny; None where the daemon's does and the window's couldn't be read."""
+        if self.daemon_action not in ("deny", "reject"):
+            return False
+        return None if self.settings_unreadable else self.window_action == "deny"
 
     @property
     def own_rules(self) -> list[str]:
@@ -153,7 +161,7 @@ def read(host: Host, paths: PathResolver, procs: set[str] | None = None) -> Open
     try:
         s.settings = host.read_file(settings_file(paths))
     except Unreadable:
-        s.settings = None
+        s.settings, s.settings_unreadable = None, True
     s.window_running = "opensnitch-ui" in (processes(host) if procs is None else procs)
     s.autostart = (paths.config_home / "autostart" / "opensnitch_ui.desktop").is_file() or \
         host.sys_path("/etc/xdg/autostart/opensnitch_ui.desktop").is_file()

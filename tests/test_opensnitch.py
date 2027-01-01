@@ -284,6 +284,37 @@ def test_guide_says_which_default_decides_while_a_question_is_open(cat, tmp_path
     assert "Here it is allow now." in asked and "allow mode now: some connections are let through" in intro
     intro, asked, _ = texts("both", WINDOW_172, daemon="deny")
     assert "It is in deny mode now." in intro
+    intro, asked, _ = texts("unset", "[statsDialog]\ngeometry=x\n")
+    assert "Nothing is set here, which the window takes as deny." in asked
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read any file")
+@pytest.mark.parametrize("daemon", ["allow", "deny"])
+def test_the_windows_default_isnt_said_where_it_couldnt_be_read(cat, tmp_path, system, daemon):
+    """Settings that can't be read (root's, after the window was once started with sudo) were taken for its default: "Here
+    it is deny now", and a pass for deny mode."""
+    host = installed_host(tmp_path, window=WINDOW_172.replace("default_action=0", "default_action=1"), config=CONFIG_172.replace(
+        '"DefaultAction": "allow"', f'"DefaultAction": "{daemon}"'))
+    host.runner.handlers["systemctl"] = system.handler
+    (host.home / ".config/opensnitch/settings.conf").chmod(0)
+    o, g = detect(cat, "net.outgoing_firewall", make_scan(host)), guide(cat, host)
+    asked, deny = dict(step(g, "Open OpenSnitch's window").parts)["While a question is open"], step(g, "Deny mode")
+    assert "can't be told: the window's settings (~/.config/opensnitch/settings.conf) can't be read" in asked and "Here it is" not in asked
+    assert "if its window's default is to allow (the window's settings can't be read)" in deny.text and "denied already" not in deny.text
+    assert not deny.done and "Deny mode is on" not in deny.text and "in deny mode now" not in g.intro
+    assert ev(o)["A question nobody answers"] == "unknown" and "(deny now)" not in json.dumps([n.to_dict() for n in o.notes])
+    assert o.status is (Status.UNKNOWN if daemon == "deny" else Status.WARN)
+    assert ("can't be told" in g.intro) is (daemon == "deny") and ("It is in allow mode now" in g.intro) is (daemon == "allow")
+
+
+def test_the_windows_default_isnt_said_without_a_window(cat, tmp_path, system):
+    host = installed_host(tmp_path)
+    (host.root / "usr/bin/opensnitch-ui").unlink()
+    host.runner.handlers["systemctl"] = system.handler
+    g = guide(cat, host)
+    asked = dict(step(g, "Open OpenSnitch's window").parts)["While a question is open"]
+    assert "The window isn't installed here yet." in asked and "Here it is" not in asked
+    assert "denied already" not in step(g, "Deny mode").text
 
 
 def test_guide_on_a_machine_without_opensnitch(cat, tmp_path):
