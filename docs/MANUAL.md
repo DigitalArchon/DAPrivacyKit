@@ -277,7 +277,7 @@ Each problem's details offer one of these buttons:
 | **Fix…** | An automatic fix. You see exactly what it will change (the dry run), then confirm once. The settings it changes can be reverted from History; anything it deletes can't, so the dry run marks that, and you tick that you understand it. |
 | **Guide…** | A step-by-step guide. Each step explains itself and its side effects. Steps the app can do have their own options, each shown and confirmed on its own. Steps that need you (a passphrase, a disk setting) give you the exact commands to run. |
 | **How to…** | Instructions for this computer that you carry out yourself. The app doesn't make these changes (for example, encrypting a disk). |
-| **Clean…** | Deletes caches or history. You see each place first, and one tick confirms the whole list, because deleting can't be undone. |
+| **Clean…** | Deletes caches or history, or turns off what keeps them. You see each place and each setting first. Where anything is deleted, one tick confirms the whole list, because deleting can't be undone; where only a setting changes, there is no tick, and History reverts it. |
 | **Set up…** | Sets up an optional feature (section 10). |
 
 Some rows say **no fix here** and explain why, and what you can do instead. Every problem the scan or
@@ -330,8 +330,9 @@ what was put back. If a step couldn't be put back, its Revert button is there.
 
 A fix is written into History before it changes anything, and each step as it is done. If the app stops
 while a fix is being applied (it was killed, the computer lost power), History lists it as
-**interrupted**: the steps it lists were made and can be reverted, and a step marked **not known** may or
-may not have been. A system change whose answer never came back is settled the next time you give
+**interrupted**: the steps it lists were made, and a step marked **not known** may or may not have been.
+Settings and files it changed can be reverted; what a listed step deleted can't be brought back, and where that
+is all it did, there is no Revert button. A system change whose answer never came back is settled the next time you give
 administrator access with History open, from the administrator helper's own record; a system change it
 made that History had no entry for appears as **Recovered**, and can be reverted too.
 
