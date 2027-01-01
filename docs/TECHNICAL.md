@@ -706,7 +706,10 @@ setting) is no conflict. A root change the helper found already so leaves no His
 the units it turns off (`mask`), for a unit another one wants and would start again at boot (cups-browsed's
 `Wants=avahi-daemon.service`); reverting unmasks them first. Every action carries an `undo_hint`
 (how to undo it by hand). History shows, for each step, exactly what it did: the commands it ran
-(`Action.ran`, rebuilt from the record, so older entries show theirs too), the lines it wrote into a file
+(`Action.ran`, rebuilt from the record, so older entries show theirs too; the deletions made as administrator before
+0.1.0b15, recorded as an `rm` that takes in more than was deleted, with the commands of today in their place: `undo._BROAD`
+has the old ones word for word, `UndoLog.entries` never gives them, and `UndoLog.bring_up_to_date` rewrites them in the
+file at the next start), the lines it wrote into a file
 (`changed_lines`: "+ added", "- removed", at most 40; never known_hosts', whose lines are the server names
 hashing hides), the files the helper wrote, the command that undoes it by hand, and once reverted, what
 putting it back ran. Every command is quoted so it can be pasted into a shell (`fix.shell`). The dry run
@@ -3582,7 +3585,7 @@ is no lapse (`presentationBusy`), and isn't shown by What it changed… either (
 
 | Where | What | Notes |
 |---|---|---|
-| `$XDG_STATE_HOME/daprivacyscanner/` (0700) | `last-report.json`, `last-scan.json` (baseline), `accepted.json`, `undo.json` and file backups (an `undo.json` or `accepted.json` that couldn't be read, kept aside under its name, `.unreadable-` and the time), and `.lock`, the folder's lock file; each written to a temporary file, synced, renamed into place, its folder synced | Never holds deleted paths or Wi-Fi network names, in a step under way, failed or in nmcli's own error either (`Action.describe_kept`); the last report is saved without the entries of what starts at login (the baseline keeps hashes of them), without the addresses and lookup names the online tests saw, wherever in the result they stand (evidence that the words in their place make longer than evidence can be is cut, `model.cut_text`, as it is when a guide is built from it again), and without the Wi-Fi networks a check, or a fix changed back, names, nor the names of what starts at login that couldn't be read. What versions before 0.1.0b14 left in either file is taken out at the next start (`history.py`, `UndoLog.forget_names`) |
+| `$XDG_STATE_HOME/daprivacyscanner/` (0700) | `last-report.json`, `last-scan.json` (baseline), `accepted.json`, `undo.json` and file backups (an `undo.json` or `accepted.json` that couldn't be read, kept aside under its name, `.unreadable-` and the time), and `.lock`, the folder's lock file; each written to a temporary file, synced, renamed into place, its folder synced | Never holds deleted paths or Wi-Fi network names, in a step under way, failed or in nmcli's own error either (`Action.describe_kept`); the last report is saved without the entries of what starts at login (the baseline keeps hashes of them), without the addresses and lookup names the online tests saw, wherever in the result they stand (evidence that the words in their place make longer than evidence can be is cut, `model.cut_text`, as it is when a guide is built from it again), and without the Wi-Fi networks a check, or a fix changed back, names, nor the names of what starts at login that couldn't be read. What versions before 0.1.0b14 left in either file is taken out at the next start (`history.py`, `UndoLog.bring_up_to_date`) |
 | `$XDG_CONFIG_HOME/daprivacyscanner/` (0700) | `ui.json` (welcome dismissed; written as the state files are), `online.json` (endpoints, the user's) | |
 | `/var/lib/daprivacyscanner/changes` | The helper's journal of root changes | Root-owned; one for every account of the computer, each record with the account it is of. `packaging/uninstall.sh` takes out the ones of the account that runs it, and says how many of others stay: they are all that can undo those |
 | `/run/daprivacyscanner/` | RAM disk state, swap state | Gone at reboot |

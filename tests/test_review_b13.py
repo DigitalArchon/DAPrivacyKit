@@ -314,7 +314,7 @@ def test_names_an_older_version_saved_are_taken_out(cat, tmp_path):
               "state": "applied", "records": [], "via": {"guide": "g", "step": 1, "option": "Orchid: stop probing for it"}}
     (folder / "undo.json").write_text(json.dumps({"version": 1, "entries": [entry, hidden]}))
     log = UndoLog(folder)
-    assert log.forget_names() == 2 and log.forget_names() == 0
+    assert log.bring_up_to_date() == 2 and log.bring_up_to_date() == 0
     assert "Orchid" not in state_folder(host) and "Insufficient privileges" in log.get("e1")["error"]
     assert log.get("e1")["failed_step"] == "nmcli connection modify u1 connection.autoconnect no"
     (folder / "last-report.json").write_text(json.dumps({

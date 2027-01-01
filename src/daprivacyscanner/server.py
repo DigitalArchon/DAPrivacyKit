@@ -732,8 +732,9 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         host = make_host()
         await restore(host)
         await asyncio.to_thread(undo_log(host).expire_backups)     # backups kept only for a while (known_hosts')
-        with contextlib.suppress(OSError):          # a log that can't be rewritten now: no redacted export gives them
-            await asyncio.to_thread(undo_log(host).forget_names)   # saved networks' names an older version left there
+        with contextlib.suppress(OSError):          # a log that can't be rewritten now: no page or redacted export gives them
+            # what an older version left there: saved networks' names, commands that delete more than the app did
+            await asyncio.to_thread(undo_log(host).bring_up_to_date)
         if not app.state.trim_cleaned and not trim_running():
             from .tools import trimtest
             app.state.trim_cleaned = True

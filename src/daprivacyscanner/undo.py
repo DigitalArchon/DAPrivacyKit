@@ -59,13 +59,58 @@ def owner_alive(owner: dict | None) -> bool:
     return bool(started) and started == owner.get("started")
 
 
+# The deletions made as administrator, as the versions up to 0.1.0b14 recorded them, word for word: an `rm` whose globs
+# take in more than the helper deleted (syslog.1.keep, any folder in the journal's), a `truncate` that follows a link.
+# History shows a step's commands to be copied, so an old entry has the ones of today in their place: which of the
+# helper's own (helper.planned) each was.
+_BROAD = {
+    "rm -f /var/lib/systemd/coredump/core.*": ("clear_crash_dumps", slice(0, 1)),
+    "rm -f /var/crash/*.crash /var/crash/*.upload /var/crash/*.uploaded": ("clear_crash_dumps", slice(1, 2)),
+    "rm -f /var/log/{syslog,messages,auth.log,kern.log,user.log,daemon.log,debug,secure,maillog,spooler,mail.log,mail.err,"
+    "mail.warn,mail.info,cron,cron.log,syslog.log,messages.log,messages-kv.log,everything.log,kernel.log,crond.log,"
+    "debug.log,errors.log,acpid.log,iptables.log,lpr.log,news.log,ppp.log,uucp.log}{,.[0-9]*,-[0-9]*,.old}":
+        ("clear_syslog", slice(None)),
+    "rm -f /var/log/journal/*/*.journal /var/log/journal/*/*.journal~": ("clear_journal_files", slice(None)),
+    "truncate -s 0 /var/log/opensnitchd.log; rm -f /var/log/opensnitchd.log{.[0-9]*,-[0-9]*,.old}":
+        ("clear_opensnitch_log", slice(None)),
+}
+_LOG_CLEARED = re.compile(r": (?:(\d+) emptied, )?(\d+) files deleted$")      # RootClear's words for what became of it
+
+
+def _commands_now(record: dict) -> dict:
+    """A step with the commands a deletion as administrator is recorded with now, from one an older version recorded
+    (_BROAD): the same step where there is none."""
+    ran = record.get("ran")
+    if not isinstance(ran, list) or not any(isinstance(c, str) and c in _BROAD for c in ran):
+        return record
+    from . import helper
+    out = []
+    for command in ran:
+        known = _BROAD.get(command) if isinstance(command, str) else None
+        if known is None:
+            out.append(command)
+            continue
+        action, which = known
+        now = helper.planned(action, {})[which]
+        said = _LOG_CLEARED.search(str(record.get("text"))) if action == "clear_opensnitch_log" else None
+        if said:                                # one command stood for both: only what was done, as it is recorded now
+            now = [c for c, n in zip(now, said.groups()) if int(n or 0)] or now
+        out += now
+    return {**record, "ran": out}
+
+
+def commands_now(entry: dict) -> dict:
+    """An entry with its steps' commands as they are recorded now (_commands_now)."""
+    return {**entry, "records": [_commands_now(r) for r in entry["records"]]}
+
+
 _NM_STEP = re.compile(r"^(nmcli connection modify \S+ \S+ (?:'[^']*'|\S+))   \(.*\)$", re.S)      # NmSet.describe()'s
 _NM_SAID = re.compile(r"(connection )'.*'", re.S)
 
 
 def without_names(entry: dict) -> dict:
-    """An entry as it is kept now, from one an older version wrote (UndoLog.forget_names), and as a redacted export
-    gives it."""
+    """An entry without the names an older version kept in it (UndoLog.bring_up_to_date), and as a redacted export gives
+    it."""
     e = json.loads(json.dumps(entry))
     for r in e["records"]:
         if r.get("kind") == "pending" and r.get("step_kind") == "nmcli" and isinstance(r.get("text"), str):
@@ -96,11 +141,13 @@ class UndoLog:
         return self.dir / "backups" / entry_id
 
     def entries(self) -> list[dict]:
-        """The entries as saved; none from a log that can't be read (`damaged` says so)."""
+        """The entries as saved, an older version's with the commands of today (commands_now): whatever shows or exports
+        them never has a broad one, the log rewritten yet or not. None from a log that can't be read (`damaged` says so)."""
+        return [commands_now(e) for e in self._saved()]
+
+    def _saved(self) -> list[dict]:
         try:
             return self._parse(self.file.read_text(encoding="utf-8"))[0]
-        except FileNotFoundError:
-            return []
         except (OSError, ValueError, RecursionError):
             return []
 
@@ -434,15 +481,17 @@ class UndoLog:
                 self._save(entries)
         return sorted(out, key=lambda u: -u["severity"])
 
-    def forget_names(self) -> int:
-        """Takes the names of saved networks out of entries written before 0.1.0b14, which kept them in an interrupted
-        or failed step, in what nmcli answered, and in the title of the hidden networks' guide. Returns how many
-        entries changed; nothing is locked or written when none does."""
-        if not any(without_names(e) != e for e in self.entries()):
+    def bring_up_to_date(self) -> int:
+        """Rewrites what older versions wrote otherwise: the names of saved networks go (kept until 0.1.0b14 in an
+        interrupted or failed step, in what nmcli answered, and in the title of the hidden networks' guide), and the
+        deletions' commands become those of today (commands_now). Returns how many entries changed; nothing is locked
+        or written when none does."""
+        now = lambda e: without_names(commands_now(e))  # noqa: E731
+        if not any(now(e) != e for e in self._saved()):
             return 0
         with locked(self.dir):
             before = self._load()
-            after = [without_names(e) for e in before]
+            after = [now(e) for e in before]
             self._save(after)
         return sum(a != b for a, b in zip(before, after))
 
