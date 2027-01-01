@@ -894,8 +894,8 @@ listening have changed also when the list of them has, though some still listen.
   `uninstall_self`; the install-only copy's own start asked for exactly that), a shorter time limit for the system
   journal, set or put back by a revert (journald deletes the older files as it restarts: `_journal_consent` works out
   what its files will say after the change, one that the change stops hiding included; a revert compares that with the
-  limit journald was restarted with for the change, kept in the helper's journal, and asks when its files don't say that
-  any more; not a second time right after the `vacuum_journal` of the same plan, which the app gives both steps' `plan`
+  limit journald was restarted with for the change, kept in the helper's journal once it has restarted, and asks when there
+  is none or its files don't say that any more; not a second time right after the `vacuum_journal` of the same plan, which the app gives both steps' `plan`
   id for), and a revert that turns a
   remote-access service back on (`REMOTE_ACCESS`: ssh, xrdp, TeamViewer, AnyDesk, RustDesk, Cockpit, Samba) ask
   polkit again, each time (`helper.CONSENT`), for `au.com.digitalarchon.daprivacyscanner.sensitive` (auth_admin,
@@ -1071,7 +1071,8 @@ keeps, gives the commands for all of them, and refuses an option that would leav
   setting written straight to its file, a sysctl or a tmpfs mount, as the command that does the same;
   files deleted by their names' pattern (crash dumps, logs, journals), never listed, as the `find … -delete` that
   deletes the same ones and no other, made from the pattern itself: `_delete_command`, with what the action refuses for
-  (a syslog daemon running, journald with a file there open) asked in front of it, and a log emptied through `find
+  (a syslog daemon running, journald with a file there open or not to be told, OpenSnitch's log a link or no regular file)
+  asked in front of it, and a log emptied through `find
   -type f`, never through a link; a file a revert restores from
   the journal as a `#` line, since no command does the same), and `files`, the paths it wrote. Reads aren't listed. History
   shows them.
@@ -3576,7 +3577,7 @@ is no lapse (`presentationBusy`), and isn't shown by What it changed… either (
 
 | Where | What | Notes |
 |---|---|---|
-| `$XDG_STATE_HOME/daprivacyscanner/` (0700) | `last-report.json`, `last-scan.json` (baseline), `accepted.json`, `undo.json` and file backups (an `undo.json` or `accepted.json` that couldn't be read, kept aside under its name, `.unreadable-` and the time), and `.lock`, the folder's lock file; each written to a temporary file, synced, renamed into place, its folder synced | Never holds deleted paths or Wi-Fi network names, in a step under way, failed or in nmcli's own error either (`Action.describe_kept`); the last report is saved without the entries of what starts at login (the baseline keeps hashes of them), without the addresses and lookup names the online tests saw, wherever in the result they stand, and without the Wi-Fi networks a check, or a fix changed back, names, nor the names of what starts at login that couldn't be read. What versions before 0.1.0b14 left in either file is taken out at the next start (`history.py`, `UndoLog.forget_names`) |
+| `$XDG_STATE_HOME/daprivacyscanner/` (0700) | `last-report.json`, `last-scan.json` (baseline), `accepted.json`, `undo.json` and file backups (an `undo.json` or `accepted.json` that couldn't be read, kept aside under its name, `.unreadable-` and the time), and `.lock`, the folder's lock file; each written to a temporary file, synced, renamed into place, its folder synced | Never holds deleted paths or Wi-Fi network names, in a step under way, failed or in nmcli's own error either (`Action.describe_kept`); the last report is saved without the entries of what starts at login (the baseline keeps hashes of them), without the addresses and lookup names the online tests saw, wherever in the result they stand (evidence that the words in their place make longer than evidence can be is cut, `model.cut_text`, as it is when a guide is built from it again), and without the Wi-Fi networks a check, or a fix changed back, names, nor the names of what starts at login that couldn't be read. What versions before 0.1.0b14 left in either file is taken out at the next start (`history.py`, `UndoLog.forget_names`) |
 | `$XDG_CONFIG_HOME/daprivacyscanner/` (0700) | `ui.json` (welcome dismissed; written as the state files are), `online.json` (endpoints, the user's) | |
 | `/var/lib/daprivacyscanner/changes` | The helper's journal of root changes | Root-owned; one for every account of the computer, each record with the account it is of. `packaging/uninstall.sh` takes out the ones of the account that runs it, and says how many of others stay: they are all that can undo those |
 | `/run/daprivacyscanner/` | RAM disk state, swap state | Gone at reboot |

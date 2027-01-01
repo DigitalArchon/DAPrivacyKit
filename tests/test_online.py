@@ -20,9 +20,11 @@ from daprivacyscanner.checks import load_all
 from daprivacyscanner.checks.online import (ADDED_ROOT, ADDED_ROOT_PRINT, INTERCEPTOR, online_checks, phone_home, ss_connections,
                                             upnp_controls)
 from daprivacyscanner.context import ContextValue
+from daprivacyscanner.history import ADDRESS_NOT_KEPT, LastReport
 from daprivacyscanner.host import CommandResult
 from daprivacyscanner.model import Status
 from daprivacyscanner.online import DEFAULTS, DnsReply, FakeNet, HttpResult, Resolved, TlsPeer
+from daprivacyscanner.paths import PathResolver
 from daprivacyscanner.privileged import FakePrivileged
 from daprivacyscanner.report import NAMED_LABELS
 from daprivacyscanner.runner import Runner
@@ -500,6 +502,33 @@ def test_a_long_certificate_path_is_cut_and_said_to_be(cat, tmp_path):
     assert any(f"sudo rm '{path}'" in c for s in check.plan_guide(make_scan(host), o).steps for c in s.commands)
     roots = load_all()["net.local_root_certs"](cat["net.local_root_certs"]).detect(make_scan(host))
     assert roots.status is Status.WARN and [e.label for e in roots.evidence if e.named] == [shown]
+
+
+def test_a_cut_path_with_an_address_in_it_is_still_planned_from_the_saved_report(cat, tmp_path):
+    """Saved, an address in it becomes words longer than it was, past what evidence holds: the guide of the restored result
+    ended in an error before anything was planned."""
+    proxy, site = b"0\x82\x00\x05proxy", "www.wikipedia.org"
+    path = "/usr/local/share/ca-certificates/10.0.0.1/" + "/".join(["a folder with a long name " * 4] * 3) + "/proxy.crt"
+    host = make_host(tmp_path, files={path: pem(proxy), "/etc/os-release": "ID=debian\n"})
+    fake = FakeNet(tls={site: TlsPeer(site, True, {"organizationName": "Acme, Inc"}, root=proxy)})
+    o = run(cat, "net.tls_interception", host, fake, {**SETTINGS, "tls_sites": [site]})
+    assert len(val(o, ADDED_ROOT)) == 300
+    result = Runner(cat, host).run_check(load_all()["net.tls_interception"](cat["net.tls_interception"]), make_scan(host), given=o).to_dict()
+    last = LastReport(PathResolver(host.home, host.environ))
+    last.save({"started": 1, "context": {"values": {}}, "results": {result["id"]: result}})
+    [kept] = [e["value"] for e in json.loads(last.file.read_text())["results"][result["id"]]["evidence"] if e["label"] == ADDED_ROOT]
+    assert len(kept) == 300 and "10.0.0.1" not in kept and ADDRESS_NOT_KEPT in kept and kept.endswith(f"… (cut: {len(path)} characters)")
+    # one an earlier version saved, as it is on the disk and as the page's report has it
+    old = json.loads(last.file.read_text())
+    for e in old["results"][result["id"]]["evidence"]:
+        if e["label"] == ADDED_ROOT:
+            e["value"] = val(o, ADDED_ROOT).replace("10.0.0.1", ADDRESS_NOT_KEPT)
+            assert len(e["value"]) > 300
+    for stored in (last.load()["results"][result["id"]], old["results"][result["id"]]):
+        _, guide = Runner(cat, host).plan_fix(result["id"], {}, stored)
+        assert [c for s in guide.steps for c in s.commands if "sudo rm" in c] == [f"sudo rm '{path}' && sudo update-ca-certificates --fresh"]
+    last.file.write_text(json.dumps(old))
+    assert all(len(str(e["value"])) <= 300 for e in last.load()["results"][result["id"]]["evidence"])
 
 
 @pytest.mark.skipif(not shutil.which("openssl"), reason="openssl isn't installed")

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Literal
@@ -9,6 +10,17 @@ from typing import Any, Literal
 # Evidence is paths, values and counts. It is never file contents: a value longer than this
 # is a sign that something is being quoted, and is refused.
 MAX_EVIDENCE_TEXT = 300
+_CUT = re.compile(r"… \(cut: \d+ characters\)\Z")
+
+
+def cut_text(text: str) -> str:
+    """A text as evidence can hold it: one longer than that allows (a path in folders with long names) is cut, and says so,
+    with the length it had at first when it is cut again."""
+    if len(text) <= MAX_EVIDENCE_TEXT:
+        return text
+    was = _CUT.search(text)
+    more = was.group(0) if was else f"… (cut: {len(text)} characters)"
+    return text[:MAX_EVIDENCE_TEXT - len(more)] + more
 
 
 class Status(str, Enum):
@@ -65,6 +77,13 @@ class Evidence:
     def note(cls, text: str) -> "Evidence":
         return cls("note", text)
 
+    @classmethod
+    def from_dict(cls, d: dict) -> "Evidence":
+        """As a report keeps it. Never refused: the words that stand for an address there can be longer than it was."""
+        value = d.get("value")
+        return cls(d.get("kind", "value"), cut_text(str(d["label"])),
+                   value if value is None or isinstance(value, (int, bool)) else cut_text(str(value)), bool(d.get("named")))
+
     def to_dict(self) -> dict:
         return {"kind": self.kind, "label": self.label, "value": self.value, **({"named": True} if self.named else {})}
 
@@ -111,8 +130,7 @@ class Outcome:
         except ValueError:
             status = Status.UNKNOWN
         return cls(status, str(d.get("summary", "")),
-                   [Evidence(e.get("kind", "value"), e["label"], e.get("value"), bool(e.get("named"))) for e in d.get("evidence") or []
-                    if isinstance(e, dict) and "label" in e],
+                   [Evidence.from_dict(e) for e in d.get("evidence") or [] if isinstance(e, dict) and "label" in e],
                    dict(d.get("findings") or {}), bool(d.get("partial")),
                    [Note(n.get("kind", "info"), n.get("title", ""), n.get("text", ""), tuple(n.get("related") or ()))
                     for n in d.get("notes") or [] if isinstance(n, dict)],

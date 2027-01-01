@@ -30,6 +30,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from .model import cut_text
 from .paths import PathResolver
 
 ACTIVE = ("fail", "warn")
@@ -309,7 +310,8 @@ def undone_kept(u: dict) -> dict:
 
 def _without_addresses(r: dict) -> bool:
     """An online test's result with the addresses in its words taken out, wherever they stand (a summary that says which
-    two addresses disagree, a command to run with this computer's own): whether there were any."""
+    two addresses disagree, a command to run with this computer's own): whether there were any. Evidence stays as long as
+    evidence can be: the words that stand for an address can be longer than it, and the guide is built from it again."""
     from .report import replace_addresses
     found = False
 
@@ -324,6 +326,8 @@ def _without_addresses(r: dict) -> bool:
         for k in keys:
             if k in holder:
                 holder[k] = clean(holder[k])
+    for e in r.get("evidence") or []:
+        e.update({k: cut_text(e[k]) for k in ("label", "value") if isinstance(e.get(k), str)})
     return found
 
 
