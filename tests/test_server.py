@@ -211,6 +211,51 @@ def fix_client(cat, tmp_path):
     return TestClient(create_app(TOKEN, cat, make_host=lambda: host)), host, gs
 
 
+def test_an_answer_cut_off_is_given_again_and_nothing_is_done_twice(cat, tmp_path, monkeypatch):
+    """OpenSnitch's daemon ends the page's own connection as it starts again for a fix: the page sends the same request
+    with the same X-Once, while the fix is still made or after."""
+    import threading
+    import time
+
+    from daprivacyscanner import server
+    c, host, gs = fix_client(cat, tmp_path)
+    h, made, going, go_on = {"X-Token": TOKEN}, [], threading.Event(), threading.Event()
+    real = server.apply_plan
+
+    def slow(*args, **kw):
+        made.append(args[0].id)
+        going.set()
+        assert go_on.wait(20)
+        return real(*args, **kw)
+    monkeypatch.setattr(server, "apply_plan", slow)
+    with c:                                                 # one event loop for all of it, as the app's
+        c.post("/api/scan", headers=h)
+        body = {"plan_id": c.post("/api/fix/tel.location/plan", headers=h).json()["plan"]["id"]}
+        got = {}
+        ask = lambda n: got.update({n: c.post("/api/fix/apply", headers={**h, "X-Once": "1-1"}, json=body).json()})    # noqa: E731
+        first, second = (threading.Thread(target=ask, args=(n,)) for n in (1, 2))
+        first.start()
+        assert going.wait(20)
+        second.start()
+        time.sleep(0.2)                                     # it has come in, and waits for the first one's answer
+        go_on.set()
+        first.join(20)
+        second.join(20)
+        ask(3)                                              # and after the fix is made
+        assert got[1]["ok"] and got[1] == got[2] == got[3] and made == [body["plan_id"]]
+        [entry] = c.get("/api/undo", headers=h).json()["entries"]
+        url = f"/api/undo/{entry['id']}/revert"
+        back = [c.post(url, headers={**h, "X-Once": "1-2"}, json={}).json() for _ in range(2)]
+        assert back[0]["ok"] and back[0] == back[1]
+        # a press of its own is a request of its own: the plan is used up
+        assert c.post("/api/fix/apply", headers={**h, "X-Once": "1-3"}, json=body).status_code == 400
+        assert c.post("/api/fix/apply", headers=h, json=body).status_code == 400
+        for n in range(20):
+            c.post("/api/fix/apply", headers={**h, "X-Once": f"2-{n}"}, json=body)
+        assert c.post("/api/fix/apply", headers={**h, "X-Once": "1-1"}, json=body).status_code == 400     # not kept for ever
+        assert c.post("/api/fix/apply", headers={"X-Once": "2-19"}, json=body).status_code == 403         # and the token is asked for
+
+
 def test_fix_plan_apply_and_revert_through_the_api(cat, tmp_path):
     c, host, gs = fix_client(cat, tmp_path)
     h = {"X-Token": TOKEN}

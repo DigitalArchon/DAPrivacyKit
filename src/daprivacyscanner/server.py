@@ -27,7 +27,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Callable, cast
+from typing import Callable, Coroutine, cast
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
@@ -56,6 +56,7 @@ from .undo import UndoLog
 from .untrusted import loads
 
 PLAN_TTL = 15 * 60
+ANSWERS_KEPT = 4                                         # answers kept for a page that lost one (once)
 STOP_GRACE = 5.0                 # seconds a job told to stop has to end before it is let go of (stoppable)
 ADMIN_IDLE = 5 * 60              # administrator access ends after this long unused
 OUTBOX_EVERY = 2.0               # seconds between looks into the browsers' TempOutboxes
@@ -655,6 +656,24 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         except ValueError:
             return {}
         return body if isinstance(body, dict) else {}
+
+    answers: dict[str, asyncio.Task] = {}               # X-Once -> the work its request started, the last few
+
+    async def once(request: Request, work: Callable[[], Coroutine]):
+        """The answer to a request that changes something, for the page to ask for again when it was cut off on its way:
+        OpenSnitch's daemon ends every open connection as it starts (FlushConnsOnStart, on in 1.7 as Arch packages it),
+        the page's to the app too, and a fix or a revert restarts it. The same request with the same X-Once gets the
+        answer there was, or is still to come: nothing is applied or reverted twice. Without one, it is just done."""
+        key = request.headers.get("x-once", "")[:64]
+        if not key:
+            return await work()
+        task = answers.get(key)
+        if task is None:
+            await request.body()                        # all of it here (kept for body_of) before anything starts
+            for old in [k for k, t in answers.items() if t.done()][:-ANSWERS_KEPT]:
+                del answers[old]
+            task = answers[key] = asyncio.create_task(work())
+        return await asyncio.shield(task)
 
     async def looked_at(fn: Callable, *args, limit: float | None = None, **kwargs):
         """`fn(*args, **kwargs)` where it looks at the user's own files or folders (a path they chose, their Downloads
@@ -1257,6 +1276,9 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
     @app.post("/api/fix/apply", dependencies=[Depends(auth)])
     async def apply_fix(request: Request):
         """Applies a plan exactly as shown. Body: {"plan_id", "confirm_irreversible"}."""
+        return await once(request, lambda: apply_it(request))
+
+    async def apply_it(request: Request):
         body = await body_of(request)
         stored = plans.pop(str(body.get("plan_id")), None)
         if stored is None or time.time() - stored[0].created > PLAN_TTL:
@@ -1457,6 +1479,9 @@ def create_app(token: str, catalogue: Catalogue, make_host: Callable[[], Host] =
         files stands (its answer's `blocked_by`); with `later_first` those are reverted first, newest first, then this
         one, stopping at the first that doesn't go back fully. A step changed since is a conflict, and the answer's
         `force_does` says what reverting it anyway (`force`) would do."""
+        return await once(request, lambda: revert_it(entry_id, request))
+
+    async def revert_it(entry_id: str, request: Request):
         body = await body_of(request)
         if scan_lock.locked():
             return busy()

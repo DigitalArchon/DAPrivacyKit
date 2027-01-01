@@ -219,14 +219,14 @@ function takeAdmin(data) {
 // "Looking…" for good. Requests that change something are never cut short: what they did is said when they answer.
 const GET_TIMEOUT_MS = 60000;
 
-async function api(method, path, body, raw = false) {
+async function api(method, path, body, raw = false, once = "") {
   const ctl = method === "GET" && typeof AbortController === "function" ? new AbortController() : null;
   const timer = ctl ? setTimeout(() => ctl.abort(), GET_TIMEOUT_MS) : null;
   let res;
   try {
     res = await fetch(path, {
       method, credentials: "omit",
-      headers: { "X-Token": S.token, "Content-Type": "application/json" },
+      headers: { "X-Token": S.token, "Content-Type": "application/json", ...(once ? { "X-Once": once } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: ctl?.signal,
     });
@@ -268,6 +268,23 @@ async function api(method, path, body, raw = false) {
     throw err;
   }
   return data;
+}
+
+// A fix applied or reverted. Its answer can be cut off while it is made all the same (OpenSnitch ends every open connection
+// as it starts again, this page's to the app too): the same request is then sent again, and the app, which knows it by
+// its X-Once, answers what came of it, or will once it is done. It makes no change twice
+const ASK_AGAIN_MS = [500, 1500, 3000, 5000];
+let changes = 0;
+async function change(path, body) {
+  const once = `${Date.now()}-${++changes}`;
+  for (let n = 0; ; n++) {
+    try {
+      return await api("POST", path, body, false, once);
+    } catch (e) {
+      if (!e.unreachable || n >= ASK_AGAIN_MS.length) throw e;
+      await new Promise(r => setTimeout(r, ASK_AGAIN_MS[n]));
+    }
+  }
 }
 
 /* A toast says what just happened, and many refusals are said only there, so: it can be dismissed (×), it waits while
@@ -1440,6 +1457,7 @@ function planBody(plan, confirm) {
 const applyAgain = (e) => e.declined || e.status === 409;
 function applyFailed(e) {
   if (e.declined) return e.message;                       // "Administrator access was declined, so nothing was changed."
+  if (e.unreachable) return `${e.message} It may have been applied all the same: History says so once the app answers again.`;
   return e.data?.entry || e.data?.rolled_back?.length
     ? `The fix failed (History shows what was put back, and what couldn't be): ${e.message}`
     : `Nothing was changed: ${e.message}`;
@@ -1527,7 +1545,7 @@ async function openFix(spec, after = null) {
 async function applyPlan(plan, confirmed) {
   if (plan.needs_root && !S.adminActive) setStatus("Waiting for administrator authorization…", "busy");
   try {
-    const r = await api("POST", "/api/fix/apply", { plan_id: plan.id, confirm_irreversible: confirmed });
+    const r = await change("/api/fix/apply", { plan_id: plan.id, confirm_irreversible: confirmed });
     takeRecheck(r);
     if (plan.needs_root) S.adminActive = true;
     if (r.left?.length) setStatus(notAllDeleted(plan.title), "failed");
@@ -2182,7 +2200,7 @@ function historyEntry(en, rerender) {
   const revert = async (how = {}) => {
     try {
       if (en.needs_root && !S.adminActive) setStatus("Waiting for administrator authorization…", "busy");
-      const r = await api("POST", `/api/undo/${en.id}/revert`, how);
+      const r = await change(`/api/undo/${en.id}/revert`, how);
       if (en.needs_root) { S.adminActive = true; renderTop(); }
       // what reverting did: a step changed since it was applied is left as it is, unless reverted anyway; a later
       // change of the same thing is reverted first, or this is left as it is

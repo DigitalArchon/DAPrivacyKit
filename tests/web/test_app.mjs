@@ -3335,7 +3335,25 @@ while ($$(".modal").length) { $$(".modal .buttons button").at(-1).click(); await
         "a GET carries a signal to give it up after a while; a request that changes something doesn't");
   window.fetch = fetch0;
   await window.eval("api")("GET", "/api/online/status");
-  check($("#offline").hidden, "the next answer takes the notice away"); }
+  check($("#offline").hidden, "the next answer takes the notice away");
+  // a change whose answer was cut off (OpenSnitch starting again ends the page's own connection): the same request again
+  const sent = [];
+  window.fetch = async (path, opts) => { sent.push([path, opts.body, opts.headers["X-Once"]]);
+    if (sent.length < 3) throw new TypeError("Load failed");
+    return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ ok: true, entry_id: "u1" }) }; };
+  const made = await window.eval("change")("/api/fix/apply", { plan_id: "p1" });
+  check(made.entry_id === "u1" && sent.length === 3 && sent[0][2] && sent.every(s => JSON.stringify(s) === JSON.stringify(sent[0])) && $("#offline").hidden,
+        "an apply whose answer was cut off is asked for again, word for word, and its answer taken");
+  await window.eval("change")("/api/fix/apply", { plan_id: "p1" });
+  check(sent[3][2] && sent[3][2] !== sent[0][2], "another press is another request");
+  let refused = 0;
+  window.fetch = async () => { refused++; return { ok: false, status: 409, headers: { get: () => null }, json: async () => ({ error: "A scan is running." }) }; };
+  try { await window.eval("change")("/api/fix/apply", { plan_id: "p1" }); } catch (e) { err = e; }
+  check(refused === 1 && err.status === 409, "an answer that refuses is an answer: not asked again");
+  const gone = Object.assign(new Error("The app isn't answering."), { unreachable: true });
+  check(!window.eval("applyFailed")(gone).includes("Nothing was changed") && window.eval("applyFailed")(gone).includes("History"),
+        "with no answer at all it isn't said that nothing was changed");
+  window.fetch = fetch0; }
 
 // what nothing caught is said, with where to report it, once per problem
 { for (const t of $$("#toasts .toast")) t.remove();
