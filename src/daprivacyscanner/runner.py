@@ -733,12 +733,12 @@ def _safe_can_fix(check: Check, scan: Scan, outcome: Outcome) -> "bool | No":
 
 
 def _auto_plan(check: Check, scan: Scan, outcome: Outcome, title: Callable[[str], str | None]) -> tuple[bool, str, bool, int]:
-    """(fixable, why not, needs root, the days it can be undone for: 0, no limit) from an auto fix's plan on this machine
-    now. A plan that can't be built is still offered: opening it shows the error."""
+    """(fixable, why not, needs root, the days it can be undone for: 0, no limit that is known) from an auto fix's plan on
+    this machine now. A plan that can't be built is still offered: opening it shows the error."""
     try:
         plan = check.plan_fix(scan, outcome)
     except Exception:  # noqa: BLE001
-        return True, "", check.fix_needs_root, check.spec.undo_days
+        return True, "", check.fix_needs_root, 0
     if plan.empty and not plan.blockers:
         why = " ".join(name_checks(x, title) for x in plan.side_effects)
         return False, why or "There is nothing here that Fix… can change.", False, 0

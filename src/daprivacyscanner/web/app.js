@@ -416,15 +416,14 @@ function rootFixes(spec, v) {
 // the scope is how the check runs: the fix of one that runs as you may need more
 const fixNeedsAdmin = (spec, v) => spec.scope === "user" && rootFixes(spec, v) === "all";
 
-// `undo_days` is of a step that not every such fix has (hashing known_hosts, where its names are hashed already): the
-// plan made with the scan says whether this one does
+// The catalogue's `undo_days` is of a step that not every such fix has (hashing known_hosts, where its names are hashed
+// already): only the plan made with the scan says whether this one does, so with none nothing is said of it
 function tierTitle(spec, v) {
   if (spec.by_hand) return "Step-by-step instructions. You make these changes yourself";
   if (spec.deletes === "only") return "Can be cleaned after one confirmation; what it deletes can't be brought back";
   if (spec.deletes === "also") return "Can be fixed after one confirmation. What it changes can be undone; what it deletes can't";
   const days = v.fixable ? v.result.fix_undo_days : 0;
   if (days) return `Can be fixed after one confirmation, and undone for ${plural(days, "day")}`;
-  if (spec.undo_days && !v.fixable) return `Can be fixed after one confirmation. Some of it can be undone for ${plural(spec.undo_days, "day")} only`;
   if (spec.tier === "auto" && spec.root_fixes === "all") {
     return "Can be fixed after one confirmation, with administrator access, and undone from History";
   }

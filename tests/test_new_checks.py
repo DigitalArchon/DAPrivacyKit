@@ -109,6 +109,20 @@ def test_known_hosts_is_undone_for_a_week_only_where_a_plain_copy_is_kept(cat, t
         assert plan.undo_days == days and ("for 7 days" in " ".join(plan.side_effects)) is bool(days)
 
 
+def test_no_limit_in_days_is_said_of_a_plan_that_couldnt_be_built(cat, tmp_path, monkeypatch):
+    """The catalogue's seven days stood in for it, with nothing to show that a copy would be kept."""
+    from test_runner import laptop_host, run
+    known_hosts = load_all()["auth.ssh_known_hosts_plain"]
+    host = laptop_host(tmp_path, home_files={".ssh/known_hosts": KH})
+    host.runner.handlers["ssh-keygen"] = fake_ssh_keygen
+
+    def broken(self, scan, outcome):
+        raise OSError("no")
+    monkeypatch.setattr(known_hosts, "plan_fix", broken)
+    r = run(cat, host, known_hosts).results[known_hosts.id]
+    assert r.fixable and r.fix_undo_days == 0 and "fix_undo_days" not in r.to_dict()
+
+
 def test_known_hosts_plain_copy_is_kept_for_a_week_only(cat, tmp_path):
     """The backup that lets the fix be reverted is the very list it hides: deleted after 7 days (or sooner, from
     History); the step then says it can't be put back, and reverting the entry puts back the rest."""

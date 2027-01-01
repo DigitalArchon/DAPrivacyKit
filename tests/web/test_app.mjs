@@ -2564,7 +2564,7 @@ keepsJob = null;
   check(setting.tier === TIER.auto && !setting.about.includes("7 days"),
         "the same check's fix where it only changes a setting has no such limit: " + setting.about);
   const fine = await card("auth.ssh_known_hosts_plain", { status: "pass", fixable: false });
-  check(fine.tier === "Can be fixed after one confirmation. Some of it can be undone for 7 days only", "and with no plan to go by, it says some of it: " + fine.tier);
+  check(fine.tier === TIER.auto && !fine.about.includes("7 days"), "and with no plan to go by, nothing is said of one: " + fine.about);
 
   // administrator access: the scope says how the check runs, not what its fix needs
   const guides = flagged(sp => sp.scope === "user" && sp.tier === "guided" && sp.root_fixes === "all");
