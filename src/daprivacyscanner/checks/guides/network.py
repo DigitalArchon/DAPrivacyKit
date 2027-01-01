@@ -2010,10 +2010,11 @@ def outgoing_firewall(check, scan, outcome):
                               "mean more questions, each answer meaning more. Only forever is saved to the disk."),
                              ("While a question is open", "The connection that asked waits for your answer, or until the "
                               "question times out (30 seconds), its retries with it. Anything else new, from another "
-                              "program or the same program's tries at another address, gets the default straight away: "
-                              "in allow mode it goes through, so a program reaching a website with several addresses "
-                              "may connect before you answer; in deny mode nothing gets out until you answer. (Version "
-                              "1.7.2, tested.)"),
+                              "program or the same program's tries at another address, gets the window's default straight "
+                              "away (the daemon's own is for when the window isn't running): where that is allow it goes "
+                              "through, so a program reaching a website with several addresses may connect before you "
+                              "answer; where it is deny, nothing without a rule gets out until you answer. "
+                              + (f"Here it is {s.window_action} now. " if s.daemon else "") + "(Version 1.7.2, tested.)"),
                              ("Events", "Every connection, as it happens, with the rule that decided it. Look here first "
                               "when something stops working."),
                              ("Rules", "Your decisions, and the starter rules (000-daprivacyscanner-…). Double-click one to "
@@ -2102,8 +2103,9 @@ def outgoing_firewall(check, scan, outcome):
                       "With the window running, a few things to try. Nothing here changes the app's set-up; delete the "
                       "rules you make at the end.",
                       parts=[("A command that connects", "In a terminal, run the first command below. OpenSnitch asks "
-                              "about curl. example.com has more than one address: in allow mode curl gets through on "
-                              "the next one while the first waits for you, so it has usually finished before you answer "
+                              "about curl. example.com has more than one address: where the window's default is allow, "
+                              "curl gets through on the next one while the first waits for you, so it has usually "
+                              "finished before you answer; where it is deny, curl waits for you, 10 seconds at most "
                               "(see “While a question is open” above). Choose from this executable, 30s, and Deny. Run it again within the 30 seconds: "
                               "now curl waits and gives up after 10 seconds, because Deny drops the connection without a "
                               "word. Next time choose Reject (the arrow beside Deny): curl fails at once. Then find them "
@@ -2211,8 +2213,10 @@ def outgoing_firewall(check, scan, outcome):
 
     state = ("" if not s.daemon else
              " It is in deny mode now." if s.deny_mode else
-             " It is in allow mode now: some connections are let through without an answer from you, until you turn on "
-             "deny mode (the step near the end, which says which).")
+             " It is in allow mode now: " + ("while its window isn't running, connections" if s.window_action == "deny" and s.daemon_action
+                                             else "some connections")
+             + " are let through without an answer from you, until you turn on deny mode (the step near the end, which says "
+             "which).")
     return Guide(check.id, "Set up OpenSnitch, an outgoing firewall",
                  "OpenSnitch asks you before a program on this computer connects out. This guide explains it as it goes, "
                  "part by part. The app installs nothing itself (the commands are yours to run), and what it changes "

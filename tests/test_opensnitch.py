@@ -265,6 +265,27 @@ def test_connection_list_in_a_file_and_forwarded_logs(cat, tmp_path, system):
 
 # ------------------------------------------------------------------ the guide
 
+def test_guide_says_which_default_decides_while_a_question_is_open(cat, tmp_path, system):
+    """It said "in allow mode" of what the window's default alone decides: a window that denies beside a daemon that
+    allows is allow mode, and lets nothing new through while it asks."""
+    def texts(name, window, daemon="allow"):
+        host = installed_host(tmp_path / name, window=window, running=True, config=CONFIG_172.replace(
+            '"DefaultAction": "allow"', f'"DefaultAction": "{daemon}"'))
+        host.runner.handlers["systemctl"] = system.handler
+        g = guide(cat, host)
+        return g.intro, dict(step(g, "Open OpenSnitch's window").parts)["While a question is open"], \
+            dict(step(g, "Try it").parts)["A command that connects"]
+    intro, asked, curl = texts("deny", WINDOW_172)
+    assert "gets the window's default straight away" in asked and "Here it is deny now." in asked
+    assert "where the window's default is allow, curl gets through" in curl and "where it is deny, curl waits for you" in curl
+    assert "allow mode now: while its window isn't running, connections are let through" in intro
+    assert not any("in allow mode it goes" in t or "in allow mode curl" in t for t in (asked, curl))
+    intro, asked, _ = texts("allow", WINDOW_172.replace("default_action=0", "default_action=1"))
+    assert "Here it is allow now." in asked and "allow mode now: some connections are let through" in intro
+    intro, asked, _ = texts("both", WINDOW_172, daemon="deny")
+    assert "It is in deny mode now." in intro
+
+
 def test_guide_on_a_machine_without_opensnitch(cat, tmp_path):
     g = guide(cat, make_host(tmp_path, files={"/etc/os-release": "ID=arch\n"}))
     assert step(g, "Install OpenSnitch").commands == ["sudo pacman -Syu opensnitch"]
