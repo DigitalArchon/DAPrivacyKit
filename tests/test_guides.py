@@ -19,7 +19,7 @@ from daprivacyscanner import helper, network
 from daprivacyscanner.catalogue import load as load_catalogue
 from daprivacyscanner.checks import load_all
 from daprivacyscanner.checks.guides import GUIDES
-from daprivacyscanner.checks.network import CERTIFICATES_READ, fingerprint
+from daprivacyscanner.checks.network import CERTIFICATES_READ, certificates, fingerprint
 from daprivacyscanner.checks.online import ADDED_ROOT, ADDED_ROOT_PRINT
 from daprivacyscanner.context import ContextValue
 from daprivacyscanner.fix import apply_plan, revert_entry
@@ -1722,8 +1722,8 @@ def _root(name):
     return b"\x30\x82" + len(name.encode()).to_bytes(2, "big") + name.encode()
 
 
-def _pem(der):
-    return f"-----BEGIN CERTIFICATE-----\n{base64.encodebytes(der).decode()}-----END CERTIFICATE-----\n"
+def _pem(der, kind="CERTIFICATE"):
+    return f"-----BEGIN {kind}-----\n{base64.encodebytes(der).decode()}-----END {kind}-----\n"
 
 
 def _with_roots(where, *files, os_release="ID=ubuntu\nID_LIKE=debian\n", held=None):
@@ -1782,16 +1782,66 @@ def test_tls_interception_guide_looks_at_the_file_again(cat, tmp_path):
     assert _removes(guide("der", {proxy: _root(proxy)})) == [f"sudo rm {proxy} && sudo update-ca-certificates --fresh"]
     # a result kept from before the fingerprint was
     assert not _removes(guide("c", {proxy: _pem(_root(proxy))}, Outcome(Status.WARN, UNKNOWN_ISSUER, out.evidence[:2])))
-    for i, held in enumerate((_pem(_root(proxy)) + _pem(_root(other)), _root(proxy) + _root(other),
-                              _pem(_root(proxy)) + "\n" * CERTIFICATES_READ + _pem(_root(other)),           # past what is read
-                              _pem(_root(proxy) + _root(other)), _pem(_root(proxy)) + "-----BEGIN PKCS7-----\nMIIB\n-----END PKCS7-----\n")):
+    alone, strange = _pem(_root(proxy)), "something the app doesn't recognise"
+    for i, (held, what) in enumerate((
+            (alone + _pem(_root(other)), "another certificate"), (_root(proxy) + _root(other), strange),
+            (_pem(_root(other)) + alone + _pem(_root("third")) + "what is this", f"2 other certificates and {strange}"),
+            (alone + "\n" * CERTIFICATES_READ + _pem(_root(other)), "more than the 8 MB the app reads of it"),
+            (_pem(_root(proxy) + _root(other)), strange), (alone + "-----BEGIN PKCS7-----\nMIIB\n-----END PKCS7-----\n", strange),
+            # outside the blocks: another as DER after it or before it, text, one in a remark or in a p11-kit object's own line
+            (alone.encode() + _root(other), strange), (b"\n" + _root(other) + b"\n" + alone.encode(), strange), (alone + "text\n", strange),
+            (alone + "# -----BEGIN X509 CERTIFICATE-----MIIB-----END X509 CERTIFICATE-----\n", strange), (alone.encode() + b"# " + _root(other), strange),
+            ("[p11-kit-object-v1]\nclass: certificate\nvalue: \"%30%82\"\n" + alone, strange), ("trusted: true\n" + alone, strange),
+            # in the block, after the end of its base64, where decoding stops
+            (alone.replace("-----END", base64.b64encode(_root(other)).decode() + "\n-----END"), strange),
+            # OpenSSL's trust settings are a sequence after the certificate, as another certificate is
+            (_pem(_root(proxy) + _root(other), "TRUSTED CERTIFICATE"), strange),
+            (_pem(_root(proxy) + bytes.fromhex("300c300a06082b06010505070301") + _root(other), "TRUSTED CERTIFICATE"), strange))):
         g = guide(f"more{i}", {proxy: held})
-        assert not _removes(g) and f"{proxy} holds what makes it trusted here, with something else" in g.steps[0].text
+        assert not _removes(g) and f"{proxy} holds what makes it trusted here, with {what}." in g.steps[0].text, i
         assert "gives no command for it here" in g.steps[1].text and "points to something that intercepts" in g.intro
+    # nothing else in these: remarks, `trust anchor`'s own lines, the same certificate twice, Windows' line ends
+    for i, held in enumerate(("# Acme's\n\n" + alone + "\n", alone + alone, alone.replace("\n", "\r\n"),
+                              "# made by p11-kit\n\n[p11-kit-object-v1]\ntrusted: true\nx-distrusted: false\nlabel: \"Acme\"\n" + alone + "\n")):
+        assert _removes(guide(f"whole{i}", {proxy: held})) == [f"sudo rm {proxy} && sudo update-ca-certificates --fresh"], i
     # beside a file with that certificate alone: that one's command, and that it isn't enough
-    g = guide("both", {proxy: _pem(_root(proxy)), other: _pem(_root(proxy)) + _pem(_root(other))})
+    g = guide("both", {proxy: alone, other: alone + _pem(_root(other))})
     assert _removes(g) == [f"sudo rm {proxy} && sudo update-ca-certificates --fresh"]
     assert f"{other} holds what makes it trusted here" in g.steps[0].text and "the certificate stays trusted" in g.steps[0].text
+
+
+def test_tls_interception_guide_looks_at_each_certificate_by_itself(cat, tmp_path):
+    """One of the two the test saw is shipped by the distribution by now: the other lost its removal command with it."""
+    shipped, local = f"{ROOTS_IN}/shipped.crt", f"{ROOTS_IN}/local.crt"
+    out = Outcome(Status.WARN, UNKNOWN_ISSUER, [
+        Evidence.val("www.wikipedia.org", "issued by Acme, Inc"), *_verified_by(shipped),
+        Evidence.val("www.debian.org", "issued by Other, Inc"), *_verified_by(local)])
+    now = {"/usr/share/ca-certificates/mozilla/Acme.crt": _pem(_root(shipped))}
+
+    def removes(name, held):
+        return _removes(_advice(cat, _with_roots(tmp_path / name, held=held), "net.tls_interception", out))
+    both = {shipped: _pem(_root(shipped)), local: _pem(_root(local))}
+    assert len(removes("before", both)) == 2
+    assert removes("a", {**both, **now}) == [f"sudo rm {local} && sudo update-ca-certificates --fresh"]
+    # in one file with it: removing that takes the other along
+    assert not removes("b", {local: both[shipped] + both[local], **now}) and not removes("c", {shipped: both[shipped], **now})
+
+
+@pytest.mark.skipif(not shutil.which("openssl"), reason="openssl isn't installed")
+def test_openssls_own_trust_settings_are_part_of_the_certificate(tmp_path):
+    def openssl(*args):
+        return subprocess.run(["openssl", *args], check=True, capture_output=True, cwd=tmp_path, timeout=30).stdout
+    openssl("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-subj", "/CN=Acme", "-keyout", "a.key", "-out", "a.crt")
+    der = openssl("x509", "-in", "a.crt", "-outform", "DER")
+    (tmp_path / "a.der").write_bytes(der)
+    assert certificates(tmp_path / "a.crt") == certificates(tmp_path / "a.der") == ([der], "")
+    for settings in ([], ["-addtrust", "serverAuth"], ["-setalias", "Acme's"],
+                     ["-addtrust", "serverAuth", "-addtrust", "clientAuth", "-addreject", "emailProtection", "-setalias", "Acme"]):
+        held = openssl("x509", "-in", "a.crt", *settings, "-trustout")
+        (tmp_path / "trusted.crt").write_bytes(held)
+        assert held.startswith(b"-----BEGIN TRUSTED CERTIFICATE-----") and certificates(tmp_path / "trusted.crt") == ([der], ""), settings
+    (tmp_path / "two.crt").write_text(_pem(der + der, "TRUSTED CERTIFICATE"))
+    assert certificates(tmp_path / "two.crt") == ([der], "something the app doesn't recognise")
 
 
 def test_tls_interception_guide_gives_no_removal_command_without_knowing_which(cat, tmp_path):
@@ -1868,10 +1918,28 @@ def test_tls_interception_loop_tells_what_it_couldnt_find_out(cat, tmp_path):
             with conn, contextlib.suppress(OSError), ctx.wrap_socket(conn, server_side=True) as tls:
                 tls.recv(1)
 
-    def marks(port):
-        command = g.steps[0].commands[-1].replace("www.wikipedia.org:443", f"127.0.0.1:{port}").replace(ROOTS_IN + "/", "")
+    def marks(port, command=g.steps[0].commands[-1]):
+        command = command.replace("www.wikipedia.org:443", f"127.0.0.1:{port}").replace(ROOTS_IN + "/", "")
         said = subprocess.run(["sh", "-c", command], capture_output=True, text=True, cwd=tmp_path, timeout=60).stdout
         return dict(line.split(".crt: ") for line in said.splitlines())
+
+    def hang_up(server, with_what):
+        with contextlib.suppress(OSError):
+            while True:
+                conn, _ = server.accept()
+                with conn, contextlib.suppress(OSError):
+                    conn.recv(4096)                     # its hello: closed with that unread, the connection would be reset
+                    conn.sendall(with_what)
+    # a connection that is taken, and ends before a certificate is shown: openssl's "0 (ok)" was taken for the answer
+    for with_what in (b"", b"HTTP/1.1 400 Bad Request\r\n\r\n", b"\x15\x03\x03\x00\x02\x02\x28"):
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            threading.Thread(target=hang_up, args=(server, with_what), daemon=True).start()
+            port = server.getsockname()[1]
+            said = subprocess.run(["openssl", "s_client", "-connect", f"127.0.0.1:{port}"], stdin=subprocess.DEVNULL, capture_output=True,
+                                  text=True, timeout=30)
+            assert "Verify return code: 0 (ok)" in said.stdout and "no peer certificate" in said.stdout, "what it says of it"
+            assert set(marks(port).values()) == {"couldn't tell"}, with_what
+            server.shutdown(socket.SHUT_RDWR)
     with socket.create_server(("127.0.0.1", 0)) as server:
         port = server.getsockname()[1]
         threading.Thread(target=answer, args=(server,), daemon=True).start()

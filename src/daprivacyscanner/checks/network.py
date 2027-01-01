@@ -2792,45 +2792,84 @@ def local_roots(scan: Scan) -> list[str]:
 SHIPPED_ROOTS = ("/usr/share/ca-certificates", "/usr/share/pki/ca-trust-source", "/usr/share/pki/trust")
 _PEM = re.compile(rb"-----BEGIN (TRUSTED )?CERTIFICATE-----(.*?)-----END (?:TRUSTED )?CERTIFICATE-----", re.S)
 CERTIFICATES_READ = 1 << 23         # as much of a trust-store file as is read
+# what can stand beside the blocks without being another certificate: remarks, and a p11-kit object's lines (but for
+# `value`, which can hold one)
+_REMARKS = re.compile(rb"^[ \t]*#[\t -~]*\r?$", re.M)
+_P11_KIT = b"[p11-kit-object-v1]"
+_P11_KIT_LINES = re.compile(rb"^(?:\[p11-kit-object-v1\]|(?!value:)[a-z][a-z0-9-]*:[\t -~]*)[ \t]*\r?$", re.M)
+
+
+def _der_parts(data: bytes, most: int | None = None) -> list[tuple[int, bytes, bytes]] | None:
+    """The ASN.1 values that `data` is, one after another (the first `most` of them), each as its kind, what it holds and
+    the whole of it, as long as its own head says; None where it isn't that, to its last byte."""
+    parts: list[tuple[int, bytes, bytes]] = []
+    while data and (most is None or len(parts) < most):
+        if len(data) < 2:
+            return None
+        size, head = data[1], 2
+        if size & 0x80:
+            head += size & 0x7f
+            size = int.from_bytes(data[2:head], "big")
+        if len(data) < head + size:
+            return None
+        parts.append((data[0], data[head:head + size], data[:head + size]))
+        data = data[head + size:]
+    return parts
 
 
 def _first_der(data: bytes) -> bytes:
-    """The ASN.1 sequence `data` starts with, as long as its own head says; b"" when it doesn't hold one whole."""
-    if len(data) < 2 or data[0] != 0x30:
-        return b""
-    size, head = data[1], 2
-    if size & 0x80:
-        head += size & 0x7f
-        size = int.from_bytes(data[2:head], "big")
-    return data[:head + size] if len(data) >= head + size else b""
+    """The ASN.1 sequence `data` starts with; b"" when it doesn't hold one whole."""
+    first = _der_parts(data, 1)
+    return first[0][2] if first and first[0][0] == 0x30 else b""
 
 
-def certificates(p: Path) -> tuple[list[bytes], bool]:
-    """The certificates in a trust-store file, as DER, and whether they are all it holds: not where there is more of it
-    than is read, a part that can't be decoded, another kind of block or p11-kit object, or something after a
-    certificate (an OpenSSL TRUSTED CERTIFICATE's trust settings, which follow its own, are part of it)."""
+def _trust_settings(data: bytes) -> bool:
+    """Whether `data` is what OpenSSL writes after the certificate in a TRUSTED CERTIFICATE (X509_CERT_AUX) and nothing
+    more: what it is trusted for, what it isn't (lists of object ids), a name and a key id, each there or not, in that
+    order. It is a sequence, as another certificate is."""
+    outer = _der_parts(data)
+    if outer is None or [kind for kind, _, _ in outer] != [0x30]:
+        return False
+    settings = _der_parts(outer[0][1])
+    if settings is None:
+        return False
+    kinds = [kind for kind, _, _ in settings]
+    return kinds == [k for k in (0x30, 0xa0, 0x0c, 0x04) if k in kinds] and all(
+        kind in (0x0c, 0x04) or (ids := _der_parts(held)) is not None and all(k == 0x06 for k, _, _ in ids)
+        for kind, held, _ in settings)
+
+
+def certificates(p: Path) -> tuple[list[bytes], str]:
+    """The certificates in a trust-store file, as DER, and in words what it holds beside them, "" only where every byte of
+    it is theirs, a remark's or an empty line's: there can be more of it than is read, a part that can't be decoded,
+    another kind of block or p11-kit object, or something after a certificate, in its block or out of it (an OpenSSL
+    TRUSTED CERTIFICATE's trust settings, which follow its own, are part of it)."""
+    strange = "something the app doesn't recognise"
     try:
         data = Host.read_head(p, CERTIFICATES_READ + 1) or b""
     except (Unreadable, OSError):
-        return [], False
-    whole = len(data) <= CERTIFICATES_READ
+        return [], strange
+    more = f"more than the {CERTIFICATES_READ >> 20} MB the app reads of it" if len(data) > CERTIFICATES_READ else ""
     if data[:1] == b"\x30":
         cert = _first_der(data)
-        return [cert] if cert else [], whole and cert == data
-    blocks = list(_PEM.finditer(data))
-    whole = whole and data.count(b"-----BEGIN ") == len(blocks) and data.count(b"[p11-kit-object-v1]") <= 1
-    out = []
-    for m in blocks:
+        return [cert] if cert else [], more or ("" if cert == data else strange)
+    out, whole = [], data.count(b"-----BEGIN ") == len(_PEM.findall(data)) and data.count(_P11_KIT) <= 1
+    for m in _PEM.finditer(data):
+        text = b"".join(m.group(2).split())
         try:
-            held = base64.b64decode(m.group(2))
+            held = base64.b64decode(text)
         except ValueError:
             held = b""
         cert = _first_der(held)
         after = held[len(cert):]
-        whole = whole and bool(cert) and (not after or bool(m.group(1)) and _first_der(after) == after)
+        # (decoding passes over what isn't base64, and ends at the first "=")
+        whole = whole and bool(cert) and base64.b64encode(held) == text and (not after or bool(m.group(1)) and _trust_settings(after))
         if cert:
             out.append(cert)
-    return out, whole
+    if whole and not more:
+        rest = _REMARKS.sub(b"", _PEM.sub(b"\n", data))
+        whole = not (_P11_KIT_LINES.sub(b"", rest) if _P11_KIT in rest else rest).strip()
+    return out, more or ("" if whole else strange)
 
 
 def fingerprint(der: bytes) -> str:
@@ -2838,24 +2877,32 @@ def fingerprint(der: bytes) -> str:
     return hashlib.sha256(der).hexdigest().upper()
 
 
-def roots_holding(scan: Scan, prints: Collection[str]) -> tuple[list[str], list[str]]:
+def roots_holding(scan: Scan, prints: Collection[str]) -> tuple[list[str], dict[str, str]]:
     """The files of local_roots that hold a certificate with one of these fingerprints: those that hold it and nothing
     else, the ones to remove for this computer to stop trusting it, and those that hold something else with it, or may
-    (certificates). None when the distribution ships it too: it would be trusted all the same. A certificate is told by
-    what it is, never by its names, which anybody can give to another, nor by its file's, which can hold another since."""
+    (certificates), with what that is. Each certificate by itself: one that the distribution ships too is left out (it
+    would be trusted all the same), and the others aren't. A certificate is told by what it is, never by its names,
+    which anybody can give to another, nor by its file's, which can hold another since."""
     host = scan.host
-    alone: list[str] = []
-    beside: list[str] = []
-    found: set[str] = set()
+    holding: dict[str, tuple[set[str], str]] = {}       # file -> the fingerprints of all it holds, and what else there is
     for f in local_roots(scan) if prints else []:
         p = _added_file(host, host.sys_path(f))
-        held, whole = certificates(p) if p is not None else ([], False)
-        if mine := {fingerprint(c) for c in held}.intersection(prints):
-            found |= mine
-            (alone if whole and len(held) == 1 else beside).append(f)
-    if found and any(fingerprint(c) in found for d in SHIPPED_ROOTS for p in files_under(host.sys_path(d))[0]
-                     for c in certificates(p)[0]):
-        return [], []
+        held, more = certificates(p) if p is not None else ([], "")
+        if not (marks := {fingerprint(c) for c in held}).isdisjoint(prints):
+            holding[f] = marks, more
+    shipped = {fingerprint(c) for d in SHIPPED_ROOTS for p in files_under(host.sys_path(d))[0]
+               for c in certificates(p)[0]} if holding else set()
+    alone: list[str] = []
+    beside: dict[str, str] = {}
+    for f, (marks, more) in holding.items():
+        if marks.intersection(prints) <= shipped:
+            continue
+        others = len(marks) - 1
+        if others or more:
+            beside[f] = " and ".join(x for x in (f"{others} other certificates" if others > 1 else "another certificate"
+                                                 if others else "", more) if x)
+        else:
+            alone.append(f)
     return alone, beside
 
 

@@ -1581,8 +1581,8 @@ def tls_interception(check, scan, outcome):
                  "who it was issued to. ")
         commands += [f"openssl x509 -noout -subject -issuer -dates -in {shlex.quote(f)}" for f in alone]
     if beside:
-        text += (f"{', '.join(beside)} {'hold' if len(beside) > 1 else 'holds'} what makes {one} trusted here, with something "
-                 "else, or with more than the app can account for. Removing that would take the rest along, so there is no "
+        text += (" ".join(f"{f} holds what makes {one} trusted here, with {more}." for f, more in beside.items())
+                 + " Removing that would take the rest along, so there is no "
                  "command for it here; while it is there, the certificate stays trusted.")
     elif not alone and site and roots:
         listed_here = roots[:ROOTS_SHOWN]
@@ -1594,11 +1594,14 @@ def tls_interception(check, scan, outcome):
                  + ("each" if len(roots) <= ROOTS_SHOWN else f"each of the first {ROOTS_SHOWN}") + f" was issued to; the last one connects to "
                  f"{site} once for each, with that one alone trusted. \"0 (ok)\" marks one that vouches for the certificate "
                  "the site shows then; 20 or 21 means that this one doesn't. Another code, or \"couldn't tell\" (no "
-                 "connection, a file openssl can't read, an option it doesn't know), rules nothing out.")
+                 "connection, one that ended before the site showed a certificate, a file openssl can't read, an option it "
+                 "doesn't know), rules nothing out.")
         commands += [f"openssl x509 -noout -subject -in {shlex.quote(f)}" for f in listed_here]
-        commands.append(f"for f in {' '.join(shlex.quote(f) for f in listed_here)}; do printf '%s: ' \"$f\"; openssl "
+        # openssl says "0 (ok)" of a connection that ended with no certificate shown, too: nothing was verified
+        commands.append(f"for f in {' '.join(shlex.quote(f) for f in listed_here)}; do printf '%s: ' \"$f\"; seen=$(openssl "
                         f"s_client -connect {shlex.quote(site + ':443')} -servername {shlex.quote(site)} -CAfile \"$f\" "
-                        "-partial_chain -no-CApath -no-CAstore </dev/null 2>/dev/null | grep -m1 'Verify return code' || "
+                        "-partial_chain -no-CApath -no-CAstore </dev/null 2>/dev/null) && printf '%s\\n' \"$seen\" | grep -q "
+                        "'^-----BEGIN CERTIFICATE-----' && printf '%s\\n' \"$seen\" | grep -m1 'Verify return code' || "
                         "echo \"couldn't tell\"; done")
     find = Step("Find out whether something intercepts", text.strip(), commands=commands)
     remove = REMOVE_ROOT.get(family(scan) or "")

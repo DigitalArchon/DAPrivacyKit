@@ -458,7 +458,7 @@ def test_the_certificate_that_vouches_is_told_by_itself_never_by_its_names(cat, 
     one a site's own was verified by, and only where that is a sign of interception."""
     proxy, twin, d = b"0\x82\x00\x05proxy", b"0\x82\x00\x04twin", "/usr/local/share/ca-certificates"
     files = {f"{d}/proxy.crt": pem(proxy), f"{d}/twin.crt": pem(twin), f"{d}/both.crt": pem(twin) + pem(proxy),
-             f"{d}/trusted.crt": pem(proxy + b"0\x0etrust settings", "TRUSTED CERTIFICATE")}
+             f"{d}/trusted.crt": pem(proxy + b"0\x0e\x0c\x0ctrusted here", "TRUSTED CERTIFICATE")}     # its name, as OpenSSL keeps one
 
     def seen(where, issuer, root=proxy, site="www.wikipedia.org", more=()):
         peer = TlsPeer(site, True, {"organizationName": issuer}, root=root)
