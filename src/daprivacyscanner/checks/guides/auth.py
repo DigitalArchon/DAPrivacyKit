@@ -576,12 +576,13 @@ def login_history(check, scan, outcome):
         else:
             by_hand = rule                              # a file or a line the helper doesn't edit
     steps = [Step("Make them readable by administrators only",
-                  "A chmod alone doesn't last: at every boot systemd-tmpfiles sets the mode again, and logrotate "
-                  "makes a new wtmp each month. A rule of the app's own fixes both, and is applied at once.",
+                  "A chmod alone doesn't last: on most distributions systemd-tmpfiles sets the mode again at every boot, "
+                  "and logrotate makes a new wtmp each month. A rule of the app's own fixes both, and is applied at once.",
                   options=[option(check, "Keep login records from other users", acts, recommended=True, side_effects=[
                       "`last` and `lastlog` then need sudo, except for administrators.",
-                      f"systemd-tmpfiles notes at each boot that it skipped its own line for these files ({WTMP_DROPIN} "
-                      "comes first).", "Reverting puts back the distribution's 0664 at once."])] if acts else [],
+                      "Where the distribution has a line of its own for these files, systemd-tmpfiles notes at each boot "
+                      f"that it skipped it ({WTMP_DROPIN} comes first).",
+                      "Reverting lets other users read them again at once, as before."])] if acts else [],
                   done=not acts)]
     if by_hand:
         steps.append(Step("Logrotate's rule for wtmp",

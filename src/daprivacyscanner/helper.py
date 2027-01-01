@@ -1294,7 +1294,46 @@ def write_dropin(args: dict) -> dict:
         old = _read(path)
         if old is not None and not old.startswith(DROPIN_HEADER.encode()):
             raise Refused(f"{path} already exists: it is someone else's configuration")
-    return _apply_files({path: dropin_content(name, settings)}, hooks, plan=args.get("plan"))
+    extra = {"modes": _modes_now(settings)} if fmt == "tmpfiles" and settings is not None else None
+    return _apply_files({path: dropin_content(name, settings)}, hooks, extra, plan=args.get("plan"))
+
+
+def _modes_now(settings: dict[str, str]) -> dict[str, list[int]]:
+    """The mode each of these files has, and the one the app's tmpfiles line gives it: what a revert puts back itself where
+    the distribution has no line of its own for the file (Ubuntu 26.04's systemd has none for wtmp and lastlog)."""
+    out = {}
+    for path, mode in settings.items():
+        try:
+            st = os.lstat(_p(path))
+        except OSError:
+            continue
+        if stat.S_ISREG(st.st_mode):
+            out[path] = [stat.S_IMODE(st.st_mode), int(mode, 8)]
+    return out
+
+
+def _modes_back(modes: dict[str, list[int]]) -> list[str]:
+    """After the revert's hook: the files that still have the mode the change gave them get the one they had. Returns what
+    couldn't be put back."""
+    problems = []
+    for path, (before, after) in modes.items():
+        try:
+            fd = os.open(_check_path(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        except FileNotFoundError:
+            continue
+        except (OSError, Refused) as e:
+            problems.append(f"{path} couldn't be given back its mode: {_why(e)}")
+            continue
+        try:
+            st = os.fstat(fd)
+            if stat.S_ISREG(st.st_mode) and stat.S_IMODE(st.st_mode) == after != before:
+                os.fchmod(fd, before)
+                _did(["chmod", f"{before:o}", path])
+        except OSError as e:
+            problems.append(f"{path} couldn't be given back its mode: {_why(e)}")
+        finally:
+            os.close(fd)
+    return problems
 
 
 def dropin_content(name: str, settings: dict[str, str] | None) -> bytes | None:
@@ -3354,6 +3393,7 @@ def revert(args: dict) -> dict:
             said.append(f"{linked['unit']} disabled: /tmp is no longer kept in memory from the next restart")
     problems += _remove_dirs(change.get("dirs", []))     # last: what was in them is gone by now
     problems += _hooks(change.get("hooks", []), reverting=True)
+    problems += _modes_back(change.get("modes", {}))
     if mount_unit:
         _do_code(["systemctl", "daemon-reload"])
         # a stop that failed (busy) leaves the unit listed as failed, and the system "degraded", after its file is gone

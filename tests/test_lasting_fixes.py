@@ -5,6 +5,7 @@ real helper code in this process, against the fixture tree (helper.ROOT, helper.
 
 import json
 import os
+import re
 import stat
 import time
 
@@ -106,6 +107,45 @@ def test_login_records_rule_and_logrotate(root, system):
     call("revert", change_id=r1["change_id"])
     assert "create 0664 root utmp" in rot.read_text() and not f.exists()
     assert system.calls[-1][0] == "systemd-tmpfiles"                  # the distribution's mode, at once
+
+
+def test_login_records_mode_is_put_back_where_the_distribution_has_no_line(root, system, monkeypatch):
+    """Ubuntu 26.04's tmpfiles.d says nothing of wtmp and lastlog: with the app's file gone, nothing gave them their mode
+    back, and they stayed as the change had made them. Where the distribution has a line, its mode stands."""
+    logs = {f"/var/log/{n}": root / "var/log" / n for n in ("wtmp", "lastlog")}
+    (root / "var/log").mkdir(parents=True, exist_ok=True)
+    for f in logs.values():
+        f.write_text("")
+        f.chmod(0o664)
+    rule, run = root / "etc/tmpfiles.d/00-daprivacyscanner-wtmp.conf", helper.RUN
+    distributions = {}                                          # path -> the mode of its own line
+
+    def tmpfiles(argv, *a, **kw):
+        if argv[0] == "systemd-tmpfiles":
+            lines = {p: int(m, 8) for p, m in re.findall(r"^f (\S+) (\d+) ", rule.read_text(), re.M)} if rule.exists() else {}
+            for p, mode in {**distributions, **lines}.items():
+                logs[p].chmod(mode)
+        return run(argv, *a, **kw)
+    monkeypatch.setattr(helper, "RUN", tmpfiles)
+    modes = lambda: [f.stat().st_mode & 0o777 for f in logs.values()]                       # noqa: E731
+    both = {p: "0660" for p in logs}
+    r = call("write_dropin", name="tmpfiles-wtmp", settings=both)
+    assert modes() == [0o660, 0o660]
+    assert call("revert", change_id=r["change_id"])["ok"] and modes() == [0o664, 0o664] and not rule.exists()
+    # one made tighter since isn't opened again, one that is gone is no failure
+    r = call("write_dropin", name="tmpfiles-wtmp", settings=both)
+    logs["/var/log/wtmp"].chmod(0o600)
+    logs["/var/log/lastlog"].unlink()
+    v = call("revert", change_id=r["change_id"])
+    assert v["ok"] and not any("mode" in w for w in v["warnings"])
+    assert logs["/var/log/wtmp"].stat().st_mode & 0o777 == 0o600 and not logs["/var/log/lastlog"].exists()
+    # the distribution's own line comes before what the file had
+    logs["/var/log/lastlog"].write_text("")
+    for f in logs.values():
+        f.chmod(0o644)
+    r = call("write_dropin", name="tmpfiles-wtmp", settings=both)
+    distributions.update({p: 0o664 for p in logs})
+    assert call("revert", change_id=r["change_id"])["ok"] and modes() == [0o664, 0o664]
 
 
 def test_suspend_then_hibernate_dropins(root, system):
