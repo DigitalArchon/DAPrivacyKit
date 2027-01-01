@@ -95,7 +95,10 @@ time.sleep(8)
 alive = win.poll() is None
 win.terminate()
 log = win.communicate(timeout=10)[0]
-ok = alive and "Traceback" not in log and "WebKitGTK" not in log
+# the app's own word that it needs WebKitGTK, not a line of WebKitGTK's log: 2.54.6 writes "[WebKitGTK:Threading:err] Failed
+# to apply scheduling attributes" in a container, with the window up
+own = [line for line in log.splitlines() if "[WebKitGTK:" not in line]
+ok = alive and "Traceback" not in log and not any("WebKitGTK" in line for line in own)
 check(ok, f"{NAME}: the app window starts and stays up" + ("" if ok else "\n" + "\n".join(f"  | {x}" for x in log.splitlines()[-15:])))
 
 # the page itself, rendered by the host's WebKitGTK through the bundled PyGObject, after a scan
