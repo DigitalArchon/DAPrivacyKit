@@ -2,9 +2,16 @@
 options it offers apply and revert from the undo log (root ones through the real helper code,
 in this process, against the fixture tree)."""
 
+import base64
+import contextlib
 import json
 import os
 import re
+import shutil
+import socket
+import ssl
+import subprocess
+import threading
 
 import pytest
 
@@ -12,7 +19,8 @@ from daprivacyscanner import helper, network
 from daprivacyscanner.catalogue import load as load_catalogue
 from daprivacyscanner.checks import load_all
 from daprivacyscanner.checks.guides import GUIDES
-from daprivacyscanner.checks.online import ADDED_ROOT
+from daprivacyscanner.checks.network import CERTIFICATES_READ, fingerprint
+from daprivacyscanner.checks.online import ADDED_ROOT, ADDED_ROOT_PRINT
 from daprivacyscanner.context import ContextValue
 from daprivacyscanner.fix import apply_plan, revert_entry
 from daprivacyscanner.host import CommandResult
@@ -1706,10 +1714,29 @@ UNKNOWN_ISSUER = ("Some certificates come from issuers the app doesn't recognise
                   "product.")
 
 
-def _with_roots(where, *files, os_release="ID=ubuntu\nID_LIKE=debian\n"):
-    """A machine with root certificates added to it."""
-    pem = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
-    return make_host(where, files={"/etc/os-release": os_release, **{p: pem for p in files}})
+def _root(name):
+    """What stands for a certificate, one for each name: an ASN.1 sequence, as DER."""
+    return b"\x30\x82" + len(name.encode()).to_bytes(2, "big") + name.encode()
+
+
+def _pem(der):
+    return f"-----BEGIN CERTIFICATE-----\n{base64.encodebytes(der).decode()}-----END CERTIFICATE-----\n"
+
+
+def _with_roots(where, *files, os_release="ID=ubuntu\nID_LIKE=debian\n", held=None):
+    """A machine with root certificates added to it, each another one. `held`: files with what they hold, text or DER."""
+    held = held or {}
+    host = make_host(where, files={"/etc/os-release": os_release, **{p: _pem(_root(p)) for p in files},
+                                   **{p: "" if isinstance(h, bytes) else h for p, h in held.items()}})
+    for p, h in held.items():
+        if isinstance(h, bytes):
+            (host.root / p.lstrip("/")).write_bytes(h)
+    return host
+
+
+def _verified_by(file):
+    """What the test says of a site whose certificate was verified by the one in `file`."""
+    return Evidence.path(ADDED_ROOT, file), Evidence.val(ADDED_ROOT_PRINT, fingerprint(_root(file)))
 
 
 def _removes(guide):
@@ -1723,7 +1750,7 @@ def test_tls_interception_guide_removes_only_the_certificate_that_was_used(cat, 
     proxy, twin = f"{ROOTS_IN}/proxy.crt", f"{ROOTS_IN}/twin.crt"
     seen = Evidence.val("www.wikipedia.org", "issued by Acme, Inc / Acme Web Proxy")
     out = Outcome(Status.WARN, UNKNOWN_ISSUER, [Evidence.val("www.mozilla.org", "issued by DigiCert Inc / DigiCert TLS CA1"),
-                                                seen, Evidence.path(ADDED_ROOT, proxy)])
+                                                seen, *_verified_by(proxy)])
     g = _advice(cat, _with_roots(tmp_path / "a", proxy, twin), "net.tls_interception", out)
     assert _removes(g) == g.steps[1].commands == [f"sudo rm {proxy} && sudo update-ca-certificates --fresh"]
     assert g.steps[0].commands == ["trust list | grep -i -B2 -A8 Acme", f"openssl x509 -noout -subject -issuer -dates -in {proxy}"]
@@ -1731,10 +1758,37 @@ def test_tls_interception_guide_removes_only_the_certificate_that_was_used(cat, 
     assert not _removes(_advice(cat, _with_roots(tmp_path / "b", twin), "net.tls_interception", out)), "it was removed since"
     # a file name with spaces is one argument: unquoted, root removed ./Root and ./CA.crt as well
     spaced = f"{ROOTS_IN}/Kaspersky Root CA.crt"
-    out = Outcome(Status.FAIL, "HTTPS is decrypted on the way: certificates are issued by Kaspersky Lab.",
-                  [Evidence.val("www.wikipedia.org", "issued by Kaspersky Lab"), Evidence.path(ADDED_ROOT, spaced)])
+    out = Outcome(Status.FAIL, "x", [Evidence.val("www.wikipedia.org", "issued by Kaspersky Lab"), *_verified_by(spaced)])
     g = _advice(cat, _with_roots(tmp_path / "c", spaced), "net.tls_interception", out)
     assert _removes(g) == [f"sudo rm '{spaced}' && sudo update-ca-certificates --fresh"] and "issued by Kaspersky Lab" in g.intro
+
+
+def test_tls_interception_guide_looks_at_the_file_again(cat, tmp_path):
+    """Only its path was kept: another certificate put there since the test got the command that removes it. And a file
+    that holds more than that certificate got it too."""
+    proxy, other = f"{ROOTS_IN}/proxy.crt", f"{ROOTS_IN}/other.crt"
+    out = Outcome(Status.WARN, UNKNOWN_ISSUER, [Evidence.val("www.wikipedia.org", "issued by Acme, Inc"), *_verified_by(proxy)])
+
+    def guide(name, held, out=out):
+        return _advice(cat, _with_roots(tmp_path / name, held=held), "net.tls_interception", out)
+    replaced = guide("a", {proxy: _pem(_root(other))})
+    assert not _removes(replaced) and "can't tell that it is still there: run the online test again" in replaced.steps[0].text
+    assert "points to something that intercepts" not in replaced.intro
+    # moved, it is the same certificate: the command is for where it is now
+    assert _removes(guide("b", {other: _pem(_root(proxy)), proxy: _pem(_root(other))})) == [f"sudo rm {other} && sudo update-ca-certificates --fresh"]
+    assert _removes(guide("der", {proxy: _root(proxy)})) == [f"sudo rm {proxy} && sudo update-ca-certificates --fresh"]
+    # a result kept from before the fingerprint was
+    assert not _removes(guide("c", {proxy: _pem(_root(proxy))}, Outcome(Status.WARN, UNKNOWN_ISSUER, out.evidence[:2])))
+    for i, held in enumerate((_pem(_root(proxy)) + _pem(_root(other)), _root(proxy) + _root(other),
+                              _pem(_root(proxy)) + "\n" * CERTIFICATES_READ + _pem(_root(other)),           # past what is read
+                              _pem(_root(proxy) + _root(other)), _pem(_root(proxy)) + "-----BEGIN PKCS7-----\nMIIB\n-----END PKCS7-----\n")):
+        g = guide(f"more{i}", {proxy: held})
+        assert not _removes(g) and f"{proxy} holds what makes it trusted here, with something else" in g.steps[0].text
+        assert "gives no command for it here" in g.steps[1].text and "points to something that intercepts" in g.intro
+    # beside a file with that certificate alone: that one's command, and that it isn't enough
+    g = guide("both", {proxy: _pem(_root(proxy)), other: _pem(_root(proxy)) + _pem(_root(other))})
+    assert _removes(g) == [f"sudo rm {proxy} && sudo update-ca-certificates --fresh"]
+    assert f"{other} holds what makes it trusted here" in g.steps[0].text and "the certificate stays trusted" in g.steps[0].text
 
 
 def test_tls_interception_guide_gives_no_removal_command_without_knowing_which(cat, tmp_path):
@@ -1747,6 +1801,7 @@ def test_tls_interception_guide_gives_no_removal_command_without_knowing_which(c
     assert names == [f"openssl x509 -noout -subject -in '{roots[0]}'", f"openssl x509 -noout -subject -in {roots[1]}"]
     assert f"for f in '{roots[0]}' {roots[1]}; do" in last and "s_client -connect www.wikipedia.org:443" in last
     assert "doesn't know which that is" in g.steps[1].text and "net.local_root_certs" in g.steps[1].text
+    assert "20 or 21 means that this one doesn't" in g.steps[0].text and "rules nothing out" in g.steps[0].text
     # none added: none to remove. On Fedora too, whatever the issuer is known for
     for i, o in enumerate((out, Outcome(Status.FAIL, "x", [Evidence.val("www.wikipedia.org", "issued by Kaspersky Lab")]))):
         g = _advice(cat, _with_roots(tmp_path / f"none{i}", os_release="ID=fedora\n"), "net.tls_interception", o)
@@ -1760,8 +1815,15 @@ def test_tls_interception_guide_says_no_more_than_was_seen(cat, tmp_path):
     """It said that something decrypts HTTPS whatever the result: a sign-in page's certificate is only one not trusted."""
     def guide(name, status, *ev):
         return _advice(cat, _with_roots(tmp_path / name, f"{ROOTS_IN}/a.crt"), "net.tls_interception", Outcome(status, "x", list(ev)))
-    known = guide("a", Status.FAIL, Evidence.val("www.wikipedia.org", "issued by Zscaler Inc."))
-    assert known.title == "Stop HTTPS interception" and "decrypts your HTTPS traffic" in known.intro
+    public = Evidence.val("www.mozilla.org", "issued by DigiCert Inc")
+    known = guide("a", Status.FAIL, public, Evidence.val("www.wikipedia.org", "issued by Zscaler Inc."))
+    assert known.intro.startswith("The certificate of www.wikipedia.org is issued by Zscaler Inc., a name known for products that intercept")
+    assert "The name alone doesn't prove that one is at work here" in known.intro and "mozilla" not in known.intro
+    assert "something between this computer and the internet decrypts" not in known.dry_run() and not _removes(known)
+    # an issuer the app doesn't know beside it is said too, and a site of the user's own list may have its own certificate
+    mixed = guide("m", Status.FAIL, Evidence.val("intranet.example.org", "issued by Fortinet"), Evidence.val("www.debian.org", "issued by Acme"))
+    assert "issued by Fortinet, a name known" in mixed.intro and "issued by Acme, which the app doesn't know" in mixed.intro
+    assert "intranet.example.org is a site you added to the test" in mixed.intro and "-connect www.debian.org:443" in mixed.steps[0].commands[-1]
     untrusted = Evidence.val("www.wikipedia.org", "certificate not trusted: self-signed certificate")
     unsure = guide("b", Status.WARN, untrusted)
     assert "sign-in page may be in the way" in unsure.intro and "www.wikipedia.org" in unsure.intro
@@ -1769,8 +1831,51 @@ def test_tls_interception_guide_says_no_more_than_was_seen(cat, tmp_path):
     strange = guide("c", Status.WARN, Evidence.val("www.wikipedia.org", "issued by unknown"), Evidence.val("www.debian.org", "issued by Acme"))
     assert "issued by an issuer with no name and Acme" in strange.intro and "the test can't tell which" in strange.intro
     for g in (unsure, strange, guide("d", Status.WARN)):
-        assert g.title == "Find out whether HTTPS is intercepted" and "decrypts" not in g.intro and not _removes(g)
+        assert "decrypts" not in g.intro and not _removes(g)
+    for g in (known, mixed, unsure, strange):
+        assert g.title == "Find out whether HTTPS is intercepted" and g.steps[0].title == "Find out whether something intercepts"
     assert "may be intercepted" in cat["net.tls_interception"].title
+
+
+@pytest.mark.skipif(not shutil.which("openssl"), reason="openssl isn't installed")
+def test_tls_interception_loop_tells_what_it_couldnt_find_out(cat, tmp_path):
+    """Its errors were hidden and the guide said "if none is marked, it is none of these": a file openssl can't read, or
+    no connection, left the same empty line. Run for real, on loopback."""
+    def openssl(*args):
+        subprocess.run(["openssl", *args], check=True, capture_output=True, cwd=tmp_path, timeout=30)
+    for ca in ("signs", "other"):
+        openssl("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-days", "2", "-subj", f"/O=Acme/CN={ca}",
+                "-keyout", f"{ca}.key", "-out", f"{ca}.crt")
+    openssl("req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-subj", "/CN=www.wikipedia.org", "-keyout", "site.key",
+            "-out", "site.csr")
+    openssl("x509", "-req", "-in", "site.csr", "-CA", "signs.crt", "-CAkey", "signs.key", "-CAcreateserial", "-days", "1", "-out", "site.crt")
+    (tmp_path / "broken.crt").write_text("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n")
+    roots = {name: f"{ROOTS_IN}/{name}.crt" for name in ("signs", "other", "broken")}
+    out = Outcome(Status.WARN, UNKNOWN_ISSUER, [Evidence.val("www.wikipedia.org", "issued by Acme")])
+    g = _advice(cat, _with_roots(tmp_path / "host", *roots.values()), "net.tls_interception", out)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(tmp_path / "site.crt", tmp_path / "site.key")
+
+    def answer(server):
+        while True:
+            try:
+                conn, _ = server.accept()
+            except OSError:
+                return
+            with conn, contextlib.suppress(OSError), ctx.wrap_socket(conn, server_side=True) as tls:
+                tls.recv(1)
+
+    def marks(port):
+        command = g.steps[0].commands[-1].replace("www.wikipedia.org:443", f"127.0.0.1:{port}").replace(ROOTS_IN + "/", "")
+        said = subprocess.run(["sh", "-c", command], capture_output=True, text=True, cwd=tmp_path, timeout=60).stdout
+        return dict(line.split(".crt: ") for line in said.splitlines())
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        port = server.getsockname()[1]
+        threading.Thread(target=answer, args=(server,), daemon=True).start()
+        seen = marks(port)
+        server.shutdown(socket.SHUT_RDWR)               # ends the accept under way, which would take one more
+    assert "0 (ok)" in seen["signs"] and re.search(r"code: 2[01] \(", seen["other"]) and seen["broken"] == "couldn't tell", seen
+    assert set(marks(port).values()) == {"couldn't tell"}, "nothing listens there any more"
 
 
 def test_upnp_guide_names_the_program_behind_each_forward(cat, tmp_path):

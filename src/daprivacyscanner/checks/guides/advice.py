@@ -1519,37 +1519,50 @@ def nxdomain_rewrite(check, scan, outcome):
 @guide("net.tls_interception")
 def tls_interception(check, scan, outcome):
     """What the test saw, how sure that is, and how to find what does it. A certificate gets a command that removes it only
-    where the sites' own were verified by it (online.ADDED_ROOT, told by the certificate itself): names tell nothing (two
-    can have the same, and one site's issuer says nothing of another's), and a command with a name to fill in is one that
-    can be run as it is. With none, the guide shows how to find out which it is."""
-    from ..network import ROOTS_SHOWN
-    from ..online import ADDED_ROOT, INTERCEPTOR, PUBLIC_CA, local_roots
+    where the sites' own were verified by it (online.ADDED_ROOT_PRINT, its fingerprint), only for the files that hold it
+    now and nothing else: names tell nothing (two can have the same, and one site's issuer says nothing of another's),
+    the file the test saw can hold another since, and a command with a name to fill in is one that can be run as it is.
+    With none, the guide shows how to find out which it is."""
+    from ..network import ROOTS_SHOWN, local_roots, roots_holding
+    from ..online import ADDED_ROOT, ADDED_ROOT_PRINT, DEFAULTS, INTERCEPTOR, PUBLIC_CA
     seen = [(e.label, m.group(1)) for e in outcome.evidence if (m := re.match(r"issued by (.+)$", str(e.value or "")))]
     known = [(site, who) for site, who in seen if INTERCEPTOR.search(who)]
     strange = [(site, who) for site, who in seen if not INTERCEPTOR.search(who) and not PUBLIC_CA.search(who)]
     untrusted = [e.label for e in outcome.evidence if str(e.value or "").startswith("certificate not trusted")]
-    site, issuer = (known or strange or [("", "")])[0]
+    # a site of the user's own list tells less than a public one
+    odd = sorted(known + strange, key=lambda found: found[0] not in DEFAULTS["tls_sites"])
+    own = [s for s, _ in odd if s not in DEFAULTS["tls_sites"]]
+    site, issuer = odd[0] if odd else ("", "")
     issuer = "" if issuer == "unknown" else issuer
+    one = "one of them" if len(odd) > 1 else "it"
     roots = local_roots(scan)
-    added = [f for f in evidence(outcome, ADDED_ROOT) if f in roots]
-    # what was seen, and no more than that: only an issuer known for it shows that something intercepts
+    alone, beside = roots_holding(scan, evidence(outcome, ADDED_ROOT_PRINT))
+
+    def issued(found) -> str:
+        many, names = len(found) > 1, dict.fromkeys(who for _, who in found)
+        return (f"The certificate{'s' if many else ''} of {', '.join(s for s, _ in found)} {'are' if many else 'is'} "
+                f"issued by {' and '.join('an issuer with no name' if n == 'unknown' else n for n in names)}")
+    # what was seen, and no more than that: a product's name is a sign of it, which any certificate can have
     intro = []
     if known:
-        intro.append(f"Certificates of the sites tested are issued by {issuer}: something between this computer and the "
-                     "internet decrypts your HTTPS traffic, reads it and re-encrypts it with a certificate of its own, "
-                     "which this computer has been told to trust.")
+        intro.append(f"{issued(known)}, {'names' if len({w for _, w in known}) > 1 else 'a name'} known for products that "
+                     "intercept HTTPS. Such a product decrypts your HTTPS "
+                     "traffic, reads it and re-encrypts it with a certificate of its own, which this computer has been told "
+                     "to trust. The name alone doesn't prove that one is at work here: a certificate can be given any name.")
     if untrusted:
         intro.append(f"This computer doesn't trust the certificate it was shown for {', '.join(untrusted)}. Something on "
                      "the way may be intercepting, or a Wi-Fi sign-in page may be in the way: the test can't tell which. "
                      "A browser stops at such a certificate with a warning: don't go past it.")
-    if strange and not known:
-        many, names = len(strange) > 1, list(dict.fromkeys(who for _, who in strange))
-        intro.append(f"The certificate{'s' if many else ''} of {', '.join(s for s, _ in strange)} {'are' if many else 'is'} "
-                     f"issued by {' and '.join('an issuer with no name' if n == 'unknown' else n for n in names)}, which "
-                     f"the app doesn't know as {'public certificate authorities' if len(names) > 1 else 'a public certificate authority'}. "
-                     "That may be something that intercepts, or a public one missing from the app's list: "
-                     + (f"what makes {'one of them' if many else 'it'} trusted here was added to this computer, which points "
-                        "to the first." if added else "the test can't tell which."))
+    if strange:
+        intro.append(f"{issued(strange)}, which the app doesn't know as "
+                     f"{'public certificate authorities' if len({w for _, w in strange}) > 1 else 'a public certificate authority'}. "
+                     "That may be something that intercepts, or a public one missing from the app's list"
+                     + ("." if alone or beside else ": the test can't tell which."))
+    if alone or beside:
+        intro.append(f"What makes {one} trusted here was added to this computer, which points to something that intercepts.")
+    if own:
+        intro.append(f"{', '.join(own)} {'are sites' if len(own) > 1 else 'is a site'} you added to the test: such a "
+                     "certificate may be its organisation's own.")
     text, commands = "", []
     if not seen and not untrusted:
         text = "Run the online test again to see which certificates this computer is shown."
@@ -1563,27 +1576,38 @@ def tls_interception(check, scan, outcome):
         text += "The first command lists the certificates this computer trusts with that name. "
         word = re.split(r"[\s/,]+", issuer)[0]
         commands.append(f"trust list | grep -i -B2 -A8 {shlex.quote(word)}")
-    if added:
-        text += (f"What makes the certificates seen trusted here was added to this computer: {', '.join(added)}. The "
-                 "openssl command shows who it was issued to.")
-        commands += [f"openssl x509 -noout -subject -issuer -dates -in {shlex.quote(f)}" for f in added]
-    elif site and roots:
+    if alone:
+        text += (f"What makes {one} trusted here was added to this computer: {', '.join(alone)}. The openssl command shows "
+                 "who it was issued to. ")
+        commands += [f"openssl x509 -noout -subject -issuer -dates -in {shlex.quote(f)}" for f in alone]
+    if beside:
+        text += (f"{', '.join(beside)} {'hold' if len(beside) > 1 else 'holds'} what makes {one} trusted here, with something "
+                 "else, or with more than the app can account for. Removing that would take the rest along, so there is no "
+                 "command for it here; while it is there, the certificate stays trusted.")
+    elif not alone and site and roots:
         listed_here = roots[:ROOTS_SHOWN]
+        if was := evidence(outcome, ADDED_ROOT):
+            text += (f"The test found what makes {one} trusted here in {', '.join(map(str, was))}. The app can't tell that it "
+                     "is still there: run the online test again. ")
         text += (f"{len(roots)} certificate{'s were' if len(roots) > 1 else ' was'} added to this computer, and the app "
                  "couldn't tell that one of them makes the certificates seen trusted. The openssl commands say who "
                  + ("each" if len(roots) <= ROOTS_SHOWN else f"each of the first {ROOTS_SHOWN}") + f" was issued to; the last one connects to "
-                 f"{site} once for each, with that one alone trusted: \"0 (ok)\" marks one that vouches for the certificate "
-                 "it shows. If none is marked, it is none of these.")
+                 f"{site} once for each, with that one alone trusted. \"0 (ok)\" marks one that vouches for the certificate "
+                 "the site shows then; 20 or 21 means that this one doesn't. Another code, or \"couldn't tell\" (no "
+                 "connection, a file openssl can't read, an option it doesn't know), rules nothing out.")
         commands += [f"openssl x509 -noout -subject -in {shlex.quote(f)}" for f in listed_here]
         commands.append(f"for f in {' '.join(shlex.quote(f) for f in listed_here)}; do printf '%s: ' \"$f\"; openssl "
                         f"s_client -connect {shlex.quote(site + ':443')} -servername {shlex.quote(site)} -CAfile \"$f\" "
                         "-partial_chain -no-CApath -no-CAstore </dev/null 2>/dev/null | grep -m1 'Verify return code' || "
-                        "echo; done")
-    find = Step("Find what intercepts" if known else "Find out whether something intercepts", text.strip(), commands=commands)
+                        "echo \"couldn't tell\"; done")
+    find = Step("Find out whether something intercepts", text.strip(), commands=commands)
     remove = REMOVE_ROOT.get(family(scan) or "")
-    if added:
+    if alone:
         which = ("; then, if the command above shows it is that program's, remove the certificate it added to this computer"
                  + (" with the command below" if remove else " (how to depends on the distribution)"))
+    elif beside:
+        which = ("; then remove the certificate it added to this computer. Its file holds something else, or more than the "
+                 "app can account for, so the app gives no command for it here")
     elif site and roots:
         which = ("; then remove the certificate it added to this computer. The app doesn't know which that is, so it gives "
                  "no command for it here: once the steps above have shown it, "
@@ -1598,13 +1622,13 @@ def tls_interception(check, scan, outcome):
                    "of its own: Settings → Privacy & Security → Certificates → View Certificates → Authorities, delete the "
                    "product's entry (with its scanning off first, or it adds it back).",
                    # quoted: "Zscaler Root CA.crt" was three files as root
-                   commands=[remove.format(f=shlex.quote(f)) for f in added] if remove else [])
+                   commands=[remove.format(f=shlex.quote(f)) for f in alone] if remove else [])
     network = Step("If it is the network's", "A proxy on a workplace, school or hotel network reads your HTTPS "
                    "traffic by design" + (", and the certificate was installed by whoever manages this computer" if site
                                           else "") + ". Nothing on "
                    "this computer undoes that: use another network for anything private, and treat what you do on "
                    "this one as read by its owner. Tor Browser (Tools…) tunnels past a proxy that lets it through.")
-    return Guide(check.id, "Stop HTTPS interception" if known else "Find out whether HTTPS is intercepted",
+    return Guide(check.id, "Find out whether HTTPS is intercepted",
                  " ".join(intro) or "Some websites' certificates weren't the ones expected. Something may be decrypting your "
                  "HTTPS connections, or a Wi-Fi sign-in page may be in the way.",
                  [find, program, network, _check_again(check.id)])

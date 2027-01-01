@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import ipaddress
 import os
 import re
@@ -19,7 +20,7 @@ from .. import network as net
 from ..blockdev import sys_text
 from ..context import systemd_version
 from ..host import CANT_RUN, TIMED_OUT, Host, NoAnswer, Unreadable
-from ..model import Evidence, Note, Outcome
+from ..model import MAX_EVIDENCE_TEXT, Evidence, Note, Outcome
 from ..network import carrying_vpn_links, vpn_links
 from ..nm import NmSaved, nm_connections, nm_saved
 from ..privileged import HelperError
@@ -2789,40 +2790,82 @@ def local_roots(scan: Scan) -> list[str]:
 
 # where the distributions keep the roots they ship: Debian's, Arch's (trust-source), Fedora's and openSUSE's
 SHIPPED_ROOTS = ("/usr/share/ca-certificates", "/usr/share/pki/ca-trust-source", "/usr/share/pki/trust")
-_PEM = re.compile(rb"-----BEGIN (?:TRUSTED )?CERTIFICATE-----(.*?)-----END (?:TRUSTED )?CERTIFICATE-----", re.S)
+_PEM = re.compile(rb"-----BEGIN (TRUSTED )?CERTIFICATE-----(.*?)-----END (?:TRUSTED )?CERTIFICATE-----", re.S)
+CERTIFICATES_READ = 1 << 23         # as much of a trust-store file as is read
 
 
-def certificates(p: Path) -> list[bytes]:
-    """The certificates in a trust-store file, as DER (an OpenSSL TRUSTED CERTIFICATE's trust settings follow its own);
-    b"" for one that can't be decoded, [] for a file that can't be read."""
+def _first_der(data: bytes) -> bytes:
+    """The ASN.1 sequence `data` starts with, as long as its own head says; b"" when it doesn't hold one whole."""
+    if len(data) < 2 or data[0] != 0x30:
+        return b""
+    size, head = data[1], 2
+    if size & 0x80:
+        head += size & 0x7f
+        size = int.from_bytes(data[2:head], "big")
+    return data[:head + size] if len(data) >= head + size else b""
+
+
+def certificates(p: Path) -> tuple[list[bytes], bool]:
+    """The certificates in a trust-store file, as DER, and whether they are all it holds: not where there is more of it
+    than is read, a part that can't be decoded, another kind of block or p11-kit object, or something after a
+    certificate (an OpenSSL TRUSTED CERTIFICATE's trust settings, which follow its own, are part of it)."""
     try:
-        data = Host.read_head(p, 1 << 23) or b""
+        data = Host.read_head(p, CERTIFICATES_READ + 1) or b""
     except (Unreadable, OSError):
-        return []
+        return [], False
+    whole = len(data) <= CERTIFICATES_READ
     if data[:1] == b"\x30":
-        return [data]
+        cert = _first_der(data)
+        return [cert] if cert else [], whole and cert == data
+    blocks = list(_PEM.finditer(data))
+    whole = whole and data.count(b"-----BEGIN ") == len(blocks) and data.count(b"[p11-kit-object-v1]") <= 1
     out = []
-    for m in _PEM.finditer(data):
+    for m in blocks:
         try:
-            out.append(base64.b64decode(m.group(1)))
+            held = base64.b64decode(m.group(2))
         except ValueError:
-            out.append(b"")
-    return out
+            held = b""
+        cert = _first_der(held)
+        after = held[len(cert):]
+        whole = whole and bool(cert) and (not after or bool(m.group(1)) and _first_der(after) == after)
+        if cert:
+            out.append(cert)
+    return out, whole
 
 
-def roots_holding(scan: Scan, root: bytes) -> list[str]:
-    """The files of local_roots that hold this certificate (DER) and no other: the ones to remove for this computer to
-    stop trusting it. None when the distribution ships it too: it would be trusted all the same. A certificate is told
-    by what it is, never by its names, which anybody can give to another."""
-    if not root:
-        return []
+def fingerprint(der: bytes) -> str:
+    """A certificate's SHA-256 fingerprint, as `openssl x509 -fingerprint -sha256` gives it but for the colons."""
+    return hashlib.sha256(der).hexdigest().upper()
+
+
+def roots_holding(scan: Scan, prints: Collection[str]) -> tuple[list[str], list[str]]:
+    """The files of local_roots that hold a certificate with one of these fingerprints: those that hold it and nothing
+    else, the ones to remove for this computer to stop trusting it, and those that hold something else with it, or may
+    (certificates). None when the distribution ships it too: it would be trusted all the same. A certificate is told by
+    what it is, never by its names, which anybody can give to another, nor by its file's, which can hold another since."""
     host = scan.host
-    added = [f for f in local_roots(scan) if (p := _added_file(host, host.sys_path(f))) is not None
-             and len(held := certificates(p)) == 1 and held[0].startswith(root)]
-    if added and any(c.startswith(root) for d in SHIPPED_ROOTS for p in files_under(host.sys_path(d))[0]
-                     for c in certificates(p)):
-        return []
-    return added
+    alone: list[str] = []
+    beside: list[str] = []
+    found: set[str] = set()
+    for f in local_roots(scan) if prints else []:
+        p = _added_file(host, host.sys_path(f))
+        held, whole = certificates(p) if p is not None else ([], False)
+        if mine := {fingerprint(c) for c in held}.intersection(prints):
+            found |= mine
+            (alone if whole and len(held) == 1 else beside).append(f)
+    if found and any(fingerprint(c) in found for d in SHIPPED_ROOTS for p in files_under(host.sys_path(d))[0]
+                     for c in certificates(p)[0]):
+        return [], []
+    return alone, beside
+
+
+def shown_path(path: str) -> str:
+    """A certificate file's path as evidence can hold it: one longer than that allows is cut, and says so. To show,
+    never to use as a path."""
+    if len(path) <= MAX_EVIDENCE_TEXT:
+        return path
+    more = f"… (cut: {len(path)} characters)"
+    return path[:MAX_EVIDENCE_TEXT - len(more)] + more
 
 
 def root_names(scan: Scan, path: str) -> tuple[str, str]:
@@ -2860,7 +2903,7 @@ class LocalRootCerts(Check):
         ev = []
         for path in roots[:ROOTS_SHOWN]:
             who = root_subject(scan, path)
-            ev.append(Evidence.val(path, f"issued to {who}" if who else "a certificate file", named=True))
+            ev.append(Evidence.val(shown_path(path), f"issued to {who}" if who else "a certificate file", named=True))
         n = len(roots)
         return warned(f"{n} root certificate{'s were' if n > 1 else ' was'} added to this computer's store: whoever "
                       f"holds {'their keys' if n > 1 else 'its key'} can read and change what you send to any website, "

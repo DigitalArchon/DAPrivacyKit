@@ -2,6 +2,7 @@
 network. Also: a normal scan never uses the network at all."""
 
 import base64
+import hashlib
 import json
 import shutil
 import socket
@@ -16,12 +17,14 @@ from fastapi.testclient import TestClient
 from daprivacyscanner import helper, network, online, probe
 from daprivacyscanner.catalogue import CatalogueError, parse
 from daprivacyscanner.checks import load_all
-from daprivacyscanner.checks.online import ADDED_ROOT, online_checks, phone_home, ss_connections, upnp_controls
+from daprivacyscanner.checks.online import (ADDED_ROOT, ADDED_ROOT_PRINT, INTERCEPTOR, online_checks, phone_home, ss_connections,
+                                            upnp_controls)
 from daprivacyscanner.context import ContextValue
 from daprivacyscanner.host import CommandResult
 from daprivacyscanner.model import Status
 from daprivacyscanner.online import DEFAULTS, DnsReply, FakeNet, HttpResult, Resolved, TlsPeer
 from daprivacyscanner.privileged import FakePrivileged
+from daprivacyscanner.report import NAMED_LABELS
 from daprivacyscanner.runner import Runner
 from daprivacyscanner.server import create_app
 
@@ -426,10 +429,24 @@ def test_tls_interception(cat, tmp_path):
     assert run(cat, "net.tls_interception", make_host(tmp_path), tls_net("Let's Encrypt")).status is Status.PASS
     o = run(cat, "net.tls_interception", make_host(tmp_path), tls_net("Kaspersky Anti-Virus Personal Root"))
     assert o.status is Status.FAIL and "Kaspersky" in o.summary
+    # one site's only, and the name is all that was seen: it said that certificates are issued by it, and HTTPS decrypted
+    mixed = FakeNet(tls={**tls_net("DigiCert Inc").tls, "www.mozilla.org": TlsPeer("www.mozilla.org", True, {"organizationName": "Zscaler Inc."})})
+    assert run(cat, "net.tls_interception", make_host(tmp_path), mixed).summary == (
+        "HTTPS may be decrypted on the way: the certificate of www.mozilla.org is issued by Zscaler Inc., a name known for "
+        "products that do that.")
     assert run(cat, "net.tls_interception", make_host(tmp_path), tls_net("", False, "unable to get local issuer "
                                                                           "certificate")).status is Status.WARN
     assert run(cat, "net.tls_interception", make_host(tmp_path), tls_net("Acme Corp Proxy CA")).status is Status.WARN
     assert run(cat, "net.tls_interception", make_host(tmp_path), FakeNet()).summary.startswith("None of the test sites")
+
+
+@pytest.mark.parametrize("issuer, known", [
+    ("DO_NOT_TRUST_FiddlerRoot", True), ("avast! Web/Mail Shield Root", True), ("ESET, spol. s r. o. / ESET SSL Filter CA", True),
+    ("Fortinet_CA_SSL", True), ("Blue Coat", True), ("BlueCoat ProxySG", True), ("mitmproxy", True), ("AVG Technologies cz, s.r.o.", True),
+    # the name within another word was taken for the product's
+    ("Reset IT CA", False), ("Asset Management CA", False), ("Ravgat GmbH", False), ("Burpham Council", False), ("Menlo College", False)])
+def test_an_interceptors_name_is_a_word_of_its_own(issuer, known):
+    assert bool(INTERCEPTOR.search(issuer)) is known
 
 
 def pem(der: bytes, kind="CERTIFICATE") -> str:
@@ -439,24 +456,50 @@ def pem(der: bytes, kind="CERTIFICATE") -> str:
 def test_the_certificate_that_vouches_is_told_by_itself_never_by_its_names(cat, tmp_path):
     """The guide took every certificate added here with the issuer's names for the interceptor's. The test now says which
     one a site's own was verified by, and only where that is a sign of interception."""
-    proxy, twin, d = b"0\x82proxy" * 20, b"0\x82twin" * 20, "/usr/local/share/ca-certificates"
+    proxy, twin, d = b"0\x82\x00\x05proxy", b"0\x82\x00\x04twin", "/usr/local/share/ca-certificates"
     files = {f"{d}/proxy.crt": pem(proxy), f"{d}/twin.crt": pem(twin), f"{d}/both.crt": pem(twin) + pem(proxy),
-             f"{d}/trusted.crt": pem(proxy + b"0\x0ctrust settings", "TRUSTED CERTIFICATE")}
+             f"{d}/trusted.crt": pem(proxy + b"0\x0etrust settings", "TRUSTED CERTIFICATE")}
 
     def seen(where, issuer, root=proxy, site="www.wikipedia.org", more=()):
         peer = TlsPeer(site, True, {"organizationName": issuer}, root=root)
         o = run(cat, "net.tls_interception", make_host(tmp_path / where, files={**files, **dict(more)}), FakeNet(tls={site: peer}),
                 {**SETTINGS, "tls_sites": [site]})
-        return [(e.kind, e.value) for e in o.evidence if e.label == ADDED_ROOT]
-    # both files with only that certificate; one that holds another too would take that with it
-    assert seen("a", "Acme, Inc") == [("path", f"{d}/proxy.crt"), ("path", f"{d}/trusted.crt")]
-    assert seen("b", "Kaspersky Lab", site="intranet.example.org") == seen("c", "Kaspersky Lab")
-    # not known (an older Python), a root that isn't one of these, a public issuer, a site of the user's own list
-    assert not seen("d", "Acme, Inc", root=b"") and not seen("e", "Acme, Inc", root=b"0\x82other" * 20)
+        return [(e.kind, e.value) for e in o.evidence if e.label in (ADDED_ROOT, ADDED_ROOT_PRINT)]
+    # the files with only that certificate, then the one that holds another too; and what it is, for the guide to find it
+    # by again. Its fingerprint is a computer's own where a program made the certificate: not in a shared report
+    found = seen("a", "Acme, Inc")
+    assert found == [("path", f"{d}/proxy.crt"), ("path", f"{d}/trusted.crt"), ("path", f"{d}/both.crt"),
+                     ("value", hashlib.sha256(proxy).hexdigest().upper())]
+    assert NAMED_LABELS.match(ADDED_ROOT_PRINT)
+    assert seen("c", "Kaspersky Lab") == found
+    # not known (an older Python), a root that isn't one of these, a public issuer, a site of the user's own list (its
+    # organisation's own certificate, whatever its issuer is called)
+    assert not seen("d", "Acme, Inc", root=b"") and not seen("e", "Acme, Inc", root=b"0\x82\x00\x05other")
     assert not seen("f", "Let's Encrypt") and not seen("g", "Acme, Inc", site="intranet.example.org")
+    assert not seen("b", "Kaspersky Lab", site="intranet.example.org") and not seen("i", "Reset IT CA", site="intranet.example.org")
     # the distribution ships it too: it is trusted without these files
     shipped = {"/usr/share/pki/ca-trust-source/ca-bundle.trust.p11-kit": "[p11-kit-object-v1]\n" + pem(twin) + "\n" + pem(proxy)}
     assert not seen("h", "Acme, Inc", more=shipped.items())
+
+
+def test_a_long_certificate_path_is_cut_and_said_to_be(cat, tmp_path):
+    """Evidence holds 300 characters: a longer path, in folders below the store's, made an error of the whole test."""
+    proxy = b"0\x82\x00\x05proxy"
+    path = "/usr/local/share/ca-certificates/" + "/".join(["a folder with a long name " * 4] * 3) + "/proxy.crt"
+    host = make_host(tmp_path, files={path: pem(proxy), "/etc/os-release": "ID=debian\n"})
+    site = "www.wikipedia.org"
+    fake = FakeNet(tls={site: TlsPeer(site, True, {"organizationName": "Acme, Inc"}, root=proxy)})
+    check = load_all()["net.tls_interception"](cat["net.tls_interception"])
+    scan = make_scan(host)
+    scan.net, scan.online = fake, {**SETTINGS, "tls_sites": [site]}
+    o = check.detect(scan)
+    shown = val(o, ADDED_ROOT)
+    assert o.status is Status.WARN and len(shown) == 300 and shown.endswith(f"… (cut: {len(path)} characters)") and path.startswith(shown[:250])
+    assert shown in o.notes[0].text
+    # the command has the whole of it: it is found by the certificate, not by what is shown
+    assert any(f"sudo rm '{path}'" in c for s in check.plan_guide(make_scan(host), o).steps for c in s.commands)
+    roots = load_all()["net.local_root_certs"](cat["net.local_root_certs"]).detect(make_scan(host))
+    assert roots.status is Status.WARN and [e.label for e in roots.evidence if e.named] == [shown]
 
 
 @pytest.mark.skipif(not shutil.which("openssl"), reason="openssl isn't installed")

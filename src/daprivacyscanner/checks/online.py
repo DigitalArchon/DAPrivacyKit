@@ -23,7 +23,7 @@ from ..host import CANT_RUN, TIMED_OUT, NoAnswer
 from ..untrusted import loads
 from ..privileged import HelperError
 from . import Check, Scan, register
-from .network import local_roots, roots_holding  # noqa: F401 (the guide imports local_roots from here too)
+from .network import fingerprint, local_roots, roots_holding, shown_path
 from .kernel import (DNF5_NO_RUNTIME, dnf5_away_from_home, dnf_security, is_dnf5, kernel_restart,
                      no_pass_when_unsupported, package_names, updates_outcome)
 from ._util import absent, failed, installed, passed, unknown, warned
@@ -1130,13 +1130,17 @@ PUBLIC_CA = re.compile(r"Let's Encrypt|Internet Security Research Group|DigiCert
                        r"SSL Corporation|SSL\.com|Actalis|IdenTrust|QuoVadis|Certum|Asseco|Telia|SwissSign|T-Systems|"
                        r"Deutsche Telekom|Thawte|GeoTrust|RapidSSL|Cloudflare|Apple|TrustAsia|Fastly|Baltimore",
                        re.I)
-INTERCEPTOR = re.compile(r"Kaspersky|Avast|AVG|ESET|Bitdefender|Norton|Symantec Web|Zscaler|Fortinet|FortiGate|"
+# as words of their own (an underscore ends one too: "DO_NOT_TRUST_FiddlerRoot"): "Reset IT CA" isn't ESET's
+INTERCEPTOR = re.compile(r"(?<![^\W_])(?:"
+                         r"Kaspersky|Avast|AVG|ESET|Bitdefender|Norton|Symantec Web|Zscaler|Fortinet|FortiGate|"
                          r"Palo Alto|Netskope|Sophos|Cisco Umbrella|OpenDNS|Blue ?Coat|mitmproxy|Charles Proxy|"
                          r"Fiddler|Do_Not_Trust|PortSwigger|Burp|Untangle|SonicWall|WatchGuard|Barracuda|Forcepoint|"
                          r"Websense|Check ?Point|McAfee Web|Smoothwall|Lightspeed|Securly|GoGuardian|iboss|"
-                         r"Menlo|Cato Networks|Proxyman|Surfshark|NordVPN Threat", re.I)
-# the evidence that names a certificate added to this computer that a site's own was verified by: its file
+                         r"Menlo Security|Cato Networks|Proxyman|Surfshark|NordVPN Threat)(?![^\W_])", re.I)
+# the evidence that names a certificate added to this computer that a site's own was verified by: its files, and its
+# fingerprint, which is what the guide looks for again (a file can hold another by then)
 ADDED_ROOT = "Verified by a certificate added here"
+ADDED_ROOT_PRINT = "That certificate's fingerprint (SHA-256)"
 
 
 @register
@@ -1147,7 +1151,9 @@ class TlsInterception(OnlineCheck):
         return list(settings["tls_sites"])
 
     def detect_online(self, scan: OnlineScan) -> Outcome:
-        ev, intercepted, untrusted, unknown_issuer, added, reached = [], [], [], [], [], 0
+        ev, untrusted, unknown_issuer, reached = [], [], [], 0
+        intercepted: dict[str, list[str]] = {}              # the issuers with an interceptor's name, and their sites
+        vouched = []                                        # fingerprints of what the certificates were verified by
         for site in scan.online["tls_sites"]:
             if scan.stopped():
                 return unknown("Stopped.")
@@ -1156,31 +1162,37 @@ class TlsInterception(OnlineCheck):
             if peer.verified:
                 reached += 1
                 ev.append(Evidence.val(site, f"issued by {issuer or 'unknown'}"[:150]))
-                if INTERCEPTOR.search(issuer):
-                    intercepted.append(issuer)
+                known = bool(INTERCEPTOR.search(issuer))
+                if known:
+                    intercepted.setdefault(issuer, []).append(site)
                 elif not PUBLIC_CA.search(issuer):
                     unknown_issuer.append(f"{site}: {issuer or 'no issuer name'}")
                 # what makes it trusted here, by the certificate itself. A site the user added to the list may be their
-                # organisation's own, and so may the certificate: only for the public ones, or a known interceptor
-                if INTERCEPTOR.search(issuer) or site in DEFAULTS["tls_sites"] and not PUBLIC_CA.search(issuer):
-                    added += roots_holding(scan, peer.root)
+                # organisation's own, and so may the certificate, whatever its name: only for the public ones
+                if peer.root and site in DEFAULTS["tls_sites"] and (known or not PUBLIC_CA.search(issuer)):
+                    vouched.append(fingerprint(peer.root))
             elif peer.error.startswith("no connection"):
                 ev.append(Evidence.val(site, "couldn't connect"))
             else:
                 reached += 1
                 untrusted.append(site)
                 ev.append(Evidence.val(site, f"certificate not trusted: {peer.error[:100]}"))
-        ev += [Evidence.path(ADDED_ROOT, f) for f in dict.fromkeys(added)]
+        for root in dict.fromkeys(vouched):
+            if files := [f for some in roots_holding(scan, [root]) for f in some]:
+                ev += [*(Evidence.path(ADDED_ROOT, shown_path(f)) for f in files), Evidence.val(ADDED_ROOT_PRINT, root)]
         notes = []
         roots = local_roots(scan)
         if roots:
             notes.append(Note("risk", f"{len(roots)} root certificate{'s were' if len(roots) > 1 else ' was'} added locally",
                               "Whoever holds the key of an added root certificate can impersonate any website to "
-                              "this machine: " + ", ".join(roots[:6]) + ". Remove those you don't recognise."))
+                              "this machine: " + ", ".join(map(shown_path, roots[:6])) + ". Remove those you don't recognise."))
         if not reached:
             return unknown("None of the test sites could be reached.", *ev, notes=notes)
         if intercepted:
-            return failed(f"HTTPS is decrypted on the way: certificates are issued by {intercepted[0]}.", *ev, notes=notes)
+            issuer, sites = next(iter(intercepted.items()))
+            return failed(f"HTTPS may be decrypted on the way: the certificate{'s' if len(sites) > 1 else ''} of "
+                          f"{', '.join(sites)} {'are' if len(sites) > 1 else 'is'} issued by {issuer}, a name known for "
+                          "products that do that.", *ev, notes=notes)
         if untrusted:
             return warned(f"Certificates of {', '.join(untrusted)} aren't trusted: something in between may be "
                           "intercepting (or a Wi-Fi sign-in page is in the way).", *ev, notes=notes)

@@ -29,10 +29,11 @@ from .remote import network_fs
 # evidence labels whose values name networks, accounts or devices: replaced whole when redacting
 # (saved networks' labels are history.NOT_KEPT_LABELS's: _names_network). The second line's are automatic login's
 # (context.detect_autologin): the login of whoever is let in, which can be another account's, or too short to be
-# looked for as a name
+# looked for as a name. The fingerprint is checks.online.ADDED_ROOT_PRINT: antivirus programs and proxies make a
+# certificate for each computer, so it would tell whose report it is
 NAMED_LABELS = re.compile(r"^(?:(?:Accounts|Empty password|Name|"
                           r"VPN interfaces|Interfaces with a public IPv6 address|Hostname|Contains your name|"
-                          r"Paired devices|Passwordless rule|"
+                          r"Paired devices|Passwordless rule|That certificate's fingerprint \(SHA-256\)|"
                           r"SDDM \[Autologin\] User|Plasma Login \[Autologin\] User|LXDM autologin|"
                           r"LightDM \[.*\] autologin-user|openSUSE DISPLAYMANAGER_AUTOLOGIN)$|"
                           r"GDM (?:AutomaticLogin|TimedLogin)Enable \(|greetd \[initial_session\] user \(|"

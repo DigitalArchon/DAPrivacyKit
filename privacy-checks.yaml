@@ -4331,14 +4331,16 @@ checks:
       messages and everything else sent to websites.
     detect:
       - 'TLS connections to a few well-known sites; who issued their certificates'
-      - 'An issuer known for interception (antivirus, corporate proxies, debugging proxies) fails; an unknown issuer or an untrusted certificate warns'
+      - 'An issuer with a name known for interception (antivirus, corporate proxies, debugging proxies; as words of their own)
+        fails, said as what it is, a name: any certificate can have one; an unknown issuer or an untrusted certificate warns'
       - 'Also note root certificates added locally (/usr/local/share/ca-certificates, /etc/pki/ca-trust/source/anchors, ...)'
       - 'Which of those a public site''s certificate was verified by, where its issuer is known for interception or unknown: the last
         certificate of the verified chain (get_verified_chain), compared whole with the files'' own, never by name; not one the
-        distribution ships too, nor for a site the user added (it may be their organisation''s)'
+        distribution ships too, nor for a site the user added, whatever its issuer is called (it may be their organisation''s)'
     fix: >
-      Find the product doing it (the issuer names it) and turn off its HTTPS scanning, or remove its root certificate: a command
-      for that only for one the sites' own certificates were verified by; otherwise how to find it (openssl s_client with each alone).
+      Find the product doing it (the issuer may name it) and turn off its HTTPS scanning, or remove its root certificate: a command
+      for that only for one the sites' own certificates were verified by, looked for again by its SHA-256 fingerprint when the
+      guide opens, and only where its file holds it and nothing else; otherwise how to find it (openssl s_client with each alone).
     remedy: >
       Some websites' certificates weren't the ones expected. Something may be decrypting your HTTPS
       connections, or a Wi-Fi sign-in page may be in the way. If the issuer names a product (often antivirus or
