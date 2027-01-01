@@ -941,9 +941,9 @@ def test_a_proxy_in_the_environment_is_named_since_the_tests_bypass_it(cat, tmp_
 
 
 def test_the_online_tests_hold_administrator_access_while_they_use_it(cat, tmp_path, monkeypatch):
-    """The traffic watch's requests go to the helper the job was given, never through get(): without a hold, the idle
+    """The traffic watch's request goes to the helper the job was given, never through get(): without a hold, the idle
     end (5 minutes, as long as the longest watch) or a scan that found nothing to fix as root closed the helper in the
-    middle of the watch, whose next request then failed, and the whole watch was lost. Installing the helper, which
+    middle of the watch, and the whole of it was lost. Installing the helper, which
     drops the access, is refused meanwhile."""
     import threading
     import time
@@ -961,7 +961,7 @@ def test_the_online_tests_hold_administrator_access_while_they_use_it(cat, tmp_p
             if self.closed:
                 raise HelperError("the helper has exited")
             self.watching.set()
-            self.go.wait(5)                     # the first 5 seconds last until the test lets them go
+            self.go.wait(5)                     # the watch lasts until the test lets it go
             self.watched += 1
             return {"queries": [], "connections": [], "monitor": True}
 
@@ -994,7 +994,7 @@ def test_the_online_tests_hold_administrator_access_while_they_use_it(cat, tmp_p
             time.sleep(0.01)
         result = job["results"]["tel.observed_traffic"]
         assert job["state"] == "done" and result["status"] != "unknown" and not result["partial"]
-        assert helper.watched == 5              # each fails once it is closed; after the last, the idle end may come
+        assert helper.watched == 1              # it fails once the helper is closed; after it, the idle end may come
         time.sleep(0.1)
         assert not c.get("/api/online/status", headers=H).json()["admin_active"]   # idle again once they are done
 
@@ -1149,18 +1149,34 @@ def test_nor_by_a_fix(cat, tmp_path):
     assert list(tmp_path.rglob("last-report.json"))
 
 
-def test_traffic_is_watched_in_chunks_so_a_stop_is_quick(cat, tmp_path):
+def test_traffic_is_watched_by_one_request_which_asks_for_the_password_once(cat, tmp_path):
+    """It was one for every five seconds, and the helper asks for the password for each: twelve times for the usual minute.
+    A stop cancels the one in hand (/api/online/stop)."""
     host = make_host(tmp_path)
     host.privileged = FakePrivileged()
     scan = make_scan(host)
     scan.net, scan.online = FakeNet(), {**SETTINGS, "observe_seconds": 17}
     load_all()["tel.observed_traffic"](cat["tel.observed_traffic"]).detect(scan)
-    assert [int(s) for a, s in host.privileged.calls if a == "observe_traffic"] == [5, 5, 7]
+    assert [int(s) for a, s in host.privileged.calls if a == "observe_traffic"] == [17]
     host.privileged.calls.clear()
-    stops = iter([False, True])
-    scan.stop = lambda: next(stops, True)
-    load_all()["tel.observed_traffic"](cat["tel.observed_traffic"]).detect(scan)
-    assert [a for a, _ in host.privileged.calls].count("observe_traffic") == 1
+    scan.stop = lambda: True
+    o = load_all()["tel.observed_traffic"](cat["tel.observed_traffic"]).detect(scan)
+    assert not host.privileged.calls and o.status is Status.UNKNOWN
+
+
+def test_traffic_from_many_programs_to_one_address_is_still_a_result(cat, tmp_path):
+    """Their names together were longer than evidence can be: the test ended in an error, after all of its watch."""
+    host = make_host(tmp_path)
+    names = ["incoming.telemetry.mozilla.org", "location.services.mozilla.com", "motd.ubuntu.com"]
+    host.privileged = FakePrivileged(traffic={
+        "queries": [{"name": n, "addresses": ["34.120.208.123"]} for n in names],
+        "connections": [{"process": f"a-long-name-{i:03}", "peer": "34.120.208.123", "proto": "tcp"} for i in range(40)]})
+    scan = make_scan(host)
+    scan.net, scan.online = FakeNet(), SETTINGS
+    o = load_all()["tel.observed_traffic"](cat["tel.observed_traffic"]).detect(scan)
+    assert o.status is Status.FAIL
+    [said] = [str(e.value) for e in o.evidence if e.label.startswith("One of: ")]
+    assert "a-long-name-004, 35 more)" in said and "a-long-name-005" not in said
 
 
 def test_an_online_findings_guide_is_built_from_its_kept_result_never_by_running_it_again(cat, tmp_path):

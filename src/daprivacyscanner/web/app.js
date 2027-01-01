@@ -6273,9 +6273,9 @@ async function openOnline() {
       : `Use administrator access (asks for your password). Only ${gains.length} of these tests use it, `
         + `${gains.map(t => `“${t.title}”`).join(" and ")}; the rest run the same either way.`)
       // the helper's observe_traffic asks again each time (helper.CONSENT): it sees every account's lookups. The
-      // test calls it once for every few seconds watched, and each call may ask
-      + (gains.some(t => t.id === "tel.observed_traffic") ? " Watching every account's traffic may ask for your "
-        + "password several times while it runs, even with access held." : "")),
+      // test sends one request for the whole of its watch
+      + (gains.some(t => t.id === "tel.observed_traffic") ? " Watching every account's traffic asks for the password once "
+        + "more as it starts, even with access held." : "")),
     h("div", { class: "orow" }, h("button", { class: "small ghost", onclick: () => boxes.forEach(b => { b.checked = true; }) }, "Select all"),
       h("button", { class: "small ghost", onclick: () => boxes.forEach((b, id) => { b.checked = data.tests.find(t => t.id === id).default; }) }, "Defaults"),
       h("button", { class: "small ghost", onclick: () => boxes.forEach(b => { b.checked = false; }) }, "None"),

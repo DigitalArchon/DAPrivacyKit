@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, cast
 
 from .. import network as net
 from .. import vpn
-from ..model import Evidence, Note, Outcome, Status
+from ..model import Evidence, Note, Outcome, Status, cut_text
 from ..online import DEFAULTS, host_of, is_lan
 from ..host import CANT_RUN, TIMED_OUT, NoAnswer
 from ..untrusted import loads
@@ -93,7 +93,7 @@ PHONE_HOME = (
     ("location.services.mozilla.com", "Location lookup (GeoClue)", "tel.location"),
     ("motd.ubuntu.com", "Ubuntu message-of-the-day news", None),
 )
-OBSERVE_CHUNK = 5        # seconds per helper request, so a stop takes effect quickly
+PROGRAMS_NAMED = 5       # how many of those that connected to one service the evidence names
 TELEMETRY_LIKE = re.compile(r"(^|\.)(telemetry|metrics|analytics|crashreports?|stats)[.-]", re.I)
 
 
@@ -145,25 +145,22 @@ class ObservedTraffic(OnlineCheck):
         conns: list[dict] = []
         partial, unwatched = False, False
         if scan.privileged is not None:
-            # in chunks, so stopping the tests ends this within a few seconds
-            chunks = [OBSERVE_CHUNK] * (seconds // OBSERVE_CHUNK)
-            chunks[-1] += seconds % OBSERVE_CHUNK               # the helper watches 5 s at least
-            for chunk in chunks:
-                if scan.stopped():
-                    break
-                try:
-                    seen = scan.privileged.observe_traffic(chunk)
-                except HelperError as e:
-                    return unknown(f"Couldn't watch the traffic: {e}")
-                unwatched |= not seen.get("monitor", True)
-                for q in seen.get("queries", []):
-                    name = str(q.get("name", "")).rstrip(".").lower()
-                    if name:
-                        asked[name] = asked.get(name, 0) + 1
-                        for a in q.get("addresses", []):
-                            names_by_ip.setdefault(a, set()).add(name)
-                known = {(c["process"], c["peer"]) for c in conns}
-                conns += [c for c in seen.get("connections", []) if (c["process"], c["peer"]) not in known]
+            # one request for all of it: the helper asks for the password for each (it was one for every 5 seconds, so twelve
+            # prompts for the usual minute), and a stop cancels the one in hand (/api/online/stop)
+            if scan.stopped():
+                return unknown("Stopped.")
+            try:
+                seen = scan.privileged.observe_traffic(seconds)
+            except HelperError as e:
+                return unknown(f"Couldn't watch the traffic: {e}")
+            unwatched = not seen.get("monitor", True)
+            for q in seen.get("queries", []):
+                name = str(q.get("name", "")).rstrip(".").lower()
+                if name:
+                    asked[name] = asked.get(name, 0) + 1
+                    for a in q.get("addresses", []):
+                        names_by_ip.setdefault(a, set()).add(name)
+            conns = list(seen.get("connections", []))
         else:
             partial = True
             for name, _, _ in PHONE_HOME:
@@ -213,9 +210,11 @@ class ObservedTraffic(OnlineCheck):
         notes, related = [], set()
         for label, h in sorted(hits.items()):
             # (who connected is known by the address, never that it was who asked for the name)
-            who = f"a connection to {'its' if len(h['names']) == 1 else 'their'} address by {', '.join(sorted(h['processes']))}" \
-                if h["processes"] else "looked up"
-            ev.append(Evidence.val(label, f"{', '.join(sorted(h['names']))[:150]} ({who})"))
+            by = sorted(h["processes"])
+            by = [*by[:PROGRAMS_NAMED], *([f"{len(by) - PROGRAMS_NAMED} more"] if len(by) > PROGRAMS_NAMED else [])]
+            who = f"a connection to {'its' if len(h['names']) == 1 else 'their'} address by {', '.join(by)}" if by else "looked up"
+            # (an address many services share has a label with them all, and as many programs: too long, it was an error)
+            ev.append(Evidence.val(cut_text(label), cut_text(f"{', '.join(sorted(h['names']))[:150]} ({who})")))
             if h["related"]:
                 related.add(h["related"])
         if suspicious:
