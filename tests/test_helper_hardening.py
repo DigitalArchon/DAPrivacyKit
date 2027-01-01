@@ -397,9 +397,10 @@ JOURNALD_CONF = "etc/systemd/journald.conf.d/60-daprivacyscanner.conf"
 @pytest.mark.parametrize("others, settings, asks", [
     ({}, {"MaxRetentionSec": "2week"}, True),
     ({}, {"Storage": "volatile"}, False),                                       # deletes nothing on the disk
-    ({"etc/systemd/journald.conf": "[Journal]\nMaxRetentionSec=1week\n"}, {"MaxRetentionSec": "2week"}, False),   # longer
+    # longer than its files say, which needn't be what journald read as it started: an edit without a restart
+    ({"etc/systemd/journald.conf": "[Journal]\nMaxRetentionSec=1week\n"}, {"MaxRetentionSec": "2week"}, True),
     ({"etc/systemd/journald.conf": "[Journal]\n#MaxRetentionSec=1week\n"}, {"MaxRetentionSec": "2week"}, True),
-    ({"usr/lib/systemd/journald.conf.d/90-vendor.conf": "[Journal]\nMaxRetentionSec=1month\n"},                # it wins
+    ({"usr/lib/systemd/journald.conf.d/90-vendor.conf": "[Journal]\nMaxRetentionSec=0\n"},                     # it wins
      {"MaxRetentionSec": "1week"}, False),
     ({"etc/systemd/journald.conf": "[Journal]\nMaxRetentionSec=90min\n"}, {"MaxRetentionSec": "2week"}, True),   # not understood
 ])
@@ -416,24 +417,99 @@ def test_a_shorter_journal_limit_asks_whoever_sends_it(root, monkeypatch, others
     assert reply["ok"] is not asks and (root / JOURNALD_CONF).exists() is not asks
 
 
-def test_a_vacuums_consent_covers_the_limit_written_after_it_once(root, monkeypatch):
+def journald_conf():
+    from pathlib import Path
+    return Path(helper.ROOT) / JOURNALD_CONF
+
+
+@pytest.fixture(name="ask")
+def _granted(root, monkeypatch):
+    """Sends a request, which is granted: (how many times it asked for the password, its result)."""
     asked = []
     monkeypatch.setattr(helper, "VACUUMED", None)
     monkeypatch.setattr(helper, "ASK", lambda what: asked.append(what) or True)
 
-    def ask(action, **args):
+    def send(action, **args):
         asked.clear()
-        assert helper.handle(json.dumps({"id": 1, "action": action, "args": args}))["ok"]
-        return len(asked)
-    assert ask("vacuum_journal", time="2weeks") == 1
-    assert ask("write_dropin", name="journald", settings={"MaxRetentionSec": "2week"}) == 0       # just asked for
-    assert ask("write_dropin", name="journald", settings={"MaxRetentionSec": "1week"}) == 1       # that was for the other
-    assert ask("write_dropin", name="journald", settings={"MaxRetentionSec": "2week"}) == 0       # longer: nothing more goes
-    assert ask("vacuum_journal", time="1weeks") == 1
-    monkeypatch.setattr(helper, "VACUUMED", (7.0, helper.VACUUMED[1] - 2 * helper.VACUUM_COVERS))
-    assert ask("write_dropin", name="journald", settings={"MaxRetentionSec": "1week"}) == 1       # long ago
-    assert ask("vacuum_journal", time="2weeks") == 1
-    assert ask("write_dropin", name="journald", settings={"MaxRetentionSec": "3day"}) == 1        # it asked for less
+        reply = helper.handle(json.dumps({"id": 1, "action": action, "args": args}))
+        assert reply["ok"], reply
+        assert set(asked) <= {helper.CONSENT["vacuum_journal"]}
+        return len(asked), reply["result"]
+    return send
+
+
+def limit(value, **args):
+    return {"name": "journald", "settings": {"MaxRetentionSec": value}, **args}
+
+
+def test_a_vacuums_consent_covers_the_limit_its_plan_writes_after_it_once(ask, monkeypatch):
+    mine, other = "a" * 32, "b" * 32
+    assert ask("vacuum_journal", time="2weeks", plan=mine)[0] == 1
+    assert ask("write_dropin", **limit("2week", plan=mine))[0] == 0              # just asked for
+    assert ask("write_dropin", **limit("1week", plan=mine))[0] == 1              # that was for the other, and is used up
+    assert ask("vacuum_journal", time="1weeks", plan=mine)[0] == 1
+    monkeypatch.setattr(helper, "VACUUMED", (mine, 7.0, helper.VACUUMED[2] - 2 * helper.VACUUM_COVERS))
+    assert ask("write_dropin", **limit("2week", plan=mine))[0] == 1              # long ago
+    assert ask("vacuum_journal", time="2weeks", plan=mine)[0] == 1
+    assert ask("write_dropin", **limit("3day", plan=mine))[0] == 1               # it asked for less
+    # another plan's, or a deletion by itself: whatever comes next within the minute asks for itself
+    for vacuum, then in ((mine, {"plan": other}), (mine, {}), (None, {}), (None, {"plan": mine}), ("x", {"plan": "x"})):
+        assert ask("vacuum_journal", time="2weeks", **({"plan": vacuum} if vacuum else {}))[0] == 1
+        assert ask("write_dropin", **limit("2week" if "1week" in journald_conf().read_text() else "1month", **then))[0] == 1
+        assert ask("write_dropin", **limit("1week"))[0] == 1
+
+
+def test_a_vacuums_consent_is_never_a_reverts(ask):
+    """Any revert within a minute of a deletion took its consent, which was for what had passed the limit then."""
+    _, first = ask("write_dropin", **limit("2week"))
+    _, second = ask("write_dropin", name="journald", settings={"Storage": "volatile"})
+    assert ask("vacuum_journal", time="2weeks", plan="a" * 32)[0] == 1
+    assert ask("revert", change_id=second["change_id"])[0] == 1 and "2week" in journald_conf().read_text()
+    assert ask("revert", change_id=first["change_id"])[0] == 0 and not journald_conf().exists()       # no limit: nothing goes
+
+
+@pytest.mark.parametrize("where", ["run/systemd", "usr/lib/systemd"])
+def test_a_revert_that_uncovers_a_shorter_limit_asks(root, ask, monkeypatch, where):
+    """The app's drop-in hides one of the same name further on. Gone, it was still taken to: the limit it had hidden came
+    into force as journald restarted, unasked."""
+    hidden = root / where / "journald.conf.d" / JOURNALD_CONF.rsplit("/", 1)[1]
+    hidden.parent.mkdir(parents=True)
+    hidden.write_text("[Journal]\nMaxRetentionSec=1week\n")
+    _, r = ask("write_dropin", name="journald", settings={"Storage": "persistent"})
+    monkeypatch.setattr(helper, "ASK", lambda what: False)
+    helper.RUN.calls.clear()
+    reply = helper.handle(json.dumps({"id": 1, "action": "revert", "args": {"change_id": r["change_id"]}}))
+    assert not reply["ok"] and reply["declined"] and journald_conf().exists() and not helper.RUN.calls
+
+
+def test_a_revert_asks_where_journald_may_not_have_read_what_was_put_back_by_hand(root, ask):
+    """The older, shorter limit put back by hand and journald not restarted: the files say the same before and after, and
+    the revert, with nothing to write, still restarts it."""
+    conf = journald_conf()
+    conf.parent.mkdir(parents=True)
+    conf.write_text("[Journal]\nMaxRetentionSec=1week\n")
+    _, r = ask("write_dropin", name="journald", settings={"Storage": "persistent"})
+    conf.write_text("[Journal]\nMaxRetentionSec=1week\n")
+    helper.RUN.calls.clear()
+    times, back = ask("revert", change_id=r["change_id"])
+    assert times == 1 and "was already as it was before" in back["message"]
+    assert ["systemctl", "restart", "systemd-journald.service"] in helper.RUN.calls
+    # the same with another of its files: a shorter limit written there since
+    _, r = ask("write_dropin", **limit("2week"))
+    (conf.parent / "90-by-hand.conf").write_text("[Journal]\nMaxRetentionSec=3day\n")
+    assert ask("revert", change_id=r["change_id"])[0] == 1
+
+
+def test_a_revert_to_a_longer_limit_doesnt_ask(root, ask):
+    (root / "etc/systemd").mkdir(parents=True)
+    (root / "etc/systemd/journald.conf").write_text("[Journal]\nMaxRetentionSec=1month\n")
+    _, r = ask("write_dropin", **limit("2week"))
+    assert ask("revert", change_id=r["change_id"])[0] == 0
+    # one journalled by an earlier version, which didn't keep the limit: asked for
+    _, r = ask("write_dropin", **limit("2week"))
+    entry = root / helper.CHANGES_DIR.lstrip("/") / f"{r['change_id']}.json"
+    entry.write_text(json.dumps({k: v for k, v in json.loads(entry.read_text()).items() if k != "journal_days"}))
+    assert ask("revert", change_id=r["change_id"])[0] == 1
 
 
 def test_pkcheck_asks_about_the_apps_own_process(monkeypatch):

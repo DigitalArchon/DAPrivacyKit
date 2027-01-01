@@ -769,6 +769,28 @@ def test_journal_retention_and_vacuum(cat, tmp_path, system, monkeypatch):
     assert not any(k.startswith("Delete journal files older") for k in options(g))
 
 
+def test_the_journal_guide_says_what_it_couldnt_look_at(cat, tmp_path, system, monkeypatch):
+    """A folder of the journal's that can't be listed was passed over, and "none was last written longer ago" said of it too."""
+    host = rooted(make_host(tmp_path, files={"/var/log/journal/x/system.journal": "j",
+                                             "/var/log/journal/shut/system@0001-0002.journal": "old"}), system, monkeypatch)
+    shut, walk = str(host.root / "var/log/journal/shut"), os.scandir
+
+    def scandir(path="."):
+        if str(path) == shut:
+            raise PermissionError(13, "Permission denied", str(path))
+        return walk(path)
+    monkeypatch.setattr(os, "scandir", scandir)
+    step = build(cat, host, "enc.journal_persistent").steps[0]
+    [two_weeks] = [o for o in step.options if o.label == "Keep two weeks"]
+    said = "1 folder or file in /var/log/journal couldn't be looked at"
+    assert f"none of those the app could look at, by the dates they have now; {said}" in two_weeks.plan.actions[0].describe()
+    assert said in two_weeks.detail and "none of those the app could look at was last written" in two_weeks.detail
+    os.utime(host.root / "var/log/journal/x/system.journal", (0, 0))                # with some found too
+    step = build(cat, host, "enc.journal_persistent").steps[0]
+    [two_weeks] = [o for o in step.options if o.label == "Keep two weeks"]
+    assert f"(1 file, 4.0 KB; {said})" in two_weeks.plan.actions[0].describe() and said in two_weeks.detail
+
+
 @pytest.mark.parametrize("found", [True, False])
 @pytest.mark.parametrize("label", ["Keep two weeks", "Keep one week"])
 def test_a_journal_limit_isnt_set_when_its_deletion_is_declined(cat, tmp_path, system, monkeypatch, label, found):

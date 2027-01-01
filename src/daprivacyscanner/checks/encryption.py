@@ -1219,18 +1219,24 @@ def plain_span(seconds: float) -> str:
 
 
 def journal_usage(path: Path, pattern: re.Pattern = re.compile(r"\.journal~?$"),
-                  older_than: float | None = None) -> tuple[int, int]:
+                  older_than: float | None = None, unseen: list[OSError] | None = None) -> tuple[int, int]:
     """(journal files, bytes they take on the disk) under `path`, links not followed: a journal file's size is mostly holes,
     so its length says more than it holds (352 MB long, 219 MB on the disk, seen on Mint). `older_than` (seconds):
     only the files last written longer ago, which a time limit that long deletes whole (journald deletes a file once
-    its newest entry is older than the limit)."""
+    its newest entry is older than the limit). `unseen` gets each folder and file that couldn't be looked at: the
+    counts leave them out."""
     files = used = 0
     cutoff = time.time() - older_than if older_than is not None else None
-    for d, _, names in os.walk(path, followlinks=False):
+
+    def left_out(e: OSError) -> None:
+        if unseen is not None and not isinstance(e, FileNotFoundError):         # (not there, or gone meanwhile)
+            unseen.append(e)
+    for d, _, names in os.walk(path, onerror=left_out, followlinks=False):
         for n in names:
             try:
                 st = os.lstat(os.path.join(d, n))
-            except OSError:
+            except OSError as e:
+                left_out(e)
                 continue
             if cutoff is not None and st.st_mtime >= cutoff:
                 continue

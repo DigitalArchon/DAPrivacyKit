@@ -50,7 +50,8 @@ Detection (read-only):
                                   (ss samples) for a few seconds: the online traffic test. Changes nothing.
 
 Changes (each returns {"changed": bool, "change_id"}; the journal keeps what was there before):
-    write_dropin {name, settings}   a config drop-in of the app's own, from DROPINS (settings null removes it)
+    write_dropin {name, settings, plan}   a config drop-in of the app's own, from DROPINS (settings null removes it);
+                                    `plan`: as vacuum_journal's
     edit_config  {target, values}   targeted line edits in a distro config file, from EDITS
     set_service  {unit|units, enable, start}   systemctl enable/disable, start/stop, for SERVICES only (units together
                                     in one call; a change that fails part way is journalled first)
@@ -127,7 +128,8 @@ Installing itself (for the AppImage, which has no source tree to run packaging/i
 
 Deleting (irreversible, the app confirms first):
     clear_crash_dumps               core dumps and crash reports in /var/lib/systemd/coredump and /var/crash
-    vacuum_journal {time}           journalctl --vacuum-time
+    vacuum_journal {time, plan}     journalctl --vacuum-time. `plan` (32 lowercase hex): the app's plan that sets a time
+                                    limit next, which this request's consent then covers too (_journal_consent)
     clear_journal_files             the journal files left in /var/log/journal once journald keeps it in memory
     clear_syslog                    the text logs a syslog daemon wrote in /var/log (SYSLOG_FILES), once it is stopped
     clear_opensnitch_log            OpenSnitch's log emptied and its rotated copies deleted
@@ -162,7 +164,7 @@ if TYPE_CHECKING:                   # annotations only: nothing more is imported
 # Bumped whenever the actions or their arguments change: an installed (root-owned) copy from an
 # older version is then refused with a clear message instead of failing on an unknown action. Also
 # bumped when an action's answer is corrected, so an installed copy is named out of date and replaced.
-PROTOCOL = 36
+PROTOCOL = 37
 # Prefix for every path the helper writes or journals. Empty in use; tests point it at a fixture
 # tree (and replace RUN), so nothing in the test suite touches the real system.
 ROOT = ""
@@ -1051,17 +1053,18 @@ def _why(e: BaseException) -> str:
 
 
 def _apply_files(files: Mapping[str, bytes | None], hooks: list[str], extra: dict | None = None,
-                 more: bool = False) -> dict:
+                 more: bool = False, plan: object = None) -> dict:
     """Journals what is there now and what it will write (the intent record), then writes the files (path -> new
     content, None removes), with the folders writing them makes, validates and runs the hooks. Unchanged files are
     left alone. A failure puts back what was written; the record is then closed as failed, or kept (and its id sent)
-    where something couldn't be put back. `more`: the caller has more to do, and marks the record applied itself."""
+    where something couldn't be put back. `more`: the caller has more to do, and marks the record applied itself.
+    `plan`: _journal_consent's."""
     befores = {p: _read(p) for p in files}
     changed = {p: new for p, new in files.items() if befores[p] != new}
     if not changed:
         return {"changed": False}
     if "journald" in hooks:
-        _journal_consent(changed)
+        _journal_consent(changed, plan=plan)
     large = [p for p, new in changed.items() if new is not None and len(new) > MAX_FILE]
     if large:
         raise Refused(f"{', '.join(large)} would be larger than the {MAX_FILE // 1024} KB the app reads and puts back, so "
@@ -1094,6 +1097,8 @@ def _apply_files(files: Mapping[str, bytes | None], hooks: list[str], extra: dic
                           "so it can be put back)", {"change_id": change_id}) from None
         _journal_close(change, "failed", failed=_why(e))
         raise
+    if "journald" in hooks:
+        change["journal_days"] = _journal_days({})      # the limit journald reads as it restarts now: for the revert
     if not more:
         _journal_save(change, state="applied")
     problems = _hooks(hooks)
@@ -1277,7 +1282,7 @@ def write_dropin(args: dict) -> dict:
         old = _read(path)
         if old is not None and not old.startswith(DROPIN_HEADER.encode()):
             raise Refused(f"{path} already exists: it is someone else's configuration")
-    return _apply_files({path: dropin_content(name, settings)}, hooks)
+    return _apply_files({path: dropin_content(name, settings)}, hooks, plan=args.get("plan"))
 
 
 def dropin_content(name: str, settings: dict[str, str] | None) -> bytes | None:
@@ -3139,9 +3144,10 @@ JOURNALD_DIRS = ("/etc/systemd", "/run/systemd", "/usr/local/lib/systemd", "/usr
 _SPAN = re.compile(r"([0-9]{1,6}) ?(h|hour|d|day|w|week|month|y|year)s?")
 _SPAN_DAYS = {"h": 1 / 24, "d": 1.0, "w": 7.0, "m": 30.44, "y": 365.25}        # by the unit's first letter
 FOR_EVER = float("inf")
-VACUUM_COVERS = 60.0                           # seconds a vacuum's consent stands for the limit written after it
-# what the last vacuum_journal deleted: the records older than this many days, and when (time.monotonic)
-VACUUMED: tuple[float, float] | None = None
+VACUUM_COVERS = 60.0                           # seconds a vacuum's consent stands for the limit its plan writes after it
+# what the last vacuum_journal that was a step of a plan deleted: that plan, the records older than this many days, and
+# when (time.monotonic)
+VACUUMED: tuple[str, float, float] | None = None
 
 
 def _journal_days(new: Mapping[str, bytes | None]) -> float | None:
@@ -3157,7 +3163,10 @@ def _journal_days(new: Mapping[str, bytes | None]) -> float | None:
         except OSError:
             names = []
         names += [os.path.basename(p) for p in new if os.path.dirname(p) == f"{d}/journald.conf.d"]
-        dropins.update({n: f"{d}/journald.conf.d/{n}" for n in names if n.endswith(".conf")})
+        for n in names:
+            path = f"{d}/journald.conf.d/{n}"
+            if n.endswith(".conf") and new.get(path, b"") is not None:     # (one that goes hides the others' no more)
+                dropins[n] = path
     said = {"Storage": "", "MaxRetentionSec": ""}
     try:
         main = next((p for d in JOURNALD_DIRS if text(p := f"{d}/journald.conf") is not None), None)
@@ -3178,16 +3187,19 @@ def _journal_days(new: Mapping[str, bytes | None]) -> float | None:
     return int(m[1]) * _SPAN_DAYS[m[2][0]] if m else None
 
 
-def _journal_consent(new: Mapping[str, bytes | None]) -> None:
+def _journal_consent(new: Mapping[str, bytes | None], now: float | None = None, plan: object = None) -> None:
     """journald applies its time limit as it restarts, deleting the older files at once. So a change of its files, made
-    or put back, that leaves the journal a shorter limit than it has now is asked for as that deletion is (CONSENT,
-    vacuum_journal), before anything is written, whatever the app's plan found: that goes by the files' dates, and can
-    be a quarter of an hour old. Not a second time right after vacuum_journal, which asked for the same records."""
+    or put back, that leaves the journal a time limit is asked for as that deletion is (CONSENT, vacuum_journal), before
+    anything is written, whatever the app's plan found: that goes by the files' dates, and can be a quarter of an hour
+    old. Not when journald keeps it no longer than that as it is: `now`, in days; None where that isn't known, since
+    its files don't say so by themselves (it read them as it started, and not since). Nor a second time right after
+    vacuum_journal in the same `plan`, which asked for the same records: another plan, or a revert, asks for itself."""
     global VACUUMED
     done, VACUUMED = VACUUMED, None
-    now, then = _journal_days({}), _journal_days(new)
+    then = _journal_days(new)
     if then is not None and (then == FOR_EVER or now is not None and now <= then
-                             or done is not None and done[0] <= then and time.monotonic() - done[1] < VACUUM_COVERS):
+                             or done is not None and done[0] == plan and done[1] <= then
+                             and time.monotonic() - done[2] < VACUUM_COVERS):
         return
     _consent(CONSENT["vacuum_journal"])
 
@@ -3258,8 +3270,11 @@ def revert(args: dict) -> dict:
             return _nothing_put_back(f"{e}, and putting the change back could then leave the firewall off")
     _revert_consent(services, units_now)
     if "journald" in change.get("hooks", []):
+        # journald was restarted for the change, so it goes by the limit there was then, as long as its files still say so.
+        # One put back or edited by hand since may not have been read yet: the restart below would read it
+        days = _journal_days({})
         _journal_consent({f["path"]: None if f["before"] is None else base64.b64decode(f["before"])
-                          for f in change.get("files", [])})
+                          for f in change.get("files", [])}, days if days == change.get("journal_days") else None)
     said: list[str] = []                # what was put back, by kind of change: the revert's message
     problems: list[str] = [f"{u} isn't installed any more, so it was left as it is" for u in gone]
     unfinished: list[str] = []          # what couldn't be put back, and can be tried again: the entry stays
@@ -7075,8 +7090,9 @@ def vacuum_journal(args: dict) -> dict:
     argv = ["journalctl", f"--vacuum-time={t}"]
     code, out, err = _do_code(argv)
     _answer(argv, code, out, err)
-    m = _SPAN.fullmatch(t)
-    VACUUMED = (int(m[1]) * _SPAN_DAYS[m[2][0]], time.monotonic()) if m else None       # (_journal_consent)
+    m, plan = _SPAN.fullmatch(t), args.get("plan")
+    VACUUMED = (plan, int(m[1]) * _SPAN_DAYS[m[2][0]], time.monotonic()) \
+        if m and isinstance(plan, str) and _CHANGE_ID.match(plan) else None             # (_journal_consent)
     # a line for each folder of journals (this machine's, a runtime one), on stderr
     freed = sum(float(n) * 1024 ** _UNITS.index(u) for n, u in _FREED.findall(out + err))
     return {"freed": _size(freed)}

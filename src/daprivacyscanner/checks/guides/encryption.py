@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shlex
+import uuid
 
 from ... import blockdev
 from ...context import read_swaps
@@ -229,6 +230,8 @@ def journal(check, scan, outcome):
                       "time limit has nothing to add.", done=True)]
     else:
         weaker = lambda limit: span is not None and span <= limit          # noqa: E731 - already as short, or shorter
+        skipped = lambda unseen: (f"{len(unseen)} folder{'s' if len(unseen) != 1 else ''} or file"      # noqa: E731
+                                  f"{'s' if len(unseen) != 1 else ''} in /var/log/journal couldn't be looked at")
 
         def keep(label: str, value: str, days: int, **kw):
             # journald applies the limit as it restarts: the files whose newest entry is older are deleted at once
@@ -236,20 +239,25 @@ def journal(check, scan, outcome):
             # can't be undone and is confirmed apart, never as a side effect of a setting that looks reversible. That
             # step goes first (phase 3 is after the deletions): it asks for the password again, and with the limit
             # written before it, the files were gone by then, whatever the answer. It is there when no file looks that
-            # old, too: this goes by the files' dates, some of which may not be readable, and one can pass the limit
-            # while the dialog is open (the helper asks before a shorter limit in any case: _journal_consent)
-            old, size = journal_usage(host.sys_path("/var/log/journal"), older_than=days * 86400)
-            limit = plain_span(days * 86400)
-            found = f"{old} file{'s' if old != 1 else ''}, {human_size(size)}" if old else "none, by the dates they have now"
+            # old, too: this goes by the files' dates, some of which may not be readable (then that is what is said), and
+            # one can pass the limit while the dialog is open. The helper asks for the password for a limit that comes
+            # without that step (_journal_consent): `plan` tells it that these two are of one plan, asked for once
+            unseen: list[OSError] = []
+            old, size = journal_usage(host.sys_path("/var/log/journal"), older_than=days * 86400, unseen=unseen)
+            limit, plan, left_out = plain_span(days * 86400), uuid.uuid4().hex, skipped(unseen)
+            found = f"{old} file{'s' if old != 1 else ''}, {human_size(size)}" if old else \
+                f"none{' of those the app could look at' if unseen else ''}, by the dates they have now"
             acts: list[Action] = [
-                RootClear("vacuum_journal", {"time": f"{days // 7}weeks"},
-                          f"Delete the journal files older than {limit} now ({found}): journald would at once as it "
-                          f"restarts (journalctl --vacuum-time={days // 7}weeks)"),
-                dropin("journald", {"MaxRetentionSec": value}, path, phase=3)]
+                RootClear("vacuum_journal", {"time": f"{days // 7}weeks", "plan": plan},
+                          f"Delete the journal files older than {limit} now ({found}{'; ' + left_out if unseen else ''}): "
+                          f"journald would at once as it restarts (journalctl --vacuum-time={days // 7}weeks)"),
+                dropin("journald", {"MaxRetentionSec": value}, path, phase=3, plan=plan)]
             return option(check, label, acts, detail=(
                 "journald deletes a whole file at a time, as it restarts and then as they age: "
                 + (f"{old} file{'s' if old != 1 else ''} ({human_size(size)}) now. " if old else
-                   f"none was last written longer ago than {limit}, but any that is by the time this is applied goes too. ")
+                   f"none {'of those the app could look at ' if unseen else ''}was last written longer ago than {limit}, "
+                   "but any that is by the time this is applied goes too. ")
+                + (f"{left_out[0].upper()}{left_out[1:]}, and any of that older than {limit} goes too. " if unseen else "")
                 + "journald starts a new file when one fills up, or after a month at the latest, so some entries "
                   "stay a while past the limit."), **kw)
         opts = ([] if weaker(14 * 86400) else [keep("Keep two weeks", "2week", 14, recommended=True,
