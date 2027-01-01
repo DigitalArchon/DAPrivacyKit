@@ -10,9 +10,10 @@ import re
 import socket
 import time
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Iterator
 from pathlib import Path
 from typing import NamedTuple
+from urllib.parse import unquote_to_bytes
 
 from ..procnames import comm
 from .. import ini
@@ -2794,60 +2795,114 @@ def local_roots(scan: Scan) -> list[str]:
 
 # where the distributions keep the roots they ship: Debian's, Arch's (trust-source), Fedora's and openSUSE's
 SHIPPED_ROOTS = ("/usr/share/ca-certificates", "/usr/share/pki/ca-trust-source", "/usr/share/pki/trust")
-_PEM = re.compile(rb"-----BEGIN (TRUSTED )?CERTIFICATE-----(.*?)-----END (?:TRUSTED )?CERTIFICATE-----", re.S)
+# (base64 has no "-": looked for up to an END alone, each BEGIN without one read the rest of the file)
+_PEM = re.compile(rb"-----BEGIN (TRUSTED )?CERTIFICATE-----([^-]*)-----END (?:TRUSTED )?CERTIFICATE-----")
 CERTIFICATES_READ = 1 << 23         # as much of a trust-store file as is read
-# what can stand beside the blocks without being another certificate: remarks, and a p11-kit object's lines (but for
-# `value`, which can hold one)
-_REMARKS = re.compile(rb"^[ \t]*#[\t -~]*\r?$", re.M)
+_REMARK = re.compile(rb"#[\t -~]*")
+# a p11-kit object that is a certificate: its head, and what its lines can say that isn't in the certificate itself. Not
+# `value`, which can hold another, nor that it is distrusted: removing that file would trust it again
 _P11_KIT = b"[p11-kit-object-v1]"
-_P11_KIT_LINES = re.compile(rb"^(?:\[p11-kit-object-v1\]|(?!value:)[a-z][a-z0-9-]*:[\t -~]*)[ \t]*\r?$", re.M)
+_P11_KIT_SAYS: dict[bytes, tuple[bytes, ...]] = {
+    b"class": (b"certificate",), b"certificate-type": (b"x-509",), b"trusted": (b"true",), b"x-distrusted": (b"false",),
+    b"private": (b"true", b"false"), b"modifiable": (b"true", b"false"), b"nss-mozilla-ca-policy": (b"true", b"false"),
+    b"certificate-category": (b"0", b"1", b"2", b"3", b"unspecified", b"token-user", b"authority", b"other-entity"),
+    b"java-midp-security-domain": (b"0", b"1", b"2", b"3")}
+_P11_KIT_NAMES = (b"label", b"id")      # given to it: any text
+_P11_KIT_TEXT = re.compile(rb'"((?:[ !#$&-~]|%[0-9A-Fa-f]{2})*)"')
 
 
-def _der_parts(data: bytes, most: int | None = None) -> list[tuple[int, bytes, bytes]] | None:
-    """The ASN.1 values that `data` is, one after another (the first `most` of them), each as its kind, what it holds and
-    the whole of it, as long as its own head says; None where it isn't that, to its last byte."""
-    parts: list[tuple[int, bytes, bytes]] = []
-    while data and (most is None or len(parts) < most):
-        if len(data) < 2:
-            return None
-        size, head = data[1], 2
-        if size & 0x80:
-            head += size & 0x7f
-            size = int.from_bytes(data[2:head], "big")
-        if len(data) < head + size:
-            return None
-        parts.append((data[0], data[head:head + size], data[:head + size]))
-        data = data[head + size:]
-    return parts
+def _der_parts(data: bytes) -> Iterator[tuple[int, bytes, bytes]]:
+    """The ASN.1 values that `data` is, one after another, each as its kind, what it holds and the whole of it, as long as
+    its own head says. A ValueError where it isn't that, to its last byte: DER gives every length, so one left open (80,
+    which BER ends with a mark) isn't read, whether its mark is there or not."""
+    at, end = 0, len(data)
+    while at < end:
+        size, held = data[at + 1] if at + 1 < end else 0x80, at + 2
+        if size == 0x80:
+            raise ValueError("no length")
+        if size > 0x80:
+            held += size & 0x7f
+            size = int.from_bytes(data[at + 2:held], "big")
+        if held + size > end:
+            raise ValueError("cut short")
+        yield data[at], data[held:held + size], data[at:held + size]
+        at = held + size
 
 
 def _first_der(data: bytes) -> bytes:
     """The ASN.1 sequence `data` starts with; b"" when it doesn't hold one whole."""
-    first = _der_parts(data, 1)
-    return first[0][2] if first and first[0][0] == 0x30 else b""
+    try:
+        kind, _, whole = next(_der_parts(data), (0, b"", b""))
+    except ValueError:
+        return b""
+    return whole if kind == 0x30 else b""
 
 
 def _trust_settings(data: bytes) -> bool:
     """Whether `data` is what OpenSSL writes after the certificate in a TRUSTED CERTIFICATE (X509_CERT_AUX) and nothing
     more: what it is trusted for, what it isn't (lists of object ids), a name and a key id, each there or not, in that
     order. It is a sequence, as another certificate is."""
-    outer = _der_parts(data)
-    if outer is None or [kind for kind, _, _ in outer] != [0x30]:
+    in_order = iter((0x30, 0xa0, 0x0c, 0x04))           # (looked through up to the one asked for, and never again)
+    try:
+        [(outer, settings, _)] = _der_parts(data)
+        return outer == 0x30 and all(
+            kind in in_order and (kind in (0x0c, 0x04) or all(k == 0x06 for k, _, _ in _der_parts(held)))
+            for kind, held, _ in _der_parts(settings))
+    except ValueError:
         return False
-    settings = _der_parts(outer[0][1])
-    if settings is None:
+
+
+def _in_certificate(cert: bytes) -> dict[bytes, bytes]:
+    """What a p11-kit object can repeat of its certificate, by the name of the line that does, read from the certificate
+    (RFC 5280, 4.1); nothing for a place to fetch it from, which one that is there has no use for. A ValueError where
+    `cert` isn't one."""
+    [(_, held, _)] = _der_parts(cert)
+    [(_, body, _), _, _] = _der_parts(held)                         # (its signature's kind and the signature follow)
+    fields = [f for f in _der_parts(body) if f[0] != 0xa0][:6]      # (the version, which it may leave out)
+    if [kind for kind, _, _ in fields] != [0x02, 0x30, 0x30, 0x30, 0x30, 0x30]:
+        raise ValueError("not a certificate")
+    serial, _, issuer, valid, subject, key = fields
+    # as YYYYMMDD: a UTCTime (17) has two figures for the year, from 1950 on (4.1.2.5.1)
+    start, end = ((((b"19" if text >= b"5" else b"20") if kind == 0x17 else b"") + text)[:8] for kind, text, _ in _der_parts(valid[1]))
+    return {b"serial-number": serial[2], b"issuer": issuer[2], b"subject": subject[2], b"public-key-info": key[2],
+            b"start-date": start, b"end-date": end, b"check-value": hashlib.sha1(cert, usedforsecurity=False).digest()[:3],
+            b"url": b"", b"hash-of-subject-public-key": b"", b"hash-of-issuer-public-key": b""}
+
+
+def _p11_kit_object(lines: Iterator[bytes], cert: bytes) -> bool:
+    """Whether `lines`, those before the block of `cert` in its file, make it one p11-kit object and say nothing else: its
+    head, then lines it can have, each once, with a value they can have, and where the certificate says it too, what it
+    says, or nothing. Any other isn't known to be this certificate's."""
+    try:
+        own = _in_certificate(cert)
+    except ValueError:
         return False
-    kinds = [kind for kind, _, _ in settings]
-    return kinds == [k for k in (0x30, 0xa0, 0x0c, 0x04) if k in kinds] and all(
-        kind in (0x0c, 0x04) or (ids := _der_parts(held)) is not None and all(k == 0x06 for k, _, _ in ids)
-        for kind, held, _ in settings)
+    if next(lines, b"") != _P11_KIT:
+        return False
+    seen = set()
+    for line in lines:
+        name, _, value = (x.strip() for x in line.partition(b":"))
+        if name in seen:
+            return False
+        seen.add(name)
+        if value in _P11_KIT_SAYS.get(name, ()):
+            continue
+        text = _P11_KIT_TEXT.fullmatch(value)
+        if text is None or not (name in _P11_KIT_NAMES or name in own and unquote_to_bytes(text[1]) in (b"", own[name])):
+            return False
+    return True
+
+
+def _said(text: bytes) -> Iterator[bytes]:
+    """The lines of `text`, but for empty ones and remarks."""
+    return (ln for m in re.finditer(rb"[^\n]+", text) if (ln := m[0].strip(b" \t\r")) and not _REMARK.fullmatch(ln))
 
 
 def certificates(p: Path) -> tuple[list[bytes], str]:
     """The certificates in a trust-store file, as DER, and in words what it holds beside them, "" only where every byte of
     it is theirs, a remark's or an empty line's: there can be more of it than is read, a part that can't be decoded,
-    another kind of block or p11-kit object, or something after a certificate, in its block or out of it (an OpenSSL
-    TRUSTED CERTIFICATE's trust settings, which follow its own, are part of it)."""
+    another kind of block, or something around a certificate, in its block or out of it (an OpenSSL TRUSTED CERTIFICATE's
+    trust settings, which follow its own, are part of it, and so are the lines of the p11-kit object that it is)."""
     strange = "something the app doesn't recognise"
     try:
         data = Host.read_head(p, CERTIFICATES_READ + 1) or b""
@@ -2857,8 +2912,11 @@ def certificates(p: Path) -> tuple[list[bytes], str]:
     if data[:1] == b"\x30":
         cert = _first_der(data)
         return [cert] if cert else [], more or ("" if cert == data else strange)
-    out, whole = [], data.count(b"-----BEGIN ") == len(_PEM.findall(data)) and data.count(_P11_KIT) <= 1
-    for m in _PEM.finditer(data):
+    blocks = list(_PEM.finditer(data))
+    out, whole, around, at = [], data.count(b"-----BEGIN ") == len(blocks), [], 0
+    for m in blocks:
+        around.append(data[at:m.start()])
+        at = m.end()
         text = b"".join(m.group(2).split())
         try:
             held = base64.b64decode(text)
@@ -2871,8 +2929,8 @@ def certificates(p: Path) -> tuple[list[bytes], str]:
         if cert:
             out.append(cert)
     if whole and not more:
-        rest = _REMARKS.sub(b"", _PEM.sub(b"\n", data))
-        whole = not (_P11_KIT_LINES.sub(b"", rest) if _P11_KIT in rest else rest).strip()
+        before, later = b"".join(around[:1]), b"\n".join([*around[1:], data[at:]])
+        whole = not any(_said(later)) and (not any(_said(before)) or len(out) == 1 and _p11_kit_object(_said(before), out[0]))
     return out, more or ("" if whole else strange)
 
 

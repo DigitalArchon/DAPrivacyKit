@@ -4,6 +4,7 @@ in this process, against the fixture tree)."""
 
 import base64
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -12,6 +13,9 @@ import socket
 import ssl
 import subprocess
 import threading
+import time
+from datetime import datetime
+from urllib.parse import quote_from_bytes
 
 import pytest
 
@@ -1725,9 +1729,19 @@ UNKNOWN_ISSUER = ("Some certificates come from issuers the app doesn't recognise
                   "product.")
 
 
+def _der(kind, *held):
+    """One ASN.1 value, as DER."""
+    body = b"".join(held)
+    size = len(body).to_bytes((len(body).bit_length() + 7) // 8 or 1, "big")
+    return bytes([kind]) + (size if len(body) < 0x80 else bytes([0x80 | len(size)]) + size) + body
+
+
 def _root(name):
-    """What stands for a certificate, one for each name: an ASN.1 sequence, as DER."""
-    return b"\x30\x82" + len(name.encode()).to_bytes(2, "big") + name.encode()
+    """What stands for a certificate, one for each name, as DER: one's parts (RFC 5280, 4.1), with nothing signed."""
+    who = _der(0x30, _der(0x0c, name.encode()))
+    valid = _der(0x30, _der(0x17, b"991231235959Z"), _der(0x18, b"20510102030405Z"))
+    body = _der(0x30, _der(0xa0, _der(0x02, b"\x02")), _der(0x02, b"\x01\x02"), _der(0x30), who, valid, who, _der(0x30, _der(0x03, b"\0key")))
+    return _der(0x30, body, _der(0x30), _der(0x03, b"\0signature"))
 
 
 def _pem(der, kind="CERTIFICATE"):
@@ -1804,7 +1818,12 @@ def test_tls_interception_guide_looks_at_the_file_again(cat, tmp_path):
             (alone.replace("-----END", base64.b64encode(_root(other)).decode() + "\n-----END"), strange),
             # OpenSSL's trust settings are a sequence after the certificate, as another certificate is
             (_pem(_root(proxy) + _root(other), "TRUSTED CERTIFICATE"), strange),
-            (_pem(_root(proxy) + bytes.fromhex("300c300a06082b06010505070301") + _root(other), "TRUSTED CERTIFICATE"), strange))):
+            (_pem(_root(proxy) + bytes.fromhex("300c300a06082b06010505070301") + _root(other), "TRUSTED CERTIFICATE"), strange),
+            # settings whose length is left open: nothing said where they end, or a mark did, which OpenSSL doesn't write
+            *((_pem(_root(proxy) + bytes.fromhex(x), "TRUSTED CERTIFICATE"), strange) for x in ("3080", "30800000", "3080300006000000", "30023080")),
+            # a p11-kit object's head, with lines that none has or that are another's
+            ("[p11-kit-object-v1]\nanything: at all\n" + alone, strange), (alone + "[p11-kit-object-v1]\ntrusted: true\n", strange),
+            (f"[p11-kit-object-v1]\nserial-number: \"{quote_from_bytes(_root(other))}\"\n" + alone, strange))):
         g = guide(f"more{i}", {proxy: held})
         assert not _removes(g) and f"{proxy} holds what makes it trusted here, with {what}." in g.steps[0].text, i
         assert "gives no command for it here" in g.steps[1].text and "points to something that intercepts" in g.intro
@@ -1816,6 +1835,75 @@ def test_tls_interception_guide_looks_at_the_file_again(cat, tmp_path):
     g = guide("both", {proxy: alone, other: alone + _pem(_root(other))})
     assert _removes(g) == [f"sudo rm {proxy} && sudo update-ca-certificates --fresh"]
     assert f"{other} holds what makes it trusted here" in g.steps[0].text and "the certificate stays trusted" in g.steps[0].text
+
+
+STRANGE = "something the app doesn't recognise"
+
+
+def _quoted(data):
+    """Bytes as p11-kit writes them."""
+    return f'"{quote_from_bytes(data, safe="")}"'
+
+
+def _said_of(cert, subject, start, end, key, serial):
+    """Every line of a p11-kit object that is `cert`, with the values its certificate has."""
+    return {"trusted": "true", "x-distrusted": "false", "class": "certificate", "certificate-type": "x-509", "private": "false",
+            "modifiable": "true", "certificate-category": "authority", "java-midp-security-domain": "0", "label": '"Acme\'s %22proxy%22"',
+            "id": _quoted(b"\x01\xff"), "subject": _quoted(subject), "issuer": _quoted(subject), "serial-number": _quoted(serial),
+            "start-date": f'"{start}"', "end-date": f'"{end}"', "check-value": _quoted(hashlib.sha1(cert).digest()[:3]), "url": '""',
+            "hash-of-subject-public-key": '""', "hash-of-issuer-public-key": '""', "public-key-info": _quoted(key)}
+
+
+def test_a_p11_kit_objects_lines_are_its_certificates_own(tmp_path):
+    """Any "name: value" passed for one of them, wherever in the file the object's head stood."""
+    cert, file, head = _root("Acme"), tmp_path / "x.p11-kit", "[p11-kit-object-v1]\n"
+    own = _said_of(cert, _der(0x30, _der(0x0c, b"Acme")), "19991231", "20510102", _der(0x30, _der(0x03, b"\0key")), _der(0x02, b"\x01\x02"))
+
+    def more(*text):
+        file.write_text("".join(text))
+        held, said = certificates(file)
+        assert held and held[0] == cert
+        return said
+
+    def lines(of):
+        return "".join(f"{k}: {v}\n" for k, v in of.items())
+    assert more("# Acme's\n\n", head, lines(own), _pem(cert), "\n# the end\n") == more(head, _pem(cert)) == ""
+    assert more(head, lines(own).replace(": ", ":  ").replace("\n", " \r\n"), _pem(cert)) == ""
+    empty = {k: '""' for k in ("subject", "issuer", "serial-number", "start-date", "end-date", "check-value", "public-key-info", "label", "id")}
+    assert more(head, lines({**own, **empty}), _pem(cert)) == ""
+    other = {**_said_of(_root("Other"), _der(0x30, _der(0x0c, b"Other")), "20991231", "20511231", _der(0x30), _der(0x02, b"\x01")),
+             "trusted": "false", "x-distrusted": "true", "class": "x-certificate-extension", "certificate-type": "x-509-attr-cert",
+             "private": "0", "modifiable": '"true"', "certificate-category": "anything", "java-midp-security-domain": "4", "label": "Acme",
+             "id": '"%0"', "url": '"http://example.org/x.crt"', "hash-of-subject-public-key": _quoted(b"x"),
+             "hash-of-issuer-public-key": _quoted(b"x")}
+    assert other.keys() == own.keys()
+    for name, value in (*other.items(), ("value", _quoted(_root("Other"))), ("value", '""'), ("object-id", "2.5.29.37"), ("key", "value"),
+                        ("trusted", ""), ("", "true"), ("label", '"a" "b"'), ("label", '"é"')):
+        assert more(head, lines({name: value}), _pem(cert)) == STRANGE, (name, value)
+    for text in ((lines(own), head, _pem(cert)), (lines(own), _pem(cert)), (head, _pem(cert), lines(own)), (_pem(cert), head, lines(own)),
+                 (head, head, _pem(cert)), (head, "trusted: true\ntrusted: true\n", _pem(cert)), (head, "trusted\n", _pem(cert)),
+                 (head, _pem(cert), head, _pem(cert)), (head, _pem(cert), _pem(cert)), ("# ", head, "trusted: true\n", _pem(cert))):
+        assert more(*text) == STRANGE, text
+    # what isn't put together as a certificate is has nothing to hold its object's lines against
+    file.write_text(head + "trusted: true\n" + _pem(_der(0x30, b"Acme")))
+    assert certificates(file)[1] == STRANGE
+
+
+def test_a_trust_store_file_made_to_be_slow_is_read_in_time_all_the_same(tmp_path):
+    """Each short value copied all that came after it, and each BEGIN without its END read on to the file's: minutes, for
+    a file of a size that is read."""
+    cert, file = _root("Acme"), tmp_path / "x.crt"
+    many = b"\x06\x01\x01" * 500_000
+    for settings, said in ((_der(0x30, _der(0x30, many)), ""), (_der(0x30, _der(0x30, many + b"\x06")), STRANGE), (many, STRANGE)):
+        file.write_text(_pem(cert + settings, "TRUSTED CERTIFICATE"))
+        start = time.process_time()
+        assert certificates(file) == ([cert], said)
+        assert time.process_time() - start < 10
+    for text in ("-----BEGIN CERTIFICATE-----\n" * 80_000, "[p11-kit-object-v1]\na:" + " " * 2_000_000 + "é\n" + _pem(cert)):
+        file.write_text(text)
+        start = time.process_time()
+        assert certificates(file)[1] == STRANGE
+        assert time.process_time() - start < 10
 
 
 def test_tls_interception_guide_looks_at_each_certificate_by_itself(cat, tmp_path):
@@ -1849,7 +1937,17 @@ def test_openssls_own_trust_settings_are_part_of_the_certificate(tmp_path):
         (tmp_path / "trusted.crt").write_bytes(held)
         assert held.startswith(b"-----BEGIN TRUSTED CERTIFICATE-----") and certificates(tmp_path / "trusted.crt") == ([der], ""), settings
     (tmp_path / "two.crt").write_text(_pem(der + der, "TRUSTED CERTIFICATE"))
-    assert certificates(tmp_path / "two.crt") == ([der], "something the app doesn't recognise")
+    assert certificates(tmp_path / "two.crt") == ([der], STRANGE)
+    # what a p11-kit object repeats of it is held against the certificate: as openssl reads that one
+    dates = [datetime.strptime(x.partition("=")[2], "%b %d %H:%M:%S %Y GMT").strftime("%Y%m%d")
+             for x in openssl("x509", "-in", "a.crt", "-noout", "-dates").decode().splitlines()]
+    serial = bytes.fromhex(openssl("x509", "-in", "a.crt", "-noout", "-serial").decode().strip().partition("=")[2])
+    key = openssl("pkey", "-in", "a.key", "-pubout", "-outform", "DER")
+    name = _der(0x30, _der(0x31, _der(0x30, bytes.fromhex("0603550403"), _der(0x0c, b"Acme"))))
+    own = _said_of(der, name, *dates, key, _der(0x02, (b"\0" if serial[0] >= 0x80 else b"") + serial))
+    for lines, said in ((own, ""), ({**own, "subject": _quoted(name.replace(b"Acme", b"Acmf"))}, STRANGE)):
+        (tmp_path / "a.p11-kit").write_text("[p11-kit-object-v1]\n" + "".join(f"{k}: {v}\n" for k, v in lines.items()) + (tmp_path / "a.crt").read_text())
+        assert certificates(tmp_path / "a.p11-kit") == ([der], said)
 
 
 def test_tls_interception_guide_gives_no_removal_command_without_knowing_which(cat, tmp_path):
