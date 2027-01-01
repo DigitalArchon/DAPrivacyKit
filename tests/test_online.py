@@ -615,8 +615,33 @@ def test_a_shared_address_is_not_pinned_on_one_service(cat, tmp_path):
     assert val(o, "One of: GNOME connectivity check / Location lookup (GeoClue)").endswith("(by mintUpdate)")
 
 
+def test_traffic_whose_names_werent_seen_isnt_clean(cat, tmp_path):
+    """With administrator access but no monitor (systemd-resolved doesn't run), nothing could be matched, and it passed."""
+    def look(name, **traffic):
+        host = make_host(tmp_path / name)
+        host.privileged = FakePrivileged(traffic={"queries": [], "connections": [{"process": "", "peer": "34.120.208.123", "proto": "tcp"}], **traffic})
+        return run(cat, "tel.observed_traffic", host, FakeNet())
+    blind = look("a", monitor=False)
+    assert blind.status is Status.UNKNOWN and "couldn't be watched" in blind.summary
+    assert val(blind, "Other connections (not listed: they'd be your browsing)") == "programs that couldn't be identified: 1"
+    seen = look("b", monitor=True)
+    assert seen.status is Status.PASS and any("through systemd-resolved" in n.title for n in seen.notes)
+    # what was seen before it stopped counts
+    assert look("c", monitor=False, queries=[{"name": "incoming.telemetry.mozilla.org", "addresses": []}]).status is Status.FAIL
+
+
+def test_what_administrator_access_adds_to_the_traffic_watch_is_no_more_than_it_does():
+    """It promised the program behind each connection and a certain match."""
+    said = online.WITH_ADMIN["tel.observed_traffic"]
+    assert "certain" not in said and "where the system says so" in said and "through systemd-resolved, where that runs" in said
+    assert "still told by its address, which CDNs share" in said
+
+
 def test_helper_observes_traffic(monkeypatch):
     class Mon:
+        def running(self):
+            return True
+
         def stop(self):
             line = {"question": [{"class": 1, "type": 1, "name": "nmcheck.gnome.org"}],
                     "answer": [{"rr": {"key": {"name": "nmcheck.gnome.org"}, "address": [151, 101, 1, 91]}}]}

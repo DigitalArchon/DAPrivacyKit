@@ -30,7 +30,7 @@
 #                 only = it does nothing else; also = it changes settings or files too, which can be undone.
 #               Omitted = it deletes nothing.
 #   undo_days   auto checks that delete nothing: what the fix does can be undone for this many days only (some of it:
-#               the scan says for its own plan whether it has that part, fix_undo_days in the result).
+#               the card says so only where the plan made with the scan has that part, fix_undo_days in the result).
 #   root_fixes  auto and guided checks: what needs administrator access to change, where scope says only how the check
 #               runs. all = every change; some = some of a guide's do, or a fix does on some computers.
 #               Required on a `scope: user` check with such a change; omitted there = none does.
@@ -2319,7 +2319,8 @@ checks:
         Older releases (ESR 153) ignore ClearOnShutdown'
     fix: >
       Firefox: clear on exit, history always and the other kinds as the profile has them ticked (cookies, site data and
-      the cache by default), or history alone; exceptions for sites to stay logged in to are the user's to add.
+      the cache by default), or history without cookies and site data, whose clearing it turns off (the cache and the other
+      kinds stay as the profile has them); exceptions for sites to stay logged in to are the user's to add.
       Chromium-based browsers, for every user by policy: DefaultCookiesSetting=4 (site data kept only until the browser
       closes), or ClearBrowsingDataOnExitList including browsing_history. From 115, Chromium's own code
       stops syncing the types it clears, so the list alone does, judged by the version where Last Version is Chromium's
@@ -4113,7 +4114,9 @@ checks:
       the test runs: telemetry, crash reporting and connectivity checks. A quiet test can't confirm that they have
       stopped: something that reports once a day, or only at start-up, may not show.
     detect:
-      - 'With root: resolvectl monitor --json=short (DNS names asked) and ss -tunp samples (which program) for N seconds'
+      - 'With root: resolvectl monitor --json=short (DNS names asked through systemd-resolved) and ss -tunp samples, one a second
+        (which program, where ss names it), for N seconds; where the monitor can''t run, no connection can be matched, so
+        nothing found is "couldn''t check", not a pass'
       - 'Without root: ss -tunp samples (every account''s connections, the program named only for the user''s own), matched against
         addresses of known phone-home hosts'
       - 'Match names against a list of known telemetry, crash-report, connectivity-check and location hosts'

@@ -7132,6 +7132,10 @@ class _Monitor:
             self.out.close()
             raise
 
+    def running(self) -> bool:
+        """Whether it still watches: it ends by itself where systemd-resolved doesn't run."""
+        return self.proc.poll() is None
+
     def stop(self) -> str:
         """Ends it (killed when it won't end, reaped either way) and gives what it wrote."""
         self.proc.terminate()
@@ -7221,8 +7225,9 @@ def observe_traffic(args: dict) -> dict:
                     conns.append(c)
             SLEEP(1)
     finally:
+        watched = mon is not None and mon.running()
         text = mon.stop() if mon is not None else ""
-    return {"queries": parse_monitor(text)[:10000], "connections": conns[:10000], "monitor": mon is not None}
+    return {"queries": parse_monitor(text)[:10000], "connections": conns[:10000], "monitor": watched}
 
 
 def ufw_status(args: dict) -> dict:

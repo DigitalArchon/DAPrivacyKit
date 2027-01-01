@@ -160,6 +160,9 @@ def test_the_helper_has_an_absolute_lifetime(monkeypatch):
 def test_a_long_request_is_cancelled_by_the_app(monkeypatch):
     """The traffic watch runs for up to 5 minutes: Stop (the online tests' "stop now") ends it at once."""
     class Mon:
+        def running(self):
+            return True
+
         def stop(self):
             return ""
     monkeypatch.setattr(helper, "MONITOR", lambda: Mon())
@@ -873,6 +876,22 @@ def test_the_traffic_monitor_writes_into_a_memory_file(monkeypatch):
     assert os.readlink(f"/proc/self/fd/{m.out.fileno()}").startswith("/memfd:daprivacyscanner-lookups")
     m.out.write(b'{"question": [{"name": "example.org."}]}\n')
     assert m.stop().startswith('{"question"')
+
+
+def test_a_traffic_monitor_that_ended_is_said_not_to_have_watched(monkeypatch):
+    """resolvectl starts and ends at once where systemd-resolved doesn't run: that it had started was all that was said."""
+    monkeypatch.setattr(helper, "ASK", lambda what: True)
+    monkeypatch.setattr(helper, "RUN", lambda argv: (0, "", ""))
+    real = subprocess.Popen
+    for command, watched in (("exit 1", False), ("exec sleep 20", True)):
+        started = []
+
+        def popen(argv, command=command, started=started, **kw):
+            started.append(real(["sh", "-c", command], **kw))
+            return started[0]
+        monkeypatch.setattr(helper.subprocess, "Popen", popen)
+        monkeypatch.setattr(helper, "SLEEP", lambda s, started=started, watched=watched: watched or started[0].wait(10))
+        assert helper.observe_traffic({"seconds": 5}) == {"queries": [], "connections": [], "monitor": watched}
 
 
 # ------------------------------------------------------------------ 1. the app's session timer

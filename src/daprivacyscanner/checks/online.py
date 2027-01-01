@@ -143,7 +143,7 @@ class ObservedTraffic(OnlineCheck):
         names_by_ip: dict[str, set[str]] = {}
         asked: dict[str, int] = {}
         conns: list[dict] = []
-        partial = False
+        partial, unwatched = False, False
         if scan.privileged is not None:
             # in chunks, so stopping the tests ends this within a few seconds
             chunks = [OBSERVE_CHUNK] * (seconds // OBSERVE_CHUNK)
@@ -155,6 +155,7 @@ class ObservedTraffic(OnlineCheck):
                     seen = scan.privileged.observe_traffic(chunk)
                 except HelperError as e:
                     return unknown(f"Couldn't watch the traffic: {e}")
+                unwatched |= not seen.get("monitor", True)
                 for q in seen.get("queries", []):
                     name = str(q.get("name", "")).rstrip(".").lower()
                     if name:
@@ -224,12 +225,16 @@ class ObservedTraffic(OnlineCheck):
         notes.append(Note("limitation", f"Only {seconds} seconds were watched",
                           "Something that reports once a day, or only at start-up, won't show. Run it again after "
                           "starting the browser, or for longer (online.json, observe_seconds)."))
+        if not partial:
+            notes.append(Note("limitation", "Only names looked up through systemd-resolved are seen",
+                              "A program that asks a DNS server itself (a browser with its own encrypted DNS) isn't matched "
+                              "to what it looks up."))
         if partial:
             notes.append(Note("limitation", "Without administrator access, some connections are seen without the "
                                             "program or account behind them",
                               "Connections are matched to known phone-home hosts by address, which misses hosts that "
                               "share addresses (CDNs). Run the online tests with administrator access to see the "
-                              "names every program looks up."))
+                              "names looked up through systemd-resolved, whichever account's program asks."))
         if hits:
             notes.append(Note("info", "Where to turn these off", "See the related checks.", tuple(sorted(related))))
             if not any(h["asked"] for h in hits.values()):
@@ -240,6 +245,9 @@ class ObservedTraffic(OnlineCheck):
         if suspicious:
             return warned("No known phone-home hosts, but some names look like telemetry.", *ev, notes=notes,
                           partial=partial)
+        if unwatched:
+            return unknown("The names programs look up couldn't be watched all the time (systemd-resolved doesn't run here, or "
+                           "its monitor stopped), so connections couldn't be matched to known phone-home hosts.", *ev, notes=notes)
         return passed(f"No known phone-home traffic in {seconds} seconds.", *ev, notes=notes, partial=partial)
 
 

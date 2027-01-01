@@ -69,11 +69,13 @@ def history_retention(check, scan, outcome):
                                   "you want under Settings → "
                                   "Privacy & Security → Cookies and Site Data → Manage Exceptions.", SESSION_LOST],
                     recommended=True)
-    opts += ff_prefs(check, scan, "Clear history only, stay logged in",
+    opts += ff_prefs(check, scan, "Clear history but not cookies, stay logged in",
                      _ff_clearing({"privacy.clearOnShutdown_v2.cookiesAndStorage": False,
                                    "privacy.clearOnShutdown.cookies": False,
                                    "privacy.clearOnShutdown.offlineApps": False}),
-                     want=keeping, side_effects=[SESSION_LOST])
+                     want=keeping, side_effects=["Cookies and site data are unticked in Firefox's settings for clearing data "
+                                                 "as it closes. The other ticks there stay as they are: the cache goes too, "
+                                                 "unless you unticked it.", SESSION_LOST])
     opts += ff_prefs(check, scan, "Clear browsing and download history when Firefox closes",
                      lambda p, current: partial[p],
                      want=lambda prefs, p: p in partial, side_effects=[SESSION_LOST])

@@ -93,9 +93,11 @@ VPN_TESTS = frozenset({"net.dns_leak", "net.vpn_ipv6_leak", "net.vpn_exit"})
 
 # What administrator access adds. Tests not listed run the same either way.
 WITH_ADMIN: dict[str, str] = {
-    "tel.observed_traffic": "Sees which program each connection is from, whichever account runs it, and the names programs "
-                            "look up, so a match is certain. Without it, connections are matched by address only, which "
-                            "CDNs share: a lead, not proof.",
+    "tel.observed_traffic": "Sees the names every account's programs look up through systemd-resolved, where that runs: a "
+                            "known one seen was asked for. It also sees which program a connection is from, whichever "
+                            "account runs it, where the system says so, looking once a second. Which service a connection "
+                            "goes to is still told by its address, which CDNs share. Without it, the address is all there "
+                            "is: a lead, not proof.",
     "net.ipv6_reachable": "Reads ufw's rules (root-only) to leave out services the firewall blocks. Not needed with "
                           "firewalld.",
 }

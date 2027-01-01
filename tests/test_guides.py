@@ -366,7 +366,10 @@ def test_history_retention_two_choices(cat, tmp_path):
     g = build(cat, host, "br.history_retention")
     labels = list(options(g))
     assert len(labels) == 2 and labels[0].startswith("Clear history, and the other data ticked")
+    # "history only" was said of the other one, which turns the clearing of cookies off and leaves the cache's as it is
+    assert labels[1].startswith("Clear history but not cookies") and "the cache goes too" in options(g)[labels[1]].side_effects[0]
     apply(host, options(g)[labels[1]])
+    assert "privacy.clearOnShutdown_v2.cache" not in (prof / "prefs.js").read_text()
     assert '"privacy.clearOnShutdown_v2.cookiesAndStorage", false' in (prof / "prefs.js").read_text()
     # history is cleared at exit (cookies kept on purpose), so the profile no longer keeps it
     assert build_status(cat, host, "br.history_retention") is Status.PASS
