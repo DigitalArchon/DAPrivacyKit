@@ -205,6 +205,7 @@ SURFACES = {4: "afe8f5a5be1c5b48", 5: "87c08bf809a1a000", 6: "f74cc3bd8d4bdd5f",
 SURFACES[36] = SURFACES[35]      # 36: the same actions; a shorter time limit for the system journal, set or put back, asks for the password again
 SURFACES[37] = SURFACES[36]      # 37: the same actions; a deletion's consent covers the limit of its own plan only (`plan`), and a revert is asked for where journald may not have read its files yet
 SURFACES[38] = SURFACES[37]      # 38: the same actions; 37 was several helpers on the way: the commands shown for OpenSnitch's log and the journal stop where the helper does, a DNS monitor that ended is said to have, the journal's limit is recorded once journald has restarted, and its files stay where journald's open ones can't be listed
+SURFACES[39] = SURFACES[38]      # 39: the same actions; the journal's files stay where a process's name or an open file's place can't be read either, and its limit isn't recorded after a restart of a unit that isn't there, which is now said
 
 
 def test_changing_what_the_helper_does_bumps_its_protocol():
@@ -217,7 +218,7 @@ def test_changing_what_the_helper_does_bumps_its_protocol():
 # the polkit actions each protocol version installs (install_self writes POLICY): changed, the protocol is bumped, or an
 # installed helper of the same protocol keeps the old actions (33: the quit's own prompt, each action's argument)
 POLICIES = {33: "b293e6b5cbe49a1c", 34: "b293e6b5cbe49a1c", 35: "b293e6b5cbe49a1c", 36: "b293e6b5cbe49a1c",
-            37: "b293e6b5cbe49a1c", 38: "b293e6b5cbe49a1c"}
+            37: "b293e6b5cbe49a1c", 38: "b293e6b5cbe49a1c", 39: "b293e6b5cbe49a1c"}
 
 
 def test_changing_the_polkit_actions_bumps_the_protocol():
