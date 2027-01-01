@@ -209,6 +209,14 @@ def _delay_kept(seconds: int) -> list[str]:
             "your password."] if seconds > 5 else []
 
 
+def _screen_lock_title(kept: int, suspend: bool = True) -> str:
+    """What the fix does, as the message after it and History name it: a shorter time set is kept, a lock delay it leaves
+    comes on top (_delay_kept), and MATE has no setting for suspend."""
+    return ("Lock the screen after at most 5 minutes idle"
+            + (f", plus the lock delay it has now ({kept} seconds)" + (", and" if suspend else "") if kept > 5 else " and" if suspend else "")
+            + (" on suspend" if suspend else ""))
+
+
 @fix("auth.screen_lock", can=_screen_lock_can)
 def screen_lock(check, scan, outcome):
     a, effects, kept = [], [], 0
@@ -226,9 +234,10 @@ def screen_lock(check, scan, outcome):
         delay = get("/lock/saver-activation/delay")
         if delay and delay > 1:
             a.append(XfconfSet(XFCE_SAVER, "/lock/saver-activation/delay", "int", "0"))
-        return FixPlan(check.id, "Lock the screen after 5 minutes idle and on suspend", a,
+        kept = 60 if delay == 1 else 0
+        return FixPlan(check.id, _screen_lock_title(kept), a,
                        side_effects=["The screensaver starts after 5 minutes without input, and locks the screen."]
-                       + _delay_kept(60 if delay == 1 else 0))
+                       + _delay_kept(kept))
     if scan.context.desktop.is_kde:
         # Timeout 0 is "never" (the check's "never locks when idle"); a value set in /etc/xdg counts as the user's
         timeout = int(scan.kde.get("kscreenlockerrc", "Daemon", "Timeout") or 5)
@@ -289,7 +298,7 @@ def screen_lock(check, scan, outcome):
         # an empty plan isn't offered, and this is shown as the reason
         effects = [f"The settings Fix… changes already have its values here. Set the screen lock in "
                    f"{_screen_lock_page(scan, family)}: lock after 5 minutes idle, and on suspend."]
-    return FixPlan(check.id, "Lock the screen after 5 minutes idle and on suspend", a, side_effects=effects)
+    return FixPlan(check.id, _screen_lock_title(kept, suspend=family != "mate" or scan.context.desktop.is_kde), a, side_effects=effects)
 
 
 @fix("auth.lockscreen_notifications", can=_gnome_only)

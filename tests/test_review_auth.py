@@ -112,6 +112,8 @@ def test_a_lock_delay_the_screen_lock_fix_leaves_is_said(cat, tmp_path):
         host.runner.handlers["gsettings"] = gs
         check, _, plan = _plan(cat, host, "auth.screen_lock", desktop=desktop)
         assert plan.side_effects[-1].startswith(kept), desktop
+        # and in its name, which the message after it and History show alone
+        assert plan.title == "Lock the screen after at most 5 minutes idle, plus the lock delay it has now (60 seconds), and on suspend"
         apply(host, plan)
         assert gs.values[(saver, "lock-delay")] == "uint32 60"
         assert check.detect(make_scan(host, desktop=desktop)).status is Status.PASS
@@ -120,6 +122,7 @@ def test_a_lock_delay_the_screen_lock_fix_leaves_is_said(cat, tmp_path):
                                                                f"[Daemon]\nAutolock=false\nLockGrace={grace}\n"})
         _, _, plan = _plan(cat, host, "auth.screen_lock", **KDE)
         assert any(x.startswith(kept) for x in plan.side_effects) is said, grace
+        assert (plan.title != "Lock the screen after at most 5 minutes idle and on suspend") is said, grace
 
 
 def test_an_empty_screen_lock_plan_names_the_settings_page(cat, tmp_path):
@@ -148,6 +151,7 @@ def test_mate_lock_delay_is_changed_too(cat, tmp_path):
     host.runner.handlers["gsettings"] = gs
     check, outcome, plan = _plan(cat, host, "auth.screen_lock", desktop=("mate",))
     assert outcome.status is Status.WARN
+    assert plan.title == "Lock the screen after at most 5 minutes idle"            # no setting of MATE's is for suspend
     log, res = apply(host, plan)
     assert gs.values[("org.mate.screensaver", "lock-delay")] == "0"
     assert check.detect(make_scan(host, desktop=("mate",))).status is Status.PASS
