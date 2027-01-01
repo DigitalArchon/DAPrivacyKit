@@ -948,12 +948,17 @@ HOOKS: dict[str, dict[str, Any]] = {
 def _hooks(names: list[str], reverting: bool = False) -> list[str]:
     """Runs each hook's commands; returns their failures (the change itself stands). systemctl's 5, no such unit, is none
     for a `try-…` alone, which is for a service that may not run or not be there (sshd.service on Debian): a restart or
-    start that had nothing to act on did nothing, so the change isn't in effect."""
+    start that had nothing to act on did nothing, so the change isn't in effect. A service that didn't come back is started
+    once more with systemd's count of its starts cleared: a fix applied and reverted a few times within ten seconds is
+    past their limit (five), and systemd then left the computer without any journald (three systems, 2027-01-01)."""
     problems = []
     for name in names:
         hook = HOOKS[name]
         for argv in hook.get("revert_run", hook.get("run", [])) if reverting else hook.get("run", []):
             code, out, err = _do_code(argv)
+            if code == 1 and argv[0] == "systemctl" and argv[1] in ("restart", "try-restart"):
+                _do_code(["systemctl", "reset-failed", argv[-1]])
+                code, out, err = _do_code(["systemctl", "start", argv[-1]])
             if code != 0 and not (code == 5 and argv[0] == "systemctl" and argv[1].startswith("try-")):
                 problems.append(f"{' '.join(argv)}: {(err or out).strip()[:120]}")
     return problems

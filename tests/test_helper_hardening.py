@@ -531,6 +531,8 @@ def test_a_journald_that_didnt_restart_isnt_taken_to_have_the_new_limit(root, as
         if argv == ["systemctl", "restart", "systemd-journald.service"]:        # what is recorded with the restart still to come
             before.extend(json.loads(f.read_text()) for f in (root / helper.CHANGES_DIR.lstrip("/")).iterdir())
             return code, "", said
+        if argv == ["systemctl", "start", "systemd-journald.service"]:          # nor when it is started once more
+            return code, "", said
         return works(argv)
     monkeypatch.setattr(helper, "RUN", failing)
     _, r = ask("write_dropin", **limit("2week"))
@@ -542,6 +544,26 @@ def test_a_journald_that_didnt_restart_isnt_taken_to_have_the_new_limit(root, as
     _, r = ask("write_dropin", **limit("2week"))                    # restarted for it: nothing more goes as it is put back
     assert not r["warnings"] and kept(r)["journal_days"] == 14 and kept(r)["state"] == "applied"
     assert ask("revert", change_id=r["change_id"])[0] == 0
+
+
+@pytest.mark.parametrize("comes_back", [True, False])
+def test_a_service_past_systemds_start_limit_is_started_all_the_same(root, monkeypatch, comes_back):
+    """Changes and reverts a few times within ten seconds: the fifth restart was refused, and the computer had no journald
+    until it was started by hand (CachyOS, Fedora 45, Ubuntu 26.04)."""
+    ran, state = [], {"count": 5}
+
+    def run(argv, *a, **kw):
+        ran.append(" ".join(argv))
+        if argv[1] == "reset-failed":
+            state["count"] = 0 if comes_back else 5
+        elif argv[1] in ("restart", "try-restart", "start") and state["count"] >= 5:
+            return 1, "", f"Job for {argv[-1]} failed."
+        return 0, "", ""
+    monkeypatch.setattr(helper, "RUN", run)
+    helper.DID.clear()
+    unit = "systemd-journald.service"
+    assert helper._hooks(["journald"]) == ([] if comes_back else [f"systemctl restart {unit}: Job for {unit} failed."])
+    assert ran == helper.DID == [f"systemctl {verb} {unit}" for verb in ("restart", "reset-failed", "start")]
 
 
 @pytest.mark.parametrize("hook", helper.HOOKS)
