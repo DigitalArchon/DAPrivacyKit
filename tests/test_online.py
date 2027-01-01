@@ -621,9 +621,23 @@ def test_observed_traffic_with_root_names_programs_but_not_browsing(cat, tmp_pat
         "connections": [{"process": "firefox", "peer": "34.120.208.123", "proto": "tcp"},
                         {"process": "firefox", "peer": "198.51.100.10", "proto": "tcp"}]})
     o = run(cat, "tel.observed_traffic", host, FakeNet())
-    assert o.status is Status.FAIL and val(o, "Firefox telemetry") == "incoming.telemetry.mozilla.org (by firefox)"
+    assert o.status is Status.FAIL and val(o, "Firefox telemetry") == "incoming.telemetry.mozilla.org (a connection to its address by firefox)"
     assert "my-bank" not in json.dumps([e.to_dict() for e in o.evidence])
     assert val(o, "Looks like telemetry") == "metrics.someapp.example"
+
+
+def test_a_name_one_program_looked_up_is_matched_to_anothers_connection_and_the_note_says_so(cat, tmp_path):
+    """The note said that a program with its own DNS "isn't matched to what it looks up": the addresses are one list, for
+    all programs and accounts, so it is matched to what another looked up. Who asked isn't known, nor said."""
+    host = make_host(tmp_path)
+    host.privileged = FakePrivileged(traffic={
+        "queries": [{"name": "incoming.telemetry.mozilla.org", "addresses": ["34.120.208.123"]}],          # (asked by Firefox)
+        "connections": [{"process": "own-dns", "peer": "34.120.208.123", "proto": "tcp"}]})
+    o = run(cat, "tel.observed_traffic", host, FakeNet())
+    assert val(o, "Firefox telemetry") == "incoming.telemetry.mozilla.org (a connection to its address by own-dns)"
+    [note] = [n for n in o.notes if "systemd-resolved are seen" in n.title]
+    assert "not which program asked" in note.title and "isn't matched" not in note.text
+    assert "by their address alone, for all programs and accounts together" in note.text and "may not have asked for the name itself" in note.text
 
 
 def test_observed_traffic_without_root(cat, tmp_path):
@@ -634,6 +648,8 @@ def test_observed_traffic_without_root(cat, tmp_path):
     # ss lists every account's connections: "your own programs only" was said of them
     assert val(o, "Watched for") == "5 seconds, without administrator access"
     assert o.summary.startswith("Possibly")                            # an address match is only a lead
+    [note] = [n for n in o.notes if "Without administrator access" in n.title]
+    assert "by their address alone" in note.text and "another host at the same one (CDNs share them) is taken for it" in note.text
 
 
 def test_a_shared_address_is_not_pinned_on_one_service(cat, tmp_path):
@@ -641,7 +657,7 @@ def test_a_shared_address_is_not_pinned_on_one_service(cat, tmp_path):
     fake = FakeNet(dns={"nmcheck.gnome.org": ["34.1.1.1"], "location.services.mozilla.com": ["34.1.1.1"]})
     o = run(cat, "tel.observed_traffic", host, fake, {**SETTINGS, "observe_seconds": 5})
     assert o.status is Status.WARN
-    assert val(o, "One of: GNOME connectivity check / Location lookup (GeoClue)").endswith("(by mintUpdate)")
+    assert val(o, "One of: GNOME connectivity check / Location lookup (GeoClue)").endswith("(a connection to their address by mintUpdate)")
 
 
 def test_traffic_whose_names_werent_seen_isnt_clean(cat, tmp_path):

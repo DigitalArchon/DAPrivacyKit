@@ -212,7 +212,9 @@ class ObservedTraffic(OnlineCheck):
         ev = [Evidence.val("Watched for", f"{seconds} seconds" + ("" if not partial else ", without administrator access"))]
         notes, related = [], set()
         for label, h in sorted(hits.items()):
-            who = f"by {', '.join(sorted(h['processes']))}" if h["processes"] else "looked up"
+            # (who connected is known by the address, never that it was who asked for the name)
+            who = f"a connection to {'its' if len(h['names']) == 1 else 'their'} address by {', '.join(sorted(h['processes']))}" \
+                if h["processes"] else "looked up"
             ev.append(Evidence.val(label, f"{', '.join(sorted(h['names']))[:150]} ({who})"))
             if h["related"]:
                 related.add(h["related"])
@@ -226,15 +228,21 @@ class ObservedTraffic(OnlineCheck):
                           "Something that reports once a day, or only at start-up, won't show. Run it again after "
                           "starting the browser, or for longer (online.json, observe_seconds)."))
         if not partial:
-            notes.append(Note("limitation", "Only names looked up through systemd-resolved are seen",
-                              "A program that asks a DNS server itself (a browser with its own encrypted DNS) isn't matched "
-                              "to what it looks up."))
+            # (the monitor doesn't say who asks: names_by_ip is one list, for every program and account)
+            notes.append(Note("limitation", "Only names looked up through systemd-resolved are seen, and not which program asked",
+                              "What a program asks a DNS server itself (a browser with its own encrypted DNS) isn't seen. "
+                              "Connections are matched to the names that were by their address alone, for all programs and "
+                              "accounts together: a program named here connected to an address that one of them, whichever "
+                              "it was, had looked up for that name. It may not have asked for the name itself, and may have "
+                              "been after another host at the same address (CDNs share them)."))
         if partial:
             notes.append(Note("limitation", "Without administrator access, some connections are seen without the "
                                             "program or account behind them",
-                              "Connections are matched to known phone-home hosts by address, which misses hosts that "
-                              "share addresses (CDNs). Run the online tests with administrator access to see the "
-                              "names looked up through systemd-resolved, whichever account's program asks."))
+                              "Connections are matched to known phone-home hosts by their address alone, as this app's own "
+                              "lookups gave it: a host that is at another address for the program is missed, and another "
+                              "host at the same one (CDNs share them) is taken for it. Run the online tests with "
+                              "administrator access to see the names looked up through systemd-resolved, whichever "
+                              "account's program asks."))
         if hits:
             notes.append(Note("info", "Where to turn these off", "See the related checks.", tuple(sorted(related))))
             if not any(h["asked"] for h in hits.values()):

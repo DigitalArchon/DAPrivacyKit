@@ -4115,8 +4115,9 @@ checks:
       stopped: something that reports once a day, or only at start-up, may not show.
     detect:
       - 'With root: resolvectl monitor --json=short (DNS names asked through systemd-resolved) and ss -tunp samples, one a second
-        (which program, where ss names it), for N seconds; where the monitor can''t run, no connection can be matched, so
-        nothing found is "couldn''t check", not a pass'
+        (which program, where ss names it), for N seconds. The monitor doesn''t say who asks: a connection is matched to a name
+        by its address alone, whichever program or account looked that up. Where the monitor can''t run, no connection can be
+        matched, so nothing found is "couldn''t check", not a pass'
       - 'Without root: ss -tunp samples (every account''s connections, the program named only for the user''s own), matched against
         addresses of known phone-home hosts'
       - 'Match names against a list of known telemetry, crash-report, connectivity-check and location hosts'
