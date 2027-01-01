@@ -946,13 +946,15 @@ HOOKS: dict[str, dict[str, Any]] = {
 
 
 def _hooks(names: list[str], reverting: bool = False) -> list[str]:
-    """Runs each hook's commands; returns their failures (the change itself stands)."""
+    """Runs each hook's commands; returns their failures (the change itself stands). systemctl's 5, no such unit, is none
+    for a `try-…` alone, which is for a service that may not run or not be there (sshd.service on Debian): a restart or
+    start that had nothing to act on did nothing, so the change isn't in effect."""
     problems = []
     for name in names:
         hook = HOOKS[name]
         for argv in hook.get("revert_run", hook.get("run", [])) if reverting else hook.get("run", []):
             code, out, err = _do_code(argv)
-            if code not in (0, 5):                      # 5: unit not loaded (e.g. sshd.service on Debian)
+            if code != 0 and not (code == 5 and argv[0] == "systemctl" and argv[1].startswith("try-")):
                 problems.append(f"{' '.join(argv)}: {(err or out).strip()[:120]}")
     return problems
 
@@ -7042,35 +7044,36 @@ _JOURNAL_FOLDER = re.compile(r"^[0-9a-f]{32}(\.[A-Za-z0-9_.-]+)?\Z")    # the ma
 
 
 def _journald_writes_to(prefix: str) -> bool:
-    """Whether systemd-journald (its comm is "systemd-journal") has a file under `prefix` open. An OSError where its open
-    files, or the processes, can't be listed: what couldn't be looked at isn't "no"."""
-    for pid in os.listdir(_p("/proc")):
-        if not pid.isdigit():
-            continue
+    """Whether systemd-journald (its comm is "systemd-journal") has a file under `prefix` open. An OSError where that can't
+    be told: the processes, one's name, journald's open files or where one of them leads couldn't be read. Only what is
+    gone by the time it is looked at (a process that ended, a file it closed) is passed over."""
+    gone = (FileNotFoundError, ProcessLookupError)
+    pids = [n for n in os.listdir(_p("/proc")) if n.isdigit()]
+    if not pids:                                    # (not mounted: this process itself would be there)
+        raise OSError(errno.ENOENT, "no process is listed in /proc")
+    for pid in pids:
         try:
             with open(_p(f"/proc/{pid}/comm"), encoding="utf-8", errors="replace") as f:     # any account can name its process anything
                 if f.read().strip() != "systemd-journal":
                     continue
-        except OSError:
-            continue
-        try:
             fds = os.listdir(_p(f"/proc/{pid}/fd"))
-        except (FileNotFoundError, ProcessLookupError):         # it has ended meanwhile
+        except gone:
             continue
         for fd in fds:
             try:
                 if os.readlink(_p(f"/proc/{pid}/fd/{fd}")).startswith(prefix + "/"):
                     return True
-            except OSError:
+            except gone:
                 continue
     return False
 
 
 def _journal_files_command() -> str:
     """With clear_journal_files's own check in front (_journald_writes_to): nothing is deleted while journald has a file
-    there open, nor where that can't be told (/proc can't be read, which its first process shows, or journald's open
-    files can't be listed)."""
-    return ("open=$(grep -q . /proc/1/comm && for c in $(grep -lxs systemd-journal /proc/[0-9]*/comm); do "
+    there open, nor where that can't be told. grep says 1 for no journald, and more for a name it couldn't read or no
+    processes listed (the pattern is then a file that isn't there); ls fails for a folder or a link it can't read. Both
+    fail for what ended or was closed meanwhile as well, where the helper goes on: the command is then run again."""
+    return ("open=$(found=$(grep -lxs systemd-journal /proc/[0-9]*/comm); [ $? -le 1 ] && for c in $found; do "
             f"ls -l \"${{c%comm}}fd\" || exit 1; done) && case $open in *'-> {JOURNAL_DIR}/'*) ;; *) "
             f"{_delete_command(JOURNAL_DIR, _JOURNAL_FILE, _JOURNAL_FOLDER)} ;; esac")
 
@@ -7079,9 +7082,13 @@ def clear_journal_files(args: dict) -> dict:
     """The journal files left in /var/log/journal once the journal is kept in memory (Storage=volatile: journald then
     writes only to /run/log/journal): its folders stay, so reverting that setting keeps the journal on the disk again.
     --vacuum-time deletes archived files only, never system.journal or user-*.journal. Refused while journald has one
-    of them open: it is still writing there, so they are the journal itself."""
+    of them open: it is still writing there, so they are the journal itself. Nor where that can't be told."""
     _must_be_root()
-    if _journald_writes_to(JOURNAL_DIR):
+    try:
+        writing = _journald_writes_to(JOURNAL_DIR)
+    except OSError as e:
+        raise Refused(f"whether journald is writing to /var/log/journal couldn't be told ({_why(e)}), so nothing was deleted") from None
+    if writing:
         raise Refused("journald is writing to /var/log/journal: keep the journal in memory first")
     real = _check_path(JOURNAL_DIR)
     try:

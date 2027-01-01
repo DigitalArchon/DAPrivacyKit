@@ -181,6 +181,8 @@ class FakeSystem:
         self.mounted, self.busy = set(), set()        # mount units mounted; those that can't unmount (busy)
         self.linked = set()                           # unit files linked in with `systemctl enable /path`
         self.loads = True                             # whether firewalld, started, can use its settings
+        # what every computer with systemd runs, and nothing here turns on or off: there without being listed in `units`
+        self.always = {"systemd-journald.service", "systemd-logind.service"}
 
     def __call__(self, argv):
         self.calls.append(list(argv))
@@ -239,6 +241,8 @@ class FakeSystem:
                             u[1] = "active" if verb == "enable" else "inactive"
                     else:
                         u[1] = "active" if verb == "start" else "inactive"
+                return 0, "", ""
+            if unit in self.always - set(self.units) and verb in ("restart", "kill"):
                 return 0, "", ""
             if unit not in self.units:
                 return 5, "", f"Unit {unit} not loaded."

@@ -515,9 +515,12 @@ def test_a_revert_to_a_longer_limit_doesnt_ask(root, ask):
     assert ask("revert", change_id=r["change_id"])[0] == 1
 
 
-def test_a_journald_that_didnt_restart_isnt_taken_to_have_the_new_limit(root, ask, monkeypatch):
+@pytest.mark.parametrize("code, said", [(1, "Job for systemd-journald.service failed."),
+                                        (5, "Unit systemd-journald.service not loaded.")])
+def test_a_journald_that_didnt_restart_isnt_taken_to_have_the_new_limit(root, ask, monkeypatch, code, said):
     """The limit was recorded before the restart, and a restart that fails only warns: the revert then went by two weeks
-    where journald still kept more, and the limit it put back deleted what was older unasked."""
+    where journald still kept more, and the limit it put back deleted what was older unasked. systemctl's 5, no such
+    unit, was no failure at all."""
     def kept(change):
         return json.loads((root / helper.CHANGES_DIR.lstrip("/") / f"{change['change_id']}.json").read_text())
     (root / "etc/systemd").mkdir(parents=True)
@@ -527,17 +530,30 @@ def test_a_journald_that_didnt_restart_isnt_taken_to_have_the_new_limit(root, as
     def failing(argv):
         if argv == ["systemctl", "restart", "systemd-journald.service"]:        # what is recorded with the restart still to come
             before.extend(json.loads(f.read_text()) for f in (root / helper.CHANGES_DIR.lstrip("/")).iterdir())
-            return 1, "", "Job for systemd-journald.service failed."
+            return code, "", said
         return works(argv)
     monkeypatch.setattr(helper, "RUN", failing)
     _, r = ask("write_dropin", **limit("2week"))
-    assert r["warnings"] and before[0]["state"] == kept(r)["state"] == "applied"
+    assert r["warnings"] == [f"systemctl restart systemd-journald.service: {said}"]
+    assert before[0]["state"] == kept(r)["state"] == "applied"
     assert "journal_days" not in before[0] and "journal_days" not in kept(r)
     monkeypatch.setattr(helper, "RUN", works)
     assert ask("revert", change_id=r["change_id"])[0] == 1
     _, r = ask("write_dropin", **limit("2week"))                    # restarted for it: nothing more goes as it is put back
     assert not r["warnings"] and kept(r)["journal_days"] == 14 and kept(r)["state"] == "applied"
     assert ask("revert", change_id=r["change_id"])[0] == 0
+
+
+@pytest.mark.parametrize("hook", helper.HOOKS)
+def test_a_unit_that_isnt_there_is_no_problem_only_where_the_hook_tries(root, monkeypatch, hook):
+    """5, no such unit, passed for done with every command. It is that for `try-restart` and the like: a service that
+    may not be there (ssh.service or sshd.service) has nothing to read its settings again."""
+    monkeypatch.setattr(helper, "RUN", lambda argv: (5, "", "not loaded"))
+    for reverting in (False, True):
+        ran = helper.HOOKS[hook].get("revert_run", helper.HOOKS[hook]["run"]) if reverting else helper.HOOKS[hook]["run"]
+        assert helper._hooks([hook], reverting) == [f"{' '.join(c)}: not loaded" for c in ran if not c[1].startswith("try-")]
+    monkeypatch.setattr(helper, "RUN", lambda argv: (1, "", "failed"))
+    assert len(helper._hooks([hook])) == len(helper.HOOKS[hook]["run"])
 
 
 def test_pkcheck_asks_about_the_apps_own_process(monkeypatch):

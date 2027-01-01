@@ -1,6 +1,7 @@
 """The helper's change actions, run in this process against a fixture tree (helper.ROOT) with
 fake systemctl, ufw and journalctl (helper.RUN). Nothing here touches the real system."""
 
+import errno
 import json
 import os
 import re
@@ -330,22 +331,35 @@ def run_shown():
     its paths made relative, so that the copy's own path, whatever is in it, is never part of the command. `running`:
     what systemctl says of the services it is asked about. It is a function of the shell's, which comes before any program
     of that name: a stand-in found by PATH isn't, in a folder with a colon in its name or mounted noexec, and this
-    computer's own was asked instead. Whether the command succeeded."""
-    def run(command, tree, running=False):
+    computer's own was asked instead. The command has to succeed, or, where it `stops` by itself, to end with the 1 it does
+    that with: a file is also kept by a command that couldn't be found (127) or read (2)."""
+    def run(command, tree, running=False, stops=False):
         there = command.replace("/var/", "var/").replace("/proc/", "proc/")
         assert not re.search(r"(^|[\s'\"])/", there), f"nothing outside the copy: {there}"
         systemctl = ("systemctl() { [ \"$1\" = is-active ] && shift || return 1\n"                     # a line for each, in order
                      f"for u; do [ $u = rsyslog.service ] && echo {'' if running else 'in'}active || echo inactive; done\n"
                      "return 3; }\n")
-        return subprocess.run(["sh", "-c", systemctl + there], timeout=20, cwd=tree,
-                              env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}).returncode == 0
+        r = subprocess.run(["sh", "-c", systemctl + there], timeout=20, cwd=tree, capture_output=True, text=True,
+                           env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
+        assert r.returncode == (1 if stops else 0), f"ended with {r.returncode}: {there}\n{r.stderr}"
     return run
 
 
 def test_the_shown_commands_systemctl_is_never_this_computers(tmp_path, run_shown):
     for running, said in ((True, "active\ninactive\n"), (False, "inactive\ninactive\n")):
-        run_shown("command -v systemctl >which; systemctl is-active rsyslog.service x.service >said", tmp_path, running)
+        run_shown("systemctl is-active rsyslog.service x.service >said; command -v systemctl >which", tmp_path, running)
         assert (tmp_path / "which").read_text() == "systemctl\n" and (tmp_path / "said").read_text() == said
+
+
+def test_a_shown_command_that_fails_fails_its_test(tmp_path, run_shown):
+    """The result was given back, and most tests didn't look at it: one that couldn't run kept the files they ask for."""
+    for command in ("no-such-program", "if", "exit 2", "exit 1"):
+        with pytest.raises(AssertionError, match="ended with"):
+            run_shown(command, tmp_path)
+    for command in ("no-such-program", "if", "exit 2", "true"):         # nor is that the command stopping by itself
+        with pytest.raises(AssertionError, match="ended with"):
+            run_shown(command, tmp_path, stops=True)
+    run_shown("exit 1", tmp_path, stops=True)
 
 
 def left(tree):
@@ -371,7 +385,8 @@ def test_the_command_shown_deletes_what_the_helper_deleted(root, tmp_path, run_s
     ran = call(action)["ran"]
     assert ran == helper.planned(action, {}) and {f"/{p}" for p, _ in before} - {f"/{p}" for p, _ in left(root)} == set(gone)
     for command in ran:
-        assert "#" not in command and run_shown(command, other)
+        assert "#" not in command
+        run_shown(command, other)
     assert left(other) == left(root)
 
 
@@ -444,26 +459,57 @@ def test_the_command_shown_deletes_nothing_where_the_helper_refuses(root, run_sh
     assert not file.exists()
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root can list any folder")
-@pytest.mark.parametrize("shut", ["proc", "proc/12/fd"])
-def test_no_journal_is_deleted_where_it_cant_be_told_whether_journald_writes_to_it(root, run_shown, shut):
-    """What couldn't be listed read as no file open there, and the command shown deleted the journal."""
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read any file")
+@pytest.mark.parametrize("shut, mode", [("proc", 0), ("proc", 0o111), ("proc/12/comm", 0), ("proc/12/fd", 0), ("proc/12/fd", 0o444),
+                                        ("proc/13/comm", 0)])
+def test_no_journal_is_deleted_where_it_cant_be_told_whether_journald_writes_to_it(root, run_shown, shut, mode):
+    """What couldn't be looked at read as no file open there, and the journal was deleted: no process listed (/proc/1/comm
+    could still be read by its name), a process's name or where an open file leads not readable."""
+    file = write(root, f"/var/log/journal/{MACHINE}/system.journal", "x")
+    for pid, comm in (("1", "systemd"), ("12", "systemd-journal"), ("13", "bash")):
+        write(root, f"/proc/{pid}/comm", comm + "\n")
+    (root / "proc/12/fd").mkdir()
+    (root / "proc/12/fd/1").symlink_to("/dev/null")
+    [command] = helper.planned("clear_journal_files", {})
+
+    def kept():
+        reply = helper.handle(json.dumps({"id": 1, "action": "clear_journal_files", "args": {}}))
+        assert not reply["ok"] and "couldn't be told" in reply["error"] and "nothing was deleted" in reply["error"], reply
+        run_shown(command, root, stops=True)
+        assert file.exists()
+    was = (root / shut).stat().st_mode & 0o777
+    (root / shut).chmod(mode)
+    try:
+        kept()
+    finally:
+        (root / shut).chmod(was)
+    (root / "proc").rename(root / "elsewhere")                      # nor with no /proc at all, or none mounted there
+    kept()
+    (root / "proc").mkdir()
+    kept()
+    (root / "proc").rmdir()
+    (root / "elsewhere").rename(root / "proc")
+    run_shown(command, root)
+    assert not file.exists()
+
+
+def test_what_ended_while_journalds_files_were_looked_at_is_no_reason_to_stop(root, monkeypatch):
+    """A process that ends, or a file it closes, between the listing and the look is gone: that isn't "couldn't be told"."""
     file = write(root, f"/var/log/journal/{MACHINE}/system.journal", "x")
     write(root, "/proc/1/comm", "systemd\n")
     write(root, "/proc/12/comm", "systemd-journal\n")
     (root / "proc/12/fd").mkdir()
-    [command] = helper.planned("clear_journal_files", {})
-    (root / shut).chmod(0)
-    try:
-        reply = helper.handle(json.dumps({"id": 1, "action": "clear_journal_files", "args": {}}))
-        assert not reply["ok"] and file.exists(), reply
-        assert not run_shown(command, root) and file.exists()
-    finally:
-        (root / shut).chmod(0o755)
-    (root / "proc").rename(root / "elsewhere")                      # nor with no /proc at all
-    assert not run_shown(command, root) and file.exists()
-    (root / "elsewhere").rename(root / "proc")
-    assert run_shown(command, root) and not file.exists()
+    (root / "proc/12/fd/1").symlink_to("/dev/null")
+    (root / "proc/14").mkdir()                                      # listed, and its name gone
+    links, real = [], os.readlink
+
+    def readlink(path, *args, **kwargs):
+        if "/proc/12/fd/" in str(path):
+            links.append(path)
+            raise ProcessLookupError(errno.ESRCH, "No such process")
+        return real(path, *args, **kwargs)
+    monkeypatch.setattr(os, "readlink", readlink)
+    assert call("clear_journal_files")["deleted"] == 1 and links and not file.exists()
 
 
 def test_clear_syslog_only_its_files_and_never_while_it_runs(root, tmp_path):

@@ -894,7 +894,8 @@ listening have changed also when the list of them has, though some still listen.
   `uninstall_self`; the install-only copy's own start asked for exactly that), a shorter time limit for the system
   journal, set or put back by a revert (journald deletes the older files as it restarts: `_journal_consent` works out
   what its files will say after the change, one that the change stops hiding included; a revert compares that with the
-  limit journald was restarted with for the change, kept in the helper's journal once it has restarted, and asks when there
+  limit journald was restarted with for the change, kept in the helper's journal once it has restarted (a restart
+  systemctl ends with 5, no such unit, hasn't: `_hooks` passes that over for a `try-…` alone), and asks when there
   is none or its files don't say that any more; not a second time right after the `vacuum_journal` of the same plan, which the app gives both steps' `plan`
   id for), and a revert that turns a
   remote-access service back on (`REMOTE_ACCESS`: ssh, xrdp, TeamViewer, AnyDesk, RustDesk, Cockpit, Samba) ask

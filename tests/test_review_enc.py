@@ -371,7 +371,7 @@ def test_journal_files_left_on_disk_are_deleted_by_the_helper(cat, tmp_path, mon
     plan = step.options[0].plan
     assert plan.irreversible and plan.to_dict()["steps"][0]["commands"] == [
         # nothing while journald has a file there open, as the helper refuses below, nor where that can't be told
-        "open=$(grep -q . /proc/1/comm && for c in $(grep -lxs systemd-journal /proc/[0-9]*/comm); do ls -l \"${c%comm}fd\" || exit 1; "
+        "open=$(found=$(grep -lxs systemd-journal /proc/[0-9]*/comm); [ $? -le 1 ] && for c in $found; do ls -l \"${c%comm}fd\" || exit 1; "
         "done) && case $open in *'-> /var/log/journal/'*) ;; *) "
         "find /var/log/journal -mindepth 2 -maxdepth 2 -type f -regextype posix-extended -regex "
         r"'/var/log/journal/[0-9a-f]{32}(\.[A-Za-z0-9_.-]+)?/[^/]*\.journal~?' -delete ;; esac"]
