@@ -118,7 +118,10 @@ class OpenSnitch:
 
     @property
     def deny_mode(self) -> bool | None:
-        """Whether both defaults deny; None where the daemon's does and the window's couldn't be read."""
+        """Whether both defaults deny; None where that can't be told: the daemon's settings couldn't be read, or its
+        default denies and the window's settings couldn't."""
+        if self.daemon and self.config is None:
+            return None
         if self.daemon_action not in ("deny", "reject"):
             return False
         return None if self.settings_unreadable else self.window_action == "deny"

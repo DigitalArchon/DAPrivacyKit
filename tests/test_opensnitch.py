@@ -9,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from daprivacyscanner import helper, ini
+from daprivacyscanner import opensnitch as osn
 from daprivacyscanner.checks import load_all
 from daprivacyscanner.checks.online import PHONE_HOME
 from daprivacyscanner.fix import apply_plan, revert_entry
@@ -334,7 +335,11 @@ def test_the_guide_opens_where_the_windows_settings_cant_be_read(cat, tmp_path, 
         [option] = starter["options"]
         assert option["label"] == "Add the starter rules" and [s["kind"] for s in option["plan"]["steps"]] == ["root"]
         assert not option["plan"]["blockers"] and any("isn't changed" in x for x in option["plan"]["side_effects"])
-        assert "isn't allowed to read the window's settings, ~/.config/opensnitch/settings.conf" in json.dumps(starter["parts"])
+        about = dict(starter["parts"])
+        assert "isn't allowed to read the window's settings, ~/.config/opensnitch/settings.conf" in about["A question you don't answer"]
+        # its own file, shut to itself, as another account's: both commands, and nothing said of a setting that isn't changed
+        assert 'sudo chown -R "$USER": ~/.config/opensnitch, then chmod -R u+rwX ~/.config/opensnitch.' in about["A question you don't answer"]
+        assert "This step makes it allow" not in about["A question you don't answer"] and "window's setting" not in about["Undoing it"]
         assert not starter["done"] and not deny["done"]
         # deny mode needs both: not offered as done by the daemon's alone
         assert all(any("can't be read" in b for b in o["plan"]["blockers"]) for o in deny["options"]) and len(deny["options"]) == (daemon == "allow")
@@ -347,6 +352,22 @@ def test_the_guide_opens_where_the_windows_settings_cant_be_read(cat, tmp_path, 
         status, steps = opened()
         assert [s["kind"] for s in steps[starter["title"]]["options"][0]["plan"]["steps"]] == ["qsettings"]
     assert settings.read_text() == WINDOW_172
+
+
+@pytest.mark.parametrize("config", ["not json", None])
+def test_the_guide_doesnt_say_allow_mode_where_the_daemons_settings_couldnt_be_read(cat, tmp_path, system, config):
+    """It opens for a check that couldn't tell since 0.1.0b15, and said "It is in allow mode now" of what nobody had read."""
+    host = installed_host(tmp_path, window=WINDOW_172, config=config or CONFIG_172)
+    if config is None:
+        (host.root / osn.CONFIG.lstrip("/")).unlink()
+    host.runner.handlers["systemctl"] = system.handler
+    o, g = detect(cat, "net.outgoing_firewall", make_scan(host)), guide(cat, host)
+    assert o.status is Status.UNKNOWN
+    deny = step(g, "Deny mode")
+    for text in (g.intro, deny.text):
+        assert f"can't be told: OpenSnitch's settings ({osn.CONFIG}) can't be read, or aren't valid." in text
+        assert "allow mode now" not in text and "Now: allow mode" not in text and "Deny mode is on" not in text
+    assert not deny.done and all(opt.plan.blockers for opt in deny.options)
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root can read any file")
